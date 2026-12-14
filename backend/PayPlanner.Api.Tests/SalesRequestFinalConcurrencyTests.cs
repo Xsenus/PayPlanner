@@ -445,6 +445,41 @@ public sealed class SalesRequestFinalConcurrencyTests(PostgreSqlModelTemplate da
     }
 
     [Fact]
+    public async Task StageTransition_RejectsConcurrentBillingDecisionBeforeCancellingTasks()
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options;
+        await using var db = new PostgreSqlPaymentContext(options);
+        var role = new Role { Name = "admin", Description = "admin" };
+        var user = new User { Email = "sales-billing-lock@example.test", FullName = "Тест", PasswordHash = "x", Role = role, IsActive = true, IsApproved = true };
+        var client = new Client { Name = "Тест", Phone = "+79000000000" };
+        db.AddRange(user, client);
+        await db.SaveChangesAsync();
+        var service = new SalesRequestService(db);
+        var created = await service.CreateAsync(new SalesRequestCreateInput("Call", client.Id, null, null, null, null, null, "Обращение", null, null, null), user.Id, default);
+        Assert.True(created.Ok, created.Error);
+        var request = created.Value!;
+        var task = await db.TaskJournalItems.AsNoTracking().FirstAsync(t => t.SalesRequestId == request.Id);
+        var next = await db.SalesRequestStatuses.Where(s => s.Key == "qualification").Select(s => s.Id).SingleAsync();
+        var input = new SalesRequestTransitionInput(next, request.Version, null, false, null);
+        await using var concurrent = new PostgreSqlPaymentContext(options);
+        await using var transaction = await concurrent.Database.BeginTransactionAsync();
+        await concurrent.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"TaskJournalItems\" SET \"ClientBillingClassification\" = 'internal', \"BillingDecisionAt\" = now() WHERE \"Id\" = {task.Id}");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var blocked = await service.TransitionAsync(request.Id, input, user.Id, deadline.Token);
+        Assert.Equal(409, blocked.Status);
+        Assert.Contains("Задачи заявки сейчас изменяются", blocked.Error);
+        await transaction.CommitAsync();
+        db.ChangeTracker.Clear();
+        var retry = await service.TransitionAsync(request.Id, input, user.Id, default);
+        Assert.True(retry.Ok, retry.Error);
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Equal("cancelled", saved.Status);
+        Assert.Equal("internal", saved.ClientBillingClassification);
+        Assert.NotNull(saved.BillingDecisionAt);
+    }
+
+    [Fact]
     public async Task SuccessfulTransition_RejectsLockedTaskAndSucceedsOnlyAfterExplicitClosure()
     {
         await using var lease = await databases.CreateDatabaseAsync();

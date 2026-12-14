@@ -367,6 +367,8 @@ public class TaskJournalSettingsDto
     public int ApprovalDueDays { get; set; } = 5;
     public string TaskCardWindowMode { get; set; } = "legacy";
     public string ContractTaskBillingMode { get; set; } = "retainContractTasks";
+    public string CourtHearingBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
+    public string CancelledTaskBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string ApprovalQuickActionMode { get; set; } = "completionButton";
     public bool CaseInactivityAutomationEnabled { get; set; } = true;
     public int CaseInactivityDays { get; set; } = 14;

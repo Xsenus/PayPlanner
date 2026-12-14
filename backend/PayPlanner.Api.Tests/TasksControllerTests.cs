@@ -869,6 +869,8 @@ public partial class TasksControllerTests : IDisposable
             CaseInactivityEscalationDays = 4,
             CaseInactivityRunLocalTime = "00:00",
             CaseInactivityScheduleTimeZone = "UTC",
+            CourtHearingBillingClassification = "billable",
+            CancelledTaskBillingClassification = "billable",
         }, CancellationToken.None);
 
         Assert.IsType<ForbidResult>(result.Result);
@@ -877,6 +879,72 @@ public partial class TasksControllerTests : IDisposable
             .SingleAsync(item => item.Key == "tasks.automation.caseControl.inactiveDays");
         Assert.Equal("14", stored.Value);
         Assert.Single(await db.SystemSettings.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task TaskBillingDefaults_AdminChangesRulesIndependentlyAndLegacyPutPreservesBoth()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "billing-defaults@example.test", "Администратор");
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+
+        async Task AssertSettingsAsync(string hearing, string cancelled)
+        {
+            var result = await controller.GetSettings(CancellationToken.None);
+            var settings = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(hearing, settings.CourtHearingBillingClassification);
+            Assert.Equal(cancelled, settings.CancelledTaskBillingClassification);
+        }
+
+        await AssertSettingsAsync("internal", "internal");
+        var first = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CourtHearingBillingClassification = "billable",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(first.Result);
+        await AssertSettingsAsync("billable", "internal");
+
+        var second = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CancelledTaskBillingClassification = "billable",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(second.Result);
+        var legacy = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            DailyOverdueReminderEnabled = false,
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(legacy.Result);
+        await AssertSettingsAsync("billable", "billable");
+        var stored = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(item => item.Key, item => item.Value);
+        Assert.Equal("billable", stored["tasks.courtHearingBillingClassification"]);
+        Assert.Equal("billable", stored["tasks.cancelledTaskBillingClassification"]);
+
+        var last = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CourtHearingBillingClassification = "internal",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(last.Result);
+        await AssertSettingsAsync("internal", "billable");
+    }
+
+    [Theory]
+    [InlineData("legacy", "billable")]
+    [InlineData("billable", "unbilled")]
+    [InlineData("", "internal")]
+    public async Task TaskBillingDefaults_InvalidClassificationRejectsWholeUpdate(string hearing, string cancelled)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "billing-validation@example.test", "Администратор");
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+
+        var result = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CourtHearingBillingClassification = hearing,
+            CancelledTaskBillingClassification = cancelled,
+        }, CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Empty(await db.SystemSettings.AsNoTracking().ToListAsync());
     }
 
     [Fact]
@@ -2502,6 +2570,112 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(TaskClientBillingClassification.Billable, stored.ClientBillingClassification);
         Assert.Null(stored.BillingContractId);
         Assert.NotNull(stored.BillingDecisionAt);
+    }
+
+    [Theory]
+    [InlineData(null, null, "internal")]
+    [InlineData("billable", null, "billable")]
+    [InlineData("billable", "internal", "internal")]
+    [InlineData("internal", "billable", "billable")]
+    public async Task TaskBillingDefaults_NewCourtHearingUsesRuleUnlessExplicitlyClassified(
+        string? rule, string? choice, string expected)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "hearing-billing@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент заседания");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело клиента");
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        if (rule is not null)
+        {
+            var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+            {
+                CourtHearingBillingClassification = rule,
+                CancelledTaskBillingClassification = rule == "internal" ? "billable" : "internal",
+            }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(settings.Result);
+        }
+
+        var result = await controller.CreateTask(new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            ClientCaseId = clientCase.Id,
+            ClientBillingClassification = choice,
+            Type = "courtHearing",
+            Title = "Участие представителя",
+            DueAt = DateTime.UtcNow.AddDays(2),
+        }, CancellationToken.None);
+
+        var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+        Assert.Equal(expected, dto.ClientBillingClassification);
+        Assert.Equal(expected == "internal" ? "internal" : "unbilled", dto.BillingStatus);
+        Assert.False(dto.IsInternal);
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == dto.Id);
+        Assert.Equal(expected, stored.ClientBillingClassification);
+        Assert.Equal(client.Id, stored.ClientId);
+        Assert.Equal(clientCase.Id, stored.ClientCaseId);
+        Assert.NotNull(stored.BillingDecisionAt);
+        Assert.Null(stored.BillingContractId);
+        Assert.Null(stored.BillingInvoiceId);
+        if (choice is null)
+            await AssertBillingDefaultHistoryAsync(db, dto.Id, dto.BillingStatus, "tasks.courtHearingBillingClassification");
+        else
+            Assert.False(await db.TaskJournalComments.AnyAsync(item =>
+                item.TaskJournalItemId == dto.Id && item.MetadataJson.Contains("billingDefault")));
+    }
+
+    [Theory]
+    [InlineData("internal", "billable")]
+    [InlineData("billable", "internal")]
+    public async Task TaskBillingDefaults_AutomaticHearingKeepsOriginalDecisionWhenRescheduled(
+        string initialRule, string changedRule)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "hearing-sync@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент заседания");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело с заседанием");
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+
+        async Task<TaskJournalItem> ScheduleAsync(string rule, DateTime hearingAt)
+        {
+            var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+            {
+                CourtHearingBillingClassification = rule,
+            }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(settings.Result);
+            clientCase.NextHearingAt = hearingAt;
+            await db.SaveChangesAsync();
+            await ClientCaseDeadlineTaskSyncService.SyncAsync(
+                db, clientCase.Id, author.Id, author.FullName, CancellationToken.None);
+            return await db.TaskJournalItems.AsNoTracking()
+                .SingleAsync(item => item.ClientCaseId == clientCase.Id && item.Type == "courtHearing");
+        }
+
+        var start = DateTime.UtcNow.Date.AddDays(10).AddHours(10);
+        var first = await ScheduleAsync(initialRule, start);
+        Assert.Equal(initialRule, first.ClientBillingClassification);
+        Assert.NotNull(first.BillingDecisionAt);
+        var moved = await ScheduleAsync(changedRule, start.AddDays(3));
+        Assert.Equal(first.Id, moved.Id);
+        Assert.NotEqual(first.DueAt, moved.DueAt);
+        Assert.Equal(initialRule, moved.ClientBillingClassification);
+        Assert.Equal(first.BillingDecisionAt, moved.BillingDecisionAt);
+        await AssertBillingDefaultHistoryAsync(db, moved.Id,
+            initialRule == "internal" ? "internal" : "unbilled", "tasks.courtHearingBillingClassification");
+    }
+
+    private static async Task AssertBillingDefaultHistoryAsync(
+        PaymentContext db, int taskId, string billingStatus, string rule = "tasks.cancelledTaskBillingClassification")
+    {
+        var history = await db.TaskJournalComments.AsNoTracking()
+            .Where(item => item.TaskJournalItemId == taskId && item.MetadataJson.Contains("billingDefault")).ToListAsync();
+        var entry = Assert.Single(history);
+        Assert.Equal("system", entry.Kind);
+        Assert.Contains("Учёт задачи", entry.Text);
+        using var metadata = JsonDocument.Parse(entry.MetadataJson);
+        Assert.Equal("billingDefault", metadata.RootElement.GetProperty("kind").GetString());
+        Assert.Equal("legacy", metadata.RootElement.GetProperty("previousStatus").GetString());
+        Assert.Equal(billingStatus, metadata.RootElement.GetProperty("nextStatus").GetString());
+        Assert.Equal(rule, metadata.RootElement.GetProperty("rule").GetString());
     }
 
     [Fact]
@@ -11728,6 +11902,124 @@ public partial class TasksControllerTests : IDisposable
         Assert.False(hiddenTaskIsDeleted);
     }
 
+    [Theory]
+    [InlineData(null, "internal", "internal")]
+    [InlineData("billable", "billable", "unbilled")]
+    public async Task TaskBillingDefaults_CancellationClassifiesUndecidedTaskOnceAfterValidation(
+        string? rule, string expected, string billingStatus)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "billing-cancel@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело клиента");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        if (rule is not null)
+        {
+            var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+            {
+                CancelledTaskBillingClassification = rule,
+            }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(settings.Result);
+        }
+
+        var request = new UpdateTaskJournalStatusRequest { Status = "cancelled" };
+        var invalid = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        Assert.IsType<BadRequestObjectResult>(invalid.Result);
+        Assert.Equal("legacy", task.ClientBillingClassification);
+        Assert.Null(task.BillingDecisionAt);
+
+        request.CancellationReason = "Поручение отозвано";
+        var result = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal("cancelled", dto.Status);
+        Assert.Equal(expected, dto.ClientBillingClassification);
+        Assert.Equal(billingStatus, dto.BillingStatus);
+        var retry = await controller.UpdateStatus(task.Id, request, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(retry.Result);
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
+        Assert.Equal(expected, stored.ClientBillingClassification);
+        Assert.NotNull(stored.BillingDecisionAt);
+        Assert.Null(stored.BillingInvoiceId);
+        Assert.Null(stored.BillingContractId);
+        await AssertBillingDefaultHistoryAsync(db, task.Id, billingStatus);
+        Assert.Single(await db.TaskJournalComments.AsNoTracking().Where(item =>
+            item.TaskJournalItemId == task.Id && item.Text == "Задача отменена. Причина: Поручение отозвано").ToListAsync());
+    }
+
+    [Fact]
+    public async Task TaskBillingDefaults_FullEditCannotMakePreviouslyFundedTaskBillableOnCancellation()
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "cancel-vendor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        task.ContractorPaymentAmount = 100;
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CancelledTaskBillingClassification = "billable",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(settings.Result);
+        var edit = await controller.UpdateTask(task.Id, new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            ClientCaseId = clientCase.Id,
+            Title = task.Title,
+            AssigneeUserId = author.Id,
+            DueAt = task.DueAt,
+            Status = "cancelled",
+            CancellationReason = "Отмена поручения",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(edit.Result);
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Equal("legacy", saved.ClientBillingClassification);
+        Assert.Null(saved.BillingDecisionAt);
+        Assert.Equal(0, await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(db));
+    }
+
+    [Fact]
+    public async Task TaskBillingDefaults_FullEditAppliesCancellationRuleOnlyOnTransition()
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "billing-edit@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело клиента");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CourtHearingBillingClassification = "internal",
+            CancelledTaskBillingClassification = "billable",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(settings.Result);
+        var request = new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            ClientCaseId = clientCase.Id,
+            Title = "Судебное заседание",
+            AssigneeUserId = author.Id,
+            DueAt = task.DueAt,
+            Status = "new",
+        };
+
+        var edit = await controller.UpdateTask(task.Id, request, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(edit.Result);
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("legacy", unchanged.ClientBillingClassification);
+        Assert.Null(unchanged.BillingDecisionAt);
+
+        request.Status = "cancelled";
+        request.CancellationReason = "Поручение отозвано";
+        var result = await controller.UpdateTask(task.Id, request, CancellationToken.None);
+        var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal("billable", dto.ClientBillingClassification);
+        Assert.Equal("unbilled", dto.BillingStatus);
+        await AssertBillingDefaultHistoryAsync(db, task.Id, "unbilled");
+    }
+
     [Fact]
     public async Task UpdateStatus_CancelledRecordsRequiredReasonAndSendsCancellationNotificationOnce()
     {
@@ -11771,6 +12063,60 @@ public partial class TasksControllerTests : IDisposable
             Assert.IsType<OkObjectResult>(comments.Result).Value);
         var reasonEntry = Assert.Single(history, comment => comment.Text.Contains("Причина:", StringComparison.Ordinal));
         Assert.Equal("Задача отменена. Причина: Задачу поставили по ошибке", reasonEntry.Text);
+    }
+
+    [Theory]
+    [InlineData("internal", "billable")]
+    [InlineData("billable", "internal")]
+    public async Task TaskBillingDefaults_BulkCancellationPreservesDecisionsAndFinancialData(
+        string rule, string manualChoice)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "billing-cancel-bulk@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var clientCase = await CreateCaseAsync(db, client.Id, "Дело клиента");
+        var undecided = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var manual = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var old = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id, status: "cancelled");
+        var contract = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var payment = await CreateTaskAsync(db, author.Id, client.Id, author.Id, clientCase.Id);
+        var withoutCase = await CreateTaskAsync(db, author.Id, client.Id, author.Id);
+        var decisionAt = DateTime.UtcNow.Date.AddDays(-2);
+        manual.ClientBillingClassification = manualChoice;
+        manual.BillingDecisionAt = decisionAt;
+        contract.BillingModeSnapshot = ContractBillingMode.Fixed;
+        payment.ContractorPaymentAmount = 1000m;
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CancelledTaskBillingClassification = rule,
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(settings.Result);
+
+        var result = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
+        {
+            Ids = [undecided.Id, manual.Id, old.Id, contract.Id, payment.Id, withoutCase.Id],
+            Status = "cancelled",
+            CancellationReason = "Работа остановлена",
+        }, CancellationToken.None);
+
+        Assert.Equal(5, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        var stored = await db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(item => item.Id);
+        Assert.All(stored.Values, item => Assert.Equal("cancelled", item.Status));
+        Assert.Equal(rule, stored[undecided.Id].ClientBillingClassification);
+        Assert.Equal(manualChoice, stored[manual.Id].ClientBillingClassification);
+        Assert.Equal(decisionAt, stored[manual.Id].BillingDecisionAt);
+        Assert.Equal(ContractBillingMode.Fixed, stored[contract.Id].BillingModeSnapshot);
+        Assert.Equal(1000m, stored[payment.Id].ContractorPaymentAmount);
+        foreach (var id in new[] { old.Id, contract.Id, payment.Id, withoutCase.Id })
+        {
+            Assert.Equal("legacy", stored[id].ClientBillingClassification);
+            Assert.Null(stored[id].BillingDecisionAt);
+        }
+        var changes = await db.TaskJournalComments.AsNoTracking()
+            .Where(item => item.MetadataJson.Contains("billingDefault")).ToListAsync();
+        Assert.Equal(undecided.Id, Assert.Single(changes).TaskJournalItemId);
     }
 
     [Fact]

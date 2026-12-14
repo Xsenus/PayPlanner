@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Loader2, RefreshCcw, RotateCcw, Save, Search, ShieldCheck, X } from 'lucide-react';
 import {
   apiService,
+  normalizeTaskJournalSettings,
   type TaskJournalAutomationDiagnosticsDto,
   type TaskJournalAutomationPreviewCategory,
   type TaskJournalAutomationPreviewDetailsDto,
@@ -24,6 +25,18 @@ import {
 } from '../../utils/taskStickerStyles';
 
 const DEFAULT_ESCALATION: TaskOverdueEscalationSettings = { enabled: false, recipientMode: 'employee' };
+
+const CASE_BILLING_RULES = [
+  { key: 'courtHearingBillingClassification', label: 'При создании задачи «Судебное заседание»' },
+  { key: 'cancelledTaskBillingClassification', label: 'При отмене задачи' },
+] as const;
+
+function settingsForForm(response: TaskJournalSettingsDto): TaskJournalSettingsDto {
+  return {
+    ...normalizeTaskJournalSettings(response),
+    stickerStyles: normalizeTaskStickerStyles(response.stickerStyles),
+  };
+}
 
 const DEFAULT_SETTINGS: TaskJournalSettingsDto = {
   restrictExecutorEditing: true,
@@ -265,6 +278,8 @@ export function TaskJournalSettings({
   const [previewDetailsLoadingMore, setPreviewDetailsLoadingMore] = useState(false);
   const previewDetailsRequestRef = useRef(0);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -285,6 +300,7 @@ export function TaskJournalSettings({
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setLoadFailed(false);
     Promise.all([
       apiService.getTaskJournalSettings(),
       apiService.getTaskJournalAssignees().catch(() => [] as TaskJournalAssignee[]),
@@ -292,19 +308,14 @@ export function TaskJournalSettings({
     ])
       .then(([response, nextAssignees, nextDiagnostics]) => {
         if (active) {
-          setSettings({
-            ...response,
-            contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-              ? 'allowFutureClassification'
-              : 'retainContractTasks',
-            stickerStyles: normalizeTaskStickerStyles(response.stickerStyles),
-          });
+          setSettings(settingsForForm(response));
           setAssignees(nextAssignees);
           setDiagnostics(nextDiagnostics);
         }
       })
       .catch((error) => {
         if (active) {
+          setLoadFailed(true);
           toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить настройки журнала задач.'), 'Журнал задач');
         }
       })
@@ -317,7 +328,7 @@ export function TaskJournalSettings({
     return () => {
       active = false;
     };
-  }, [toast]);
+  }, [loadAttempt, toast]);
 
   useEffect(() => {
     if (!needsEscalationDepartments || escalationDepartments !== null) return;
@@ -343,6 +354,7 @@ export function TaskJournalSettings({
     : assignees;
 
   const save = async () => {
+    if (loading || loadFailed || saving) return;
     setSaving(true);
     setMessage(null);
     try {
@@ -350,14 +362,13 @@ export function TaskJournalSettings({
         ...settings,
         deadlineChangeReviewerUserId: settings.deadlineChangeReviewerUserId ?? 0,
       });
-      setSettings({
-        ...response,
-        contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-          ? 'allowFutureClassification'
-          : 'retainContractTasks',
-        stickerStyles: normalizeTaskStickerStyles(response.stickerStyles),
-      });
+      const saved = settingsForForm(response);
+      setSettings(saved);
       void refreshDiagnostics();
+      if (CASE_BILLING_RULES.some(({ key }) => settings[key] !== undefined && saved[key] !== settings[key])) {
+        toast.error('Сервер не подтвердил правила учёта задач по делу. Проверьте сохранённые значения.', 'Журнал задач');
+        return;
+      }
       setMessage('Настройки сохранены.');
       toast.success('Настройки журнала задач сохранены.', 'Журнал задач');
     } catch (error) {
@@ -491,6 +502,14 @@ export function TaskJournalSettings({
       </div>
 
       <div className="space-y-3">
+        {loadFailed && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Настройки не загружены. Сохранение недоступно.
+            <button type="button" onClick={() => setLoadAttempt(value => value + 1)} className="font-semibold underline">
+              Повторить загрузку
+            </button>
+          </div>
+        )}
         <section className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3 text-sm text-gray-700">
           <h5 className="font-semibold text-gray-900">Ответственный за счета, акты и договоры</h5>
           <p className="mt-1 text-gray-600">Этот сотрудник контролирует очередь платных задач без счёта и автоматически подставляется ответственным при подготовке счёта из журнала задач.</p>
@@ -536,6 +555,35 @@ export function TaskJournalSettings({
           </label>
           <p className="mt-2 text-xs text-gray-600">По умолчанию задачи по существующему договору пропускаются при смене учёта. Если разрешить изменение, договор, его сумма, режим оплаты и прошлые начисления сохранятся. Задачи фиксированного договора не попадут в очередь отдельных счетов.</p>
           <p className="mt-1 text-xs text-gray-600">Задачи со счётом, оплатой или выплатой исполнителю сохраняются без изменений при любом режиме.</p>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-gray-700">
+          <h5 className="font-semibold text-gray-900">Учёт задач по делу</h5>
+          <div className="mt-2 grid gap-3 md:grid-cols-2">
+            {CASE_BILLING_RULES.map(({ key, label }) => (
+              <label key={key} className="min-w-0 font-medium">
+                {label}
+                <SystemSelect
+                  aria-label={label}
+                  value={settings[key] ?? ''}
+                  disabled={loading || loadFailed || saving || settings[key] === undefined}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value === 'billable' || value === 'internal') {
+                      setSettings(current => ({ ...current, [key]: value }));
+                    }
+                  }}
+                  className="mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-normal disabled:bg-gray-100"
+                >
+                  {settings[key] === undefined && <option value="" disabled>{loading ? 'Загрузка…' : 'Правило недоступно'}</option>}
+                  <option value="billable">Платная задача</option>
+                  <option value="internal">Внутренняя задача</option>
+                </SystemSelect>
+              </label>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-gray-600">Правила применяются, только если вид учёта ещё не выбран и у задачи нет финансовых связей. Ручной выбор имеет приоритет.</p>
+          <p className="mt-1 text-xs text-gray-600">Сохранение настроек не пересчитывает существующие задачи и не создаёт счета.</p>
         </section>
 
         <div className="rounded-2xl border border-blue-100 bg-blue-50/60 p-3 text-sm text-gray-700">
@@ -1670,7 +1718,7 @@ export function TaskJournalSettings({
         <button
           type="button"
           onClick={() => void save()}
-          disabled={loading || saving}
+          disabled={loading || loadFailed || saving}
           className="ml-auto inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Save className="h-4 w-4" />

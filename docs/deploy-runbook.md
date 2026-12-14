@@ -238,6 +238,16 @@ The backend startup sequence runs data maintenance before accepting traffic:
 
 Startup logs include start/success/failure messages and duration for these steps. If startup fails during migrations, seed, release sync, or maintenance, stop the rollout, inspect the failing step in logs, and decide whether to fix forward or restore from backup.
 
+## Database controls before a switch
+
+If `backup / active-database-proof` fails, confirm the installed revision and service state before retrying. Keep the failed evidence. The verifier reports only the blocking counters. Each must be zero.
+
+- `legacyActive` counts all undeleted tasks with no billing decision, including cancelled tasks. Ask the responsible person to review the task in the journal and choose the correct billing classification. Keep the case, contract, invoices and history intact. Never assign a default just to release.
+- `pendingContractor` requires a review of contractor payment eligibility. Never create a payment as a deployment step.
+- `invalidIndexes` and `invalidConstraints` require a database administrator to review the database objects.
+
+Recheck the controls, current revision, approved release and recovery evidence before retrying the failed job. Never edit the proof or log task data.
+
 ## Backup And Rollback
 
 Before stopping the service, retain the previous recovery point and verify the current history outside the VPS. Use `scripts/deploy-history-archive.py plan` with the accepted manifest as the base. Only files with identical bytes and metadata may be reused. Transfer every directory and every changed or new file in a native TAR. Review removals and changes against the exact manifest digest. Compare snapshots before and after the transfer and close the transfer client before reading back the archives.

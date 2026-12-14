@@ -553,8 +553,11 @@ public partial class ProviderSpecificSqlTests
         Assert.True(transitionStart >= 0 && transitionEnd > transitionStart);
         var transitionMethod = requestSource[transitionStart..transitionEnd];
         AssertOrdered(transitionMethod, ".ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Version, item => item.Version), ct)",
-            "target.FinalKind == SalesRequestFinalKinds.Success && _db.Database.IsNpgsql()", "ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT",
-            "PostgresErrorCodes.LockNotAvailable", "_db.TaskJournalItems.AsNoTracking()", "openTasks.Count > 0");
+            "request.PaidPaymentId = paymentId.Value;", "if (_db.Database.IsNpgsql())", "ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT",
+            "PostgresErrorCodes.LockNotAvailable", "var openTasks = target.FinalKind == SalesRequestFinalKinds.Success",
+            "_db.TaskJournalItems.AsNoTracking()", "LoadOpenTasksAsync(request.Id, ct)", "openTasks.Count > 0",
+            "TaskBillingDefaults.ApplyAsync");
+        Assert.DoesNotContain("target.FinalKind == SalesRequestFinalKinds.Success && _db.Database.IsNpgsql()", transitionMethod, StringComparison.Ordinal);
         Approve("backend/Services/Requests/SalesRequestService.cs", requestSource, "TransitionAsync", transitionStart, transitionEnd,
             ["""await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"SalesRequestId\" = {id} ORDER BY \"Id\" FOR UPDATE NOWAIT", ct);"""]);
         AssertOrdered(transitionMethod, "await LockRequestAccessAsync(request, userId, ct)", "PostgresErrorCodes.LockNotAvailable", "await CanEditRequestAsync(request.Id, userId, ct)");
@@ -930,13 +933,13 @@ public partial class ProviderSpecificSqlTests
         var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
         var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
         Assert.True(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-        AssertOrdered(taskSource[scheduleStart..scheduleEnd], ".Take(500)",
+        AssertOrdered(taskSource[scheduleStart..scheduleEnd].ReplaceLineEndings("\n"), ".Take(500)",
             "var updateTransaction = (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
             "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (updateTransaction is not null)", "if (_db.Database.IsNpgsql())",
             "ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))",
             ".Select(task => task.Id).ToListAsync(ct)", "if (ids.Count > 0)", "ANY({ids.ToArray()}) ORDER BY",
             "access = await GetTaskAccessAsync(ct)", "return Forbid();", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))",
-            "if (becameCancelled) AddCancellationHistory(entity, access, cancellation.Reason)",
+            "if (becameCancelled)\n            {\n                AddCancellationHistory(entity, access, cancellation.Reason);\n                TaskBillingDefaults.Apply(entity, settings, now);\n            }",
             "await _db.SaveChangesAsync(ct)", "await updateTransaction.CommitAsync(ct)");
         Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTasks", scheduleStart, scheduleEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);"""]);

@@ -111,7 +111,12 @@ describe('Contact merge operation owner', () => {
   });
   it('merge read retry: an unavailable directory has an explicit retry without a preview or mutation', async () => {
     vi.mocked(apiService.getContacts).mockRejectedValueOnce(new Error('Каталог недоступен')).mockResolvedValueOnce([contact(1), contact(2)]);
-    render(<ContactMergeModal {...props()} />); await screen.findByText('Каталог недоступен'); fireEvent.click(screen.getByRole('button', { name: 'Загрузить контакты повторно' }));
+    render(<ContactMergeModal {...props()} />);
+    await screen.findByText('Каталог недоступен');
+    expect(screen.queryByText(/Совпадений не найдено/)).toBeNull();
+    expect(screen.queryByText(/Возможные совпадения/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить контакты повторно' }));
+    await screen.findByText(/Совпадений не найдено/);
     await screen.findAllByRole('option', { name: /Контакт 1/ }); expect(apiService.getContacts).toHaveBeenCalledTimes(2); expect(apiService.previewContactMerge).not.toHaveBeenCalled();
   });
   it('merge parent render: an unchanged read owner object and refreshed token retain one directory read', async () => {

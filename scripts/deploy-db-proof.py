@@ -26,11 +26,13 @@ CASE_WORKFLOW_MIGRATIONS='+'.join([
  '20261212095432_AddChatMessageCaseAtPublicationPostgreSql'])
 CASE_INSTALLED_REVISION='5d1520e802ff5c02b0b249ef342e82a0898b16ab'
 AUDIT_INSTALLED_REVISION='2546aa67f6f753a2791671e18f4215ec66c136b9'
-CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION))
+CRM_INSTALLED_REVISION='1d22c130013436b8f493225ddc7b2b9ee2b20ae0'
+CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION))
 CASE_INSTALLED_SCHEMA_SHA256='520a82424a8e82a855b26eacd21aba8ad4318f1866fb62d4e3e7c565340eaa32'
 ANDREY_INSTALLED_BASELINE_SHA256={
  CASE_INSTALLED_REVISION:'565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1',
  AUDIT_INSTALLED_REVISION:'bb7055e646b371e63cd78aad3f8c9cad9624f04f8ce6bca12f14be44636453c4',
+ CRM_INSTALLED_REVISION:'a732429e24bfcd82bbfaa0f57b83fcf63bffe69cb4fe334f706a3d40527e9664',
  ANDREY_INSTALLED_REVISION:'86f9fa9d19c39a372a45a608fe1ed8493189b95e5adccf0d1d4742c5536d3c0d',
  'cb0acfda16708b0077b5d7bb0b0ab3dbe3f4dc66':'a5175e1b0ead3e9b829fc66a1055a3516d4a2840acae583cc244af40e13a9c2e',
  '05708a5eb775dbfef27f6a3654b47e822bae0792':'74d5610cbf19ca733f571b0be4ec5c9bfc673931c434dcadd2bd83665f334f64',
@@ -66,6 +68,15 @@ CANDIDATE_DEFAULTS={
 
 def need(ok,message):
  if not ok:raise AssertionError(message)
+
+def require_clean_controls(controls):
+ # Only known counter names and validated counts may appear in the deployment log.
+ failures=[]
+ for key in ('legacyActive','pendingContractor','invalidIndexes','invalidConstraints'):
+  count=controls.get(key)
+  need(type(count) is int and count>=0,'Invalid database counter '+key)
+  if count:failures.append(f'{key}={count}')
+ need(not failures,'Unsafe database controls: '+', '.join(failures))
 
 def digest(path):
  with pathlib.Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -428,7 +439,8 @@ def compare(plan_path,a_path,b_path,phase):
  need(len(a['migrationRows'])==len(am) and a['migrationRows']==plan['expectedBaselineMigrationRows'],'Full baseline migration rows/ProductVersion must remain exact')
  if migrated:need(b['controls']['migrations']==sorted(am+admitted_ids),'Unexpected migration IDs after startup')
  else:need(a['controls']==b['controls'] and a['migrationRows']==b['migrationRows'],'Migration history or ProductVersion changed before authorised startup')
- need(all(a['controls'][n]==0 for n in ['legacyActive','pendingContractor','invalidIndexes','invalidConstraints']),'Unsafe baseline control')
+ require_clean_controls(a['controls'])
+ require_clean_controls(b['controls'])
  need(set(a['projectionColumns'])==set(plan['expectedProtectedTables']) and len(a['fingerprints'])==16,'Exact protected16 table scope required')
  for table in POLICY_TABLES:
   columns=[c for c in a['schemaColumns'] if c['table']==table]
@@ -539,7 +551,7 @@ def main():
  act_annual_checks=fingerprints(sorted(act_annual_columns),act_annual_columns)
  unified_checks=fingerprints(sorted(unified_columns),unified_columns)
  controls=query('''SELECT jsonb_build_object('legacyActive',(SELECT count(*) FROM "TaskJournalItems" WHERE "ClientBillingClassification"='legacy' AND NOT "IsDeleted"),'pendingContractor',(SELECT count(*) FROM "TaskJournalItems" t JOIN "Users" u ON u."Id"=t."AssigneeUserId" WHERE NOT t."IsDeleted" AND t."ContractorPaymentEnabled" AND t."ContractorPaymentId" IS NULL AND u."IsExternalContractor" AND round(t."ContractorPaymentAmount",2)>0 AND ((NOT t."ContractorPaymentOnResult" AND t."ContractorPaymentDueDate" IS NOT NULL) OR (t."ContractorPaymentOnResult" AND lower(t."Status")='done' AND t."ContractorPaymentResultDelayDays" BETWEEN 0 AND 365))),'invalidIndexes',(SELECT count(*) FROM pg_index WHERE NOT indisvalid),'invalidConstraints',(SELECT count(*) FROM pg_constraint WHERE NOT convalidated),'migrations',(SELECT jsonb_agg("MigrationId" ORDER BY "MigrationId") FROM "__EFMigrationsHistory"));''')[0]
- assert controls['legacyActive']==controls['pendingContractor']==controls['invalidIndexes']==controls['invalidConstraints']==0
+ require_clean_controls(controls)
  out=dict(schemaVersion=2,utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),fingerprints=checks,controls=controls,baselineSha256=baseline_sha,projectionColumns=projection_columns,chatProjectionColumns=chat_columns,chatFingerprints=chat_checks,chatHistoryNonDefaults=history_non_defaults,supplementalProjectionColumns=supplemental_columns,supplementalFingerprints=supplemental_checks,candidateDefaultCounts=candidate_defaults,candidateNewTableCounts=candidate_new_tables,actAnnualNewTableCounts=act_annual_counts,actAnnualProjectionColumns=act_annual_columns,actAnnualFingerprints=act_annual_checks,schemaColumns=schema_columns,schemaObjects=schema_objects,migrationRows=migration_rows,newPolicyNonNullCounts=policy_non_null,releaseRows=release_rows,releaseItems=release_items,releaseSeen=release_seen)
  out.update(unifiedProjectionColumns=unified_columns,unifiedFingerprints=unified_checks,
             unifiedNewTableCounts=unified_table_counts,unifiedNewColumnCounts=unified_counts,serverVersionNum=server_version)

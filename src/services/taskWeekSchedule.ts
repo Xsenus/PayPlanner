@@ -1,7 +1,7 @@
 import { apiService, type TaskJournalListParams } from './api';
 import type { TaskJournalItem } from '../utils/taskJournalStore';
 
-/** Loads only the requested week, independently of journal filters and pagination. */
+/** Loads the requested schedule interval independently of journal filters and pagination. */
 export async function loadTaskWeekSchedule({
   from,
   to,
@@ -27,7 +27,9 @@ export async function loadTaskWeekSchedule({
 
   for (const assigneeUserId of userIds) {
     let page = 1;
-    let loaded = 0;
+    let total: number | undefined;
+    // A shared task can belong to multiple assignees, but not multiple pages for one assignee.
+    const seen = new Set<number>();
     while (true) {
       signal.throwIfAborted();
       const params: TaskJournalListParams = {
@@ -36,9 +38,18 @@ export async function loadTaskWeekSchedule({
       };
       const response = await apiService.getTaskJournalItems(params, { signal });
       signal.throwIfAborted();
-      for (const task of response.items) result.set(task.id, task);
-      loaded += response.items.length;
-      if (loaded >= response.total) break;
+      if (!Number.isSafeInteger(response.total) || response.total < 0 || (total !== undefined && response.total !== total)) {
+        throw new Error('Расписание изменилось во время загрузки. Повторите загрузку.');
+      }
+      total = response.total;
+      for (const task of response.items) {
+        if (seen.has(task.id) || seen.size >= total) {
+          throw new Error('Расписание изменилось во время загрузки. Повторите загрузку.');
+        }
+        seen.add(task.id);
+        result.set(task.id, task);
+      }
+      if (seen.size === total) break;
       if (response.items.length === 0) {
         throw new Error('Не удалось загрузить расписание полностью. Повторите загрузку.');
       }

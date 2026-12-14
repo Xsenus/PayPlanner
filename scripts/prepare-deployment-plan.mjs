@@ -24,6 +24,7 @@ export const release971InstalledRevision = '36e1e3ef543f0794cd9eafb7a65efb2d39aa
 export const release972InstalledRevision = 'dd15272c5011c3febeccaefe231ec457a24df665';
 export const release976InstalledRevision = '5d1520e802ff5c02b0b249ef342e82a0898b16ab';
 export const audit976InstalledRevision = '2546aa67f6f753a2791671e18f4215ec66c136b9';
+export const release977InstalledRevision = '1d22c130013436b8f493225ddc7b2b9ee2b20ae0';
 const caseWorkflowReviewSha = '70b67460b9d9e785eb3742a4b557b7b1ec9e57c9b1089d74c1e3a3ae4fe3fd48';
 const caseWorkflowCatalogSha = '53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe';
 export const caseWorkflowFirstMigration = '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql';
@@ -37,6 +38,7 @@ const andreyInstalledBaselines = new Map([
   [release971InstalledRevision, { file: 'deployment-baseline-1.14.971-installed.json', sha256: 'f64caf3ce8f361cf96b45a02784ec2324f6b330c04d419d6f668edd6bb5b96db' }],
   [release976InstalledRevision, { file: 'deployment-baseline-1.14.976-installed.json', sha256: '565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1' }],
   [audit976InstalledRevision, { file: 'deployment-baseline-1.14.976-2546aa67f-installed.json', sha256: 'e5c0311add4bf98528c81562fad581a212b948bc685c6b167d637902c2ecfe3d' }],
+  [release977InstalledRevision, { file: 'deployment-baseline-1.14.977-installed.json', sha256: '98d901d2af2fa6c33024cd8d1733c2bf74e8a37ae7879c008e31630dd935e038' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 

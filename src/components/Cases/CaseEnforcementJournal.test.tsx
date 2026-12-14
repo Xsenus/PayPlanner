@@ -94,6 +94,57 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(api.getCaseJournal).toHaveBeenLastCalledWith(42, 'enforcement', expect.objectContaining({ entryId: undefined }), expect.any(AbortSignal));
   });
 
+  it('shows previous events across proceedings without allowing a stale balance to be reused', async () => {
+    const events = { ...page(latest, first), allEvents: true };
+    api.getCaseJournal.mockResolvedValueOnce(page(latest)).mockResolvedValueOnce(events)
+      .mockResolvedValueOnce(page(latest, first)).mockResolvedValueOnce(events).mockResolvedValueOnce(page(latest));
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText(latest.action);
+    const toggle = () => screen.getByRole('checkbox', { name: 'Все события' }) as HTMLInputElement;
+    fireEvent.click(toggle());
+    const item = await expand(first);
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2]).toMatchObject({ allEvents: true, page: 1 });
+    expect(screen.getByText(latest.action)).toBeTruthy();
+    expect(screen.getByText(/Статус и остаток показаны на дату события/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Добавить/ })).toBeNull();
+    fireEvent.click(item.getByRole('button', { name: 'История производства' }));
+    await screen.findByText(first.action);
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2].entryId).toBe(first.entryId);
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2].allEvents).toBeUndefined();
+    fireEvent.click(button('К журналу'));
+    await screen.findByText(first.action);
+    expect(toggle().checked).toBe(true);
+    fireEvent.click(toggle());
+    const current = await expand(latest);
+    expect(screen.queryByText(first.action)).toBeNull();
+    expect(current.getByRole('button', { name: 'Добавить событие' })).toBeTruthy();
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('does not pass off a response from a server that ignores the events filter as the full journal', async () => {
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText(first.action);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Все события' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(first.action)).toBeNull();
+    api.getCaseJournal.mockResolvedValueOnce({ ...page(latest, first), allEvents: true });
+    fireEvent.click(button('Повторить загрузку'));
+    expect(await screen.findByText(latest.action)).toBeTruthy();
+    expect(screen.getByText(first.action)).toBeTruthy();
+  });
+
+  it('keeps expanded proceedings while folded and restores the journal without a second request', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(latest));
+    render(<CaseEnforcementJournal {...props} canEdit={false} />);
+    await expand(latest);
+    fireEvent.click(button('Свернуть раздел «Журнал ФССП»'));
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    fireEvent.click(button('Развернуть раздел «Журнал ФССП»'));
+    expect(button('История производства')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Добавить/ })).toBeNull();
+    expect(api.getCaseJournal).toHaveBeenCalledOnce();
+  });
+
   it('uses the server for pagination, ordering, status and search and returns to page one when filtering', async () => {
     const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: i + 10, entryId: i + 100, proceedingNumber: String(i) }));
     api.getCaseJournal.mockResolvedValueOnce({ ...page(...items), total: 21 })

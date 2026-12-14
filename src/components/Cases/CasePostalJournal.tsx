@@ -5,7 +5,7 @@ import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, parseInstant, toTi
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination } from './CaseJournalShared';
+import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination, JournalPanel } from './CaseJournalShared';
 import { useCaseJournal, type JournalAttempt } from './useCaseJournal';
 
 type PostalRow = CaseJournalRow<'postal'>;
@@ -277,11 +277,9 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
     journal.beginDraft();
   };
   return (
-    <section aria-label="Журнал Почта РФ" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3 text-sm">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto flex items-center gap-2 font-semibold text-slate-900">
-          <Mail aria-hidden="true" className="h-5 w-5 text-blue-800" />Журнал Почта РФ
-        </h2>
+    <JournalPanel title="Журнал Почта РФ" icon={Mail}
+      keepOpen={!!(editor || interrupted || journal.saving || journal.accessDenied || journal.error)}
+      actions={<>
         <a href="https://www.pochta.ru/tracking" target="_blank" rel="noopener noreferrer" aria-label="Отследить отправление на сайте Почты России"
           className="inline-flex items-center gap-1 text-blue-700 hover:underline">
           Отследить отправление <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
@@ -297,7 +295,7 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
             <RefreshCw aria-hidden="true" className="h-4 w-4" />
           </button>
         ) : null}
-      </div>
+      </>}>
       {journal.accessDenied ? (
         <p role="alert" className="rounded-lg bg-amber-50 p-2 text-amber-900">
           {journal.error || journal.saveError || 'Нет доступа к почтовому журналу.'}
@@ -353,7 +351,7 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
             )}
         </>
       )}
-    </section>
+    </JournalPanel>
   );
 }
 

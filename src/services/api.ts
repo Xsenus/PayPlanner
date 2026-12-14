@@ -238,6 +238,7 @@ export type CaseJournalRow<K extends CaseJournalKind> = JournalData<K> & {
 export interface CaseJournalQuery {
   page: number;
   pageSize: number;
+  allEvents?: boolean;
   search?: string;
   status?: string;
   direction?: string;
@@ -2329,6 +2330,20 @@ export interface DocumentTemplateVersionDto {
 
 export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassification';
 
+interface CaseTaskBillingSettings {
+  courtHearingBillingClassification?: 'billable' | 'internal';
+  cancelledTaskBillingClassification?: 'billable' | 'internal';
+}
+
+// An omitted setting leaves the stored rule untouched on older or newer servers.
+function knownCaseTaskBillingSettings<T extends CaseTaskBillingSettings>(settings: T): T {
+  const result = { ...settings };
+  for (const key of ['courtHearingBillingClassification', 'cancelledTaskBillingClassification'] as const) {
+    if (result[key] !== 'billable' && result[key] !== 'internal') delete result[key];
+  }
+  return result;
+}
+
 export interface TaskOverdueEscalationSettings {
   enabled: boolean;
   recipientMode: 'employee' | 'department';
@@ -2357,7 +2372,7 @@ export interface TaskObserverQuery {
   draft: Partial<TaskJournalUpsertPayload>;
 }
 
-export interface TaskJournalSettingsDto {
+export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
@@ -2403,6 +2418,15 @@ export interface TaskJournalSettingsDto {
   caseInactivityRunLocalTime?: string;
   caseInactivityScheduleTimeZone?: string;
   stickerStyles: TaskStickerStyles;
+}
+
+export function normalizeTaskJournalSettings(settings: TaskJournalSettingsDto): TaskJournalSettingsDto {
+  return {
+    ...knownCaseTaskBillingSettings(settings),
+    contractTaskBillingMode: settings.contractTaskBillingMode === 'allowFutureClassification'
+      ? 'allowFutureClassification'
+      : 'retainContractTasks',
+  };
 }
 
 /** Параметры серверного списка журнала задач. Все фильтры применяются до пагинации. */
@@ -2531,7 +2555,7 @@ export interface TaskJournalAutomationPreviewDetailsDto {
   items: TaskJournalAutomationPreviewCaseDto[];
 }
 
-export interface UpdateTaskJournalSettingsRequest {
+export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
@@ -3532,7 +3556,7 @@ export class ApiService {
     if (params?.page) searchParams.set('page', params.page.toString());
     if (params?.pageSize) searchParams.set('pageSize', params.pageSize.toString());
     const query = searchParams.toString();
-    return this.request<CalendarSyncLogPageDto>(`/calendar-sync/logs${query ? `?${query}` : ''}`);
+    return this.request<CalendarSyncLogPageDto>(`/calendar-sync/logs${query ? `?${query}` : ''}`, { cache: 'no-store' });
   }
 
   async getGoogleCalendarStatus() {
@@ -6001,12 +6025,7 @@ export class ApiService {
 
   async getTaskJournalSettings() {
     if (!this.taskJournalSettingsRequest) {
-      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then((response): TaskJournalSettingsDto => ({
-        ...response,
-        contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-          ? 'allowFutureClassification'
-          : 'retainContractTasks',
-      }));
+      const request = this.request<TaskJournalSettingsDto>('/tasks/settings').then(normalizeTaskJournalSettings);
       this.taskJournalSettingsRequest = request;
       request.then(
         () => {
@@ -6032,15 +6051,10 @@ export class ApiService {
   async updateTaskJournalSettings(payload: UpdateTaskJournalSettingsRequest): Promise<TaskJournalSettingsDto> {
     const response = await this.request<TaskJournalSettingsDto>('/tasks/settings', {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(knownCaseTaskBillingSettings(payload)),
     });
     this.taskJournalSettingsRequest = null;
-    return {
-      ...response,
-      contractTaskBillingMode: response.contractTaskBillingMode === 'allowFutureClassification'
-        ? 'allowFutureClassification'
-        : 'retainContractTasks',
-    };
+    return normalizeTaskJournalSettings(response);
   }
 
   async getTaskJournalAutomationDiagnostics() {
@@ -8785,7 +8799,7 @@ export class ApiService {
   async getCaseJournal<K extends CaseJournalKind>(caseId: number, kind: K, query: CaseJournalQuery, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const params = buildQuery({ ...query });
-    return this.request<PagedResult<CaseJournalRow<K>>>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
+    return this.request<PagedResult<CaseJournalRow<K>> & { allEvents?: boolean }>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
       signal, cache: 'no-store', expectedStatus: 200,
     });
   }

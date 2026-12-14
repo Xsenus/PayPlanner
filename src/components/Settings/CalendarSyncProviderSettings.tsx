@@ -4,7 +4,7 @@ import { SystemSelect } from '../ui/SystemSelect';
 import { Activity, AlertTriangle, CalendarDays, CheckCircle2, ExternalLink, Filter, HelpCircle, Power, RefreshCw, Save, ShieldCheck, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPLETED_TASK_CALENDAR_ANCHOR } from '../../utils/calendarSettingsNavigation';
-import { authService, type User } from '../../services/authService';
+import { authService, captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type User } from '../../services/authService';
 import {
   apiService,
   type CalendarSyncProviderDto,
@@ -14,7 +14,7 @@ import {
   type CalendarSyncSettingsDto,
 } from '../../services/api';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone, formatDateTimeWithSecondsInTimeZone, fromTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { TablePagination } from '../ui/TablePagination';
 
@@ -57,7 +57,16 @@ const defaultLogFilters: CalendarLogFilters = {
   search: '',
 };
 
+const logAccessDenied = (error: unknown) => [401, 403, 404].some(status => isHttpErrorStatus(error, status));
+const logDeniedMessage = 'Нет доступа к журналу синхронизации.';
+
 export function CalendarSyncProviderSettings() {
+  const { actor, epoch, authenticated } = captureAuthSessionIdentity();
+  if (!authenticated) return <p role="alert">{logDeniedMessage}</p>;
+  return <CalendarSettingsScreen key={JSON.stringify([actor, epoch])} />;
+}
+
+function CalendarSettingsScreen() {
   const timeZoneId = useUserTimeZone();
   const [providers, setProviders] = useState<CalendarSyncProviderDto[]>([]);
   const [readiness, setReadiness] = useState<CalendarSyncReadinessDto | null>(null);
@@ -76,6 +85,8 @@ export function CalendarSyncProviderSettings() {
   const [logFilters, setLogFilters] = useState<CalendarLogFilters>(defaultLogFilters);
   const [loading, setLoading] = useState(false);
   const [logsLoading, setLogsLoading] = useState(false);
+  const [logError, setLogError] = useState<string | null>(null);
+  const journalRevision = useRef(0);
   const [logPage, setLogPage] = useState(1);
   const [logPageSize, setLogPageSize] = useState(25);
   const [saving, setSaving] = useState(false);
@@ -121,19 +132,38 @@ export function CalendarSyncProviderSettings() {
     pageSize,
   }), [logFilters, timeZoneId]);
 
-  const loadCalendarSyncLogs = useCallback(async (page = logPage, pageSize = logPageSize) => {
+  const clearJournal = useCallback((message: string | null = null) => {
+    setLogs(null);
+    setLogError(message);
+    setLogsLoading(false);
+    return ++journalRevision.current;
+  }, []);
+
+  const readJournal = useCallback(async (query: Parameters<typeof apiService.getCalendarSyncLogs>[0]) => {
+    const session = captureAuthSessionIdentity();
+    const revision = clearJournal();
+    const current = () => journalRevision.current === revision && isAuthSessionIdentityCurrent(session);
     setLogsLoading(true);
     try {
-      const loadedLogs = await apiService.getCalendarSyncLogs(buildLogQuery(page, pageSize));
+      const loadedLogs = await apiService.getCalendarSyncLogs(query);
+      if (!current()) return;
       setLogs(loadedLogs);
       setLogPage(loadedLogs.page);
       setLogPageSize(loadedLogs.pageSize);
+    } catch (reason) {
+      if (current()) setLogError(logAccessDenied(reason) ? logDeniedMessage : 'Не удалось загрузить журнал синхронизации. Повторите загрузку.');
     } finally {
-      setLogsLoading(false);
+      if (current()) setLogsLoading(false);
     }
-  }, [buildLogQuery, logPage, logPageSize]);
+  }, [clearJournal]);
 
-  const loadCalendarSyncState = useCallback(async () => {
+  const loadCalendarSyncLogs = (page: number, pageSize: number) => readJournal(buildLogQuery(page, pageSize));
+
+  const loadCalendarSyncState = useCallback(async (pageSize = 25) => {
+    const session = captureAuthSessionIdentity();
+    const revision = clearJournal();
+    setLogFilters(defaultLogFilters);
+    setLogPage(1);
     setLoading(true);
     setError(null);
     setSaveMessage(null);
@@ -144,23 +174,25 @@ export function CalendarSyncProviderSettings() {
         apiService.getCalendarSyncSettings(),
         authService.getUsers('active').catch(() => []),
       ]);
-      const loadedLogs = await apiService.getCalendarSyncLogs({ page: 1, pageSize: logPageSize });
+      if (!isAuthSessionIdentityCurrent(session)) return;
       setProviders(loadedProviders);
       setReadiness(loadedReadiness);
       setUsers(loadedUsers);
-      setLogs(loadedLogs);
-      setLogPage(loadedLogs.page);
-      setLogPageSize(loadedLogs.pageSize);
       applyLoadedSettings(loadedSettings);
+      if (journalRevision.current === revision) await readJournal({ page: 1, pageSize });
     } catch (loadError) {
+      if (!isAuthSessionIdentityCurrent(session)) return;
+      if (logAccessDenied(loadError)) clearJournal(logDeniedMessage);
+      else if (journalRevision.current === revision) setLogError('Не удалось обновить журнал синхронизации.');
       setError(extractDisplayErrorMessage(loadError, 'Не удалось загрузить состояние внешних календарей.'));
     } finally {
       setLoading(false);
     }
-  }, [applyLoadedSettings, logPageSize]);
+  }, [applyLoadedSettings, clearJournal, readJournal]);
 
   useEffect(() => {
     void loadCalendarSyncState();
+    return () => { journalRevision.current++; };
   }, [loadCalendarSyncState]);
 
   const updateDraft = (patch: Partial<CalendarSyncSettingsDto>) => {
@@ -201,6 +233,7 @@ export function CalendarSyncProviderSettings() {
       setReadiness(loadedReadiness);
       setSaveMessage('Настройки внешних календарей сохранены.');
     } catch (saveError) {
+      if (logAccessDenied(saveError)) clearJournal(logDeniedMessage);
       setError(extractDisplayErrorMessage(saveError, 'Не удалось сохранить настройки внешних календарей.'));
     } finally {
       setSaving(false);
@@ -222,7 +255,7 @@ export function CalendarSyncProviderSettings() {
         </div>
         <button
           type="button"
-          onClick={() => void loadCalendarSyncState()}
+          onClick={() => void loadCalendarSyncState(logPageSize)}
           disabled={loading}
           className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
@@ -699,11 +732,8 @@ export function CalendarSyncProviderSettings() {
               type="button"
               onClick={() => {
                 setLogFilters(defaultLogFilters);
-                void apiService.getCalendarSyncLogs({ page: 1, pageSize: logPageSize }).then((loadedLogs) => {
-                  setLogs(loadedLogs);
-                  setLogPage(loadedLogs.page);
-                  setLogPageSize(loadedLogs.pageSize);
-                });
+                setLogPage(1);
+                void readJournal({ page: 1, pageSize: logPageSize });
               }}
               className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -754,7 +784,9 @@ export function CalendarSyncProviderSettings() {
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={4} className="px-3 py-6 text-center text-sm text-gray-500">Событий синхронизации не найдено.</td>
+                  <td colSpan={4} className="px-3 py-6 text-center text-sm text-gray-500">
+                    {logError ? <span role="alert">{logError}</span> : loading || logsLoading ? 'Загрузка журнала…' : 'Событий синхронизации не найдено.'}
+                  </td>
                 </tr>
               )}
             </tbody>

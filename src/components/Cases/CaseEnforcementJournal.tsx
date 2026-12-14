@@ -9,7 +9,7 @@ import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, parseInstant, toTi
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination } from './CaseJournalShared';
+import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination, JournalPanel } from './CaseJournalShared';
 import { useCaseJournal } from './useCaseJournal';
 
 type Entry = CaseJournalRow<'enforcement'>;
@@ -207,7 +207,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
   const [notice, setNotice] = useState('');
   const zone = normalizeUserTimeZoneId(timeZoneId);
   const history = journal.entryId !== null;
-  const filtered = !!(journal.search.trim() || journal.status);
+  const filtered = !!(journal.search.trim() || journal.status || journal.allEvents);
   const current = editor?.previous;
   const stale = !!current && !journal.loading && !journal.error &&
     journal.items.find(row => row.entryId === current.entryId)?.version !== current.version;
@@ -231,22 +231,20 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
   }
 
   return (
-    <section aria-label="Журнал ФССП" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 font-semibold text-slate-900"><Scale aria-hidden="true" className="h-5 w-5 text-blue-800" />Журнал ФССП</h2>
-        {!editor && !journal.accessDenied && (
+    <JournalPanel title="Журнал ФССП" icon={Scale}
+      keepOpen={!!(editor || journal.saving || journal.accessDenied || journal.error)}
+      actions={!editor && !journal.accessDenied && (
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={reload} disabled={journal.loading} className={secondary} aria-label="Обновить журнал ФССП" title="Обновить журнал ФССП">
               <RefreshCw aria-hidden="true" className="h-4 w-4" />
             </button>
-            {canEdit && !history && (
+            {canEdit && !history && !journal.allEvents && (
               <button type="button" className={primary} disabled={journal.loading || !!journal.error} onClick={() => begin()}>
                 <Plus aria-hidden="true" className="h-4 w-4" />Добавить производство
               </button>
             )}
           </div>
-        )}
-      </div>
+      )}>
       <p className="text-xs leading-5 text-slate-600">
         {writSubmittedAt && !journal.accessDenied && <>Исполнительный лист подан в ФССП {toRuDate(writSubmittedAt)}. </>}
         Сведения вносятся вручную и могут устареть. Записи в журнале не меняют платежи по делу.
@@ -276,13 +274,22 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
                 <input type="search" maxLength={100} aria-label="Поиск по журналу ФССП" placeholder="Поиск по записям журнала"
                   className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-2" value={journal.search} onChange={event => journal.setSearch(event.target.value)} />
               </label>
-              <SystemSelect aria-label="Фильтр по статусу производства" value={journal.status} onChange={event => journal.setStatus(event.target.value)} className="w-full sm:w-52">
+              <SystemSelect aria-label={journal.allEvents ? 'Статус на дату события' : 'Фильтр по статусу производства'} value={journal.status} onChange={event => journal.setStatus(event.target.value)} className="w-full sm:w-52">
                 <option value="">Все статусы</option>{statusOptions}
               </SystemSelect>
               <SystemSelect aria-label="Порядок событий" value={journal.order} onChange={event => journal.setOrder(event.target.value === 'asc' ? 'asc' : 'desc')} className="w-full sm:w-44">
                 <option value="desc">Сначала новые</option>
                 <option value="asc">Сначала старые</option>
               </SystemSelect>
+              <label className="inline-flex min-h-8 items-center gap-2 text-slate-800">
+                <input type="checkbox" checked={journal.allEvents} onChange={event => journal.setAllEvents(event.target.checked)} />
+                Все события
+              </label>
+              {journal.allEvents && (
+                <p className="basis-full text-xs text-slate-600">
+                  Статус и остаток показаны на дату события. Чтобы добавить запись, снимите отметку «Все события».
+                </p>
+              )}
             </div>
           )}
           {journal.loading ? (
@@ -293,7 +300,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
                 <ol className="divide-y divide-slate-100 border-y border-slate-100">
                   {journal.items.map(row => (
                     <EnforcementEvent key={row.id} caseId={caseId} row={row} timeZoneId={zone} history={history}
-                      onAppend={canEdit && !history ? () => begin(row) : undefined}
+                      onAppend={canEdit && !history && !journal.allEvents ? () => begin(row) : undefined}
                       onHistory={() => journal.setEntryId(row.entryId)} />
                   ))}
                 </ol>
@@ -307,6 +314,6 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
           )}
         </>
       )}
-    </section>
+    </JournalPanel>
   );
 }

@@ -192,6 +192,7 @@ public static class ClientCaseFinalReportTaskService
             });
         }
 
+        await TaskBillingDefaults.ApplyAsync(db, tasks, now, ct);
         return tasks.Count;
     }
 }

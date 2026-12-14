@@ -17,7 +17,10 @@ const apiMock = vi.hoisted(() => ({
 }));
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
-vi.mock('../../services/api', () => ({ apiService: apiMock }));
+vi.mock('../../services/api', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../services/api')>()),
+  apiService: apiMock,
+}));
 vi.mock('../../hooks/useToast', () => ({
   useToast: () => toastMock,
 }));
@@ -317,6 +320,108 @@ describe('TaskJournalSettings', () => {
     await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ taskCardWindowMode: next }),
     ));
+  });
+
+  describe('case task billing rules', () => {
+    const hearing = 'При создании задачи «Судебное заседание»';
+    const cancellation = 'При отмене задачи';
+    const paid = 'Платная задача';
+    const internal = 'Внутренняя задача';
+    const initial = {
+      ...settings, contractTaskBillingMode: 'allowFutureClassification',
+      courtHearingBillingClassification: 'billable', cancelledTaskBillingClassification: 'internal',
+    } satisfies TaskJournalSettingsDto;
+    const control = (label: string) => screen.getByRole('combobox', { name: name => name.startsWith(`${label}. Выбрано:`) });
+    const save = () => screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement;
+    const choose = (label: string, option: string) => {
+      fireEvent.click(control(label));
+      fireEvent.click(within(screen.getByRole('listbox', { name: label })).getByRole('option', { name: option }));
+    };
+    const open = async (response: unknown) => {
+      apiMock.getTaskJournalSettings.mockResolvedValueOnce(response);
+      render(<TaskJournalSettings />);
+      await waitFor(() => expect(save().disabled).toBe(false));
+    };
+
+    it('changes the two rules independently without changing the contract policy or existing settings', async () => {
+      await open(initial);
+      expect(control(hearing).textContent).toContain(paid);
+      expect(control(cancellation).textContent).toContain(internal);
+      expect(screen.getByText(/Ручной выбор имеет приоритет/u)).toBeTruthy();
+      expect(screen.getByText(/не пересчитывает существующие задачи и не создаёт счета/u)).toBeTruthy();
+      choose(hearing, internal);
+      expect(control(cancellation).textContent).toContain(internal);
+      choose(cancellation, paid);
+      fireEvent.click(save());
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+      expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        courtHearingBillingClassification: 'internal', cancelledTaskBillingClassification: 'billable',
+        contractTaskBillingMode: 'allowFutureClassification', taskCardWindowMode: 'modern', executorCompletionAllowedUserIds: [7],
+      }));
+      expect(control(hearing).textContent).toContain(internal);
+      expect(control(cancellation).textContent).toContain(paid);
+    });
+
+    it('leaves missing and unknown server rules unset when saving unrelated changes', async () => {
+      await open({ ...settings, cancelledTaskBillingClassification: 'future-policy' });
+      for (const label of [hearing, cancellation]) {
+        expect(control(label).hasAttribute('disabled')).toBe(true);
+        expect(control(label).textContent).toContain('Правило недоступно');
+      }
+      choose('Изменение учёта договорных задач', 'Разрешить менять учёт без изменения договора');
+      fireEvent.click(save());
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+      const payload = apiMock.updateTaskJournalSettings.mock.calls[0][0];
+      expect(payload.contractTaskBillingMode).toBe('allowFutureClassification');
+      expect(payload).not.toHaveProperty('courtHearingBillingClassification');
+      expect(payload).not.toHaveProperty('cancelledTaskBillingClassification');
+    });
+
+    it('does not claim success for a rule omitted from a PUT response or send it again', async () => {
+      await open({ ...initial, courtHearingBillingClassification: 'BILLABLE' });
+      expect(control(hearing).hasAttribute('disabled')).toBe(true);
+      choose(cancellation, paid);
+      apiMock.updateTaskJournalSettings.mockResolvedValueOnce({ ...settings, cancelledTaskBillingClassification: 'unsupported' });
+      fireEvent.click(save());
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('не подтвердил'), 'Журнал задач'));
+      expect(toastMock.success).not.toHaveBeenCalled();
+      const sent = apiMock.updateTaskJournalSettings.mock.calls[0][0];
+      expect(sent.cancelledTaskBillingClassification).toBe('billable');
+      expect(sent).not.toHaveProperty('courtHearingBillingClassification');
+      expect(control(cancellation).hasAttribute('disabled')).toBe(true);
+      fireEvent.click(save());
+      await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledTimes(2));
+      expect(apiMock.updateTaskJournalSettings.mock.calls[1][0]).not.toHaveProperty('cancelledTaskBillingClassification');
+    });
+
+    it('retains both choices after a denied update and locks them during the request', async () => {
+      await open(initial);
+      let fail!: (error: Error) => void;
+      apiMock.updateTaskJournalSettings.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+      choose(hearing, internal);
+      fireEvent.click(save());
+      expect(control(cancellation).hasAttribute('disabled')).toBe(true);
+      expect(control(hearing).hasAttribute('disabled')).toBe(true);
+      await act(async () => { fail(new Error('HTTP 403: Настройки доступны администратору.')); });
+      expect(toastMock.error).toHaveBeenCalledOnce();
+      expect(toastMock.success).not.toHaveBeenCalled();
+      expect(control(hearing).textContent).toContain(internal);
+      expect(control(cancellation).textContent).toContain(internal);
+      expect(save().disabled).toBe(false);
+    });
+
+    it('cannot overwrite stored settings with initial values after a failed load', async () => {
+      apiMock.getTaskJournalSettings.mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValueOnce(initial);
+      render(<TaskJournalSettings />);
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+      expect(save().disabled).toBe(true);
+      fireEvent.click(save());
+      expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+      fireEvent.click(retry);
+      await waitFor(() => expect(save().disabled).toBe(false));
+      expect(control(hearing).textContent).toContain(paid);
+      expect(control(cancellation).textContent).toContain(internal);
+    });
   });
 
   it('saves an explicit contract-preserving opt-in with the other task settings', async () => {

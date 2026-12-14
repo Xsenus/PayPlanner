@@ -995,9 +995,11 @@ async function uploadTaskCompletionFiles(taskId: number, files: readonly File[])
   }
 }
 
+const MAX_TASK_DURATION_MINUTES = 8 * 60;
+
 function normalizeTaskDuration(value: number | null | undefined) {
   const minutes = Number.isFinite(value ?? NaN) ? Number(value) : 60;
-  const clamped = Math.min(8 * 60, Math.max(15, minutes));
+  const clamped = Math.min(MAX_TASK_DURATION_MINUTES, Math.max(15, minutes));
   return Math.round(clamped / 15) * 15;
 }
 
@@ -1082,12 +1084,12 @@ function buildDefaultDueAtForDate(date: Date) {
   return fromTimeZoneDateTimeInput(`${toLocalDateKey(date)}T09:00`, activeTaskJournalTimeZoneId);
 }
 
-function moveDueAtToDate(currentDueAt: string, targetDate: Date) {
-  const current = getZonedParts(currentDueAt, activeTaskJournalTimeZoneId);
+function moveDueAtToDate(currentDueAt: string, targetDate: Date, timeZoneId: string) {
+  const current = getZonedParts(currentDueAt, timeZoneId);
   const time = current
     ? `${String(current.hour).padStart(2, '0')}:${String(current.minute).padStart(2, '0')}`
     : '09:00';
-  return fromTimeZoneDateTimeInput(`${toLocalDateKey(targetDate)}T${time}`, activeTaskJournalTimeZoneId);
+  return fromTimeZoneDateTimeInput(`${toLocalDateKey(targetDate)}T${time}`, timeZoneId);
 }
 
 function taskToPayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload> = {}): TaskJournalUpsertPayload {
@@ -2243,78 +2245,116 @@ function getTaskAssigneeConflictKeys(task: TaskJournalItem) {
   return Array.from(keys);
 }
 
+function getTaskWorkloadAssignees(task: TaskJournalItem) {
+  const assignees = new Map<string, { key: string; userId: number | null; name: string }>();
+  const add = (userId: number | null | undefined, name: string) => {
+    if (!name && !userId) return;
+    const key = userId ? `user:${userId}` : `name:${name.toLocaleLowerCase('ru')}`;
+    if (assignees.has(key) && !name) return;
+    assignees.set(key, { key, userId: userId || null, name: name || `№${userId}` });
+  };
+  if (task.assigneeUserId) add(task.assigneeUserId, task.assigneeName?.trim() || '');
+  getTaskParticipants(task, 'assignee').forEach(person => add(person.userId, getParticipantDisplayName(person).trim()));
+  if (!assignees.size) add(null, task.assigneeName?.trim() || 'Без исполнителя');
+  return [...assignees.values()];
+}
+
+function taskScheduleInterval(task: TaskJournalItem, start = parseInstant(task.dueAt).getTime()) {
+  return { id: task.id, start, end: start + normalizeTaskDuration(task.plannedDurationMinutes) * 60_000 };
+}
+
+function buildTaskCalendarPeriod(tasks: TaskJournalItem[], days: Date[], timeZoneId: string) {
+  // A local day can be 23 or 25 hours. Resolve each midnight in the displayed
+  // calendar, then clip elapsed time rather than subtracting clock readings.
+  const keys = days.map(toLocalDateKey);
+  const nextDay = toLocalDateKey(addDays(days[days.length - 1], 1));
+  const boundaries = [...keys, nextDay].map(key => Date.parse(fromTimeZoneDateTimeInput(`${key}T00:00`, timeZoneId)));
+  const from = boundaries[0];
+  const to = boundaries[boundaries.length - 1];
+  const intervals = tasks.map(task => ({ task, ...taskScheduleInterval(task), active: isTaskJournalActive(task.status) }))
+    .filter(({ start, end, active }) => start < to && (active ? end > from : start >= from))
+    .sort((a, b) => a.start - b.start || a.id - b.id);
+
+  const clip = (interval: typeof intervals[number], lower: number, upper: number) => {
+    const start = Math.max(interval.start, lower);
+    const end = Math.min(interval.end, upper);
+    const minutes = interval.active ? Math.floor(end / 60_000) - Math.floor(start / 60_000) : 0;
+    return { task: interval.task, start, end, minutes, active: interval.active };
+  };
+  const byDay = new Map(keys.map((key, index) => {
+    const lower = boundaries[index];
+    const upper = boundaries[index + 1];
+    const entries = intervals.filter(({ start, end, active }) => start < upper && (active ? end > lower : start >= lower));
+    // Keep a single draggable card at the original start, including overnight tasks in both daily summaries.
+    const starts = entries.filter(entry => entry.start >= lower).map(entry => entry.task);
+    const slots = entries.map(entry => clip(entry, lower, upper));
+    const active = slots.filter(slot => slot.active);
+    const minutes = active.reduce((sum, slot) => sum + slot.minutes, 0);
+    return [key, { starts, slots, minutes, activeCount: active.length }] as const;
+  }));
+  return { byDay, period: intervals.map(entry => clip(entry, from, to)) };
+}
+
 function buildTaskConflictTaskIds(tasks: TaskJournalItem[]) {
   const conflictIds = new Set<number>();
-  const byAssignee = new Map<string, TaskJournalItem[]>();
+  const byAssignee = new Map<string, ReturnType<typeof taskScheduleInterval>[]>();
 
   tasks
     .filter((task) => isTaskJournalActive(task.status))
     .forEach((task) => {
+      const interval = taskScheduleInterval(task);
+      if (!Number.isFinite(interval.start)) return;
       getTaskAssigneeConflictKeys(task).forEach((key) => {
         const items = byAssignee.get(key) ?? [];
-        items.push(task);
+        items.push(interval);
         byAssignee.set(key, items);
       });
     });
 
   byAssignee.forEach((items) => {
-    const sorted = items.slice().sort((a, b) => getTaskStartMinute(a) - getTaskStartMinute(b) || a.id - b.id);
-    for (let index = 0; index < sorted.length; index += 1) {
-      const current = sorted[index];
-      for (let nextIndex = index + 1; nextIndex < sorted.length; nextIndex += 1) {
-        const candidate = sorted[nextIndex];
-        if (getTaskStartMinute(candidate) >= getTaskEndMinute(current)) {
-          break;
-        }
-
-        if (intervalsOverlap(
-          getTaskStartMinute(current),
-          getTaskEndMinute(current),
-          getTaskStartMinute(candidate),
-          getTaskEndMinute(candidate),
-        )) {
-          conflictIds.add(current.id);
-          conflictIds.add(candidate.id);
-        }
+    items.sort((a, b) => a.start - b.start || a.id - b.id);
+    let latestEnd = items[0];
+    for (let index = 1; index < items.length; index += 1) {
+      const candidate = items[index];
+      if (candidate.start < latestEnd.end) {
+        conflictIds.add(latestEnd.id);
+        conflictIds.add(candidate.id);
       }
+      if (candidate.end > latestEnd.end) latestEnd = candidate;
     }
   });
 
   return conflictIds;
 }
 
-function findTaskScheduleConflict(task: TaskJournalItem, nextDueAt: Date, tasks: TaskJournalItem[]) {
-  if (!isTaskJournalActive(task.status) || Number.isNaN(nextDueAt.getTime())) {
-    return null;
+async function findTaskScheduleConflict(task: TaskJournalItem, dueAt: string, calendarView: boolean, signal: AbortSignal) {
+  const taskKeys = getTaskAssigneeConflictKeys(task);
+  const next = taskScheduleInterval(task, Date.parse(dueAt));
+  // The journal can be filtered by case, employee or period. Read the allowed
+  // slots independently, including starts before midnight and the week boundary.
+  const tasks = await loadTaskWeekSchedule({
+    from: new Date(next.start - MAX_TASK_DURATION_MINUTES * 60_000).toISOString(),
+    to: new Date(next.end - 1).toISOString(),
+    assigneeKeys: taskKeys,
+    calendarView,
+    signal,
+  });
+  // Each executor has a separately paged result. Pick the first actual
+  // overlap, then the closest start if multiple tasks are already in progress.
+  let nearest: { task: TaskJournalItem; overlap: number; distance: number } | null = null;
+  for (const candidate of tasks) {
+    if (candidate.id === task.id || !isTaskJournalActive(candidate.status)) continue;
+    if (!getTaskAssigneeConflictKeys(candidate).some((key) => taskKeys.includes(key))) continue;
+    const slot = taskScheduleInterval(candidate);
+    if (!intervalsOverlap(next.start, next.end, slot.start, slot.end)) continue;
+    const overlap = Math.max(next.start, slot.start);
+    const distance = Math.abs(next.start - slot.start);
+    if (!nearest || overlap < nearest.overlap || (overlap === nearest.overlap &&
+      (distance < nearest.distance || (distance === nearest.distance && candidate.id < nearest.task.id)))) {
+      nearest = { task: candidate, overlap, distance };
+    }
   }
-
-  const taskKeys = new Set(getTaskAssigneeConflictKeys(task));
-  if (taskKeys.size === 0) {
-    return null;
-  }
-
-  const nextStart = nextDueAt.getTime();
-  const nextEnd = nextStart + normalizeTaskDuration(task.plannedDurationMinutes) * 60 * 1000;
-
-  return tasks.find((candidate) => {
-    if (candidate.id === task.id || !isTaskJournalActive(candidate.status)) {
-      return false;
-    }
-
-    const candidateDueAt = new Date(candidate.dueAt);
-    if (!isSameTaskDay(candidate.dueAt, nextDueAt)) {
-      return false;
-    }
-
-    const hasSharedAssignee = getTaskAssigneeConflictKeys(candidate).some((key) => taskKeys.has(key));
-    if (!hasSharedAssignee) {
-      return false;
-    }
-
-    const candidateStart = candidateDueAt.getTime();
-    const candidateEnd = candidateStart + normalizeTaskDuration(candidate.plannedDurationMinutes) * 60 * 1000;
-    return intervalsOverlap(nextStart, nextEnd, candidateStart, candidateEnd);
-  }) ?? null;
+  return nearest?.task ?? null;
 }
 
 function getTimelineTaskTone(
@@ -2864,7 +2904,7 @@ export function TaskJournal({
   const [highlightedTaskId, setHighlightedTaskId] = useState<number | null>(routeTaskId);
   const [calendarAnchorDate, setCalendarAnchorDate] = useState(() => getCurrentCalendarDate(new Date(), currentTimeZoneId));
   const [calendarSelectedDate, setCalendarSelectedDate] = useState(() => getCurrentCalendarDate(new Date(), currentTimeZoneId));
-  const [calendarMovingTaskId, setCalendarMovingTaskId] = useState<number | null>(null);
+  const calendarMoveRead = useRef<AbortController | null>(null);
   const [calendarResizingTaskId, setCalendarResizingTaskId] = useState<number | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<number>>(() => new Set());
   const [billingReconciliation, setBillingReconciliation] = useState<{
@@ -3804,6 +3844,7 @@ export function TaskJournal({
 
       if (detail?.reason === 'user-role-changed') {
         permissionSnapshotRef.current.revision += 1;
+        calendarMoveRead.current?.abort();
         offlineSnapshotSourceRef.current = null;
         setOfflineSnapshotSource(null);
         if (currentUserId) void revokeOfflineCalendarSnapshot(currentUserId).catch(() => undefined);
@@ -3817,6 +3858,7 @@ export function TaskJournal({
     const unsubscribePermissions = subscribeOnPermissionsChange((roleId) => {
       if (roleId === undefined || roleId === user?.role?.id) {
         permissionSnapshotRef.current.revision += 1;
+        calendarMoveRead.current?.abort();
         offlineSnapshotSourceRef.current = null;
         setOfflineSnapshotSource(null);
         scheduleRealtimeRefresh();
@@ -4474,6 +4516,13 @@ export function TaskJournal({
     caseReferenceScope, permissions.calendar, calendarSelectionOwnerKey, selectedCalendarUserIds,
     calendarResponsibleUserId, calendarAnchorDate, effectiveTaskJournalTimeZoneId, caseFilter, periodMode, viewMode,
   ]));
+  const { begin: beginCalendarMove, kind: movingTaskKey, scope: calendarMoveScope } = useDocumentDeliveryOwner(JSON.stringify([
+    caseCalendarScope, permissions.tasks, taskSettingsReady, taskSettings.restrictExecutorDeadlineChanges,
+    taskSettings.allowExecutorDeadlineChangeRequests, calendarConflictPolicy, shouldUseCalendarVisibility,
+    Boolean(offlineCalendarSnapshot), listFilterKey,
+  ]));
+  const calendarMovingTaskId = movingTaskKey === null ? null : Number(movingTaskKey);
+  useLayoutEffect(() => () => { calendarMoveRead.current?.abort(); }, [calendarMoveScope, tasks]);
   const { capture: captureTaskCalendarExport } = useDocumentDeliveryOwner(JSON.stringify([
     caseReferenceScope, permissions.tasks, permissions.calendar, canExportTasks,
     calendarSelectionOwnerKey, selectedCalendarUserIds, assigneeFilter,
@@ -6341,93 +6390,79 @@ export function TaskJournal({
     }
   };
 
-  const handleCalendarTaskMove = async (task: TaskJournalItem, targetDate: Date) => {
-    if (!taskSettingsReady) return;
-    if (isSameTaskDay(task.dueAt, targetDate)) {
-      setCalendarSelectedDate(targetDate);
+  const moveScheduledTask = async (task: TaskJournalItem, dueAt: string, selectedDay: Date, timeline: boolean) => {
+    if (!taskSettingsReady || offlineCalendarSnapshot || calendarResizingTaskId !== null) return;
+    const heading = timeline ? 'Календарь нагрузки' : 'Календарь задач';
+    const permissionRevision = permissionSnapshotRef.current.revision;
+    if (permissionRevision !== permissionSnapshotRef.current.applied) {
+      toast.error('Обновляются права доступа. Повторите перенос после обновления календаря.', heading);
       return;
     }
     const restriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, permissions.tasks);
-    if (restriction) {
-      toast.error(restriction, 'Календарь задач');
+    if (restriction || (!task.clientId && !task.legalEntityId)) {
+      toast.error(restriction || 'У задачи не указан контрагент. Откройте задачу и заполните контрагента перед переносом.', heading);
       openTaskEditor(task, { syncRoute: true });
       return;
     }
 
-    if (!task.clientId && !task.legalEntityId) {
-      toast.error('У задачи не указан контрагент. Откройте задачу и заполните контрагента перед переносом.', 'Календарь задач');
-      openTaskEditor(task, { syncRoute: true });
-      return;
-    }
-
-    const nextDueAt = moveDueAtToDate(task.dueAt, targetDate);
-    const scheduleConflict = findTaskScheduleConflict(task, new Date(nextDueAt), tasks);
-    if (calendarConflictPolicy === 'block' && scheduleConflict) {
-      toast.error(`Перенос заблокирован: задача пересекается с "${scheduleConflict.title}".`, 'Календарь задач');
-      return;
-    }
-
-    setCalendarMovingTaskId(task.id);
+    const payload = taskToPayload(task, { dueAt });
+    const move = beginCalendarMove(String(task.id));
+    if (!move) return;
+    const controller = new AbortController();
+    calendarMoveRead.current = controller;
     try {
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { dueAt: nextDueAt }));
-      setCalendarSelectedDate(targetDate);
-      toast.success(
-        scheduleConflict
-          ? `Задача перенесена, но пересекается с "${scheduleConflict.title}".`
-          : 'Задача перенесена в календаре.',
-        'Календарь задач',
-      );
+      const conflict = await findTaskScheduleConflict(task, dueAt, shouldUseCalendarVisibility, controller.signal);
+      if (!move.isCurrent() || controller.signal.aborted) return;
+      calendarMoveRead.current = null;
+
+      // The availability query ignores journal filters. Do not echo hidden titles.
+      const namedConflict = conflict && calendarTasks.some((item) => item.id === conflict.id);
+      if (conflict && calendarConflictPolicy === 'block') {
+        toast.error(namedConflict
+          ? `Перенос заблокирован: задача пересекается с "${conflict.title}".`
+          : 'Перенос заблокирован: в это время исполнитель занят.', heading);
+        return;
+      }
+
+      await apiService.updateTaskJournalItem(task.id, payload);
+      if (!move.isCurrent() || permissionSnapshotRef.current.revision !== permissionRevision) return;
+      setCalendarSelectedDate(selectedDay);
+      const success = timeline ? 'Задача перенесена на шкале нагрузки.' : 'Задача перенесена в календаре.';
+      toast.success(!conflict ? success : namedConflict
+        ? `Задача перенесена, но пересекается с "${conflict.title}".`
+        : 'Задача перенесена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
-      emitTaskChange();
+      if (move.isCurrent()) emitTaskChange();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось перенести задачу.'), 'Календарь задач');
+      if (!move.isCurrent() || permissionSnapshotRef.current.revision !== permissionRevision) return;
+      if (controller.signal.aborted) {
+        toast.error('Календарь обновился. Проверьте время и повторите перенос.', heading);
+        return;
+      }
+      toast.error(calendarMoveRead.current === controller
+        ? 'Не удалось проверить занятость исполнителей. Задача не перенесена. Повторите попытку.'
+        : extractDisplayErrorMessage(error, timeline ? 'Не удалось перенести задачу по шкале.' : 'Не удалось перенести задачу.'), heading);
     } finally {
-      setCalendarMovingTaskId(null);
+      if (calendarMoveRead.current === controller) calendarMoveRead.current = null;
+      move.finish();
     }
   };
 
-  const handleTimelineTaskMove = async (task: TaskJournalItem, targetDueAt: Date) => {
-    if (!taskSettingsReady) return;
-    if (new Date(task.dueAt).getTime() === targetDueAt.getTime()) return;
-    const restriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, permissions.tasks);
-    if (restriction) {
-      toast.error(restriction, 'Календарь нагрузки');
-      openTaskEditor(task, { syncRoute: true });
+  const handleCalendarTaskMove = (task: TaskJournalItem, targetDate: Date) => {
+    if (getTaskDateKey(task.dueAt, effectiveTaskJournalTimeZoneId) === toLocalDateKey(targetDate)) {
+      setCalendarSelectedDate(targetDate);
       return;
     }
+    return moveScheduledTask(task, moveDueAtToDate(task.dueAt, targetDate, effectiveTaskJournalTimeZoneId), targetDate, false);
+  };
 
-    if (!task.clientId && !task.legalEntityId) {
-      toast.error('У задачи не указан контрагент. Откройте задачу и заполните контрагента перед переносом.', 'Календарь нагрузки');
-      openTaskEditor(task, { syncRoute: true });
-      return;
-    }
-
-    const scheduleConflict = findTaskScheduleConflict(task, targetDueAt, tasks);
-    if (calendarConflictPolicy === 'block' && scheduleConflict) {
-      toast.error(`Перенос заблокирован: задача пересекается с "${scheduleConflict.title}".`, 'Календарь нагрузки');
-      return;
-    }
-
-    setCalendarMovingTaskId(task.id);
-    try {
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { dueAt: targetDueAt.toISOString() }));
-      setCalendarSelectedDate(getCalendarDateForTaskValue(targetDueAt));
-      toast.success(
-        scheduleConflict
-          ? `Задача перенесена, но пересекается с "${scheduleConflict.title}".`
-          : 'Задача перенесена на шкале нагрузки.',
-        'Календарь нагрузки',
-      );
-      await refreshTasks();
-      emitTaskChange();
-    } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось перенести задачу по шкале.'), 'Календарь нагрузки');
-    } finally {
-      setCalendarMovingTaskId(null);
-    }
+  const handleTimelineTaskMove = (task: TaskJournalItem, targetDueAt: Date) => {
+    if (parseInstant(task.dueAt).getTime() === targetDueAt.getTime()) return;
+    return moveScheduledTask(task, targetDueAt.toISOString(), getCalendarDateForTaskValue(targetDueAt), true);
   };
 
   const handleCalendarTaskResize = async (task: TaskJournalItem, deltaMinutes: -15 | 15) => {
+    if (calendarMovingTaskId !== null) return;
     if (isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)) {
       toast.error('Исполнитель не может менять длительность задачи напрямую.', 'Календарь задач');
       openTaskEditor(task, { syncRoute: true });
@@ -10192,48 +10227,18 @@ function TaskTimelineCalendar({
   const hourLabels = useMemo(getTimelineHourLabels, []);
   const timelineHeight = (TIMELINE_END_HOUR - TIMELINE_START_HOUR) * TIMELINE_HOUR_HEIGHT;
 
-  const tasksByDate = useMemo(() => {
-    const map = new Map<string, TaskJournalItem[]>();
-    tasks.forEach((task) => {
-      const key = getTaskDateKey(task.dueAt, timeZoneId);
-      if (!visibleDayKeys.has(key)) {
-        return;
-      }
-
-      const items = map.get(key) ?? [];
-      items.push(task);
-      map.set(key, items);
-    });
-
-    map.forEach((items) => {
-      items.sort((a, b) => getTaskStartMinute(a) - getTaskStartMinute(b) || a.id - b.id);
-    });
-
-    return map;
-  }, [tasks, timeZoneId, visibleDayKeys]);
-
-  const weekTasks = useMemo(
-    () => visibleDays.flatMap((day) => tasksByDate.get(toLocalDateKey(day)) ?? []),
-    [tasksByDate, visibleDays],
+  const { byDay: timelineDays, period: weekTasks } = useMemo(
+    () => buildTaskCalendarPeriod(tasks, visibleDays, timeZoneId), [tasks, visibleDays, timeZoneId],
   );
 
   const weekWorkload = useMemo(() => {
     const byAssignee = new Map<string, { key: string; userId: number | null; name: string; count: number; duration: number; done: number }>();
-    weekTasks.forEach((task) => {
-      const participants = getTaskParticipants(task, 'assignee').filter((participant) => getParticipantDisplayName(participant).trim());
-      const assignees = participants.length > 0
-        ? participants.map((participant) => ({ userId: participant.userId || null, name: getParticipantDisplayName(participant).trim() }))
-        : [{ userId: task.assigneeUserId || null, name: task.assigneeName?.trim() || 'Без исполнителя' }];
-      const seen = new Set<string>();
-      assignees.forEach(({ userId, name }) => {
-        if (!name) return;
-        const key = userId ? `user:${userId}` : `name:${name.toLocaleLowerCase('ru')}`;
-        if (seen.has(key)) return;
-        seen.add(key);
+    weekTasks.forEach(({ task, active, minutes }) => {
+      getTaskWorkloadAssignees(task).forEach(({ key, userId, name }) => {
         const item = byAssignee.get(key) ?? { key, userId, name, count: 0, duration: 0, done: 0 };
-        if (isTaskJournalActive(task.status)) {
+        if (active) {
           item.count += 1;
-          item.duration += normalizeTaskDuration(task.plannedDurationMinutes);
+          item.duration += minutes;
         }
         if (task.status.trim().toLowerCase() === 'done') {
           item.done += 1;
@@ -10258,7 +10263,7 @@ function TaskTimelineCalendar({
 
     visibleDays.forEach((day) => {
       const key = toLocalDateKey(day);
-      const placements = buildTimelineTaskPlacements(tasksByDate.get(key) ?? []);
+      const placements = buildTimelineTaskPlacements(timelineDays.get(key)?.starts ?? []);
       const laneCount = Math.max(1, ...placements.map((placement) => placement.laneCount));
       map.set(key, {
         placements,
@@ -10268,7 +10273,7 @@ function TaskTimelineCalendar({
     });
 
     return map;
-  }, [tasksByDate, visibleDays]);
+  }, [timelineDays, visibleDays]);
   const timelineGridTemplateColumns = useMemo(
     () => `${TIMELINE_TIME_COLUMN_WIDTH}px ${visibleDays
       .map((day) => `minmax(${timelineDayLayouts.get(toLocalDateKey(day))?.minWidth ?? TIMELINE_DAY_MIN_WIDTH}px, 1fr)`)
@@ -10397,15 +10402,12 @@ function TaskTimelineCalendar({
                 <div className="px-3 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">{timeZoneId}</div>
                 {visibleDays.map((day) => {
                   const key = toLocalDateKey(day);
-                  const dayTasks = tasksByDate.get(key) ?? [];
-                  const dayDuration = dayTasks
-                    .filter((task) => isTaskJournalActive(task.status))
-                    .reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0);
+                  const workload = timelineDays.get(key)!;
                   return (
                     <div key={key} className="border-l border-slate-200 px-3 py-3 text-center">
                       <div className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-400">{WEEKDAY_LABELS[visibleDays.indexOf(day)]}</div>
                       <div className="mt-1 text-2xl font-semibold text-slate-900">{day.getDate()}</div>
-                      <div className="mt-1 text-xs text-slate-500">{dayTasks.length} · {formatTotalDuration(dayDuration)}</div>
+                      <div className="mt-1 text-xs text-slate-500">{workload.slots.length} · {formatTotalDuration(workload.minutes)}</div>
                       {onCreateDate ? (
                         <button
                           type="button"
@@ -10485,7 +10487,7 @@ function TaskTimelineCalendar({
                         const tone = getTimelineTaskTone(task, currentUserId, assigneeFilter, colorMode, completedTaskCalendarAction);
                         const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const moveRestriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
-                        const canDrag = deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
+                        const canDrag = movingTaskId === null && deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
                         const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const isAwaitingApproval = isTaskAwaitingApproval(task);
                         const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
@@ -10668,104 +10670,63 @@ function TaskCalendar({
     return Array.from({ length: 42 }, (_, index) => addDays(start, index));
   }, [anchorDate, mode]);
 
-  const tasksByDate = useMemo(() => {
-    const map = new Map<string, TaskJournalItem[]>();
-    tasks.forEach((task) => {
-      const key = getTaskDateKey(task.dueAt, timeZoneId);
-      const items = map.get(key) ?? [];
-      items.push(task);
-      map.set(key, items);
-    });
-
-    map.forEach((items) => {
-      items.sort((a, b) => new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime());
-    });
-
-    return map;
-  }, [tasks, timeZoneId]);
-
-  const selectedTasks = useMemo(
-    () => tasksByDate.get(toLocalDateKey(selectedDate)) ?? [],
-    [selectedDate, tasksByDate],
+  const { byDay: calendarDays, period } = useMemo(
+    () => buildTaskCalendarPeriod(tasks, visibleDays, timeZoneId), [tasks, visibleDays, timeZoneId],
   );
+  const selected = useMemo(() => {
+    // Narrowing the grid can leave the chosen day outside the new visible period.
+    const key = toLocalDateKey(selectedDate);
+    return calendarDays.get(key) ?? buildTaskCalendarPeriod(tasks, [selectedDate], timeZoneId).byDay.get(key)!;
+  }, [calendarDays, selectedDate, tasks, timeZoneId]);
+  const selectedTasks = selected.slots;
   const loadWarningThresholds = useMemo(
     () => getTaskCalendarLoadWarningThresholds(loadWarningMode),
     [loadWarningMode],
   );
-  const conflictTaskIds = useMemo(() => {
-    const ids = new Set<number>();
-    tasksByDate.forEach((items) => {
-      buildTaskConflictTaskIds(items).forEach((id) => ids.add(id));
+  const conflictTaskIds = useMemo(() => buildTaskConflictTaskIds(tasks), [tasks]);
+  const conflictDays = useMemo(() => {
+    const days = new Set<string>();
+    calendarDays.forEach(({ slots }, key) => {
+      const candidates = slots.filter(slot => conflictTaskIds.has(slot.task.id));
+      if (candidates.length > 1 && buildTaskConflictTaskIds(candidates.map(slot => slot.task)).size > 0) days.add(key);
     });
-
-    return ids;
-  }, [tasksByDate]);
-  const selectedTotalDuration = useMemo(
-    () => selectedTasks.filter((task) => isTaskJournalActive(task.status))
-      .reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0),
-    [selectedTasks],
-  );
+    return days;
+  }, [calendarDays, conflictTaskIds]);
   const selectedWorkload = useMemo(() => {
     const byAssignee = new Map<string, {
+      key: string;
       name: string;
       count: number;
       urgent: number;
       duration: number;
-      intervals: Array<{ start: number; end: number }>;
+      overlaps: number;
+      latestEnd: number;
     }>();
-    selectedTasks.forEach((task) => {
-      if (!isTaskJournalActive(task.status)) return;
-      const participantNames = getTaskParticipants(task, 'assignee').map(getParticipantDisplayName).filter(Boolean);
-      const names = unique(participantNames.length > 0 ? participantNames : [task.assigneeName || 'Без исполнителя']);
-      const due = new Date(task.dueAt);
-      const duration = normalizeTaskDuration(task.plannedDurationMinutes);
-      const start = due.getTime();
-      const end = Number.isNaN(start) ? Number.NaN : start + duration * 60 * 1000;
-
-      names.forEach((name) => {
-        const item = byAssignee.get(name) ?? { name, count: 0, urgent: 0, duration: 0, intervals: [] };
+    // Slots are ordered by instant and already clipped to the selected date.
+    selected.slots.forEach(({ task, start, end, minutes, active }) => {
+      if (!active) return;
+      getTaskWorkloadAssignees(task).forEach(({ key, name }) => {
+        const item = byAssignee.get(key) ?? { key, name, count: 0, urgent: 0, duration: 0, overlaps: 0, latestEnd: -Infinity };
         item.count += 1;
-        item.duration += duration;
-        if (task.priority === 'high' || task.priority === 'urgent') {
-          item.urgent += 1;
-        }
-        if (!Number.isNaN(start) && !Number.isNaN(end)) {
-          item.intervals.push({ start, end });
-        }
-        byAssignee.set(name, item);
+        item.duration += minutes;
+        if (task.priority === 'high' || task.priority === 'urgent') item.urgent += 1;
+        if (start < item.latestEnd) item.overlaps += 1;
+        item.latestEnd = Math.max(item.latestEnd, end);
+        byAssignee.set(key, item);
       });
     });
 
     return Array.from(byAssignee.values())
-      .map((item) => {
-        const sortedIntervals = item.intervals.slice().sort((a, b) => a.start - b.start || a.end - b.end);
-        let overlaps = 0;
-        for (let index = 1; index < sortedIntervals.length; index += 1) {
-          if (intervalsOverlap(
-            sortedIntervals[index - 1].start,
-            sortedIntervals[index - 1].end,
-            sortedIntervals[index].start,
-            sortedIntervals[index].end,
-          )) {
-            overlaps += 1;
-          }
-        }
-
-        return {
-          name: item.name,
-          count: item.count,
-          urgent: item.urgent,
-          duration: item.duration,
-          overlaps,
-          hasConflict:
-            item.count >= loadWarningThresholds.assigneeWarningTaskCount ||
-            item.duration >= loadWarningThresholds.assigneeWarningDurationMinutes ||
-            overlaps > 0,
-        };
-      })
+      .map(item => ({
+        ...item,
+        hasConflict:
+          item.count >= loadWarningThresholds.assigneeWarningTaskCount ||
+          item.duration >= loadWarningThresholds.assigneeWarningDurationMinutes ||
+          item.overlaps > 0,
+      }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
-  }, [loadWarningThresholds, selectedTasks]);
-  const periodTaskCount = visibleDays.reduce((count, day) => count + (tasksByDate.get(toLocalDateKey(day))?.length ?? 0), 0);
+  }, [loadWarningThresholds, selected]);
+  const periodTaskCount = period.length;
   const calendarGridClass = mode === 'day' ? 'grid-cols-1' : 'grid-cols-7';
   const calendarMinWidthClass = mode === 'day' ? 'min-w-[320px]' : 'min-w-[860px]';
 
@@ -10821,13 +10782,11 @@ function TaskCalendar({
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {visibleDays.map((day) => {
                   const key = toLocalDateKey(day);
-                  const dayTasks = tasksByDate.get(key) ?? [];
-                  const activeDayTasks = dayTasks.filter((task) => isTaskJournalActive(task.status));
-                  const activeDayDuration = activeDayTasks.reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0);
-                  const hasConflict = dayTasks.some((task) => conflictTaskIds.has(task.id));
+                  const workload = calendarDays.get(key)!;
+                  const hasConflict = conflictDays.has(key);
                   const hasHighLoad =
-                    activeDayTasks.length >= loadWarningThresholds.warningTaskCount ||
-                    activeDayDuration >= loadWarningThresholds.warningDurationMinutes;
+                    workload.activeCount >= loadWarningThresholds.warningTaskCount ||
+                    workload.minutes >= loadWarningThresholds.warningDurationMinutes;
                   const isSelected = isSameDay(day, selectedDate);
                   const isCurrentMonth = mode !== 'month' || isSameMonth(day, anchorDate);
 
@@ -10852,7 +10811,7 @@ function TaskCalendar({
                       <span className="block text-xs font-semibold uppercase">{WEEKDAY_LABELS[day.getDay() === 0 ? 6 : day.getDay() - 1]}</span>
                       <span className="mt-1 block text-lg font-semibold">{day.getDate()}</span>
                       <span className="mt-1 block text-xs font-medium">
-                        {hasConflict ? 'Конфликт' : dayTasks.length > 0 ? `${dayTasks.length} задач` : 'Свободно'}
+                        {hasConflict ? 'Конфликт' : workload.slots.length > 0 ? `${workload.slots.length} задач` : 'Свободно'}
                       </span>
                     </button>
                   );
@@ -10871,19 +10830,17 @@ function TaskCalendar({
             <div className={`grid gap-2 ${calendarMinWidthClass} ${calendarGridClass}`}>
               {visibleDays.map((day) => {
                 const key = toLocalDateKey(day);
-                const dayTasks = tasksByDate.get(key) ?? [];
+                const workload = calendarDays.get(key)!;
+                const dayTasks = workload.starts;
                 const isSelected = isSameDay(day, selectedDate);
                 const isCurrentMonth = mode !== 'month' || isSameMonth(day, anchorDate);
                 const isCurrentDay = key === getCurrentTaskDayKey();
-                const activeDayTasks = dayTasks.filter((task) => isTaskJournalActive(task.status));
-                const activeDayDuration = activeDayTasks.reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0);
-                const dayConflictCount = dayTasks.filter((task) => conflictTaskIds.has(task.id)).length;
                 const hasCriticalLoad =
-                  activeDayTasks.length >= loadWarningThresholds.criticalTaskCount ||
-                  activeDayDuration >= loadWarningThresholds.criticalDurationMinutes;
+                  workload.activeCount >= loadWarningThresholds.criticalTaskCount ||
+                  workload.minutes >= loadWarningThresholds.criticalDurationMinutes;
                 const hasHighLoad =
-                  activeDayTasks.length >= loadWarningThresholds.warningTaskCount ||
-                  activeDayDuration >= loadWarningThresholds.warningDurationMinutes;
+                  workload.activeCount >= loadWarningThresholds.warningTaskCount ||
+                  workload.minutes >= loadWarningThresholds.warningDurationMinutes;
                 const dayLoadClass =
                   hasCriticalLoad
                     ? 'border-rose-200 bg-rose-50/70'
@@ -10927,7 +10884,7 @@ function TaskCalendar({
                         <span className={`block truncate text-sm font-semibold ${isCurrentMonth ? 'text-slate-900' : 'text-slate-400'}`}>
                           {mode === 'day' ? formatDateOnly(day) : day.getDate()}
                         </span>
-                        {dayConflictCount > 0 ? (
+                        {conflictDays.has(key) ? (
                           <span className="mt-0.5 block text-[11px] font-semibold text-rose-600">
                             Конфликт
                           </span>
@@ -10950,8 +10907,8 @@ function TaskCalendar({
                           </button>
                         ) : null}
                         {isCurrentDay ? <span className="h-2 w-2 rounded-full bg-blue-500" /> : null}
-                        {dayTasks.length > 0 ? (
-                          <span className="rounded-full bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">{dayTasks.length}</span>
+                        {workload.slots.length > 0 ? (
+                          <span className="rounded-full bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">{workload.slots.length}</span>
                         ) : null}
                       </span>
                     </div>
@@ -10959,7 +10916,7 @@ function TaskCalendar({
                     <div className="mt-2 space-y-1.5">
                       {dayTasks.slice(0, mode === 'day' ? 8 : 3).map((task) => {
                         const moveRestriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
-                        const canDrag = deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
+                        const canDrag = movingTaskId === null && deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
                         const hasTimeConflict = conflictTaskIds.has(task.id);
                         const calendarCardTone = getTaskCalendarCardTone(task, colorMode, completedTaskCalendarAction);
                         const tooltipTitle = [
@@ -11032,7 +10989,7 @@ function TaskCalendar({
                     {selectedTasks.length > 0 ? `${selectedTasks.length} задач` : 'Задач нет'}
                   </p>
                   {selectedTasks.length > 0 ? (
-                    <p className="mt-0.5 text-xs text-slate-500">Плановая загрузка: {formatTotalDuration(selectedTotalDuration)}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Плановая загрузка: {formatTotalDuration(selected.minutes)}</p>
                   ) : null}
                 </div>
                 {onCreateDate ? (
@@ -11056,7 +11013,7 @@ function TaskCalendar({
                 <div className="mt-2 flex flex-wrap gap-2">
                   {selectedWorkload.map((item) => (
                     <span
-                      key={item.name}
+                      key={item.key}
                       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
                         item.hasConflict
                           ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-100'
@@ -11085,7 +11042,7 @@ function TaskCalendar({
                 <div className="rounded-xl border border-dashed border-slate-200 bg-white px-3 py-8 text-center text-sm text-slate-400">
                   На этот день задач не найдено
                 </div>
-              ) : selectedTasks.map((task) => {
+              ) : selectedTasks.map(({ task }) => {
                 const TypeIcon = getTypeMeta(task.type).icon;
                 const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
@@ -11130,7 +11087,7 @@ function TaskCalendar({
                       <button
                         type="button"
                         onClick={() => onResizeTask(task, -15)}
-                        disabled={isReadOnly || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) <= 15}
+                        disabled={isReadOnly || movingTaskId !== null || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) <= 15}
                         className="inline-flex h-9 flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                         title="Уменьшить длительность на 15 минут"
                       >
@@ -11139,7 +11096,7 @@ function TaskCalendar({
                       <button
                         type="button"
                         onClick={() => onResizeTask(task, 15)}
-                        disabled={isReadOnly || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) >= 480}
+                        disabled={isReadOnly || movingTaskId !== null || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) >= MAX_TASK_DURATION_MINUTES}
                         className="inline-flex h-9 flex-1 items-center justify-center rounded-xl border border-blue-200 bg-white text-sm font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                         title="Увеличить длительность на 15 минут"
                       >
@@ -11398,8 +11355,8 @@ function TaskWeekScheduleDialog({
     // Eight hours is the maximum task duration. Include both adjoining edges:
     // an existing task can start before Monday, and a draft can end after Sunday.
     void loadTaskWeekSchedule({
-      from: new Date(new Date(weekFrom).getTime() - 8 * 60 * 60 * 1000).toISOString(),
-      to: new Date(new Date(weekTo).getTime() + 8 * 60 * 60 * 1000 - 1).toISOString(),
+      from: new Date(Date.parse(weekFrom) - MAX_TASK_DURATION_MINUTES * 60_000).toISOString(),
+      to: new Date(Date.parse(weekTo) + MAX_TASK_DURATION_MINUTES * 60_000 - 1).toISOString(),
       assigneeKeys: JSON.parse(assigneeKeysJson) as string[],
       calendarView,
       signal: controller.signal,

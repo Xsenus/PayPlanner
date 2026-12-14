@@ -5,6 +5,44 @@ import { cloneDefaultTaskStickerStyles } from '../utils/taskStickerStyles';
 describe('task contract billing settings and decision transport', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it.each([
+    ['billable', 'internal'], ['internal', 'billable'], ['billable', 'billable'], ['internal', 'internal'],
+  ] as const)('round trips independent hearing and cancellation rules (%s, %s)', async (hearing, cancellation) => {
+    const rules = { courtHearingBillingClassification: hearing, cancelledTaskBillingClassification: cancellation };
+    const data = { ...rules, contractTaskBillingMode: 'allowFutureClassification', restrictExecutorEditing: true };
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(data)).mockResolvedValueOnce(Response.json(data));
+    vi.stubGlobal('fetch', request);
+
+    const received = await apiService.getTaskJournalSettings();
+    expect(received).toMatchObject(rules);
+    const saved = await apiService.updateTaskJournalSettings(received);
+    expect(request).toHaveBeenCalledTimes(2);
+    const [url, options] = request.mock.calls[1];
+    expect(String(url).endsWith('/tasks/settings')).toBe(true);
+    expect(options?.method).toBe('PUT');
+    expect(JSON.parse(String(options?.body))).toEqual(data);
+    expect(saved).toMatchObject(data);
+  });
+
+  it.each([undefined, null, '', 'legacy', 'INTERNAL', 'billable ', false, 0])('omits unsupported case billing values (%s) on reads and writes', async value => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ courtHearingBillingClassification: value, cancelledTaskBillingClassification: 'internal' }))
+      .mockResolvedValueOnce(Response.json({ courtHearingBillingClassification: 'billable', cancelledTaskBillingClassification: value }));
+    vi.stubGlobal('fetch', request);
+
+    const received = await apiService.getTaskJournalSettings();
+    expect(received).not.toHaveProperty('courtHearingBillingClassification');
+    expect(received.cancelledTaskBillingClassification).toBe('internal');
+    const input = { ...received, courtHearingBillingClassification: 'billable', cancelledTaskBillingClassification: value } as unknown as UpdateTaskJournalSettingsRequest;
+    const saved = await apiService.updateTaskJournalSettings(input);
+    const body = JSON.parse(String(request.mock.calls[1][1]?.body));
+    expect(body.courtHearingBillingClassification).toBe('billable');
+    expect(body).not.toHaveProperty('cancelledTaskBillingClassification');
+    expect(input.cancelledTaskBillingClassification).toBe(value);
+    expect(saved.courtHearingBillingClassification).toBe('billable');
+    expect(saved).not.toHaveProperty('cancelledTaskBillingClassification');
+  });
+
   it.each(['retainContractTasks', 'allowFutureClassification'] as const)('loads and coalesces the canonical %s mode', async mode => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ contractTaskBillingMode: mode, restrictExecutorEditing: true }));
     vi.stubGlobal('fetch', request);

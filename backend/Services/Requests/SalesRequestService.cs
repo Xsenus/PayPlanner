@@ -540,7 +540,8 @@ public sealed class SalesRequestService : ISalesRequestService
             request.PaidPaymentId = paymentId.Value;
         }
 
-        if (target.FinalKind == SalesRequestFinalKinds.Success && _db.Database.IsNpgsql())
+        // An ordinary transition can cancel tasks too. Serialize it with manual billing decisions.
+        if (_db.Database.IsNpgsql())
         {
             try
             {
@@ -592,6 +593,7 @@ public sealed class SalesRequestService : ISalesRequestService
             AddEvent(request.Id, SalesRequestEventKinds.TasksForceClosed, request.StatusId, target.Id, userId, $"Закрыто принудительно задач: {foreignOpen.Count}");
         }
 
+        await TaskBillingDefaults.ApplyAsync(_db, openTasks.Where(task => task.Status == "cancelled"), now, ct);
         var fromStatusId = request.StatusId;
         // Дело создаётся только для обращения без привязки к делу и только один раз; ошибка сохранения откатывает и дело.
         if (target.FinalKind == SalesRequestFinalKinds.Success && request.ClientCaseId is null && request.ResultClientCaseId is null)
