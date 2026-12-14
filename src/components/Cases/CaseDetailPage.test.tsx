@@ -4306,6 +4306,30 @@ describe('CaseDetailPage', () => {
     });
   });
 
+  it('keeps the current case journal request when the court tab confirms a second binding', async () => {
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([{
+      id: 81, clientCaseId: 15, instance: 'first', instanceLabel: 'Первая инстанция',
+      courtUrl: 'https://kad.arbitr.ru/Card/11111111-1111-1111-1111-111111111111',
+      createdAt: '2026-11-18T00:00:00Z', complaints: [],
+    }]);
+    let finish!: () => void;
+    vi.mocked(apiService.getCaseCourtSyncLogs).mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve([]); }));
+    const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await waitFor(() => expect(apiService.getCaseCourtSyncLogs).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(apiService.getCaseCourtSyncLogs).mock.calls[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Суд' })); });
+    expect(apiService.getCaseCourtInstances).toHaveBeenCalledWith(15, expect.anything());
+    expect(signal?.aborted).toBe(false);
+    expect(apiService.getCaseCourtSyncLogs).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); });
+    expect(await screen.findByText('Проверок судебного источника по делу пока не было.')).toBeTruthy();
+    view.unmount();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('shows the court binding saved in an instance when the case-level fields are empty', async () => {
     vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({
       courtName: null, courtCaseNumber: null, courtUrl: null, judicialUid: null,
