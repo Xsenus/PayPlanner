@@ -10,6 +10,14 @@ namespace PayPlanner.Api.Services;
 /// </summary>
 public static class AuthSessionClaims
 {
+    public const string SessionIdClaimType = "payplanner:session-id";
+
+    public static string? SessionId(ClaimsPrincipal? principal)
+    {
+        var value = principal?.FindFirstValue(SessionIdClaimType);
+        return Guid.TryParseExact(value, "N", out _) ? value : null;
+    }
+
     public const string TokenVersionClaimType = "payplanner:auth-token-version";
 
     /// <summary>Создаёт claim с текущей версией сессии пользователя.</summary>

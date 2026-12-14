@@ -7,6 +7,8 @@ public class ObjectAuditEvent
     public int ObjectId { get; set; }
     public string Action { get; set; } = string.Empty;
     public string? Description { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(32)]
+    public string? SessionId { get; set; }
     public int? ActorUserId { get; set; }
     public string? ActorUserName { get; set; }
     public string? MetadataJson { get; set; }

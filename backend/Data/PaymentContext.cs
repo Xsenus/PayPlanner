@@ -300,6 +300,13 @@ public class PaymentContext : DbContext
     public DbSet<BankStatementImportBatch> BankStatementImportBatches => Set<BankStatementImportBatch>();
     public DbSet<BankStatementImportRow> BankStatementImportRows => Set<BankStatementImportRow>();
     public DbSet<MoneyBalanceReconciliationResult> MoneyBalanceReconciliationResults => Set<MoneyBalanceReconciliationResult>();
+    public DbSet<SecurityDevice> SecurityDevices => Set<SecurityDevice>();
+    public DbSet<SecurityEvent> SecurityEvents => Set<SecurityEvent>();
+    public DbSet<SecuritySession> SecuritySessions => Set<SecuritySession>();
+    public DbSet<SecurityTotp> SecurityTotps => Set<SecurityTotp>();
+    public DbSet<SecurityPreference> SecurityPreferences => Set<SecurityPreference>();
+    public DbSet<SecurityPolicy> SecurityPolicies => Set<SecurityPolicy>();
+    public DbSet<SecurityChallenge> SecurityChallenges => Set<SecurityChallenge>();
     public DbSet<StickyNoteBoard> StickyNoteBoards => Set<StickyNoteBoard>();
     public DbSet<StickyNoteBoardMember> StickyNoteBoardMembers => Set<StickyNoteBoardMember>();
     public DbSet<StickyNote> StickyNotes => Set<StickyNote>();
@@ -309,6 +316,13 @@ public class PaymentContext : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<SecurityDevice>().HasKey(x => new { x.UserId, x.DeviceId });
+        modelBuilder.Entity<SecurityDevice>().HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<SecurityTotp>().HasOne<User>().WithOne().HasForeignKey<SecurityTotp>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<SecurityPreference>().HasOne<User>().WithOne().HasForeignKey<SecurityPreference>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<SecuritySession>().HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<SecurityChallenge>().HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<ObjectAuditEvent>().HasIndex(x => x.SessionId).HasFilter("\"SessionId\" IS NOT NULL");
         modelBuilder.HasDbFunction(() => CaseSearchText.Lower(default))
             .HasName(Database.IsSqlite() ? CaseSearchText.SqliteFunctionName : "lower")
             .IsBuiltIn();
@@ -5288,6 +5302,7 @@ public class PaymentContext : DbContext
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
+        StampSession(ChangeTracker.Entries<ObjectAuditEvent>().Where(e => e.State == EntityState.Added).Select(e => e.Entity));
         CaptureOverdueNotificationTransitions();
         CaptureTaskStatusTransitions();
         var (closedTaskIds, deletedUserIds, revokedUserIds) = CaptureTimeTrackingTransitions();
@@ -5370,6 +5385,7 @@ public class PaymentContext : DbContext
 
     private async Task<int> SaveChangesCoreAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken)
     {
+        StampSession(ChangeTracker.Entries<ObjectAuditEvent>().Where(e => e.State == EntityState.Added).Select(e => e.Entity));
         CaptureOverdueNotificationTransitions();
         CaptureTaskStatusTransitions();
         var (closedTaskIds, deletedUserIds, revokedUserIds) = CaptureTimeTrackingTransitions();
@@ -5623,6 +5639,7 @@ public class PaymentContext : DbContext
             return;
         }
 
+        StampSession(materializedEvents);
         Set<ObjectAuditEvent>().AddRange(materializedEvents);
         base.SaveChanges(acceptAllChangesOnSuccess);
     }
@@ -5643,8 +5660,19 @@ public class PaymentContext : DbContext
             return;
         }
 
+        StampSession(materializedEvents);
         Set<ObjectAuditEvent>().AddRange(materializedEvents);
         await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void StampSession(IEnumerable<ObjectAuditEvent> events)
+    {
+        var principal = _httpContextAccessor?.HttpContext?.User;
+        if (_acceptedAuditActor is not null || principal?.Identity?.IsAuthenticated != true ||
+            PayPlanner.Api.Services.AuthSessionClaims.SessionId(principal) is not { } sessionId ||
+            !int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId)) return;
+        foreach (var item in events)
+            if (item.ActorUserId == actorId) item.SessionId = sessionId;
     }
 
     private static List<ObjectAuditEvent> MaterializeAuditEvents(IReadOnlyCollection<PendingAuditEvent> pendingAuditEvents)
