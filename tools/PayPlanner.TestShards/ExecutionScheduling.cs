@@ -21,6 +21,8 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
             "ManagedCaseDocumentWireTests.RealBrowserFinancialLostReadyAcknowledgementDiscoversOriginalWinnerWithoutNewPost",
             "ManagedCaseDocumentWireTests.RealBrowserFinancialYandexCopiesPreserveAttemptAndUnsavedCaseFields",
             "ManagedCaseDocumentWireTests.RealBrowserGeneratedLostAckReplaysOriginalAttemptWithoutDuplicate",
+            // Keep the 15-second write barrier independent of concurrent test hosts.
+            "ManagedCaseDocumentWireTests.RealHttpGeneratedReservationLostLocalAckRecoversFrozenBytesWithYandexGateAcrossRestart",
             "MigrationsAssemblyStartupTests.ApiStartsAndMigratesWithItsOwnDependencyManifest",
             "StorageStageCapacityServiceTests.IndependentCheckpointWriterRetainsExactBoundaryAcrossKill",
             "StorageStageCapacityServiceTests.IndependentEvidenceZipMeasuresSuccessfulProducerResources",
