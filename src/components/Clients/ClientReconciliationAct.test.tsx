@@ -7,6 +7,15 @@ import { buildReconciliation } from "./clientReconciliationActUtils";
 import { apiService } from "../../services/api";
 import type { Act, Client, ClientBalanceTransaction, Contract, Invoice, Payment } from "../../types";
 
+const actor = vi.hoisted(() => ({ id: 7 }));
+vi.mock("../../contexts/AuthContext", () => ({
+  useAuth: () => ({ user: actor.id > 0 ? { id: actor.id } : null }),
+}));
+
+function seedDraft(draft: Record<string, unknown>) {
+  window.localStorage.setItem("pp.client_reconciliation_act.7.1.v2", JSON.stringify({ ownerId: 7, clientId: 1, draft }));
+}
+
 vi.mock("../../services/api", () => ({
   apiService: {
     getCasesV1: vi.fn(),
@@ -512,6 +521,7 @@ describe("buildReconciliation", () => {
 describe("ClientReconciliationAct", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    actor.id = 7;
     window.localStorage.clear();
     apiMock.getCasesV1.mockResolvedValue([
       {
@@ -582,6 +592,56 @@ describe("ClientReconciliationAct", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps separate saved drafts for A → B → A on the same client, preserving ownerless v1 data", async () => {
+    const oldKey = "pp.client_reconciliation_act.1.v1";
+    const oldValue = JSON.stringify({ number: "Без владельца", contractId: "5" });
+    window.localStorage.setItem(oldKey, oldValue);
+    const form = (clientId = 1) => <ClientReconciliationAct clientId={clientId} clientName="Клиент" client={null} />;
+    const editor = () => screen.getByLabelText<HTMLInputElement>("Номер акта");
+    const save = (number: string) => {
+      fireEvent.change(editor(), { target: { value: number } });
+      fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    };
+    const view = render(form());
+    expect(editor().value).not.toBe("Без владельца");
+    save("Акт первого");
+    actor.id = 8;
+    view.rerender(form());
+    expect(editor().value).not.toBe("Акт первого");
+    expect(editor().value).not.toBe("Без владельца");
+    save("Акт второго");
+    actor.id = 7;
+    view.rerender(form());
+    expect(editor().value).toBe("Акт первого");
+    view.rerender(form(2));
+    expect(editor().value).not.toBe("Акт первого");
+    actor.id = 8;
+    view.rerender(form());
+    expect(editor().value).toBe("Акт второго");
+    actor.id = 0;
+    view.rerender(form());
+    expect(screen.queryByLabelText("Номер акта")).toBeNull();
+    actor.id = 7;
+    view.rerender(form());
+    expect(editor().value).toBe("Акт первого");
+    await screen.findAllByText("По данным ООО ЭлитПраво");
+    expect(window.localStorage.getItem(oldKey)).toBe(oldValue);
+    expect(apiMock.saveClientReconciliationVersion).not.toHaveBeenCalled();
+    expect(apiMock.sendClientReconciliationEmail).not.toHaveBeenCalled();
+  });
+
+  it("ignores a mismatched draft envelope and never assigns it on mount", async () => {
+    const key = "pp.client_reconciliation_act.7.1.v2";
+    const value = JSON.stringify({ ownerId: 8, clientId: 1, draft: { number: "Чужой номер" } });
+    window.localStorage.setItem(key, value);
+    render(<ClientReconciliationAct clientId={1} clientName="Клиент" client={null} />);
+    await screen.findAllByText("По данным ООО ЭлитПраво");
+    expect(screen.queryByDisplayValue("Чужой номер")).toBeNull();
+    expect(window.localStorage.getItem(key)).toBe(value);
+    expect(apiMock.saveClientReconciliationVersion).not.toHaveBeenCalled();
+    expect(apiMock.sendClientReconciliationEmail).not.toHaveBeenCalled();
+  });
+
   it("renders the reconciliation table with CRM operations", async () => {
     render(
       <ClientReconciliationAct
@@ -642,9 +702,9 @@ describe("ClientReconciliationAct", () => {
   });
 
   it("saves, sends and attaches the signed copy to the same archived version", async () => {
-    window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
+    seedDraft({
       companyId: 100, contractId: "5", periodFrom: "2026-01-01", periodTo: "2026-02-28",
-    }));
+    });
     apiMock.getInvoices.mockResolvedValue({
       items: [invoice({
         sellerCompanyId: 100, invoiceEntityId: 88,
@@ -819,10 +879,10 @@ describe("ClientReconciliationAct", () => {
   });
 
   it("loads older invoice pages and uses the same opening balance and storno in the report and Excel", async () => {
-    window.localStorage.setItem("pp.client_reconciliation_act.1.v1", JSON.stringify({
+    seedDraft({
       periodFrom: "2026-02-01",
       periodTo: "2026-02-28",
-    }));
+    });
     apiMock.getInvoices
       .mockResolvedValueOnce({
         items: [invoice({ id: 11, number: "16", date: "2026-03-01" })],

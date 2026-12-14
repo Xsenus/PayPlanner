@@ -5,6 +5,7 @@ import { awaitAbortableRequest } from '../utils/awaitAbortableRequest';
 import { createActGuarded, type ActCreateOptions } from './actCreateAttempts';
 import { balanceApplicationInspectionPath, parseBalanceApplicationInspection, parseManagedBalanceApplicationResult, prepareBalanceApplicationCommand, type BalanceApplicationOwnerKind } from './balanceApplicationInspection';
 import { API_BASE_URL } from './apiBaseUrl';
+import { createSecurityCenterService } from './securityCenter';
 import { parseCompanyBankBindingReceipt, parseCompanyBankMatchReport } from './companyBankBindings';
 import { acknowledgeBalanceApplication, applyBalanceGuarded, balanceApplicationInFlight, cancelBalanceApplication,
   canContinueBalanceApplication, inspectBalanceApplication, openAcknowledgedBalanceApplication, pendingBalanceApplication, pendingBalanceApplications,
@@ -2212,6 +2213,7 @@ export interface SpreadsheetImportBatchDetailDto extends SpreadsheetImportBatchS
 
 export interface ObjectAuditEventDto {
   id: number;
+  sessionId?: string | null;
   objectType: string;
   objectId: number;
   action: string;
@@ -3258,6 +3260,7 @@ export interface TaskTimerCorrection { id: string; previousSeconds: number | nul
 export interface TaskTimerCorrections { items: TaskTimerCorrection[]; nextBeforeId: string | null }
 
 export class ApiService {
+  readonly securityCenter = createSecurityCenterService(<T>(path: string, options?: RequestInit) => this.request<T>(path, options));
   private readonly taskUploadKeys = new WeakMap<File, Map<string, string>>();
   private taskJournalSettingsRequest: Promise<TaskJournalSettingsDto> | null = null;
 

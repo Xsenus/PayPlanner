@@ -890,7 +890,7 @@ public sealed partial class ExternalAuthService
 
     /// <summary>
     /// Завершает OAuth-вход по уже загруженной записи state. Повторный поиск state не выполняется;
-    /// после выдачи результата запрос атомарно помечается использованным в текущем DbContext.
+    /// до выдачи результата запрос атомарно помечается использованным в текущем DbContext.
     /// </summary>
     private async Task<ExternalAuthStatusResponseDto> CompleteExternalSignInStatusAsync(
         ExternalAuthRequest request,
@@ -901,9 +901,9 @@ public sealed partial class ExternalAuthService
             .FirstOrDefaultAsync(x => x.Id == request.UserId!.Value, cancellationToken)
             ?? throw new InvalidOperationException("Пользователь внешней авторизации не найден.");
 
-        var result = await BuildCompletionResponseAsync(user, request.Provider, request.ReturnUrl, cancellationToken);
+        // Claim a one-use result before issuing a session. A losing poll must not replace the winner.
         return await TryConsumeExternalAuthRequestAsync(request, cancellationToken)
-            ? result
+            ? await BuildCompletionResponseAsync(user, request.Provider, request.ReturnUrl, cancellationToken)
             : BuildConsumedStatus(request.Provider, request.ReturnUrl);
     }
 
@@ -917,9 +917,8 @@ public sealed partial class ExternalAuthService
             .FirstOrDefaultAsync(x => x.Id == request.UserId!.Value, cancellationToken)
             ?? throw new InvalidOperationException("Пользователь Telegram-авторизации не найден.");
 
-        var result = await BuildCompletionResponseAsync(user, "telegram", "/", cancellationToken);
         return await TryConsumeTelegramAuthRequestAsync(request, cancellationToken)
-            ? result
+            ? await BuildCompletionResponseAsync(user, "telegram", "/", cancellationToken)
             : BuildConsumedStatus("telegram", null);
     }
 
@@ -1018,7 +1017,7 @@ public sealed partial class ExternalAuthService
             };
         }
 
-        var response = await _authService.BuildLoginResponseAsync(user, cancellationToken);
+        var response = await _authService.BuildLoginResponseAsync(user, cancellationToken, provider);
         return new ExternalAuthStatusResponseDto
         {
             Status = "completed",

@@ -19,6 +19,15 @@ export function ensureRestoredApiIdentity(): Promise<void> {
 
 /** Shared by authentication, business APIs and attachment/export downloads. */
 export const apiFetch: typeof fetch = (input, init) => {
+  // The API owns the HttpOnly device cookie. Never opt third-party requests into credentials.
+  if (init?.credentials === undefined && !(input instanceof Request)) {
+    const base = new URL(API_BASE_URL, globalThis.location?.href);
+    const target = new URL(String(input), globalThis.location?.href);
+    const prefix = base.pathname.replace(/\/$/, '');
+    if (base.origin === target.origin && (target.pathname === prefix || target.pathname.startsWith(`${prefix}/`))) {
+      init = { ...init, credentials: 'include' };
+    }
+  }
   if (!parseRestoredRuntimeMode(import.meta.env.VITE_RESTORED_RUNTIME_ISOLATION)) {
     return globalThis.fetch(input, init);
   }

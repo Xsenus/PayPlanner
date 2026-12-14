@@ -319,6 +319,37 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
     def test_installed_977_admits_only_the_reviewed_978_catalog_and_seed(self):
         self.check_installed_admits_reviewed_catalog('1.14.977', '1.14.978', 7, migration_count=273)
 
+    def test_security_center_requires_one_migration_from_exact_978_not_an_installed_only_plan(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-security-center.json')
+        self.assertEqual(self.plan['previousRevision'], '1ae00787b782f1faea18164f26f0f9b5c02a1396')
+        self.assertEqual(len(self.plan['expectedBaselineMigrationRows']), 273)
+        self.assertEqual(self.plan['expectedMigration'], '20261214080905_AddSecurityCenterPostgreSql')
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.979'])
+        original = copy.deepcopy(self.plan)
+        for change in [
+            dict(expectedMigration=None), dict(expectedMigration=original['expectedMigration']+'+Unexpected'),
+            dict(previousRevision='1d22c130013436b8f493225ddc7b2b9ee2b20ae0'),
+            dict(expectedReleaseSeeds=[]), dict(expectedPreviousApiSha256='f'*64),
+            dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1]),
+        ]:
+            self.plan = dict(original, **change)
+            self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+
+    def test_security_center_admits_only_the_reviewed_upgrade_and_protects_prior_tables(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-security-center.json')
+        for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
+            (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
+        for profile in ('andrey', 'case-workflow', 'security-center'):
+            with self.subTest(profile=profile):
+                path = self.root/f'deploy-{profile}-delta.json'
+                original = path.read_bytes()
+                path.write_text('{}')
+                self.assertIn('Reviewed unified schema fixture changed', self.admission(1).stderr)
+                path.write_bytes(original)
+        self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
+        self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
     def check_installed_admits_reviewed_catalog(self, installed_version, version, item_count, migration_count=267):
         self.use_payment_reconciliation_baseline(f'deployment-baseline-{installed_version}-installed.json')
         original = copy.deepcopy(self.plan)

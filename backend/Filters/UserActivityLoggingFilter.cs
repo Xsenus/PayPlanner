@@ -29,7 +29,11 @@ public class UserActivityLoggingFilter : IAsyncActionFilter
             return;
         }
 
-        if (httpContext.Request.Path.StartsWithSegments("/api/user-activity", StringComparison.OrdinalIgnoreCase))
+        // A background refresh is not evidence of a person working in the CRM.
+        if (httpContext.Request.Path.StartsWithSegments("/api/user-activity", StringComparison.OrdinalIgnoreCase)
+            || httpContext.Request.Path.StartsWithSegments("/api/security/activity", StringComparison.OrdinalIgnoreCase)
+            || (HttpMethods.IsGet(httpContext.Request.Method)
+                && httpContext.Request.Path.StartsWithSegments("/api/security/me", StringComparison.OrdinalIgnoreCase)))
         {
             await next();
             return;

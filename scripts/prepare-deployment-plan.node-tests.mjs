@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -76,7 +76,12 @@ test('selects only the reviewed 1.14.972 upgrade with its measured schema and co
   for (const file of files) {
     const dest = join(input.root, file);
     mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(resolve(file), dest);
+    // The old approval covers the context and snapshots before the security-center upgrade.
+    if (Object.hasOwn(review.migrationSourceFiles, file)) {
+      safeRelativePath(file);
+      writeFileSync(dest, execFileSync('git', ['cat-file', 'blob', `${release978InstalledRevision}:${file}`],
+        { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }));
+    } else copyFileSync(resolve(file), dest);
   }
   const { plan } = createPlan(input);
   assert.equal(plan.expectedBaselineMigrationRows.length, 267);
@@ -670,14 +675,83 @@ test('1.14.977 has exactly one reviewed entry over the audited 1.14.976 release'
   assert.deepEqual(baseline.expectedBaselineMigrationRows, installed.expectedBaselineMigrationRows);
 });
 
-test('the active package has exactly one new reviewed entry over the installed 1.14.977 release', () => {
+test('1.14.978 has exactly one reviewed entry over the installed 1.14.977 release', () => {
   const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.977-installed.json')));
   validateReviewedBaseline(baseline, resolve('.'));
-  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const current = catalogStartingAt('2026-12-13-payplanner-case-calendar-contacts');
   assert.equal(sha256(current), baseline.expectedReleaseCatalogSha256);
   const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.976-2546aa67f-installed.json')));
   const previous = catalogStartingAt('2026-12-13-payplanner-crm-feedback');
   assert.equal(sha256(previous), installed.expectedReleaseCatalogSha256);
   assert.deepEqual(JSON.parse(current), [...baseline.expectedReleaseSeeds, ...JSON.parse(previous)]);
   assert.deepEqual(baseline.expectedBaselineMigrationRows, installed.expectedBaselineMigrationRows);
+});
+
+test('1.14.979 preserves all 273 installed migration rows and adds exactly one reviewed release entry', () => {
+  const candidate = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-security-center.json')));
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.978-installed.json')));
+  const source = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.977-installed.json')));
+  assert.equal(candidate.previousRevision, '1ae00787b782f1faea18164f26f0f9b5c02a1396');
+  assert.deepEqual(candidate, { ...installed, expectedMigration: '20261214080905_AddSecurityCenterPostgreSql' });
+  assert.equal(installed.expectedMigration, null);
+  assert.equal(candidate.expectedBaselineMigrationRows.length, 273);
+  assert.deepEqual(candidate.expectedBaselineMigrationRows, source.expectedBaselineMigrationRows);
+  assert.deepEqual(candidate.expectedBaselineMigrations, source.expectedBaselineMigrations);
+  const previous = catalogStartingAt('2026-12-13-payplanner-case-calendar-contacts');
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  assert.equal(sha256(previous), source.expectedReleaseCatalogSha256);
+  assert.equal(sha256(current), candidate.expectedReleaseCatalogSha256);
+  assert.deepEqual(candidate.expectedReleaseSeeds.map(seed => seed.version), ['1.14.979']);
+  assert.deepEqual(JSON.parse(current), [...candidate.expectedReleaseSeeds, ...JSON.parse(previous)]);
+});
+
+test('rejects dropping, extending or redirecting the security migration even with the approved catalog', t => {
+  const candidate = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-security-center.json')));
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.978-installed.json')));
+  for (const patch of [{ expectedMigration: null }, { expectedMigration: securityCenterMigration + '+extra' },
+    { previousRevision: release977InstalledRevision }]) {
+    assert.throws(() => validateReviewedBaseline({ ...candidate, ...patch }, resolve('.')), /exact security-center migration/);
+  }
+  for (const key of ['expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256']) {
+    assert.throws(() => validateReviewedBaseline({ ...candidate, [key]: 'f'.repeat(64) }, resolve('.')), /security-center baseline differs/);
+  }
+  const input = fixture(t, false, false, readFileSync(resolve('backend/AppReleases/releases.json')));
+  input.operator.expectedPreviousRevision = release978InstalledRevision;
+  const profile = join(input.root, 'scripts/deployment-baseline-security-center.json');
+  writeFileSync(profile, JSON.stringify(candidate));
+  const source = join(input.root, 'scripts/deployment-baseline-1.14.978-installed.json');
+  writeFileSync(source, JSON.stringify({ ...installed, expectedBaselineMigrationRows: [] }));
+  assert.throws(() => createPlan(input), /Installed 1.14.978 evidence differs/);
+  writeFileSync(source, JSON.stringify(installed));
+  writeFileSync(join(input.root, 'scripts/deploy-security-center-review.json'), '{}');
+  assert.throws(() => createPlan(input), /Reviewed unified admission changed/);
+});
+
+test('admits the measured security-center upgrade only with its exact review, sources and schema delta', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, catalog);
+  input.operator.expectedPreviousRevision = release978InstalledRevision;
+  const reviewFile = 'scripts/deploy-security-center-review.json';
+  const deltaFile = 'scripts/deploy-security-center-delta.json';
+  const review = JSON.parse(readFileSync(resolve(reviewFile)));
+  for (const file of [reviewFile, deltaFile, 'scripts/deployment-baseline-1.14.978-installed.json',
+    'scripts/deployment-baseline-security-center.json', ...Object.keys(review.migrationSourceFiles)]) {
+    safeRelativePath(file);
+    const target = join(input.root, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(resolve(file), target);
+  }
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, release978InstalledRevision);
+  assert.equal(plan.expectedMigration, securityCenterMigration);
+  assert.deepEqual(plan.expectedReleaseSeeds, [JSON.parse(catalog)[0]]);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, plan.expectedReleaseSeeds);
+  assert.equal(plan.expectedProtectedTables.length, 16);
+  const migration = `backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${securityCenterMigration}.cs`;
+  for (const [file, message] of [[migration, /migration source changed/], [deltaFile, /schema fixture changed/],
+    [reviewFile, /unified admission changed/]]) {
+    writeFileSync(join(input.root, file), '{}');
+    assert.throws(() => createPlan(input), message);
+    copyFileSync(resolve(file), join(input.root, file));
+  }
 });

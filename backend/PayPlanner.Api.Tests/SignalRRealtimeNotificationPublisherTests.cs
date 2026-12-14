@@ -4,7 +4,6 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,15 +26,18 @@ public sealed class SignalRRealtimeNotificationPublisherTests
     [Fact]
     public async Task DurableUserNotification_PropagatesTransportFailure_WhileOrdinaryPublishStaysBestEffort()
     {
+        await using var db = await CreateDatabaseAsync();
         var hub = new RecordingHubContext();
         hub.ClientsRecorder.Proxy.ThrowOnSend = true;
-        var publisher = new SignalRRealtimeNotificationPublisher(hub, NullLogger<SignalRRealtimeNotificationPublisher>.Instance);
+        var publisher = new SignalRRealtimeNotificationPublisher(hub, NullLogger<SignalRRealtimeNotificationPublisher>.Instance, db);
         var notification = new UserNotification { Id = 1, RecipientUserId = 7, EventKey = "synthetic-event", Title = "Тест" };
         await publisher.PublishUserNotificationAsync(notification);
         await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishUserNotificationOrThrowAsync(notification));
         hub.ClientsRecorder.Proxy.ThrowOnSend = false;
         await publisher.PublishUserNotificationOrThrowAsync(notification);
-        Assert.Equal("user:7", hub.ClientsRecorder.RequestedGroup);
+        Assert.Equal("private:user:7:version:0:legacy", Assert.Single(hub.ClientsRecorder.RequestedGroups));
+        Assert.Null(hub.ClientsRecorder.RequestedGroup);
+        Assert.False(hub.ClientsRecorder.AllWasRequested);
         Assert.Equal(NotificationsHub.UserNotificationCreatedEvent, hub.ClientsRecorder.Proxy.LastMethodName);
     }
 
@@ -64,29 +66,9 @@ public sealed class SignalRRealtimeNotificationPublisherTests
     [Fact]
     public async Task RoleSignal_UsesRealAuthenticatedHubGroupsAcrossConnections()
     {
+        await using var db = await CreateDatabaseAsync();
         var ready = new HubConnectionsReady(3);
-        using var server = new TestServer(new WebHostBuilder()
-            .ConfigureServices(services =>
-            {
-                services.AddAuthorization();
-                services.AddSingleton(ready);
-                services.AddSingleton<HubConnectionsReadyFilter>();
-                services.AddSignalR(options => options.AddFilter<HubConnectionsReadyFilter>());
-            })
-            .Configure(app =>
-            {
-                app.UseWebSockets();
-                app.UseRouting();
-                app.Use(async (context, next) =>
-                {
-                    var id = context.Request.Query["syntheticUser"].ToString();
-                    if (id is "7" or "8")
-                        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id)], "synthetic"));
-                    await next();
-                });
-                app.UseAuthorization();
-                app.UseEndpoints(endpoints => endpoints.MapHub<NotificationsHub>(NotificationsHub.Path));
-            }));
+        using var server = HubServer(db.Database.GetConnectionString()!, ready);
         var sockets = new List<WebSocket>();
         try
         {
@@ -101,16 +83,6 @@ public sealed class SignalRRealtimeNotificationPublisherTests
             }
             await ready.AllConnected.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var publisher = new SignalRRealtimeNotificationPublisher(server.Services.GetRequiredService<IHubContext<NotificationsHub>>(), NullLogger<SignalRRealtimeNotificationPublisher>.Instance);
-            await using var sqlite = new SqliteConnection("Data Source=:memory:");
-            await sqlite.OpenAsync(overallTimeout.Token);
-            await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(sqlite).Options);
-            await db.Database.EnsureCreatedAsync(overallTimeout.Token);
-            db.Roles.AddRange(new Role { Id = 17, Name = "role-seven" }, new Role { Id = 18, Name = "role-eight" }, new Role { Id = 19, Name = "admin" });
-            db.Users.AddRange(
-                new User { Id = 7, RoleId = 17, Email = "seven@local", PasswordHash = "test", IsActive = true, IsApproved = true },
-                new User { Id = 8, RoleId = 18, Email = "eight@local", PasswordHash = "test", IsActive = true, IsApproved = true },
-                new User { Id = 9, RoleId = 19, Email = "admin@local", PasswordHash = "test", IsActive = true, IsApproved = true });
-            await db.SaveChangesAsync(overallTimeout.Token);
             var admin = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "9"), new Claim(ClaimTypes.Role, "admin")], "synthetic"));
             var controller = new RolePermissionsController(db, new RoleManagementAccessService(db), roleChangePublisher: publisher)
             {
@@ -134,6 +106,129 @@ public sealed class SignalRRealtimeNotificationPublisherTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReceiveFrameAsync(sockets[2], noMessage.Token));
         }
         finally { foreach (var socket in sockets) socket.Dispose(); }
+    }
+
+    [Fact]
+    public async Task PrivatePayloadRechecksAlreadyConnectedSocketsBeforeEachDelivery()
+    {
+        await using var db = await CreateDatabaseAsync();
+        var now = DateTime.UtcNow;
+        var sessions = Enumerable.Range(0, 5).Select(_ => new SecuritySession
+        {
+            UserId = 7,
+            StartedAt = now,
+            LastSeenAt = now,
+            ExpiresAt = now.AddHours(1),
+        }).ToArray();
+        db.SecuritySessions.AddRange(sessions);
+        await db.SaveChangesAsync();
+        var ready = new HubConnectionsReady(sessions.Length + 2);
+        using var server = HubServer(db.Database.GetConnectionString()!, ready);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var sockets = new List<WebSocket>();
+        try
+        {
+            var queries = sessions.Select(item => $"syntheticUser=7&sid={item.Id}").Append("syntheticUser=7").Append("syntheticUser=8");
+            foreach (var query in queries)
+            {
+                var socket = await server.CreateWebSocketClient().ConnectAsync(new Uri($"ws://localhost{NotificationsHub.Path}?{query}"), ct);
+                sockets.Add(socket);
+                await socket.SendAsync(Encoding.UTF8.GetBytes("{\"protocol\":\"json\",\"version\":1}\u001e"), WebSocketMessageType.Text, true, ct);
+                Assert.Equal("{}", (await ReceiveFrameAsync(socket, ct)).TrimEnd('\u001e'));
+            }
+            await ready.AllConnected.Task.WaitAsync(ct);
+            var publisher = new SignalRRealtimeNotificationPublisher(
+                server.Services.GetRequiredService<IHubContext<NotificationsHub>>(),
+                NullLogger<SignalRRealtimeNotificationPublisher>.Instance, db);
+            var notice = new UserNotification { Id = 1, RecipientUserId = 7, Title = "Private test", EventKey = "fixture" };
+
+            async Task CheckDelivery(int allowed)
+            {
+                await publisher.PublishUserNotificationOrThrowAsync(notice, cancellationToken: ct);
+                // A payload-free broadcast marks the end of this delivery on every open socket.
+                await publisher.PublishTaskJournalChangedOrThrowAsync(ct);
+                for (var index = 0; index < sockets.Count; index++)
+                {
+                    var targets = new List<string>();
+                    while (!targets.Contains(NotificationsHub.TaskJournalChangedEvent))
+                    {
+                        var frame = await ReceiveFrameAsync(sockets[index], ct);
+                        Assert.NotEmpty(frame);
+                        foreach (var part in frame.Split('\u001e', StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            using var message = JsonDocument.Parse(part);
+                            if (message.RootElement.TryGetProperty("target", out var target))
+                                targets.Add(target.GetString()!);
+                        }
+                    }
+                    if (index < allowed)
+                        Assert.Equal(new[] { NotificationsHub.UserNotificationCreatedEvent, NotificationsHub.TaskJournalChangedEvent }, targets);
+                    else
+                        Assert.Equal(NotificationsHub.TaskJournalChangedEvent, Assert.Single(targets));
+                }
+            }
+
+            await CheckDelivery(6); // Five active sessions and one valid legacy connection.
+            sessions[1].EndedAt = now;
+            sessions[2].LockedAt = now;
+            sessions[3].ExpiresAt = now;
+            sessions[4].PinUntil = now;
+            db.SecurityPreferences.Add(new SecurityPreference { UserId = 7, RequireSession = true });
+            await db.SaveChangesAsync(ct);
+            await CheckDelivery(1);
+            await db.Users.Where(user => user.Id == 7).ExecuteUpdateAsync(set => set.SetProperty(user => user.AuthTokenVersion, 1), ct);
+            await CheckDelivery(0);
+        }
+        finally { foreach (var socket in sockets) socket.Dispose(); }
+    }
+
+    private static TestServer HubServer(string connectionString, HubConnectionsReady ready)
+        => new(new WebHostBuilder()
+            .UseSetting("BackgroundServices:Enabled", "false").UseSetting("Email:Enabled", "false")
+            .ConfigureServices(services =>
+            {
+                services.AddAuthorization();
+                services.AddScoped(_ => OpenContext(connectionString));
+                services.AddSingleton(ready);
+                services.AddSingleton<HubConnectionsReadyFilter>();
+                services.AddSignalR(options => options.AddFilter<HubConnectionsReadyFilter>());
+            })
+            .Configure(app =>
+            {
+                app.UseWebSockets();
+                app.UseRouting();
+                app.Use(async (context, next) =>
+                {
+                    var id = context.Request.Query["syntheticUser"].ToString();
+                    if (id is "7" or "8")
+                    {
+                        var identity = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, id)], "synthetic");
+                        if (context.Request.Query.TryGetValue("sid", out var sid))
+                            identity.AddClaim(new Claim(AuthSessionClaims.SessionIdClaimType, sid.ToString()));
+                        context.User = new ClaimsPrincipal(identity);
+                    }
+                    await next();
+                });
+                app.UseAuthorization();
+                app.UseEndpoints(endpoints => endpoints.MapHub<NotificationsHub>(NotificationsHub.Path));
+            }));
+
+    private static PaymentContext OpenContext(string connectionString)
+        => new(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connectionString).Options);
+
+    private static async Task<PaymentContext> CreateDatabaseAsync()
+    {
+        var db = OpenContext($"Data Source=signalr-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False");
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        db.Roles.AddRange(new Role { Id = 17, Name = "role-seven" }, new Role { Id = 18, Name = "role-eight" }, new Role { Id = 19, Name = "admin" });
+        db.Users.AddRange(
+            new User { Id = 7, RoleId = 17, Email = "seven@local", PasswordHash = "test", IsActive = true, IsApproved = true },
+            new User { Id = 8, RoleId = 18, Email = "eight@local", PasswordHash = "test", IsActive = true, IsApproved = true },
+            new User { Id = 9, RoleId = 19, Email = "admin@local", PasswordHash = "test", IsActive = true, IsApproved = true });
+        await db.SaveChangesAsync();
+        return db;
     }
 
     private static async Task<string> ReceiveFrameAsync(WebSocket socket, CancellationToken cancellationToken)

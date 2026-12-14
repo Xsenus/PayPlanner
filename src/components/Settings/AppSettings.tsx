@@ -56,6 +56,8 @@ const NotificationSettings = lazy(() => import('./NotificationSettings')
 const SpreadsheetImportSettings = lazy(() => import('./SpreadsheetImportSettings')
   .then((module) => ({ default: module.SpreadsheetImportSettings })));
 
+const SecurityCenter = lazy(() => import('../Security/SecurityCenter').then(module => ({ default: module.SecurityCenter })));
+
 function SettingsPanelLoading() {
   return <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-500">Загрузка настроек…</div>;
 }
@@ -70,6 +72,7 @@ type SettingsSection =
   | 'yandex-disk'
   | 's3-storage'
   | 'users-online'
+  | 'security-center'
   | 'app-releases'
   | 'auth-providers'
   | 'db-maintenance'
@@ -100,6 +103,7 @@ const SETTINGS_SECTIONS: SettingsSection[] = [
   'yandex-disk',
   's3-storage',
   'users-online',
+  'security-center',
   'app-releases',
   'auth-providers',
   'db-maintenance',
@@ -165,6 +169,7 @@ function pushSettingsSectionToUrl(section: SettingsSection, integrationTab: Inte
 
   const url = new URL(window.location.href);
   url.searchParams.set(SETTINGS_SECTION_PARAM, section);
+  if (url.hash.startsWith('#security-session=')) url.hash = '';
   if (section === 'integrations') {
     url.searchParams.set(INTEGRATION_TAB_PARAM, integrationTab);
   } else {
@@ -286,6 +291,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     if (activeSection === 'yandex-disk') return 'Я.Диск';
     if (activeSection === 's3-storage') return 'S3-хранилища';
     if (activeSection === 'users-online') return 'Пользователи онлайн';
+    if (activeSection === 'security-center') return 'Центр безопасности';
     if (activeSection === 'app-releases') return 'Версия приложения и обновления';
     if (activeSection === 'auth-providers') return 'Внешняя авторизация';
     if (activeSection === 'db-maintenance') return 'Обслуживание базы данных';
@@ -994,6 +1000,16 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                   >
                     Авторизация и вход
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSection('security-center')}
+                    className={settingsNavItemClass(activeSection === 'security-center')}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4" />
+                      Центр безопасности
+                    </span>
+                  </button>
                   </>
                   )}
                   {!restrictedSettingsMode && (
@@ -1432,6 +1448,12 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
             )}
 
             {activeSection === 'users-online' && !restrictedSettingsMode && <UserOnlineSettings />}
+            {activeSection === 'security-center' && isAdminRole && (
+              <Suspense fallback={<SettingsPanelLoading />}>
+                <SecurityCenter admin timeZoneId={timeZoneId}
+                  initialSessionId={new URLSearchParams(window.location.hash.slice(1)).get('security-session') || undefined} />
+              </Suspense>
+            )}
 
             {activeSection === 'app-releases' && !restrictedSettingsMode && <AppVersionSettings />}
 

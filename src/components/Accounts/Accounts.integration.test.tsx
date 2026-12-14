@@ -1498,6 +1498,8 @@ describe('Accounts integration', () => {
 
     await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(999));
     await waitFor(() => expect(clearInvoiceEditorDraftMock).toHaveBeenCalledTimes(1));
+    expect(peekInvoiceEditorDraftMock).toHaveBeenCalledWith(7);
+    expect(clearInvoiceEditorDraftMock).toHaveBeenCalledWith(7);
     await waitFor(() => expect(onRouteInvoiceChange).toHaveBeenCalledWith(null));
     expect(await screen.findByRole('button', { name: '24' })).toBeTruthy();
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -3156,7 +3156,7 @@ export function InvoiceModal({
         : (form.legalEntityId ? Number(form.legalEntityId) : form.expenseLegalEntityId ? Number(form.expenseLegalEntityId) : null);
 
     if (isPageMode) {
-      storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+      storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     }
     onCreateActPage(
       {
@@ -3182,6 +3182,7 @@ export function InvoiceModal({
     return true;
   }, [
     buildInvoiceEditorDraft,
+    currentUser?.id,
     draftAct.amount,
     draftAct.comment,
     draftAct.date,
@@ -3204,7 +3205,7 @@ export function InvoiceModal({
   ]);
 
   const handleOpenClientCard = (clientId: number) => {
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     onOpenClient?.(clientId);
   };
 
@@ -3213,11 +3214,11 @@ export function InvoiceModal({
       return;
     }
 
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     onOpenActPage(act.id, {
       invoiceId: invoice?.id ?? null,
     });
-  }, [buildInvoiceEditorDraft, invoice?.id, onOpenActPage]);
+  }, [buildInvoiceEditorDraft, currentUser?.id, invoice?.id, onOpenActPage]);
 
   const paymentsReadError = paymentsError || (mode === 'edit' && !canViewPayments ? 'Недостаточно прав для просмотра платежей.' : null);
   const paymentsReadBlocked = mode === 'edit' && canViewPayments && (paymentsLoading || Boolean(paymentsError));

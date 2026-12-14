@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Hubs;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -162,6 +163,74 @@ public sealed class NotesHubTests
 
         await hub.JoinBoard(board.Id);
 
+        Assert.DoesNotContain(NotesHub.BoardGroup(board.Id), groups.AddedGroupNames);
+    }
+
+    [Theory]
+    [InlineData("otherOwner")]
+    [InlineData("duplicateSession")]
+    [InlineData("malformedSession")]
+    [InlineData("duplicateUser")]
+    [InlineData("revokedVersion")]
+    [InlineData("forbiddenLegacy")]
+    public async Task PrivateGroupsRejectForeignOrAmbiguousIdentitiesInBothHubs(string condition)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db);
+        var other = await CreateUserAsync(db);
+        var session = new SecuritySession
+        {
+            UserId = condition == "otherOwner" ? other.Id : user.Id,
+            StartedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1),
+        };
+        db.SecuritySessions.Add(session);
+        db.SecurityPreferences.Add(new SecurityPreference { UserId = user.Id, RequireSession = true });
+        await db.SaveChangesAsync();
+        foreach (var notes in new[] { false, true })
+        {
+            var context = new FakeHubCallerContext(user);
+            var claims = (ClaimsIdentity)context.User!.Identity!;
+            if (condition != "forbiddenLegacy")
+                claims.AddClaim(new Claim(AuthSessionClaims.SessionIdClaimType, condition == "malformedSession" ? "invalid" : session.Id));
+            if (condition == "duplicateSession") claims.AddClaim(new Claim(AuthSessionClaims.SessionIdClaimType, session.Id));
+            if (condition == "duplicateUser") claims.AddClaim(new Claim(ClaimTypes.NameIdentifier, other.Id.ToString()));
+            if (condition == "revokedVersion") claims.AddClaim(AuthSessionClaims.CreateTokenVersionClaim(2));
+            var groups = new FakeGroupManager();
+            Hub hub = notes ? new NotesHub(db) : new NotificationsHub(db);
+            hub.Context = context;
+            hub.Groups = groups;
+            await hub.OnConnectedAsync();
+            Assert.True(context.Aborted);
+            Assert.Empty(groups.AddedGroupNames);
+        }
+    }
+
+    [Fact]
+    public async Task JoinBoardRechecksSessionAfterInitialConnection()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db);
+        var session = new SecuritySession
+        {
+            UserId = owner.Id,
+            StartedAt = DateTime.UtcNow,
+            ExpiresAt = DateTime.UtcNow.AddHours(1),
+        };
+        var board = new StickyNoteBoard { Title = "Общее", Visibility = StickyNoteBoardVisibility.Shared, Background = "cork" };
+        db.SecuritySessions.Add(session);
+        db.StickyNoteBoards.Add(board);
+        await db.SaveChangesAsync();
+        var context = new FakeHubCallerContext(owner);
+        ((ClaimsIdentity)context.User!.Identity!).AddClaim(new Claim(AuthSessionClaims.SessionIdClaimType, session.Id));
+        var groups = new FakeGroupManager();
+        var hub = new NotesHub(db) { Context = context, Groups = groups };
+        await hub.OnConnectedAsync();
+        Assert.Equal($"private:user:{owner.Id}:version:0:sid:{session.Id}", Assert.Single(groups.AddedGroupNames));
+
+        await db.SecuritySessions.ExecuteUpdateAsync(change => change.SetProperty(item => item.EndedAt, DateTime.UtcNow));
+        await hub.JoinBoard(board.Id);
+        Assert.True(context.Aborted);
         Assert.DoesNotContain(NotesHub.BoardGroup(board.Id), groups.AddedGroupNames);
     }
 

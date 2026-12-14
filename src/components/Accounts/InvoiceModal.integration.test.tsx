@@ -3982,6 +3982,7 @@ describe('InvoiceModal integration', () => {
 
       expect(screen.queryByLabelText('Номер акта')).toBeNull();
       expect(storeInvoiceEditorDraftMock).toHaveBeenCalledTimes(1);
+      expect(storeInvoiceEditorDraftMock.mock.calls[0]?.[1]).toBe(7);
       expect(storeInvoiceEditorDraftMock.mock.calls[0]?.[0]).toMatchObject({
         invoiceId: 618,
         mode: 'edit',

@@ -1738,6 +1738,44 @@ public sealed class StickyNotesControllerTests
     }
 
     [Fact]
+    public async Task UpdateBoard_PrivatePayloadSkipsRevokedAndLockedMemberSessions()
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db);
+        var member = await CreateUserAsync(db);
+        var outsider = await CreateUserAsync(db);
+        var board = new StickyNoteBoard
+        {
+            Title = "Доска",
+            Visibility = StickyNoteBoardVisibility.Personal,
+            Background = "cork",
+            OwnerUserId = owner.Id,
+            OwnerUserName = owner.FullName,
+            Members = [new StickyNoteBoardMember { UserId = member.Id, Role = "viewer" }],
+        };
+        db.StickyNoteBoards.Add(board);
+        var now = DateTime.UtcNow;
+        var active = new SecuritySession { UserId = member.Id, StartedAt = now, ExpiresAt = now.AddHours(1) };
+        db.SecuritySessions.AddRange(active,
+            new SecuritySession { UserId = member.Id, StartedAt = now, ExpiresAt = now.AddHours(1), EndedAt = now },
+            new SecuritySession { UserId = member.Id, StartedAt = now, ExpiresAt = now.AddHours(1), LockedAt = now },
+            new SecuritySession { UserId = outsider.Id, StartedAt = now, ExpiresAt = now.AddHours(1) });
+        db.SecurityPreferences.Add(new SecurityPreference { UserId = member.Id, RequireSession = true });
+        await db.SaveChangesAsync();
+
+        var hub = new FakeNotesHubContext();
+        var result = await CreateController(db, owner, hub).UpdateBoard(board.Id, new UpdateStickyNoteBoardRequest
+        {
+            Title = "Новая доска",
+            Background = "gray",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(result.Result);
+        Assert.Equal(2, hub.SentGroupNames.Count);
+        Assert.Contains(NotesHub.UserGroup(owner.Id), hub.SentGroupNames);
+        Assert.Contains($"private:user:{member.Id}:version:0:sid:{active.Id}", hub.SentGroupNames);
+    }
+
+    [Fact]
     public async Task UpdateBoard_PublishesRealtimeEventToBoardRecipients()
     {
         await using var db = await CreateContextAsync();

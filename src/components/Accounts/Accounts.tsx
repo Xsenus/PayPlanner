@@ -1355,12 +1355,12 @@ export function Accounts({
   }, [actModalOpen, ensureActLookups]);
 
   const openCreateModal = useCallback((draft: InvoiceEditorDraftState | null = null) => {
-    clearInvoiceEditorDraft();
+    clearInvoiceEditorDraft(user?.id);
     setSelectedInvoice(null);
     setResumeInvoiceDraft(draft);
     setModalError(null);
     setModalOpen(true);
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!initialCreateDraft || !canCreate) return;
@@ -1369,7 +1369,7 @@ export function Accounts({
   }, [canCreate, initialCreateDraft, onInitialCreateDraftHandled, openCreateModal]);
 
   const openEditPage = useCallback((invoiceId: number, draft: InvoiceEditorDraftState | null = null) => {
-    clearInvoiceEditorDraft();
+    clearInvoiceEditorDraft(user?.id);
     if (pageEditingInvoiceId === invoiceId) {
       setResumeInvoiceDraft(draft);
       setModalError(null);
@@ -1381,7 +1381,7 @@ export function Accounts({
     setResumeInvoiceDraft(draft);
     setModalError(null);
     onRouteInvoiceChange?.(invoiceId);
-  }, [onRouteInvoiceChange, pageEditingInvoiceId]);
+  }, [onRouteInvoiceChange, pageEditingInvoiceId, user?.id]);
 
   useEffect(() => {
     if (!pageEditingInvoiceId) return;
@@ -1397,9 +1397,9 @@ export function Accounts({
         setPageEditingInvoice(invoice);
       } catch (err) {
         if (!active) return;
-        const persistedDraft = peekInvoiceEditorDraft();
+        const persistedDraft = peekInvoiceEditorDraft(user?.id);
         if (persistedDraft?.mode === 'edit' && persistedDraft.invoiceId === requestedInvoiceId) {
-          clearInvoiceEditorDraft();
+          clearInvoiceEditorDraft(user?.id);
         }
         toast.error(extractDisplayErrorMessage(err, 'Не удалось загрузить счет.'));
         setPageEditingInvoiceId(null);
@@ -1420,30 +1420,31 @@ export function Accounts({
     return () => {
       active = false;
     };
-  }, [onRouteInvoiceChange, pageEditingInvoiceId, toast]);
+  }, [onRouteInvoiceChange, pageEditingInvoiceId, toast, user?.id]);
 
   useEffect(() => {
     if (modalOpen || pageEditingInvoiceId) return;
 
-    const draft = peekInvoiceEditorDraft();
+    const draft = peekInvoiceEditorDraft(user?.id);
     if (!draft) return;
 
     if (draft.mode === 'create') {
-      openCreateModal(draft);
+      if (canCreate) openCreateModal(draft);
       return;
     }
 
+    if (!canEdit) return;
     if (!draft.invoiceId) {
-      clearInvoiceEditorDraft();
+      clearInvoiceEditorDraft(user?.id);
       return;
     }
 
     openEditPage(draft.invoiceId, draft);
-  }, [modalOpen, openCreateModal, openEditPage, pageEditingInvoiceId]);
+  }, [canCreate, canEdit, modalOpen, openCreateModal, openEditPage, pageEditingInvoiceId, user?.id]);
 
   useEffect(() => {
     if (!canEdit) return;
-    if (peekInvoiceEditorDraft()) return;
+    if (peekInvoiceEditorDraft(user?.id)) return;
     let raw: string | null = null;
     try {
       raw = localStorage.getItem('pp.openInvoiceId');
@@ -1458,10 +1459,10 @@ export function Accounts({
     }
     openEditPage(targetId);
     try { localStorage.removeItem('pp.openInvoiceId'); } catch { /** */ }
-  }, [canEdit, openEditPage]);
+  }, [canEdit, openEditPage, user?.id]);
 
   const closeModal = () => {
-    clearInvoiceEditorDraft();
+    clearInvoiceEditorDraft(user?.id);
     setModalOpen(false);
     setSelectedInvoice(null);
     setResumeInvoiceDraft(null);
@@ -1470,7 +1471,7 @@ export function Accounts({
   };
 
   const closeEditPage = (options?: { restoreClientContext?: boolean }) => {
-    clearInvoiceEditorDraft();
+    clearInvoiceEditorDraft(user?.id);
     setPageEditingInvoiceId(null);
     setPageEditingInvoice(null);
     setPageInvoiceLoading(false);
@@ -1487,13 +1488,13 @@ export function Accounts({
       return;
     }
 
-    const draft = peekInvoiceEditorDraft();
-    if (draft?.invoiceId === routeInvoiceId) {
+    const draft = peekInvoiceEditorDraft(user?.id);
+    if (canEdit && draft?.invoiceId === routeInvoiceId) {
       return;
     }
 
     openEditPage(routeInvoiceId);
-  }, [openEditPage, pageEditingInvoiceId, routeInvoiceId]);
+  }, [canEdit, openEditPage, pageEditingInvoiceId, routeInvoiceId, user?.id]);
 
   const openClientFromEditor = (clientId: number) => {
     onOpenClient?.(clientId);

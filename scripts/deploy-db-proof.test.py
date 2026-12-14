@@ -1177,5 +1177,173 @@ class InstalledAndreyTests(unittest.TestCase):
 
 
 
+class SecurityCenterAdmissionTests(unittest.TestCase):
+    compare = DatabaseProofTests.compare
+    refresh_proof_pair = DatabaseProofTests.refresh_proof_pair
+    add_seed = DatabaseProofTests.add_seed
+
+    def setUp(self):
+        DatabaseProofTests.setUp(self)
+        DatabaseProofTests.configure_installed_catalog(self, annual=True)
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-security-center.json'))
+        self.installed = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.978-installed.json'))
+        self.assertEqual(dict(self.plan, expectedMigration=None), self.installed)
+        self.assertEqual(self.plan['previousRevision'], proof.SECURITY_CENTER_REVISION)
+        self.assertEqual(self.plan['expectedMigration'], proof.SECURITY_CENTER_MIGRATION)
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.979'])
+        self.assertEqual(len(self.plan['expectedBaselineMigrations']), 273)
+        self.assertEqual(self.sha(self.plan), proof.SECURITY_CENTER_BASELINE_SHA256)
+        self.assertEqual(self.sha(self.installed), proof.SECURITY_CENTER_INSTALLED_BASELINE_SHA256)
+
+    @staticmethod
+    def sha(value):
+        return hashlib.sha256(proof.canonical(value).encode()).hexdigest()
+
+    def test_unqualified_review_and_upgrade_without_exact_revision_are_denied(self):
+        with patch.object(proof, 'SECURITY_CENTER_REVIEW_SHA256', 'not-approved'):
+            with self.assertRaisesRegex(AssertionError, 'qualification not approved'):
+                proof.validate_candidate_plan(self.plan)
+        for invalid in [self.installed, dict(self.plan, previousRevision=proof.CRM_INSTALLED_REVISION),
+                        dict(self.plan, expectedMigration=proof.SECURITY_CENTER_MIGRATION + '+extra'),
+                        dict(self.plan, expectedMigration=proof.CASE_WORKFLOW_MIGRATIONS),
+                        dict(self.plan, expectedBaselineMigrations=self.plan['expectedBaselineMigrations'][:-1]),
+                        dict(self.plan, expectedReleaseSeeds=[]), dict(self.plan, expectedPreviousApiSha256='0'*64)]:
+            with self.assertRaisesRegex(AssertionError, 'Security center requires|security center installed baseline differs'):
+                proof.validate_candidate_plan(invalid)
+
+    def qualified_fixture(self):
+        self.review = proof.reviewed_unified(proof.SECURITY_CENTER_MIGRATION)
+        self.delta = proof.reviewed_unified_delta(self.review)
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [proof.SECURITY_CENTER_MIGRATION])
+        self.before.update(migrationRows=self.plan['expectedBaselineMigrationRows'], serverVersionNum=180006)
+        self.before['controls']['migrations'] = self.plan['expectedBaselineMigrations']
+        for name in self.delta.keys() - {'columns', 'migrations'}:
+            self.before['schemaObjects'].setdefault(name, [])
+        self.before['schemaObjects']['relations'] = [dict(name=name, kind='r', owner='test_role')
+            for name in ('__EFMigrationsHistory', 'Users', 'ObjectAuditEvents')]
+        case = proof.reviewed_unified_delta(proof.reviewed_unified(proof.CASE_WORKFLOW_MIGRATIONS))
+        tables = sorted(set(proof.installed_unified_tables(case)) | {'ObjectAuditEvents', 'Users'})
+        self.assertEqual(proof.unified_existing_tables(self.delta), tables)
+        self.assertEqual(proof.unified_added_columns(self.delta), [('ObjectAuditEvents', 'SessionId')])
+        self.before['unifiedProjectionColumns'] = {}
+        for table in tables:
+            columns = [column['name'] for column in self.before['schemaColumns'] if column['table'] == table]
+            if not columns:
+                columns = ['Id']
+                if table == 'ObjectAuditEvents':
+                    columns += ['Description', 'MetadataJson']
+                if table == 'Users':
+                    columns += ['AuthTokenVersion']
+                self.before['schemaColumns'].extend(dict(table=table, name=name) for name in columns)
+            self.before['unifiedProjectionColumns'][table] = columns
+        self.before['unifiedFingerprints'] = [dict(table=table, count=1, hash='f'*32) for table in tables]
+        self.before['unifiedNewColumnCounts'] = {'ObjectAuditEvents.SessionId': None}
+        self.before['unifiedNewTableCounts'] = dict.fromkeys(proof.SECURITY_CENTER_TABLES)
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        self.enterContext(patch.object(proof, 'CASE_INSTALLED_SCHEMA_SHA256', self.sha(schema)))
+        self.refresh_proof_pair()
+
+    def apply_fixture(self):
+        self.after['schemaColumns'].extend(copy.deepcopy(self.delta['columns']['added']))
+        self.after['migrationRows'].extend(copy.deepcopy(self.delta['migrations']['added']))
+        self.after['controls']['migrations'].append(proof.SECURITY_CENTER_MIGRATION)
+        for key in ('unifiedNewTableCounts', 'unifiedNewColumnCounts'):
+            self.after[key] = dict.fromkeys(self.before[key], 0)
+        for name in self.after['schemaObjects']:
+            for index, row in enumerate(self.delta[name]['added'], start=1):
+                item = dict(row)
+                if 'owner' in item:
+                    item['owner'] = 'test_role'
+                if name == 'triggers':
+                    trigger = 'RI_ConstraintTrigger_' + item['name'][-3] + '_' + str(index)
+                    item['definition'] = item['definition'].replace(item['name'], trigger)
+                    item['name'] = trigger
+                self.after['schemaObjects'][name].append(item)
+        self.add_seed(self.plan['expectedReleaseSeeds'][0])
+
+    def test_security_center_upgrade_requires_exact_baseline_schema_delta_and_owners(self):
+        self.qualified_fixture()
+        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 273)
+        self.apply_fixture()
+        result = self.compare('startup')
+        self.assertEqual(result['reviewedReleaseSeeds'], 1)
+        self.assertEqual(len(self.after['migrationRows']), 274)
+        with self.assertRaises(AssertionError):
+            self.compare('unchanged')
+        original = self.after
+        for mutate, error in [
+            (lambda p: p['schemaObjects']['types'][0].update(owner='other'), 'Unexpected migration object owner'),
+            (lambda p: p['schemaObjects']['relations'][-1].update(owner='other'), 'Unexpected migration object owner'),
+            (lambda p: p['schemaObjects']['indexes'].pop(), 'Unexpected migration schema'),
+            (lambda p: p['schemaObjects']['triggers'][0].update(enabled='D'), 'Unexpected migration schema'),
+            (lambda p: p['schemaObjects']['sequences'][0].update(increment=2), 'Unexpected migration schema'),
+            (lambda p: p['schemaColumns'].append(dict(table='Users', name='Extra')), 'Unexpected migration schema'),
+            (lambda p: p['migrationRows'][-1].update(ProductVersion='0.0.0'), 'Unexpected migration schema'),
+            (lambda p: p['controls']['migrations'].append('extra'), 'Unexpected migration IDs'),
+            (lambda p: p['releaseItems'][-1].update(Text='altered'), 'release item content'),
+        ]:
+            with self.subTest(error=error):
+                self.after = copy.deepcopy(original)
+                mutate(self.after)
+                with self.assertRaisesRegex(AssertionError, error):
+                    self.compare('startup')
+        self.before['schemaObjects']['relations'][0]['owner'] = 'both-snapshots-edited'
+        self.refresh_proof_pair()
+        with self.assertRaisesRegex(AssertionError, 'schema or ownership differs'):
+            self.compare('unchanged')
+
+    def test_security_center_requires_all_existing_rows_and_empty_new_structures(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        for key in ('unifiedNewColumnCounts', 'unifiedNewTableCounts'):
+            for table in self.after[key]:
+                with self.subTest(table=table):
+                    self.after[key][table] = 1
+                    with self.assertRaisesRegex(AssertionError, 'Unexpected data'):
+                        self.compare('startup')
+                    self.after[key][table] = 0
+        for table in ('ObjectAuditEvents', 'Users', 'CaseJournalEntries', 'ClientBalanceTransactions'):
+            with self.subTest(table=table):
+                row = next(row for row in self.after['unifiedFingerprints'] if row['table'] == table)
+                row['hash'] = 'a'*32
+                with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                    self.compare('startup')
+                row['hash'] = 'f'*32
+        self.before['unifiedProjectionColumns']['ObjectAuditEvents'].remove('MetadataJson')
+        self.refresh_proof_pair()
+        with self.assertRaisesRegex(AssertionError, 'Complete unified row projection required'):
+            self.compare('unchanged')
+
+    def test_security_center_rejects_changed_review_delta_and_unexpected_qualification_scope(self):
+        self.qualified_fixture()
+        read_json = proof.read_json
+        changed = {'deploy-security-center-review.json': dict(self.review, postgresVersion='180007')}
+
+        def read(path):
+            name = Path(path).name
+            return changed[name] if name in changed else read_json(path)
+
+        self.enterContext(patch.object(proof, 'read_json', read))
+        with self.assertRaisesRegex(AssertionError, 'admission changed'):
+            proof.validate_candidate_plan(self.plan)
+        changed = {'deploy-security-center-delta.json': copy.deepcopy(self.delta)}
+        changed['deploy-security-center-delta.json']['columns']['added'][0]['type'] = 'tampered'
+        with self.assertRaisesRegex(AssertionError, 'schema fixture changed'):
+            proof.validate_candidate_plan(self.plan)
+        for mutate in [
+            lambda d: d['constraints']['removed'].append(dict(table='Users')),
+            lambda d: d['columns']['added'].append(dict(table='Users', name='unexpected')),
+            lambda d: next(row for row in d['columns']['added'] if row['table']=='ObjectAuditEvents').update(nullable=False),
+            lambda d: d['relations']['added'].append(dict(kind='r', name='unexpected')),
+            lambda d: d['routines']['added'].append(dict(name='unexpected')),
+            lambda d: d['triggers']['added'][0].update(internal=False),
+            lambda d: d['migrations']['added'][0].update(ProductVersion='0.0.0'),
+        ]:
+            delta = copy.deepcopy(self.delta)
+            mutate(delta)
+            with self.assertRaises(AssertionError):
+                proof.validate_security_delta(delta)
+
+
 if __name__ == '__main__':
     unittest.main()

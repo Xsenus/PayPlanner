@@ -10,6 +10,7 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Notes;
+using PayPlanner.Api.Services.Security;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -49,15 +50,18 @@ public sealed class StickyNotesController : ControllerBase
     private readonly PaymentContext _db;
     private readonly IHubContext<NotesHub> _hub;
     private readonly INotificationService? _notificationService;
+    private readonly TimeProvider _clock;
 
     public StickyNotesController(
         PaymentContext db,
         IHubContext<NotesHub> hub,
-        INotificationService? notificationService = null)
+        INotificationService? notificationService = null,
+        TimeProvider? clock = null)
     {
         _db = db;
         _hub = hub;
         _notificationService = notificationService;
+        _clock = clock ?? TimeProvider.System;
     }
 
     [HttpGet("boards")]
@@ -858,14 +862,16 @@ public sealed class StickyNotesController : ControllerBase
             throw new InvalidOperationException("Sticky note realtime payload board does not match the event board.");
         }
 
-        var recipientUserIds = await GetBoardRealtimeRecipientUserIdsAsync(boardId, ct);
-        if (recipientUserIds.Count == 0)
+        var recipients = await GetBoardRealtimeRecipientsAsync(boardId, ct);
+        if (recipients is null) return;
+        var groups = await RealtimeSessionGroups.ForRecipientsAsync(_db, recipients, _clock.GetUtcNow().UtcDateTime, ct);
+        if (groups.Length == 0)
         {
             return;
         }
 
         await _hub.Clients
-            .Groups(recipientUserIds.Select(NotesHub.UserGroup).Distinct(StringComparer.Ordinal).ToList())
+            .Groups(groups)
             .SendAsync(
                 NotesHub.BoardChangedEvent,
                 new StickyNoteRealtimeEventDto
@@ -883,13 +889,19 @@ public sealed class StickyNotesController : ControllerBase
 
     private async Task<IReadOnlyList<int>> GetBoardRealtimeRecipientUserIdsAsync(int boardId, CancellationToken ct)
     {
+        var recipients = await GetBoardRealtimeRecipientsAsync(boardId, ct);
+        return recipients is null ? [] : await recipients.Select(user => user.Id).ToListAsync(ct);
+    }
+
+    private async Task<IQueryable<User>?> GetBoardRealtimeRecipientsAsync(int boardId, CancellationToken ct)
+    {
         var board = await _db.StickyNoteBoards
             .AsNoTracking()
             .Include(item => item.Members)
             .FirstOrDefaultAsync(item => item.Id == boardId && !item.IsArchived, ct);
         if (board is null)
         {
-            return Array.Empty<int>();
+            return null;
         }
 
         var query = _db.Users
@@ -916,7 +928,7 @@ public sealed class StickyNotesController : ControllerBase
 
             if (boardUserIds.Length == 0)
             {
-                return Array.Empty<int>();
+                return null;
             }
 
             query = query.Where(user =>
@@ -928,9 +940,7 @@ public sealed class StickyNotesController : ControllerBase
                         && permission.CanView)));
         }
 
-        return await query
-            .Select(user => user.Id)
-            .ToListAsync(ct);
+        return query;
     }
 
     private async Task NotifyMentionedUsersAsync(

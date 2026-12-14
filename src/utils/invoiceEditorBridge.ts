@@ -241,35 +241,45 @@ function normalizeInvoiceEditorDraft(raw: unknown): InvoiceEditorDraftState | nu
   };
 }
 
-export function storeInvoiceEditorDraft(draft: InvoiceEditorDraftState) {
-  if (typeof window === 'undefined') return;
+type DraftOwner = number | null | undefined;
+
+// The old shared key has no owner. Leave it untouched, even on editor close.
+function draftKey(ownerId: DraftOwner) {
+  return typeof ownerId === 'number' && Number.isSafeInteger(ownerId) && ownerId > 0
+    ? `${INVOICE_EDITOR_STORAGE_KEY}.v2.${ownerId}` : null;
+}
+
+export function storeInvoiceEditorDraft(draft: InvoiceEditorDraftState, ownerId: DraftOwner) {
+  const key = draftKey(ownerId);
+  if (!key || typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(INVOICE_EDITOR_STORAGE_KEY, JSON.stringify(draft));
+    window.localStorage.setItem(key, JSON.stringify({ ownerId, draft }));
   } catch {
     /* ignore storage errors */
   }
 }
 
-export function peekInvoiceEditorDraft(): InvoiceEditorDraftState | null {
-  if (typeof window === 'undefined') return null;
+export function peekInvoiceEditorDraft(ownerId: DraftOwner): InvoiceEditorDraftState | null {
+  const key = draftKey(ownerId);
+  if (!key || typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(INVOICE_EDITOR_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
-    const parsed = normalizeInvoiceEditorDraft(JSON.parse(raw));
-    if (!parsed) {
-      clearInvoiceEditorDraft();
-      return null;
-    }
-    return parsed;
+    const entry: unknown = JSON.parse(raw);
+    return isRecord(entry) && entry.ownerId === ownerId ? normalizeInvoiceEditorDraft(entry.draft) : null;
   } catch {
     return null;
   }
 }
 
-export function clearInvoiceEditorDraft() {
-  if (typeof window === 'undefined') return;
+export function clearInvoiceEditorDraft(ownerId: DraftOwner) {
+  const key = draftKey(ownerId);
+  if (!key || typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(INVOICE_EDITOR_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return;
+    const entry: unknown = JSON.parse(raw);
+    if (isRecord(entry) && entry.ownerId === ownerId) window.localStorage.removeItem(key);
   } catch {
     /* ignore storage errors */
   }

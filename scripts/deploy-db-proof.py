@@ -27,7 +27,15 @@ CASE_WORKFLOW_MIGRATIONS='+'.join([
 CASE_INSTALLED_REVISION='5d1520e802ff5c02b0b249ef342e82a0898b16ab'
 AUDIT_INSTALLED_REVISION='2546aa67f6f753a2791671e18f4215ec66c136b9'
 CRM_INSTALLED_REVISION='1d22c130013436b8f493225ddc7b2b9ee2b20ae0'
-CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION))
+SECURITY_CENTER_REVISION='1ae00787b782f1faea18164f26f0f9b5c02a1396'
+SECURITY_CENTER_MIGRATION='20261214080905_AddSecurityCenterPostgreSql'
+SECURITY_CENTER_INSTALLED_BASELINE_SHA256='b68341bdd81cb362a30a07562c5f83bd072fe32904170659818e759a63059485'
+SECURITY_CENTER_BASELINE_SHA256='9673bc997d0ea81ec75a180490ab038fa68d3af37e81f0bf8af0a029510ab312'
+SECURITY_CENTER_REVIEW_SHA256='98ee4d62bebc334488c35bba32b65ee57ebbb3ebdfc51f18471609f8f3216fe8'
+SECURITY_CENTER_TABLES=('SecurityChallenges','SecurityDevices','SecurityEvents','SecurityPolicies',
+                       'SecurityPreferences','SecuritySessions','SecurityTotps')
+SECURITY_CENTER_COLUMN=('ObjectAuditEvents','SessionId')
+CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION,SECURITY_CENTER_REVISION))
 CASE_INSTALLED_SCHEMA_SHA256='520a82424a8e82a855b26eacd21aba8ad4318f1866fb62d4e3e7c565340eaa32'
 ANDREY_INSTALLED_BASELINE_SHA256={
  CASE_INSTALLED_REVISION:'565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1',
@@ -101,7 +109,7 @@ def reviewed_act_annual():
  return review
 
 def is_unified_migration_list(value):
- return value==CASE_WORKFLOW_MIGRATIONS or (isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+'))
+ return value in (CASE_WORKFLOW_MIGRATIONS,SECURITY_CENTER_MIGRATION) or (isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+'))
 
 def is_andrey_review(value):
  return isinstance(value,str) and value.endswith('+'+ANDREY_LAST_MIGRATION)
@@ -109,13 +117,21 @@ def is_andrey_review(value):
 def reviewed_unified(value=None):
  andrey=is_andrey_review(value)
  workflow=value==CASE_WORKFLOW_MIGRATIONS
- profile='case-workflow' if workflow else 'andrey' if andrey else 'unified'
+ security=value==SECURITY_CENTER_MIGRATION
+ if security:
+  need(re.fullmatch('[0-9a-f]{64}',SECURITY_CENTER_REVIEW_SHA256),'Security center qualification not approved')
+ profile='security-center' if security else 'case-workflow' if workflow else 'andrey' if andrey else 'unified'
  review=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-review.json'))
- pinned=CASE_WORKFLOW_REVIEW_SHA256 if workflow else ANDREY_REVIEW_SHA256 if andrey else UNIFIED_REVIEW_SHA256
+ pinned=(SECURITY_CENTER_REVIEW_SHA256 if security else CASE_WORKFLOW_REVIEW_SHA256 if workflow
+         else ANDREY_REVIEW_SHA256 if andrey else UNIFIED_REVIEW_SHA256)
  need(hashlib.sha256(canonical(review).encode()).hexdigest()==pinned,'Reviewed unified admission changed')
  ids=review['migrationIds']
  need(review['schemaVersion']==1 and ids==sorted(set(ids)),'Exact reviewed unified migration set required')
- if workflow:
+ if security:
+  need(ids==[SECURITY_CENTER_MIGRATION] and review.get('postgresVersion')=='180006'
+       and review.get('baselineCanonicalSha256')==SECURITY_CENTER_BASELINE_SHA256,
+       'Exact security center migration, baseline and PostgreSQL qualification required')
+ elif workflow:
   need('+'.join(ids)==CASE_WORKFLOW_MIGRATIONS,'Exact case workflow migrations required')
  else:
   need(len(ids)==(39 if andrey else 37) and ids[0]==UNIFIED_FIRST_MIGRATION,'Exact reviewed unified migration set required')
@@ -124,8 +140,10 @@ def reviewed_unified(value=None):
 def reviewed_unified_delta(review):
  profile='andrey' if review['migrationIds'][-1]==ANDREY_LAST_MIGRATION else 'unified'
  if '+'.join(review['migrationIds'])==CASE_WORKFLOW_MIGRATIONS:profile='case-workflow'
+ if review['migrationIds']==[SECURITY_CENTER_MIGRATION]:profile='security-center'
  delta=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-delta.json'))
  need(hashlib.sha256(canonical(delta).encode()).hexdigest()==review['schemaDeltaSha256'],'Reviewed unified schema fixture changed')
+ if profile=='security-center':validate_security_delta(delta)
  return delta
 
 def reviewed_migration_ids(value):
@@ -142,6 +160,18 @@ def reviewed_migration_ids(value):
  return ids
 
 def validate_candidate_plan(plan):
+ if plan.get('previousRevision')==SECURITY_CENTER_REVISION or plan['expectedMigration']==SECURITY_CENTER_MIGRATION:
+  # The installed profile is evidence of the source only. It must never authorize
+  # publishing the new binaries without their single required migration.
+  need(plan.get('previousRevision')==SECURITY_CENTER_REVISION and plan['expectedMigration']==SECURITY_CENTER_MIGRATION,
+       'Security center requires the exact installed revision and mandatory migration')
+  baseline={key:plan[key] for key in BASELINE_KEYS}
+  need(hashlib.sha256(canonical(dict(baseline,expectedMigration=None)).encode()).hexdigest()
+       ==SECURITY_CENTER_INSTALLED_BASELINE_SHA256,'Reviewed security center installed baseline differs')
+  need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==SECURITY_CENTER_BASELINE_SHA256,
+       'Reviewed security center upgrade baseline differs')
+  reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
+  reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS))
  if plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256 and plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
   baseline={key:plan[key] for key in BASELINE_KEYS}
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256[plan['previousRevision']],
@@ -275,8 +305,65 @@ def unified_new_tables(delta):
  return sorted(row['name'] for row in delta['relations']['added'] if row['kind']=='r'
                and row['name'] not in {old['name'] for old in delta['relations']['removed']})
 
+def validate_security_delta(delta):
+ # Validate the scope during synthetic qualification, before the complete delta
+ # (including all definitions, types, constraints and FK triggers) is pinned.
+ need(set(delta)=={'columns','migrations','relations','constraints','indexes','triggers','routines',
+                   'sequences','policies','types'} and all(
+      set(change)=={'added','removed'} and isinstance(change['added'],list) and change['removed']==[]
+      for change in delta.values()),'Security center requires a strictly additive schema delta')
+ need(delta['migrations']['added']==[dict(MigrationId=SECURITY_CENTER_MIGRATION,ProductVersion='9.0.9')],
+      'Unexpected security center migration or product version')
+ tables=set(SECURITY_CENTER_TABLES)
+ need(unified_new_tables(delta)==sorted(tables) and not delta['routines']['added'] and not delta['policies']['added'],
+      'Unexpected security center tables, routines or policies')
+ indexes=delta['indexes']['added']
+ audit_index='IX_ObjectAuditEvents_SessionId'
+ audit_sql='CREATE INDEX "IX_ObjectAuditEvents_SessionId" ON public."ObjectAuditEvents" USING btree ("SessionId") WHERE ("SessionId" IS NOT NULL)'
+ need(len(indexes)==20 and len({row['name'] for row in indexes})==20 and
+      all(row['live'] is True and row['ready'] is True and row['valid'] is True for row in indexes) and
+      [(row['table'],row['name'],row['definition']) for row in indexes if row['table'] not in tables]
+      ==[('ObjectAuditEvents',audit_index,audit_sql)],
+      'Unexpected security center indexes')
+ relations=delta['relations']['added']
+ expected_relations=([(table,'r') for table in tables]+[(row['name'],'i') for row in indexes]+
+                     [('SecurityEvents_Id_seq','S')])
+ need(sorted((row['name'],row['kind']) for row in relations)==sorted(expected_relations) and
+      [row['name'] for row in delta['sequences']['added']]==['SecurityEvents_Id_seq'],
+      'Unexpected security center relations or sequences')
+ types=delta['types']['added']
+ need(sorted(row['name'] for row in types)==sorted(tables|{'_'+table for table in tables}) and
+      all(row.get('owner')=='__migration_owner__' for row in relations+types),
+      'Unexpected security center types or owners')
+ new_relations={row['name'] for row in relations}
+ columns=delta['columns']['added']
+ existing=[row for row in columns if row['table'] not in new_relations]
+ need(tables.issubset({row['table'] for row in columns}) and len(existing)==1 and
+      (existing[0]['table'],existing[0]['name'])==SECURITY_CENTER_COLUMN and
+      existing[0]['type']=='character varying(32)' and existing[0]['nullable'] is True and
+      existing[0]['default'] is None and existing[0]['generated']==existing[0]['identity']=='',
+      'Only nullable ObjectAuditEvents.SessionId may extend existing tables')
+ need(all(row['table'] in tables and row['validated'] is True for row in delta['constraints']['added']),
+      'Unexpected security center constraints')
+ children=tables-{'SecurityEvents','SecurityPolicies'}
+ triggers=delta['triggers']['added']
+ need(Counter(row['constraintTable'] for row in triggers)==Counter({table:4 for table in children}) and
+      all(row['internal'] is True and row['enabled']=='O' and row['constraintType']=='f'
+          and row['constraintReferencedTable']=='Users' and row['table'] in ('Users',row['constraintTable'])
+          and row['constraintName']=='FK_'+row['constraintTable']+'_Users_UserId' for row in triggers),
+      'Unexpected security center foreign-key triggers')
+ return delta
+
+def security_existing_tables(case_delta):
+ # Keep every installed row and hash both the extended audit log and the
+ # referenced user table without exporting any of their original contents.
+ return sorted(set(installed_unified_tables(case_delta))|{'Users','ObjectAuditEvents'})
+
 def unified_existing_tables(delta):
- if [row['MigrationId'] for row in delta.get('migrations',{}).get('added',[])]==CASE_WORKFLOW_MIGRATIONS.split('+'):
+ ids=[row['MigrationId'] for row in delta.get('migrations',{}).get('added',[])]
+ if ids==[SECURITY_CENTER_MIGRATION]:
+  return security_existing_tables(reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS)))
+ if ids==CASE_WORKFLOW_MIGRATIONS.split('+'):
   installed=reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
   # Preserve every previously protected row, including the 1.14.965 additions.
   return sorted(set(unified_existing_tables(installed)+unified_new_tables(installed)+
@@ -286,8 +373,9 @@ def unified_existing_tables(delta):
  return UNIFIED_EXISTING_TABLES+ANDREY_EXTRA_TABLES if andrey else UNIFIED_EXISTING_TABLES
 
 def unified_added_columns(delta):
+ existing_tables=set(unified_existing_tables(delta))
  return [(row['table'],row['name']) for row in delta['columns']['added']
-         if row['table'] in unified_existing_tables(delta) and (row['table'],row['name']) not in
+         if row['table'] in existing_tables and (row['table'],row['name']) not in
          {(old['table'],old['name']) for old in delta['columns']['removed']}]
 
 def compare_unified_fingerprints(a,b,protected):
@@ -309,6 +397,15 @@ def compare_unified_rows(a,b,delta,migrated):
   need(all(value is None for value in a[key].values()),'Unified baseline contains new structures')
   need(all(type(value) is int and value==0 if migrated else value is None for value in b[key].values()),
        'Unexpected data in new unified tables or columns')
+
+def require_security_fingerprints(snapshot):
+ for prefix in ('','chat','supplemental','actAnnual','unified'):
+  tables=snapshot[prefix+'ProjectionColumns' if prefix else 'projectionColumns']
+  rows=snapshot[prefix+'Fingerprints' if prefix else 'fingerprints']
+  need(len(rows)==len(tables) and {row['table'] for row in rows}==set(tables) and
+       all(type(row['count']) is int and row['count']>=0 and isinstance(row['hash'],str)
+           and re.fullmatch('[a-f0-9]{32}',row['hash']) for row in rows),
+       'Invalid security center protected row evidence')
 
 def compare_candidate_rows(a,b,migrated):
  compare_financial_rows(a,b)
@@ -393,13 +490,17 @@ def compare(plan_path,a_path,b_path,phase):
  candidate=len(admitted_ids)==18
  annual=admitted_ids==[ACT_ANNUAL_MIGRATION]
  unified=is_unified_migration_list(plan['expectedMigration'])
- andrey_installed=plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256
+ security=admitted_ids==[SECURITY_CENTER_MIGRATION]
+ andrey_installed=security or plan.get('previousRevision') in ANDREY_INSTALLED_BASELINE_SHA256
  need(a['schemaVersion']==b['schemaVersion']==2 and a['baselineSha256'] is None,'Immutable stopped baseline required')
  need(b['baselineSha256']==digest(a_path),'Later proof not bound to exact baseline bytes')
  need(a.get('serverVersionNum')==b.get('serverVersionNum'),'PostgreSQL version changed during delivery')
  if andrey_installed:
   validate_installed_andrey_source(a,plan['previousRevision'])
-  if plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
+  if security:
+   require_security_fingerprints(a)
+   require_security_fingerprints(b)
+  if not security and plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
    profile=CASE_WORKFLOW_MIGRATIONS if plan['previousRevision'] in CASE_SCHEMA_REVISIONS else '+'+ANDREY_LAST_MIGRATION
    compare_unified_fingerprints(a,b,installed_unified_tables(reviewed_unified_delta(reviewed_unified(profile))))
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
@@ -462,7 +563,8 @@ def main():
  baseline=read_json(sys.argv[2]) if len(sys.argv)==3 else None
  baseline_sha=digest(sys.argv[2]) if baseline is not None else None
  source_revision=os.environ.get('PAYPLANNER_DEPLOY_SOURCE_REVISION')
- andrey_installed=source_revision in ANDREY_INSTALLED_BASELINE_SHA256
+ security=source_revision==SECURITY_CENTER_REVISION
+ andrey_installed=security or source_revision in ANDREY_INSTALLED_BASELINE_SHA256
 
  def sql_literal(value):return "'"+value.replace("'","''")+"'"
  def sql_ident(value):return '"'+value.replace('"','""')+'"'
@@ -503,14 +605,22 @@ def main():
   # have their own complete empty-data proof at the startup boundary.
   known_new_tables=unified_new_tables(delta)
   tables=sorted(set(tables)-set(known_new_tables)-set(unified_new_tables(installed_delta)))
-  unified_tables=installed_unified_tables(delta) if andrey_installed and not workflow else unified_existing_tables(delta)
+  if security:
+   # Qualification captures the same columns before the security delta exists.
+   # Admission still requires the reviewed fixture and its independent hash.
+   unified_tables=security_existing_tables(delta)
+   known_new_tables=SECURITY_CENTER_TABLES
+   added_columns=[SECURITY_CENTER_COLUMN]
+  else:
+   unified_tables=installed_unified_tables(delta) if andrey_installed and not workflow else unified_existing_tables(delta)
+   added_columns=unified_added_columns(delta)
   for table in unified_tables:
    observed=[column['name'] for column in schema_columns if column['table']==table]
    unified_columns[table]=observed if baseline is None else baseline['unifiedProjectionColumns'][table]
   for table in known_new_tables:
    exists=any(row['name']==table and row['kind']=='r' for row in schema_objects['relations'])
    unified_table_counts[table]=query('SELECT to_json(count(*)) FROM public.'+sql_ident(table)+';')[0] if exists else None
-  for table,column in unified_added_columns(delta):
+  for table,column in added_columns:
    exists=any(row['table']==table and row['name']==column for row in schema_columns)
    predicate=' IS DISTINCT FROM false' if (table,column)==('TaskJournalParticipants','IsObserverSubscription') else ' IS NOT NULL'
    unified_counts[table+'.'+column]=query('SELECT to_json(count(*)) FROM public.'+sql_ident(table)

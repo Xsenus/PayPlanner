@@ -2,6 +2,15 @@ import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ObjectAuditLauncher } from './ObjectAuditModal';
+import { ObjectAuditHistoryCard } from './ObjectAuditHistoryCard';
+
+vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Asia/Novosibirsk' }));
+vi.mock('../../services/api', () => ({
+  apiService: { getObjectAuditHistory: async () => [{
+    id: 1, objectType: 'client', objectId: 10, action: 'update', actorUserName: 'Тестовый автор',
+    createdAt: '2026-02-10T13:00:00Z', sessionId: 'test+id',
+  }] },
+}));
 
 const testState = vi.hoisted(() => ({
   isAdmin: vi.fn(),
@@ -32,6 +41,16 @@ describe('ObjectAuditLauncher access', () => {
   beforeEach(() => {
     testState.isAdmin.mockReturnValue(false);
     testState.permissions.audit.canView = false;
+  });
+
+  it.each([true, false])('restricts audit session links to administrators (admin=%s)', async admin => {
+    testState.isAdmin.mockReturnValue(admin);
+    testState.permissions.audit.canView = true;
+    render(<ObjectAuditHistoryCard objectType="client" objectId={10} />);
+    await screen.findByText('Тестовый автор');
+    const link = screen.queryByRole('link', { name: 'События сеанса' });
+    if (admin) expect(link?.getAttribute('href')).toBe('/?ppTab=settings&settingsSection=security-center#security-session=test%2Bid');
+    else expect(link).toBeNull();
   });
 
   it('hides object history launcher without audit access', () => {

@@ -252,6 +252,8 @@ builder.Services.AddHttpClient<IMaxApiClient, MaxApiClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(20);
 });
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<PayPlanner.Api.Services.Security.SessionSecurityService>();
+builder.Services.AddScoped<PayPlanner.Api.Services.Security.TotpService>();
 builder.Services.AddScoped<ExternalAuthService>();
 builder.Services.AddScoped<RoleManagementAccessService>();
 builder.Services.AddScoped<IUserActivityService, UserActivityService>();
@@ -394,6 +396,7 @@ if (builder.Configuration.GetValue("BackgroundServices:Enabled", true))
     builder.Services.AddHostedService(sp => sp.GetRequiredService<ClientCaseCourtSyncSchedulerService>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<CourtSyncMetricsRollupService>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<UserActivityRetentionService>());
+    builder.Services.AddHostedService<PayPlanner.Api.Services.Security.SecurityMaintenance>();
     builder.Services.AddHostedService(sp => sp.GetRequiredService<YandexDiskCrmSyncSchedulerService>());
     builder.Services.AddHostedService<SalesRequestAutomationService>();
 }
@@ -519,6 +522,16 @@ if (app.Environment.IsDevelopment() && !builder.Configuration.GetValue(RestoredR
 
 app.UseForwardedHeaders();
 app.UseApiErrorContract(app.Environment);
+app.Use(async (ctx, next) =>
+{
+    if (ctx.Request.Path.StartsWithSegments("/api/auth") || ctx.Request.Path.StartsWithSegments("/api/security"))
+        ctx.Response.Headers.CacheControl = "no-store";
+    try { await next(); }
+    catch (PayPlanner.Api.Services.Security.SignInDeniedException denied) when (!ctx.Response.HasStarted)
+    {
+        await Results.Problem(statusCode: 403, title: "SignInDenied", detail: denied.Message).ExecuteAsync(ctx);
+    }
+});
 app.UseRouting();
 app.UseMiddleware<SlowRequestLoggingMiddleware>();
 app.UseCors();
@@ -578,8 +591,8 @@ if (!builder.Configuration.GetValue(RestoredRuntimeIsolation.EnabledKey, false))
 }
 
 app.MapControllers();
-app.MapHub<NotificationsHub>(NotificationsHub.Path);
-app.MapHub<NotesHub>(NotesHub.Path);
+app.MapHub<NotificationsHub>(NotificationsHub.Path, options => options.CloseOnAuthenticationExpiration = true);
+app.MapHub<NotesHub>(NotesHub.Path, options => options.CloseOnAuthenticationExpiration = true);
 
 app.Run();
 

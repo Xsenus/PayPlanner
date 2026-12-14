@@ -23,7 +23,7 @@ public partial class NotificationServiceTests
         var id = entry.Id;
         db.ChangeTracker.Clear();
         var hub = new FailingHubContext();
-        var realtime = new SignalRRealtimeNotificationPublisher(hub, NullLogger<SignalRRealtimeNotificationPublisher>.Instance);
+        var realtime = new SignalRRealtimeNotificationPublisher(hub, NullLogger<SignalRRealtimeNotificationPublisher>.Instance, db);
         var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), realtime);
         var processor = new TaskStatusNotificationDispatchProcessor(db, service);
         Assert.False(await processor.ProcessAsync(id, CancellationToken.None));
