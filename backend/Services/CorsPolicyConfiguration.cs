@@ -19,16 +19,19 @@ public static class CorsPolicyConfiguration
             // заголовка позволяет доверенному frontend сохранить исходное имя.
             // X-Upload-Key подтверждает идентификатор сохранённой попытки создания.
             policy.WithExposedHeaders(HeaderNames.ContentDisposition, "X-Upload-Key");
+            var allowedOrigins = ResolveAllowedOrigins(configuration)
+                .Where(value => value != "*").ToArray();
             if (environment.IsDevelopment())
             {
-                policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader();
-                return;
+                policy.SetIsOriginAllowed(origin =>
+                    allowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase) ||
+                    (Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" &&
+                     uri.UserInfo.Length == 0 && uri.Host is "localhost" or "127.0.0.1" or "[::1]"))
+                    .AllowCredentials();
             }
-
-            var allowedOrigins = ResolveAllowedOrigins(configuration).ToArray();
-            if (allowedOrigins.Length > 0)
+            else if (allowedOrigins.Length > 0)
             {
-                policy.WithOrigins(allowedOrigins);
+                policy.WithOrigins(allowedOrigins).AllowCredentials();
             }
 
             policy.AllowAnyMethod().AllowAnyHeader();

@@ -25,8 +25,9 @@ public sealed class ContractTerminationFinalActSignatureMigrationTests(PostgreSq
         var company = new LegalEntity { ShortName = "Синтетический продавец" };
         var client = new Client { Name = "Синтетический клиент" };
         var contract = new Contract { Number = "SYN-FINAL-ACT-SIGNED", Date = new DateTime(2026, 6, 1), Status = ContractStatus.Terminated };
-        db.AddRange(company, client, contract);
-        await db.SaveChangesAsync();
+        await using var seed = HistoricalAuditSeed.Open(db);
+        seed.AddRange(company, client, contract);
+        await seed.SaveChangesAsync();
         var process = new ContractTerminationProcess
         {
             Id = Guid.NewGuid(),
@@ -36,8 +37,8 @@ public sealed class ContractTerminationFinalActSignatureMigrationTests(PostgreSq
             CreatedAtUtc = DateTime.UnixEpoch,
             UpdatedAtUtc = DateTime.UnixEpoch,
         };
-        await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, process);
-        var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        await TerminationEvidenceTestData.InsertLegacyProcessAsync(seed, process);
+        var proof = await TerminationEvidenceTestData.AddDocumentAsync(seed, contract.Id);
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());
         Assert.Equal(process.Id, await db.ContractTerminationProcesses.Select(item => item.Id).SingleAsync());

@@ -7,7 +7,18 @@ import { webcrypto } from 'node:crypto';
 
 const cache = vi.hoisted(() => ({ activate: vi.fn(), clear: vi.fn(), revoke: vi.fn() }));
 vi.mock('../services/offlineCalendarStore', () => ({ activateOfflineCalendarUser: cache.activate, clearOfflineCalendarCache: cache.clear, revokeOfflineCalendarSnapshot: cache.revoke }));
-vi.mock('../services/api', () => ({ AUTH_SESSION_EXPIRED_EVENT: 'owned-session-expired', apiService: { logUserActivity: vi.fn().mockResolvedValue(undefined) } }));
+vi.mock('../services/api', () => ({
+  AUTH_SESSION_EXPIRED_EVENT: 'owned-session-expired',
+  apiService: {
+    logUserActivity: vi.fn().mockResolvedValue(undefined),
+    securityCenter: {
+      me: async () => ({
+        userId: Number(JSON.parse(atob(localStorage.getItem('pp_token')!.split('.')[1])).sub),
+        currentSessionId: 'session', idleMinutes: 0, dailyReauth: false, lockedAt: null,
+      }),
+    },
+  },
+}));
 let context!: ReturnType<typeof useAuth>;
 function Probe() { context = useAuth(); return <span data-testid="actor">{context.user?.id ?? 'none'}</span>; }
 const user = (id: number) => ({ id, email: `actor${id}@example.local`, role: { id: 1, name: 'admin' } } as User);

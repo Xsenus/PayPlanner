@@ -31,8 +31,7 @@ public sealed class ActAnnualMigrationTests(PostgreSqlMigratedTemplate postgresT
         var migrator = db.GetService<IMigrator>();
         await migrator.MigrateAsync(previous);
         var date = new DateTime(2048, 1, 2);
-        db.Acts.AddRange(new Act { Number = "7", Date = date }, new Act { Number = "7", Date = date }, new Act { Number = "0007", Date = date });
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, new Act { Number = "7", Date = date }, new Act { Number = "7", Date = date }, new Act { Number = "0007", Date = date });
         var original = await db.Acts.AsNoTracking().OrderBy(item => item.Id).Select(item => new { item.Id, item.Number, item.Date }).ToArrayAsync();
         await migrator.MigrateAsync();
 

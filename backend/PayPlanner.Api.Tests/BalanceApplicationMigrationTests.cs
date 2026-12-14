@@ -108,20 +108,21 @@ public sealed class BalanceApplicationMigrationTests
         {
             await db.Database.MigrateAsync(previous);
             var client = new Client { Name = "Historical synthetic owner" };
-            db.Clients.Add(client);
-            await db.SaveChangesAsync();
+            await using var seed = HistoricalAuditSeed.Open(db);
+            seed.Clients.Add(client);
+            await seed.SaveChangesAsync();
             var payment = new Payment { Id = 2001, Account = "OLD-BALANCE-RECEIPT", ClientId = client.Id, Type = PaymentType.Income, DocumentKind = DocumentKind.Payment, Amount = 123.45m, PaidAmount = 23.45m, Notes = "Preserve history" };
-            await HistoricalPaymentMigrationSeed.InsertPaymentAsync(db, payment);
+            await HistoricalPaymentMigrationSeed.InsertPaymentAsync(seed, payment);
             var ledger = new ClientBalanceTransaction { Id = 3001, ClientId = client.Id, PaymentId = payment.Id, Amount = 67.89m, Type = ClientBalanceTransactionType.ManualAdjustment, Direction = ClientBalanceDirection.Credit, Description = "Preserve old credit", ExternalKey = "historical-synthetic-key" };
-            await HistoricalPaymentMigrationSeed.InsertLedgerAsync(db, ledger);
+            await HistoricalPaymentMigrationSeed.InsertLedgerAsync(seed, ledger);
             paymentId = payment.Id; ledgerId = ledger.Id;
-            db.ChangeTracker.Clear();
+            seed.ChangeTracker.Clear();
             // Exercise a genuinely old receipt table: its schema has no State column yet.
             await db.Database.MigrateAsync(current);
-            originalFixture = await SeedHistoricalReceiptOwnerAsync(db);
+            originalFixture = await SeedHistoricalReceiptOwnerAsync(seed);
             originalRequest = BalanceApplicationIdempotencyTests.Request(originalFixture);
             Assert.Equal(1, await db.Database.ExecuteSqlInterpolatedAsync($"""UPDATE "Payments" SET "PaidAmount" = {25m} WHERE "Id" = {originalFixture.PaymentId}"""));
-            await HistoricalPaymentMigrationSeed.InsertLedgerAsync(db, new ClientBalanceTransaction
+            await HistoricalPaymentMigrationSeed.InsertLedgerAsync(seed, new ClientBalanceTransaction
             {
                 Id = 3003,
                 ClientId = originalFixture.OwnerId,

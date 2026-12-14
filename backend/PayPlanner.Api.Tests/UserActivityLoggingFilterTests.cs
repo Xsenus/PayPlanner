@@ -54,6 +54,36 @@ public class UserActivityLoggingFilterTests
         Assert.DoesNotContain("cancellationToken", metadata.Keys, StringComparer.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("GET", "/api/security/me", false)]
+    [InlineData("POST", "/api/security/activity", false)]
+    [InlineData("PUT", "/api/security/me", true)]
+    public async Task SessionPollingDoesNotCreateJournalEntriesButPolicyEditsDo(
+        string method, string path, bool shouldLog)
+    {
+        var service = new CapturingUserActivityService();
+        var filter = new UserActivityLoggingFilter(service, NullLogger<UserActivityLoggingFilter>.Instance);
+        var http = new DefaultHttpContext();
+        http.Request.Method = method;
+        http.Request.Path = path;
+        var action = new ActionContext(http, new RouteData(), new ControllerActionDescriptor
+        {
+            ControllerName = "Security",
+            ActionName = "Session",
+        });
+        var context = new ActionExecutingContext(action, [], new Dictionary<string, object?>(), new object());
+        var calls = 0;
+
+        await filter.OnActionExecutionAsync(context, () =>
+        {
+            calls++;
+            return Task.FromResult(new ActionExecutedContext(context, [], new object()));
+        });
+
+        Assert.Equal(1, calls);
+        Assert.Equal(shouldLog, service.LastEntry != null);
+    }
+
     private sealed class CapturingUserActivityService : IUserActivityService
     {
         public ActivityLogEntry? LastEntry { get; private set; }

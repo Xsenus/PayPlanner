@@ -9,6 +9,97 @@ afterEach(() => {
 });
 
 describe('authService', () => {
+  it('keeps a second-factor challenge out of storage, Authorization and profile requests', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ token: 'challenge.fixture', user: { id: 7 } }))
+      .mockResolvedValueOnce(Response.json({ token: 'confirmed', user: { id: 7 } }));
+    vi.stubGlobal('fetch', request);
+    const login = await authService.login('fixture@example.test', 'password');
+    expect(login).toEqual({ token: 'challenge.fixture' });
+    expect(authService.isAuthenticated()).toBe(false);
+    expect(request).toHaveBeenCalledOnce();
+    await expect(authService.completeSignIn(login.token)).rejects.toThrow('Вход не подтверждён');
+    const result = await authService.verifySecondFactor(login.token, ' 123456 ');
+    expect(result.token).toBe('confirmed');
+    const [url, options] = request.mock.calls[1];
+    expect(String(url)).toMatch(/\/security\/verify$/);
+    expect(JSON.parse(String(options?.body))).toEqual({ challenge: login.token, code: '123456' });
+    expect(new Headers(options?.headers).has('Authorization')).toBe(false);
+    expect(request.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true);
+    expect(authService.isAuthenticated()).toBe(false);
+  });
+
+  it.each([
+    [400, 'InvalidCode', 'Временно заблокировано'],
+    [401, 'ChallengeExpired', 'Время подтверждения истекло. Войдите заново.'],
+    [429, 'RateLimited', 'Слишком много попыток. Повторите позже.'],
+  ] as const)('reports a specific second-factor error on HTTP %s', async (status, code, message) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: 'Временно заблокировано' }, { status })));
+    await expect(authService.verifySecondFactor('challenge.fixture', '123456')).rejects.toMatchObject({ status, code, message });
+    expect(authService.isAuthenticated()).toBe(false);
+  });
+
+  it('preserves a policy restriction on password and external sign-in', async () => {
+    const detail = 'Вход возможен только в рабочее время.';
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ detail }, { status: 403 }));
+    vi.stubGlobal('fetch', request);
+    await expect(authService.login('fixture@example.test', 'password')).rejects.toThrow(detail);
+    await expect(authService.getExternalAuthStatus('fixture')).rejects.toThrow(detail);
+    await expect(authService.verifySecondFactor('challenge.fixture', '123456')).rejects.toThrow(detail);
+    expect(request.mock.calls.every(([, init]) => init?.credentials === 'include')).toBe(true);
+  });
+
+  it('migrates a legacy JWT before the profile and does not refresh a session JWT on every read', async () => {
+    const claims = { sub: '7', exp: Math.floor(Date.now() / 1000) + 604800 };
+    const legacy = `header.${btoa(JSON.stringify(claims))}.signature`;
+    const renewed = `header.${btoa(JSON.stringify({ ...claims, 'payplanner:session-id': 'session' }))}.signature`;
+    localStorage.setItem('pp_token', legacy);
+    const request = vi.fn<typeof fetch>().mockImplementation(async url =>
+      String(url).endsWith('/auth/refresh') ? Response.json({ token: renewed }) : Response.json({ id: 7 }));
+    vi.stubGlobal('fetch', request);
+    await authService.getCurrentUser();
+    await authService.getCurrentUser();
+    expect(request.mock.calls.map(([url]) => String(url).split('/').pop())).toEqual(['refresh', 'profile', 'profile']);
+    expect(request.mock.calls.map(([, options]) => new Headers(options?.headers).get('Authorization'))).toEqual(
+      [legacy, renewed, renewed].map(value => `Bearer ${value}`),
+    );
+  });
+
+  it('rechecks shared storage after a cross-tab lock and validates the upgraded session via the profile', async () => {
+    const claims = { sub: '7', exp: Math.floor(Date.now() / 1000) + 604800 };
+    const renewed = `header.${btoa(JSON.stringify({ ...claims, 'payplanner:session-id': 'new' }))}.signature`;
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify(claims))}.signature`);
+    const acquire = vi.fn(async (_name: string, _options: LockOptions, callback: () => Promise<string>) => {
+      localStorage.setItem('pp_token', renewed);
+      return callback();
+    });
+    vi.stubGlobal('navigator', { locks: { request: acquire } });
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ id: 7 }));
+    vi.stubGlobal('fetch', request);
+    expect(await authService.getCurrentUser()).toMatchObject({ id: 7 });
+    expect(acquire).toHaveBeenCalledTimes(1);
+    expect(acquire).toHaveBeenCalledWith('payplanner:upgrade-legacy-session', { mode: 'exclusive' }, expect.any(Function));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(String(request.mock.calls[0][0])).toMatch(/\/profile$/);
+    expect(new Headers(request.mock.calls[0][1]?.headers).get('Authorization')).toBe(`Bearer ${renewed}`);
+  });
+
+  it.each(['actor', 'login'] as const)('cannot adopt an unrelated %s during legacy migration', async mode => {
+    const claims = { sub: '7', exp: Math.floor(Date.now() / 1000) + 604800 };
+    const replacement = { ...claims, sub: mode === 'actor' ? '8' : '7', 'payplanner:session-id': 'replacement' };
+    const token = `header.${btoa(JSON.stringify(replacement))}.signature`;
+    localStorage.setItem('pp_token', `header.${btoa(JSON.stringify(claims))}.signature`);
+    const request = vi.fn<typeof fetch>(async () => {
+      if (mode === 'login') localStorage.setItem('pp.auth-session-epoch.v1', 'replacement');
+      localStorage.setItem('pp_token', token);
+      return new Response(null, { status: 401 });
+    });
+    vi.stubGlobal('fetch', request);
+    await expect(authService.getCurrentUser()).rejects.toThrow('Сессия изменилась');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('pp_token')).toBe(token);
+  });
+
   it('reports a connection failure during sign-in and allows one explicit retry', async () => {
     const unavailableMessage = 'Не удалось связаться с CRM. Повторите вход через минуту.';
     const fetchMock = vi.fn<typeof fetch>()

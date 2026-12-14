@@ -33,8 +33,8 @@ public class ProductionTlsResponsibilityTests
         var root = FindRepositoryRoot();
         var program = File.ReadAllText(Path.Combine(root, "backend", "Program.cs"));
 
-        Assert.Contains("app.MapHub<NotificationsHub>(NotificationsHub.Path)", program, StringComparison.Ordinal);
-        Assert.Contains("app.MapHub<NotesHub>(NotesHub.Path)", program, StringComparison.Ordinal);
+        Assert.Contains("app.MapHub<NotificationsHub>(NotificationsHub.Path, options => options.CloseOnAuthenticationExpiration = true)", program, StringComparison.Ordinal);
+        Assert.Contains("app.MapHub<NotesHub>(NotesHub.Path, options => options.CloseOnAuthenticationExpiration = true)", program, StringComparison.Ordinal);
         Assert.Contains("NotificationsHub.Path", program, StringComparison.Ordinal);
         Assert.Contains("NotesHub.Path", program, StringComparison.Ordinal);
     }

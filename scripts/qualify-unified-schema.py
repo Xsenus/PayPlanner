@@ -15,7 +15,7 @@ proof_path = scripts / "deploy-db-proof.py"
 proof_spec = importlib.util.spec_from_file_location("deploy_db_proof", proof_path)
 proof = importlib.util.module_from_spec(proof_spec)
 proof_spec.loader.exec_module(proof)
-baseline = json.loads((scripts / "deployment-baseline-1.14.972-installed.json").read_text(encoding="utf-8"))
+baseline = json.loads((scripts / "deployment-baseline-1.14.978-installed.json").read_text(encoding="utf-8"))
 
 psql = [
     "docker", "exec", "-i", os.environ["SCHEMA_POSTGRES_CONTAINER"], "psql",
@@ -69,10 +69,10 @@ assert server_version == "180006"
 apply(Path(os.environ["SCHEMA_INSTALLED"]))
 before = measure("before")
 assert [row["MigrationId"] for row in before["migrationRows"]] == baseline["expectedBaselineMigrations"]
-assert len(before["migrationRows"]) == 267
+assert len(before["migrationRows"]) == 273
 apply(scripts.parent)
 after = measure("after", "before")
-assert len(after["migrationRows"]) == 273
+assert len(after["migrationRows"]) == 274
 apply(scripts.parent)
 repeated = measure("repeated", "before")
 assert {k: v for k, v in repeated.items() if k != "utc"} == {
@@ -96,21 +96,18 @@ for category, change in delta.items():
     change["added"].sort(key=proof.canonical)
 assert not delta["migrations"]["removed"]
 migration_ids = [row["MigrationId"] for row in delta["migrations"]["added"]]
-assert migration_ids == [
-    "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
-    "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
-    "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
-    "20261212024300_AddManualCaseJournalsPostgreSql",
-    "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
-    "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
-]
+assert migration_ids == ["20261214080905_AddSecurityCenterPostgreSql"]
+proof.validate_security_delta(delta)
 assert all(not change["removed"] for change in delta.values()), "Upgrade must be additive"
 delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
-plan = proof.read_json(scripts / "deployment-baseline-case-workflow.json")
+plan = proof.read_json(scripts / "deployment-baseline-security-center.json")
 assert proof.validate_candidate_plan(plan) == migration_ids
 review = proof.reviewed_unified(plan["expectedMigration"])
 assert review["schemaDeltaSha256"] == delta_sha
 proof.compare_payment_attempt_schema(before, after, review["schemaDeltaSha256"])
+proof.require_security_fingerprints(before)
+proof.require_security_fingerprints(after)
+proof.compare_installed_act_annual_rows(before, after)
 proof.compare_unified_rows(before, after, delta, True)
 for key in ("fingerprints", "chatFingerprints", "supplementalFingerprints", "releaseRows", "releaseItems", "releaseSeen"):
     assert before[key] == after[key], "Unexpected mutation in " + key

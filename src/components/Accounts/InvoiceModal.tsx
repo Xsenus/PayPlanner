@@ -52,6 +52,7 @@ import { apiService } from '../../services/api';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
+import type { PinInvoice } from '../../utils/pinInvoice';
 import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
 import { useDialog } from '../../hooks/useDialog';
@@ -288,6 +289,7 @@ interface InvoiceModalProps {
   mode: 'create' | 'edit';
   invoice: Invoice | null;
   resumeDraft?: InvoiceEditorDraftState | null;
+  pinInvoice?: PinInvoice;
   onClose: () => void;
   onBack?: () => void;
   onOpenClient?: (clientId: number) => void;
@@ -953,6 +955,7 @@ export function InvoiceModal({
   mode,
   invoice,
   resumeDraft,
+  pinInvoice,
   onClose,
   onBack,
   onOpenClient,
@@ -2118,9 +2121,14 @@ export function InvoiceModal({
       applyEditorContent(editorSource);
       return;
     }
-    hydratedEditor.current = { scope: editorDraftOwner.scope, source: editorSourceKey, plan: serverPlanKey };
     const restoredDraft = !resumeDraftConsumed.current && resumeDraft?.mode === mode
       && (resumeDraft.invoiceId ?? null) === (invoice?.id ?? null) ? resumeDraft : null;
+    const origin = pinInvoice?.baseline(restoredDraft);
+    hydratedEditor.current = {
+      scope: editorDraftOwner.scope,
+      source: origin?.source ?? editorSourceKey,
+      plan: origin?.plan ?? serverPlanKey,
+    };
     resumeDraftConsumed.current = true;
     activeResumeDraft.current = restoredDraft;
     applyEditorContent(restoredDraft ? { ...restoredDraft,
@@ -2136,13 +2144,15 @@ export function InvoiceModal({
     setClientCasesError(null);
     setCreateActError(null);
     setLocalError(null);
-    setInstallmentPlan(cloneInstallmentPlan(restoredDraft?.installmentPlan ?? relatedInstallmentPlan));
+    setInstallmentPlan(cloneInstallmentPlan(origin?.planTouched
+      ? restoredDraft?.installmentPlan ?? null
+      : restoredDraft?.installmentPlan ?? relatedInstallmentPlan));
     setInstallmentModalOpen(false);
-    setInstallmentPlanTouched(Boolean(restoredDraft?.installmentPlan));
+    setInstallmentPlanTouched(origin?.planTouched ?? Boolean(restoredDraft?.installmentPlan));
     setNumberEditedManually(Boolean(restoredDraft?.form?.number));
     setPageViewMode(presentation === 'page' && mode === 'edit' ? restoredDraft?.pageViewMode ?? true : false);
   }, [open, editorDraftOwner.scope, editorSource, editorSourceKey, editorContentKey, serverPlanKey,
-    applyEditorContent, resumeDraft, invoice, relatedInstallmentPlan, presentation, mode]);
+    applyEditorContent, resumeDraft, pinInvoice, invoice, relatedInstallmentPlan, presentation, mode]);
 
   useEffect(() => {
     if (!open || invoice || activeResumeDraft.current) {
@@ -3140,6 +3150,18 @@ export function InvoiceModal({
     installmentPlan,
   }), [form, installmentPlan, invoice?.id, isPageMode, lineItems, mode, pageViewMode, selectedActs, selectedClientCaseIds, sellerSelection]);
 
+  useLayoutEffect(() => {
+    if (!open || !pinInvoice || !currentUser?.id || submitting || pageViewMode) return;
+    const origin = hydratedEditor.current;
+    if (!origin || origin.scope !== editorDraftOwner.scope) return;
+    return pinInvoice.register(currentUser.id, () => ({
+      draft: buildInvoiceEditorDraft(),
+      source: origin.source,
+      plan: origin.plan,
+      planTouched: installmentPlanTouched,
+    }));
+  }, [open, pinInvoice, currentUser?.id, submitting, pageViewMode, editorDraftOwner.scope, buildInvoiceEditorDraft, installmentPlanTouched]);
+
   const openActCreatePage = useCallback(() => {
     if (!onCreateActPage) {
       return false;
@@ -3156,7 +3178,7 @@ export function InvoiceModal({
         : (form.legalEntityId ? Number(form.legalEntityId) : form.expenseLegalEntityId ? Number(form.expenseLegalEntityId) : null);
 
     if (isPageMode) {
-      storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+      storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     }
     onCreateActPage(
       {
@@ -3182,6 +3204,7 @@ export function InvoiceModal({
     return true;
   }, [
     buildInvoiceEditorDraft,
+    currentUser?.id,
     draftAct.amount,
     draftAct.comment,
     draftAct.date,
@@ -3204,7 +3227,7 @@ export function InvoiceModal({
   ]);
 
   const handleOpenClientCard = (clientId: number) => {
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     onOpenClient?.(clientId);
   };
 
@@ -3213,11 +3236,11 @@ export function InvoiceModal({
       return;
     }
 
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft());
+    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
     onOpenActPage(act.id, {
       invoiceId: invoice?.id ?? null,
     });
-  }, [buildInvoiceEditorDraft, invoice?.id, onOpenActPage]);
+  }, [buildInvoiceEditorDraft, currentUser?.id, invoice?.id, onOpenActPage]);
 
   const paymentsReadError = paymentsError || (mode === 'edit' && !canViewPayments ? 'Недостаточно прав для просмотра платежей.' : null);
   const paymentsReadBlocked = mode === 'edit' && canViewPayments && (paymentsLoading || Boolean(paymentsError));

@@ -8,6 +8,11 @@ vi.mock('./CalendarSyncProviderSettings', () => ({
   CalendarSyncProviderSettings: () => <div>Настройки календарей mock</div>,
 }));
 
+vi.mock('../Security/SecurityCenter', () => ({
+  SecurityCenter: ({ admin, initialSessionId }: { admin?: boolean; initialSessionId?: string }) =>
+    <div>{admin ? 'Журнал администратора' : 'Личная защита'} · {initialSessionId ?? 'все сеансы'}</div>,
+}));
+
 const authMockState = vi.hoisted(() => ({
   isAdmin: true,
 }));
@@ -131,6 +136,24 @@ describe('AppSettings', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
+  });
+
+  it('opens the administrator security journal from an audit session link and clears the filter on navigation', async () => {
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=security-center#security-session=s%2B1');
+    render(<AppSettings />);
+    expect(await screen.findByText('Журнал администратора · s+1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Авторизация и вход' }));
+    expect(window.location.hash).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Центр безопасности' }));
+    expect(await screen.findByText('Журнал администратора · все сеансы')).toBeTruthy();
+  });
+
+  it('does not expose the security administrator panel via the URL to an audit-capable role', () => {
+    authMockState.isAdmin = false;
+    window.history.replaceState(null, '', '/?ppTab=settings&settingsSection=security-center#security-session=current');
+    render(<AppSettings />);
+    expect(screen.queryByRole('button', { name: 'Центр безопасности' })).toBeNull();
+    expect(screen.queryByText(/Журнал администратора/)).toBeNull();
   });
 
   it.each([

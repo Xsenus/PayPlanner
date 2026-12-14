@@ -141,8 +141,7 @@ public sealed class ClaudeBranchRegressionTests
             Assert.True(firstBranch > 0);
             await db.GetService<IMigrator>().MigrateAsync(migrations[firstBranch - 1]);
             // Client schema is unchanged by this branch; preserve a real baseline object across its migrations.
-            db.Clients.Add(new Client { Name = "Upgrade survivor", Phone = "+79000000000" });
-            await db.SaveChangesAsync();
+            await HistoricalAuditSeed.InsertAsync(db, new Client { Name = "Upgrade survivor", Phone = "+79000000000" });
         }
         await db.Database.MigrateAsync();
         Assert.False(db.Database.HasPendingModelChanges());

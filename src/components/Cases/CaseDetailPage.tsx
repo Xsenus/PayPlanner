@@ -2740,16 +2740,17 @@ function CaseDetailScreen({
     };
   }, [captureScreen, caseId, reloadToken, headerReloadToken, proceduralDeadlinesReadAttempt]);
 
+  // The journal belongs to the case. Resolving an additional court binding
+  // must not cancel an in-flight read for the same case and refresh.
   const hasInstanceCourtBinding = caseItem?.id === caseId && (
     caseItem.hasStoredCourtInstanceBinding === true || hasStoredCourtInstanceBinding(courtInstances, caseId)
   );
+  const hasCourtJournalSource = caseItem?.id === caseId && (hasCourtBindingDetails(caseItem) || hasInstanceCourtBinding);
 
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
 
-    if (!hasCourtBindingDetails({
-      courtCaseNumber: caseItem.courtCaseNumber, judicialUid: caseItem.judicialUid, courtUrl: caseItem.courtUrl,
-    }) && !hasInstanceCourtBinding) {
+    if (!hasCourtJournalSource) {
       setCourtSyncLogs([]);
       setCourtSyncLogsError(null);
       setCourtSyncLogsLoading(false);
@@ -2779,16 +2780,7 @@ function CaseDetailScreen({
     return () => {
       readController.abort();
     };
-  }, [captureScreen,
-    caseId,
-    caseItem?.courtCaseNumber,
-    caseItem?.courtName,
-    caseItem?.courtUrl,
-    caseItem?.id,
-    caseItem?.judicialUid,
-    hasInstanceCourtBinding,
-    reloadToken, headerReloadToken, courtSyncLogRevision,
-  ]);
+  }, [captureScreen, caseId, caseItem?.id, hasCourtJournalSource, reloadToken, headerReloadToken, courtSyncLogRevision]);
 
   useEffect(() => {
     if (!financeRequest) return;

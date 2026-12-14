@@ -111,8 +111,7 @@ public sealed class StorageProductBindingMigrationTests
     {
         var client = new Client { Name = "Миграция связей" };
         var clientCase = new ClientCase { Client = client, Title = "Дело" };
-        db.ClientCases.Add(clientCase);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, clientCase);
         var uploadedAt = new DateTime(2026, 9, 29, 12, 0, 0, DateTimeKind.Utc);
         object dueAt = db.Database.IsNpgsql()
             ? new NpgsqlParameter("dueAt", NpgsqlTypes.NpgsqlDbType.Timestamp)

@@ -1,7 +1,5 @@
 name: PayPlanner PostgreSQL upgrade rehearsal
 on:
-  push:
-    branches: [codex/payplanner-schema-20261212]
   workflow_dispatch: {}
   workflow_call: {}
 permissions:
@@ -37,16 +35,14 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "9.0.x"
-      - name: Prepare the installed model and validate the sole dependency override
+      - name: Read exact installed revision
         run: |
           set -euo pipefail
-          old=dd15272c5011c3febeccaefe231ec457a24df665
-          patched=9fb0a5665f605d30d7e5f289c403fe1c68684744
-          git fetch --no-tags --depth=2 origin "$patched"
-          test "$(git rev-parse "$patched^")" = "$old"
-          test "$(git diff --name-only "$old" "$patched")" = backend/PayPlanner.Api.csproj
+          old=1ae00787b782f1faea18164f26f0f9b5c02a1396
+          git fetch --no-tags --depth=1 origin "$old"
+          test "$(git rev-parse "$old")" = "$old"
           mkdir "$RUNNER_TEMP/installed"
-          git archive "$patched" | tar -x -C "$RUNNER_TEMP/installed"
+          git archive "$old" | tar -x -C "$RUNNER_TEMP/installed"
       - name: Build both migration assemblies without production data
         run: |
           set -euo pipefail
@@ -58,7 +54,7 @@ jobs:
               dotnet build backend/PayPlanner.Api.csproj --no-restore --configuration Release -m:1 -p:UseSharedCompilation=false
             )
           done
-      - name: Measure the upgrade from the exact 267 migration history
+      - name: Measure the upgrade from the exact 273 migration history
         env:
           SCHEMA_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           SCHEMA_INSTALLED: ${{ runner.temp }}/installed

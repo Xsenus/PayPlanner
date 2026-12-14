@@ -95,6 +95,8 @@ public sealed class TaskFileQueueWireIntegrationTests : IClassFixture<SqliteMigr
         }
         var key = Guid.NewGuid();
         var initialCommentCount = 0;
+        int[] signInNoticeIds = [];
+        var publicationNoticeId = 0;
         var bytes = Encoding.UTF8.GetBytes("Synthetic queued HTTP bytes: Файл задачи");
         using var body = new MultipartFormDataContent();
         using var file = new ByteArrayContent(bytes);
@@ -157,6 +159,19 @@ public sealed class TaskFileQueueWireIntegrationTests : IClassFixture<SqliteMigr
                 Assert.NotEqual("done", pendingTask.Status);
                 Assert.True(string.IsNullOrEmpty(pendingTask.Result));
                 initialCommentCount = await db.TaskJournalComments.CountAsync();
+                // The HTTP client and, when present, Chromium sign in as separate devices.
+                // Account for exactly those alerts before the worker can publish anything.
+                var signIns = await db.UserNotifications.AsNoTracking().ToArrayAsync();
+                Assert.Equal(cardMode is null ? 1 : 2, signIns.Length);
+                Assert.All(signIns, alert =>
+                {
+                    Assert.Equal(authentication.User.Id, alert.RecipientUserId);
+                    Assert.Equal(UserNotificationTypes.SystemAdminWarning, alert.Type);
+                    Assert.Equal("Вход с нового устройства", alert.Title);
+                    Assert.StartsWith("security:", alert.EventKey);
+                    Assert.Null(alert.TaskJournalItemId);
+                });
+                signInNoticeIds = signIns.Select(alert => alert.Id).ToArray();
             }
             Assert.Equal(0, endpoint.PutCount);
             if (live is not null) await live.WaitForRecipientAsync(authentication.User.Id);
@@ -205,7 +220,11 @@ public sealed class TaskFileQueueWireIntegrationTests : IClassFixture<SqliteMigr
                 Assert.Equal(initialCommentCount + 1, await db.TaskJournalComments.CountAsync());
                 Assert.Single(await db.TaskJournalComments.AsNoTracking()
                     .Where(c => c.TaskJournalItemId == taskId && c.Text == "Добавлен файл: queued-wire.txt.").ToArrayAsync());
-                var notice = Assert.Single(await db.UserNotifications.AsNoTracking().ToArrayAsync());
+                var notices = await db.UserNotifications.AsNoTracking().ToArrayAsync();
+                Assert.Equal(signInNoticeIds.Length + 1, notices.Length);
+                var notice = Assert.Single(notices, item => !signInNoticeIds.Contains(item.Id));
+                publicationNoticeId = notice.Id;
+                Assert.Equal(UserNotificationTypes.TaskChanged, notice.Type);
                 Assert.Equal("Файл прикреплён к задаче", notice.Title);
                 Assert.Equal(taskId, notice.TaskJournalItemId);
                 Assert.Equal(authentication.User.Id, notice.RecipientUserId);
@@ -225,8 +244,11 @@ public sealed class TaskFileQueueWireIntegrationTests : IClassFixture<SqliteMigr
         Assert.Equal(HttpStatusCode.OK, inbox.StatusCode);
         var visible = await inbox.Content.ReadFromJsonAsync<PagedResponse<UserNotificationDto>>();
         Assert.NotNull(visible);
-        Assert.Equal(1, visible.Total);
-        var visibleNotice = Assert.Single(visible.Items);
+        Assert.Equal(signInNoticeIds.Length + 1, visible.Total);
+        Assert.Equal(visible.Total, visible.Items.Count);
+        var visibleNotice = Assert.Single(visible.Items, item => !signInNoticeIds.Contains(item.Id));
+        Assert.Equal(publicationNoticeId, visibleNotice.Id);
+        Assert.Equal(UserNotificationTypes.TaskChanged, visibleNotice.Type);
         Assert.Equal("Файл прикреплён к задаче", visibleNotice.Title);
         Assert.Equal(taskId, visibleNotice.TaskId);
         Assert.Equal(cardMode is not null && (flow is "replay" or "live"), visibleNotice.IsRead);

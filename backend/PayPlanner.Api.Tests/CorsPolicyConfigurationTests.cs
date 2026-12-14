@@ -11,7 +11,7 @@ namespace PayPlanner.Api.Tests;
 public class CorsPolicyConfigurationTests
 {
     [Fact]
-    public void ConfigureDefaultPolicy_AllowsAnyOriginInDevelopment()
+    public void ConfigureDefaultPolicy_RestrictsCredentialedDevelopmentToLocalOrigins()
     {
         var options = new CorsOptions();
         var configuration = new ConfigurationBuilder().Build();
@@ -22,7 +22,13 @@ public class CorsPolicyConfigurationTests
             new TestWebHostEnvironment("Development"));
 
         var policy = GetDefaultPolicy(options);
-        Assert.True(policy.AllowAnyOrigin);
+        Assert.False(policy.AllowAnyOrigin);
+        Assert.True(policy.SupportsCredentials);
+        Assert.True(policy.IsOriginAllowed("http://localhost:5173"));
+        Assert.True(policy.IsOriginAllowed("http://127.0.0.1:5173"));
+        Assert.False(policy.IsOriginAllowed("https://localhost.example.com"));
+        Assert.False(policy.IsOriginAllowed("https://untrusted.example"));
+        Assert.False(policy.IsOriginAllowed("null"));
         Assert.Contains("*", policy.Headers);
         Assert.Contains("*", policy.Methods);
         Assert.Contains("Content-Disposition", policy.ExposedHeaders);
@@ -48,6 +54,8 @@ public class CorsPolicyConfigurationTests
 
         var policy = GetDefaultPolicy(options);
         Assert.False(policy.AllowAnyOrigin);
+        Assert.True(policy.SupportsCredentials);
+        Assert.False(policy.IsOriginAllowed("https://untrusted.example"));
         Assert.Equal(
             ["https://crm.example.com", "https://admin.example.com"],
             policy.Origins);

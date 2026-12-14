@@ -212,7 +212,8 @@ export function ExternalAuthPanel({
 
     const provider = status.provider || fallbackProvider;
     if (status.requiresApproval) {
-      onPendingApproval?.();
+      if (onPendingApproval) onPendingApproval();
+      else onError?.('Ваш аккаунт ожидает одобрения администратором.');
       return true;
     }
 
@@ -458,6 +459,7 @@ export function ExternalAuthPanel({
     }
 
     const container = widgetContainerRef.current;
+    let cancelled = false;
     const widgetWindow = window as Window & {
       [TELEGRAM_WIDGET_CALLBACK]?: (payload: Record<string, unknown>) => void;
     };
@@ -485,12 +487,14 @@ export function ExternalAuthPanel({
       setError(null);
       try {
         const status = await authService.completeTelegramWidget(payload);
+        if (cancelled) return;
         const handled = await applyAuthStatus(status, 'telegram');
         if (!handled && status.detail) {
           setError(status.detail);
           onError?.(status.detail);
         }
       } catch (nextError) {
+        if (cancelled) return;
         const message = getErrorMessage(nextError, 'Не удалось выполнить вход через Telegram Widget.');
         setError(message);
         onError?.(message);
@@ -519,6 +523,7 @@ export function ExternalAuthPanel({
     container.appendChild(script);
 
     return () => {
+      cancelled = true;
       observer.disconnect();
       delete widgetWindow[TELEGRAM_WIDGET_CALLBACK];
       container.innerHTML = '';

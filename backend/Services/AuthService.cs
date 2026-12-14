@@ -1,3 +1,4 @@
+using PayPlanner.Api.Services.Security;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -18,6 +19,7 @@ namespace PayPlanner.Api.Services;
 
 public partial class AuthService
 {
+    private readonly SessionSecurityService? _security;
     private readonly IConfiguration _configuration;
     private readonly PaymentContext _context;
     private readonly IEmailService _emailService;
@@ -42,9 +44,11 @@ public partial class AuthService
         INotificationService? notificationService = null,
         IExternalCalendarSyncCoordinator? externalCalendarSyncCoordinator = null,
         IUserRoleChangePublisher? userRoleChangePublisher = null,
-        ILogger<AuthService>? logger = null)
+        ILogger<AuthService>? logger = null,
+        SessionSecurityService? security = null)
     {
         _context = context;
+        _security = security;
         _configuration = configuration;
         _emailService = emailService;
         _environment = environment;
@@ -69,14 +73,14 @@ public partial class AuthService
         };
     }
 
-    private string GenerateJwtToken(User user)
+    private string GenerateJwtToken(User user, string? sessionId = null)
     {
         var key = new SymmetricSecurityKey(
             Encoding.UTF8.GetBytes(JwtConfiguration.GetRequiredSecret(_configuration)));
 
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
-        var claims = new[]
+        var claims = new List<Claim>
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
             new Claim(ClaimTypes.Email, user.Email),
@@ -85,6 +89,7 @@ public partial class AuthService
             AuthSessionClaims.CreateTokenVersionClaim(user.AuthTokenVersion)
         };
 
+        if (sessionId != null) claims.Add(new Claim(AuthSessionClaims.SessionIdClaimType, sessionId));
         var token = new JwtSecurityToken(
             issuer: _configuration["Jwt:Issuer"] ?? "PayPlanner",
             audience: _configuration["Jwt:Audience"] ?? "PayPlanner",
@@ -235,8 +240,10 @@ public partial class AuthService
     public UserDto MapUserToDto(User user)
         => MapToDto(user);
 
-    public async Task<LoginResponse> BuildLoginResponseAsync(User user, CancellationToken cancellationToken = default)
+    public async Task<LoginResponse> BuildLoginResponseAsync(User user, CancellationToken cancellationToken = default,
+        string provider = "external")
     {
+        if (_security != null) return await IssueAsync(user, provider, null, cancellationToken);
         await MarkUserLoginAsync(user, cancellationToken);
 
         if (user.Role is null)
@@ -256,6 +263,24 @@ public partial class AuthService
             Token = GenerateJwtToken(user),
             User = MapToDto(user)
         };
+    }
+
+    private async Task<LoginResponse> IssueAsync(User user, string method, string? proof, CancellationToken ct)
+    {
+        var grant = await _security!.Start(user, method, ct, proof);
+        if (grant.Challenge != null) return new LoginResponse { Token = grant.Challenge };
+        var current = await QueryUsersWithRelations().AsNoTracking()
+            .SingleAsync(u => u.Id == user.Id, ct);
+        if (current.AuthTokenVersion != user.AuthTokenVersion || !current.IsApproved || !current.IsActive)
+            throw new SignInDeniedException("Повторите вход.");
+        return new LoginResponse { Token = GenerateJwtToken(current, grant.SessionId), User = MapToDto(current) };
+    }
+
+    public async Task<LoginResponse?> CompleteSecondFactorAsync(SecurityChallenge challenge, string proof, CancellationToken ct)
+    {
+        var user = await QueryUsersWithRelations().FirstOrDefaultAsync(u => u.Id == challenge.UserId &&
+            u.AuthTokenVersion == challenge.TokenVersion && u.IsActive && u.IsApproved, ct);
+        return user == null ? null : await IssueAsync(user, challenge.Method, proof, ct);
     }
 
     private async Task MarkUserLoginAsync(User user, CancellationToken cancellationToken)
@@ -706,15 +731,19 @@ public partial class AuthService
             // Выполняем ту же дорогую криптографическую проверку, чтобы время ответа
             // не позволяло отличить неизвестный email от неверного пароля.
             _passwordHasher.VerifyHashedPassword(InvalidPasswordUser, InvalidPasswordHash, password);
+            if (_security != null) await _security.Failed(null, "Неудачный вход", cancellationToken);
             return null;
         }
 
         var verify = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
         if (verify == PasswordVerificationResult.Failed)
         {
+            if (_security != null) await _security.Failed(user.Id, "Неудачный вход", cancellationToken);
             return null;
         }
 
+        if (_security != null && (!user.IsActive || !user.IsApproved))
+            await _security.Failed(user.Id, "Учётная запись недоступна", cancellationToken);
         if (!user.IsActive)
         {
             throw new InvalidOperationException("UserInactive");
@@ -732,6 +761,7 @@ public partial class AuthService
             await _context.SaveChangesAsync(cancellationToken);
         }
 
+        if (_security != null) return await IssueAsync(user, "password", null, cancellationToken);
         await MarkUserLoginAsync(user, cancellationToken);
 
         return new LoginResponse
@@ -770,9 +800,11 @@ public partial class AuthService
             throw new InvalidOperationException("PendingApproval");
         }
 
+        var sessionId = _security == null ? null : await _security.Renew(user, cancellationToken);
+        if (_security != null && sessionId == null) return null;
         return new LoginResponse
         {
-            Token = GenerateJwtToken(user),
+            Token = GenerateJwtToken(user, sessionId),
             User = MapToDto(user)
         };
     }
@@ -788,6 +820,7 @@ public partial class AuthService
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = DateTime.UtcNow;
+        await using var tx = _security == null ? null : await _context.Database.BeginTransactionAsync(cancellationToken);
         var updated = await _context.Users
             .Where(item => item.Id == userId && item.AuthTokenVersion == tokenVersion)
             .ExecuteUpdateAsync(
@@ -800,6 +833,11 @@ public partial class AuthService
                     .SetProperty(item => item.UpdatedAt, now),
                 cancellationToken);
 
+        if (_security != null && updated == 1)
+        {
+            await _security.SignOut(userId, cancellationToken);
+            await tx!.CommitAsync(cancellationToken);
+        }
         return updated == 1;
     }
 

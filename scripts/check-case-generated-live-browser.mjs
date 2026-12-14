@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { createCaseReadLifecycle, isCaseBoundaryRead } from './case-retirement-browser-lifecycle.mjs';
+import { createCaseReadLifecycle, isCaseBoundaryRead, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
 assert.equal(api.hostname, '127.0.0.1');
@@ -78,6 +78,7 @@ try {
   const settings = JSON.stringify({ api: api.origin, ui, caseId, clientId, flow, email: process.env.CASE_RETIREMENT_EMAIL, password: process.env.CASE_RETIREMENT_PASSWORD });
   const result = await cli('run-code', String.raw`async (page) => {
     const settings = ${settings};
+    const isSessionActivity = (${createSessionActivityCheck})(page, settings.api);
     const check = (value, message) => { if (!value) throw new Error(message); };
     const order = settings.flow === 'generated-order';
     const modal = settings.flow === 'generated-modal';
@@ -107,6 +108,7 @@ try {
         return route.fulfill({ response });
       }
       if (url.origin === settings.api && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+        && !isSessionActivity(request)
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read', '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
         if (url.pathname !== path && !url.pathname.startsWith('/hubs/')) otherWrites++;
       }

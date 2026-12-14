@@ -4,7 +4,54 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'vitest';
-import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, createSessionActivityCheck, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+
+describe('case browser session activity', () => {
+  const api = 'http://127.0.0.1:5148';
+  const bearer = 'Bearer fixture.session.signature';
+  function fixture() {
+    const page = new EventEmitter();
+    const isActivity = runInNewContext(`(${createSessionActivityCheck})`)(page, api);
+    const confirm = (status = 200, authorization = bearer, origin = api, method = 'GET') => {
+      page.emit('response', {
+        url: () => origin + '/api/security/me', status: () => status,
+        request: () => ({ method: () => method, headers: () => ({ authorization }) }),
+      });
+    };
+    const activity = ({ path = '/api/security/activity', method = 'POST', origin = api, authorization = bearer, body = null } = {}) =>
+      isActivity({ url: () => origin + path, method: () => method, headers: () => ({ authorization }), postDataBuffer: () => body });
+    return { activity, confirm };
+  }
+
+  it('only recognises the credential from a successful check on the fixture API', () => {
+    const { activity, confirm } = fixture();
+    assert.equal(activity(), false);
+    confirm(200, bearer, 'http://127.0.0.1:5149');
+    assert.equal(activity(), false);
+    confirm(200, bearer, api, 'PUT');
+    assert.equal(activity(), false);
+    confirm(200, 'Bearer challenge.fixture');
+    assert.equal(activity({ authorization: 'Bearer challenge.fixture' }), false);
+    confirm();
+    assert.equal(activity(), true);
+    assert.equal(activity({ authorization: 'Bearer different.session.signature' }), false);
+    assert.equal(activity({ authorization: '' }), false);
+    confirm(401);
+    assert.equal(activity(), false);
+  });
+
+  it('keeps all other writes inside the existing unexpected-write guard', () => {
+    const { activity, confirm } = fixture();
+    confirm();
+    assert.equal(activity({ body: Buffer.alloc(0) }), true);
+    for (const method of ['DELETE', 'PUT', 'PATCH', 'GET']) assert.equal(activity({ method }), false);
+    for (const path of ['/api/security/activity?caseId=1', '/api/security/activity/', '/api/security/activity-extra',
+      '/api/security/me', '/api/security/unlock', '/api/v2/cases/1', '/api/invoices']) assert.equal(activity({ path }), false);
+    for (const origin of ['http://127.0.0.1:5149', 'https://127.0.0.1:5148', 'http://localhost:5148'])
+      assert.equal(activity({ origin }), false);
+    for (const body of [Buffer.from(' '), Buffer.from('{}'), Buffer.from([0])]) assert.equal(activity({ body }), false);
+  });
+});
 
 describe('native invoice print viewer', () => {
   it('only allows packaged viewer assets while printing', () => {

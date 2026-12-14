@@ -26,8 +26,7 @@ public sealed class ContractTerminationFinalActSendEscalationMigrationTests(Post
         var completed = DateTime.UnixEpoch.AddDays(1);
         var contract = new Contract { Number = "SYN-FINAL-ACT-SEND-CONTROL", Date = DateTime.UnixEpoch, Status = ContractStatus.Terminated };
         var send = new TaskJournalItem { Title = "Синтетическая отправка", DueAt = completed.AddDays(1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         await TaskMigrationTestData.InsertHistoricalTaskAsync(db, send);
         var process = new ContractTerminationProcess
         {

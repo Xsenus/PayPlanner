@@ -6,7 +6,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer as createControlServer } from 'node:http';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
 import { redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
@@ -144,6 +144,7 @@ try {
   phase('scenario');
   await writeFile(scenarioPath, String.raw`async (page) => {
     const settings = ${settings};
+    const isSessionActivity = (${createSessionActivityCheck})(page, settings.api);
     const check = (value, message) => { if (!value) throw new Error(message); };
     const checkpoint = name => page.evaluate(value => { globalThis.__ppFinancialGatePhase = value; }, name);
     await checkpoint('started');
@@ -162,18 +163,23 @@ try {
     let printingInvoice = false;
     let otherWrites = 0; let invoiceId = 0; let checkingInvoiceCard = false; let tablePreferenceWrites = 0; let invoicePrintWrites = 0;
     let openingInvoiceCard = false; let invoiceViewRequests = 0;
-    page.setDefaultTimeout(45000);
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => {
-      if (message.type() !== 'error') return;
-      const expectedPending = message.location().url === settings.api + path && (lost ? /Failed to fetch|net::ERR_FAILED|Failed to load resource/.test(message.text()) : message.text().includes('503'));
-      if (!expectedPending) errors.push(message.text());
-    });
+    const observeTab = tab => {
+      tab.setDefaultTimeout(45000);
+      tab.on('pageerror', error => errors.push(error.message));
+      tab.on('console', message => {
+        if (message.type() !== 'error') return;
+        const expectedPending = message.location().url === settings.api + path && (lost ? /Failed to fetch|net::ERR_FAILED|Failed to load resource/.test(message.text()) : message.text().includes('503'));
+        if (!expectedPending) errors.push(message.text());
+      });
+    };
+    observeTab(page);
+    let invoiceActivity = () => false;
     await page.context().route('**/*', async route => {
       const request = route.request(); const url = new URL(request.url());
       if ((${isNativePdfViewerAsset})(request, printingInvoice)) return route.continue();
       if (![settings.api, settings.ui].includes(url.origin)) { outside.push(url.origin); return route.abort(); }
       if (url.origin === settings.api && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+        && !isSessionActivity(request) && !invoiceActivity(request)
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read',
           '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
         if (openingInvoiceCard && request.method() === 'POST' && url.pathname === '/api/invoices/' + invoiceId + '/viewed') {
@@ -294,24 +300,31 @@ try {
     const printProofs = [];
     if (kind === 'invoice' && editor && lost) {
       check(Number.isSafeInteger(invoiceId) && invoiceId > 0, 'Invoice identity is missing');
+      // Replacing the case document can abort a periodic inbox read started just after
+      // the boundary. Leave the editor running and verify both tabs before closing them.
+      const invoiceTab = await page.context().newPage();
+      observeTab(invoiceTab);
+      invoiceActivity = (${createSessionActivityCheck})(invoiceTab, settings.api);
+      const invoiceReads = (${createCaseReadLifecycle})(invoiceTab,
+        request => (${isCaseBoundaryRead})(request, settings.api, settings.caseId), 5000, (${describeFinancialRead}));
       checkingInvoiceCard = true;
       openingInvoiceCard = true;
-      const viewResponseReady = page.waitForResponse(response => {
+      const viewResponseReady = invoiceTab.waitForResponse(response => {
         const url = new URL(response.url());
         return url.origin === settings.api && url.pathname === '/api/invoices/' + invoiceId + '/viewed'
           && response.request().method() === 'POST';
       });
       const [viewResponse] = await Promise.all([
         viewResponseReady,
-        page.goto(settings.ui + '/invoices/' + invoiceId, { waitUntil: 'domcontentloaded' }),
+        invoiceTab.goto(settings.ui + '/invoices/' + invoiceId, { waitUntil: 'domcontentloaded' }),
       ]);
       openingInvoiceCard = false;
       check(invoiceViewRequests === 1, 'Opening the invoice must issue exactly one view check');
       check(viewResponse.status() === 200 && await viewResponse.json() === false,
         'Viewing an invoice must leave the default counter mode unrecorded');
-      await page.getByRole('button', { name: /^Печать/ }).waitFor();
+      await invoiceTab.getByRole('button', { name: /^Печать/ }).waitFor();
       // Record the exact PDF passed to the popup and forward the real native print call.
-      await page.evaluate(() => {
+      await invoiceTab.evaluate(() => {
         const open = window.open;
         const createObjectURL = URL.createObjectURL.bind(URL);
         globalThis.__ppInvoicePrint = { pdf: null, urls: [], calls: 0 };
@@ -343,7 +356,7 @@ try {
         };
       });
       const confirmImages = async (signed, label) => {
-        const dialog = page.getByRole('dialog', { name: 'Изображения в документе', exact: true });
+        const dialog = invoiceTab.getByRole('dialog', { name: 'Изображения в документе', exact: true });
         await dialog.waitFor();
         check(await dialog.getByRole('checkbox', { name: 'Логотип', exact: true }).isChecked(), 'Logo choice was lost');
         check(await dialog.getByRole('checkbox', { name: 'Печать', exact: true }).isChecked() === signed, 'Seal choice was lost');
@@ -353,14 +366,14 @@ try {
       };
       printingInvoice = true;
       for (const signed of [false, true]) {
-        await page.getByRole('button', { name: /^Печать/ }).click();
-        const responseReady = page.waitForResponse(response => {
+        await invoiceTab.getByRole('button', { name: /^Печать/ }).click();
+        const responseReady = invoiceTab.waitForResponse(response => {
           const url = new URL(response.url());
           return url.origin === settings.api && url.pathname === '/api/invoices/' + invoiceId + '/print'
             && response.request().method() === 'POST';
         });
-        const popupReady = page.waitForEvent('popup');
-        await page.getByRole('button', { name: signed ? 'С подписью и печатью' : 'Без подписи и печати', exact: true }).first().click();
+        const popupReady = invoiceTab.waitForEvent('popup');
+        await invoiceTab.getByRole('button', { name: signed ? 'С подписью и печатью' : 'Без подписи и печати', exact: true }).first().click();
         await confirmImages(signed, 'Печатать');
         const popup = await popupReady;
         const response = await responseReady;
@@ -372,9 +385,9 @@ try {
         check(response.headers()['content-type']?.startsWith('application/pdf'), 'Print did not return a PDF');
         const pdf = await response.body();
         check(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 1000, 'Invoice print produced no PDF');
-        await page.waitForFunction(expected => globalThis.__ppInvoicePrint.calls === expected, printProofs.length + 1);
-        const downloadReady = page.waitForEvent('download');
-        const printDestinationVerified = await page.evaluate(() => {
+        await invoiceTab.waitForFunction(expected => globalThis.__ppInvoicePrint.calls === expected, printProofs.length + 1);
+        const downloadReady = invoiceTab.waitForEvent('download');
+        const printDestinationVerified = await invoiceTab.evaluate(() => {
           const { pdf, urls } = globalThis.__ppInvoicePrint;
           if (!pdf || urls.at(-1) !== pdf.href) return false;
           const anchor = document.createElement('a');
@@ -394,9 +407,9 @@ try {
       }
       printingInvoice = false;
       for (const format of ['PDF', 'Word']) {
-        await page.getByRole('button', { name: /^Скачать$/ }).click();
-        const ready = page.waitForEvent('download');
-        await page.getByRole('button', { name: 'Счет: ' + format + ' без подписи и печати', exact: true }).click();
+        await invoiceTab.getByRole('button', { name: /^Скачать$/ }).click();
+        const ready = invoiceTab.waitForEvent('download');
+        await invoiceTab.getByRole('button', { name: 'Счет: ' + format + ' без подписи и печати', exact: true }).click();
         await confirmImages(false, 'Скачать ' + format);
         const file = await ready;
         check(await file.failure() === null, 'Invoice ' + format + ' download failed');
@@ -404,6 +417,9 @@ try {
         await file.saveAs(settings.printRoot + '/invoice-download-' + format.toLowerCase() + (format === 'PDF' ? '.pdf' : '.docx'));
       }
       check(invoicePrintWrites === 2, 'Invoice print did not use exactly two explicit preparation requests');
+      await invoiceReads.drain('browser-close');
+      await invoiceTab.close();
+      invoiceReads.dispose();
     }
     await reads.drain('browser-close');
     check(otherWrites === 0, 'Financial generation caused another business write: ' + otherWrites + ' ' + unexpectedWrites.join(', '));

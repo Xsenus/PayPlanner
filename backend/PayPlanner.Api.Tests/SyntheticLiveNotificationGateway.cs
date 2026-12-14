@@ -51,7 +51,7 @@ internal sealed class SyntheticLiveNotificationGateway : IAsyncDisposable
         var errors = new Errors();
         builder.Logging.ClearProviders(); builder.Logging.AddProvider(errors);
         builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(runtime.Configuration["Cors:AllowedOrigins:0"]!)
-            .AllowAnyHeader().AllowAnyMethod()));
+            .AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
         builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
         {
             o.TokenValidationParameters = new TokenValidationParameters

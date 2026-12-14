@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { AuthProvider } from './contexts/AuthContext';
+import { SessionBoundary } from './components/Auth/SessionBoundary';
 import { AppThemeProvider } from './contexts/AppThemeContext';
 import Navigation from './components/Navigation/Navigation';
 import { Login } from './components/Auth/Login';
@@ -2339,13 +2340,15 @@ function App() {
 
   return (
     <AuthProvider>
-      <AppThemeProvider>
-        <ToastProvider>
-          <DialogProvider>
-            <AppContent />
-          </DialogProvider>
-        </ToastProvider>
-      </AppThemeProvider>
+      <SessionBoundary>
+        <AppThemeProvider>
+          <ToastProvider>
+            <DialogProvider>
+              <AppContent />
+            </DialogProvider>
+          </ToastProvider>
+        </AppThemeProvider>
+      </SessionBoundary>
     </AuthProvider>
   );
 }

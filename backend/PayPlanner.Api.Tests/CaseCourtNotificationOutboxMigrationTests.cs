@@ -27,12 +27,14 @@ public sealed class CaseCourtNotificationOutboxMigrationTests(PostgreSqlMigrated
         if (upgrade) await db.Database.MigrateAsync(previous);
         else await db.Database.MigrateAsync();
         var clientCase = new ClientCase { Title = "Сохранённое дело", Client = new Client { Name = "Синтетический клиент" } };
-        db.ClientCases.Add(clientCase);
-        await db.SaveChangesAsync();
+        await using var previousSchema = upgrade ? HistoricalAuditSeed.Open(db) : null;
+        var seed = previousSchema ?? db;
+        seed.ClientCases.Add(clientCase);
+        await seed.SaveChangesAsync();
         var deadline = new ClientCaseProceduralDeadline { ClientCaseId = clientCase.Id, Title = "Прежний срок", DueAt = DateTime.UnixEpoch, Notes = "Не менять" };
         var courtEvent = new ClientCaseCourtEvent { ClientCaseId = clientCase.Id, Title = "Прежнее заседание", ScheduledAt = DateTime.UnixEpoch, ResultSummary = "Прежний результат" };
-        db.AddRange(deadline, courtEvent);
-        await db.SaveChangesAsync();
+        seed.AddRange(deadline, courtEvent);
+        await seed.SaveChangesAsync();
         var historical = JsonSerializer.Serialize(new
         {
             deadline = await db.ClientCaseProceduralDeadlines.AsNoTracking().SingleAsync(),

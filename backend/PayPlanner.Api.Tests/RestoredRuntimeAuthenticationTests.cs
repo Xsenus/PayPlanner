@@ -40,8 +40,10 @@ public sealed class RestoredRuntimeAuthenticationTests
         Assert.Equal(64, Convert.FromBase64String(JwtConfiguration.GetRequiredSecret(first)).Length);
     }
 
-    [Fact]
-    public void RestoredValidationRejectsWorkingAndEarlierProbeTokensButAcceptsCurrentToken()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("f0faae6f684145d6bd41e97ebf84213b")]
+    public void RestoredValidationRejectsWorkingAndEarlierProbeTokensButAcceptsCurrentToken(string? sessionId)
     {
         using var working = Configuration("false");
         using var earlier = Configuration("true");
@@ -60,9 +62,12 @@ public sealed class RestoredRuntimeAuthenticationTests
             ValidateLifetime = true,
             ClockSkew = TimeSpan.Zero,
         };
-        Assert.ThrowsAny<SecurityTokenException>(() => handler.ValidateToken(Token(working), validation, out _));
-        Assert.ThrowsAny<SecurityTokenException>(() => handler.ValidateToken(Token(earlier), validation, out _));
-        Assert.True(handler.ValidateToken(Token(current), validation, out _).Identity!.IsAuthenticated);
+        Assert.ThrowsAny<SecurityTokenException>(() => handler.ValidateToken(Token(working, sessionId), validation, out _));
+        Assert.ThrowsAny<SecurityTokenException>(() => handler.ValidateToken(Token(earlier, sessionId), validation, out _));
+        var issued = Token(current, sessionId);
+        Assert.True(handler.ValidateToken(issued, validation, out _).Identity!.IsAuthenticated);
+        var claim = handler.ReadJwtToken(issued).Claims.SingleOrDefault(c => c.Type == AuthSessionClaims.SessionIdClaimType);
+        Assert.Equal(sessionId, claim?.Value);
     }
 
     [Theory]
@@ -76,12 +81,12 @@ public sealed class RestoredRuntimeAuthenticationTests
         Assert.Equal(WorkingSecret, JwtConfiguration.GetRequiredSecret(configuration));
     }
 
-    private static string Token(IConfiguration configuration)
+    private static string Token(IConfiguration configuration, string? sessionId)
     {
         // Exercise the application's producer, without login/database/email side effects.
         var service = new AuthService(null!, configuration, null!, null!, null!);
         return (string)typeof(AuthService).GetMethod("GenerateJwtToken", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, [new User { Id = 1, Email = "fixture@fixture.invalid", FullName = "Fixture" }])!;
+            .Invoke(service, [new User { Id = 1, Email = "fixture@fixture.invalid", FullName = "Fixture" }, sessionId])!;
     }
 
     private static ConfigurationManager Configuration(string? enabled)

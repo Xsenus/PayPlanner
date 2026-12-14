@@ -58,6 +58,14 @@ vi.mock('../../services/api', () => ({
   apiService: apiMock,
 }));
 
+vi.mock('../Security/SecurityCenter', () => ({
+  SecurityCenter: ({ admin, onGuardChange }: { admin?: boolean; onGuardChange?: (guarded: boolean) => void }) => <>
+    <div>{admin ? 'Журнал администратора' : 'Личный центр безопасности'}</div>
+    <button onClick={() => onGuardChange?.(true)}>Показать коды</button>
+    <button onClick={() => onGuardChange?.(false)}>Скрыть коды</button>
+  </>,
+}));
+
 vi.mock('../../contexts/AuthContext', () => ({
   useAuth: () => ({
     refreshUser: refreshUserMock,
@@ -224,11 +232,17 @@ describe('ProfilePage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Вход и безопасность/i }));
     expect(await screen.findByText('Способы входа')).toBeTruthy();
+    expect(await screen.findByText('Личный центр безопасности')).toBeTruthy();
+    fireEvent.click(screen.getByText('Показать коды'));
+    expect((screen.getByRole('tab', { name: /Аудит/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Изменить пароль' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByText('Скрыть коды'));
     expect(screen.getByText('Смена пароля')).toBeTruthy();
     expect(screen.queryByText('Google Calendar mock')).toBeNull();
 
     fireEvent.click(screen.getByRole('tab', { name: /Аудит/i }));
     expect(await screen.findByText('Аудит профиля')).toBeTruthy();
+    expect(screen.queryByText('Личный центр безопасности')).toBeNull();
     expect(screen.queryByText('Смена пароля')).toBeNull();
 
     await waitFor(() => expect(authMock.getProfile).toHaveBeenCalledTimes(1));

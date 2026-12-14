@@ -166,6 +166,7 @@ public sealed class BankImportProvenanceMigrationTests
             "20261212024300_AddManualCaseJournalsPostgreSql",
             "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
             "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+            "20261214080905_AddSecurityCenterPostgreSql",
         } : new[]
         {
             "20261027031742_AddTaskTimeTracking", "20261027130000_AddSalesRequestServiceInvoice",
@@ -226,6 +227,7 @@ public sealed class BankImportProvenanceMigrationTests
             "20261212024253_AddManualCaseJournals",
             "20261212093219_AddTerminationRefundDetailsRequests",
             "20261212095423_AddChatMessageCaseAtPublication",
+            "20261214080856_AddSecurityCenter",
         };
         Assert.Equal(new[] { current, policy, paymentAttempts, chatHistory }.Concat(remaining), migrations[(provenanceIndex + 1)..]);
         var upgrade = previousStage > 0;
@@ -293,8 +295,7 @@ public sealed class BankImportProvenanceMigrationTests
     private static async Task SeedLegacyAsync(PaymentContext db)
     {
         var company = new LegalEntity { ShortName = "Синтетическая основная компания" };
-        db.LegalEntities.Add(company);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, company);
         db.SystemSettings.AddRange(
             new SystemSetting { Key = "legalEntities.mainCompanyIds", Value = JsonSerializer.Serialize(new[] { company.Id }) },
             new SystemSetting { Key = "notifications.email.enabled", Value = "false" });

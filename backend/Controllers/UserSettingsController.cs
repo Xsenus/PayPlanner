@@ -9,7 +9,9 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Security;
 using System.Security.Claims;
 
 namespace PayPlanner.Api.Controllers;
@@ -21,7 +23,13 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
 {
     private readonly PaymentContext _db;
 
-    public UserSettingsController(PaymentContext db) => _db = db;
+    private readonly TimeProvider _clock;
+
+    public UserSettingsController(PaymentContext db, TimeProvider? clock = null)
+    {
+        _db = db;
+        _clock = clock ?? TimeProvider.System;
+    }
 
     [NonAction]
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -106,7 +114,29 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
         if (!_db.Database.IsNpgsql() && !_db.Database.IsSqlite())
             throw new InvalidOperationException("User settings require a supported relational provider.");
 
-        var now = DateTime.UtcNow;
+        if (key != CalendarTimeZoneHelper.UserTimeZoneSettingKey)
+            return await StoreAsync(userId, key, request, onlyIfMissing);
+
+        // Serialize the profile change with sign-in and policy edits. An old time window
+        // must not survive the change, including for idle, PIN-locked and realtime sessions.
+        var ct = HttpContext.RequestAborted;
+        await using var tx = _db.Database.CurrentTransaction == null ? await _db.Database.BeginTransactionAsync(ct) : null;
+        if (!await SessionSecurityService.LockAccount(_db, userId, ct)) return NotFound();
+        var before = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, userId, ct);
+        var result = await StoreAsync(userId, key, request, onlyIfMissing);
+        var after = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, userId, ct);
+        if (before.Id != after.Id && await _db.SecurityPreferences.AsNoTracking()
+                .AnyAsync(p => p.UserId == userId && (p.RestrictHours || p.DailyReauth), ct))
+        {
+            await SessionSecurityService.EndSessions(_db, userId, null, "policy", _clock.GetUtcNow().UtcDateTime, ct);
+        }
+        if (tx != null) await tx.CommitAsync(ct);
+        return result;
+    }
+
+    private async Task<ActionResult<UserSettingDto>> StoreAsync(int userId, string key, UpsertUserSettingRequest request, bool onlyIfMissing)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
         // Match the existing UTC-by-convention timestamp columns on both providers.
         var storedNow = DateTime.SpecifyKind(now, DateTimeKind.Unspecified);
         object createdAt = _db.Database.IsNpgsql()

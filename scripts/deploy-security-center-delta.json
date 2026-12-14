@@ -1,0 +1,2636 @@
+{
+  "columns": {
+    "added": [
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Browser",
+        "nullable": false,
+        "position": 6,
+        "table": "SecuritySessions",
+        "type": "character varying(100)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Browser",
+        "nullable": false,
+        "position": 9,
+        "table": "SecurityDevices",
+        "type": "character varying(100)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Browser",
+        "nullable": true,
+        "position": 8,
+        "table": "SecurityEvents",
+        "type": "character varying(100)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Comment",
+        "nullable": true,
+        "position": 13,
+        "table": "SecurityEvents",
+        "type": "character varying(400)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Detail",
+        "nullable": true,
+        "position": 9,
+        "table": "SecurityEvents",
+        "type": "character varying(400)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityDevices",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": false,
+        "position": 4,
+        "table": "SecurityChallenges",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": false,
+        "position": 4,
+        "table": "SecuritySessions",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityDevices_DeviceId_LastSeenAt",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_DeviceId_At",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecuritySessions_DeviceId_StartedAt",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": true,
+        "position": 2,
+        "table": "PK_SecurityDevices",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DeviceId",
+        "nullable": true,
+        "position": 5,
+        "table": "SecurityEvents",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Digest",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityChallenges",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Digest",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityChallenges",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "SecuritySessions",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecuritySessions",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Ip",
+        "nullable": true,
+        "position": 5,
+        "table": "SecuritySessions",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Ip",
+        "nullable": true,
+        "position": 7,
+        "table": "SecurityEvents",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Ip",
+        "nullable": true,
+        "position": 8,
+        "table": "SecurityDevices",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Kind",
+        "nullable": false,
+        "position": 4,
+        "table": "SecurityEvents",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Kind",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_Kind_At",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Method",
+        "nullable": false,
+        "position": 5,
+        "table": "SecurityChallenges",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Method",
+        "nullable": false,
+        "position": 7,
+        "table": "SecuritySessions",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Name",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityDevices",
+        "type": "character varying(80)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PinHash",
+        "nullable": true,
+        "position": 6,
+        "table": "SecurityPreferences",
+        "type": "character varying(512)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ProtectedSecret",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityTotps",
+        "type": "character varying(1024)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Reason",
+        "nullable": true,
+        "position": 15,
+        "table": "SecuritySessions",
+        "type": "character varying(40)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RecoveryHashes",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityTotps",
+        "type": "character varying(1024)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SessionId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ObjectAuditEvents_SessionId",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SessionId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_SessionId_At",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SessionId",
+        "nullable": true,
+        "position": 10,
+        "table": "ObjectAuditEvents",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SessionId",
+        "nullable": true,
+        "position": 6,
+        "table": "SecurityEvents",
+        "type": "character varying(32)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AccessEnd",
+        "nullable": false,
+        "position": 5,
+        "table": "SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AccessStart",
+        "nullable": false,
+        "position": 4,
+        "table": "SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Alert",
+        "nullable": false,
+        "position": 10,
+        "table": "SecurityEvents",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Alert",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_Alert_ReviewedAt_At",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "AlertAdmins",
+        "nullable": false,
+        "position": 5,
+        "table": "SecurityPolicies",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityEvents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityEvents_DeviceId_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityEvents_Kind_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityEvents_SessionId_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityEvents_UserId_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "At",
+        "nullable": true,
+        "position": 3,
+        "table": "IX_SecurityEvents_Alert_ReviewedAt_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Blocked",
+        "nullable": false,
+        "position": 5,
+        "table": "SecurityDevices",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DailyReauth",
+        "nullable": false,
+        "position": 9,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EnabledAt",
+        "nullable": true,
+        "position": 5,
+        "table": "SecurityTotps",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EndedAt",
+        "nullable": true,
+        "position": 14,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EndedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecuritySessions_UserId_EndedAt_ExpiresAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EnforcedSingleSession",
+        "nullable": false,
+        "position": 15,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EnforcedTotp",
+        "nullable": false,
+        "position": 16,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "EnforcedTrustedOnly",
+        "nullable": false,
+        "position": 14,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ExpiresAt",
+        "nullable": false,
+        "position": 11,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ExpiresAt",
+        "nullable": false,
+        "position": 6,
+        "table": "SecurityChallenges",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ExpiresAt",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityChallenges_ExpiresAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ExpiresAt",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecuritySessions_ExpiresAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ExpiresAt",
+        "nullable": true,
+        "position": 3,
+        "table": "IX_SecuritySessions_UserId_EndedAt_ExpiresAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FailedAttempts",
+        "nullable": false,
+        "position": 7,
+        "table": "SecurityTotps",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FirstSeenAt",
+        "nullable": false,
+        "position": 6,
+        "table": "SecurityDevices",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "FreshLogin",
+        "nullable": false,
+        "position": 8,
+        "table": "SecuritySessions",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityPolicies",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityEvents",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityPolicies",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "IdleMinutes",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LastAcceptedStep",
+        "nullable": true,
+        "position": 6,
+        "table": "SecurityTotps",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LastSeenAt",
+        "nullable": false,
+        "position": 10,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LastSeenAt",
+        "nullable": false,
+        "position": 7,
+        "table": "SecurityDevices",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LastSeenAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityDevices_DeviceId_LastSeenAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LockedAt",
+        "nullable": true,
+        "position": 12,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LockedUntil",
+        "nullable": true,
+        "position": 8,
+        "table": "SecurityTotps",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Muted",
+        "nullable": false,
+        "position": 14,
+        "table": "SecurityEvents",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NotifyNewDevice",
+        "nullable": false,
+        "position": 10,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "NotifySwitch",
+        "nullable": false,
+        "position": 11,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PinBlockedUntil",
+        "nullable": true,
+        "position": 8,
+        "table": "SecurityPreferences",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PinFailures",
+        "nullable": false,
+        "position": 7,
+        "table": "SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PinUntil",
+        "nullable": true,
+        "position": 13,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequireSession",
+        "nullable": false,
+        "position": 17,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RestrictHours",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RetentionDays",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityPolicies",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ReviewedAt",
+        "nullable": true,
+        "position": 11,
+        "table": "SecurityEvents",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ReviewedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecurityEvents_Alert_ReviewedAt_At",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ReviewerId",
+        "nullable": true,
+        "position": 12,
+        "table": "SecurityEvents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SetupExpiresAt",
+        "nullable": true,
+        "position": 4,
+        "table": "SecurityTotps",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SingleSession",
+        "nullable": false,
+        "position": 13,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "StartedAt",
+        "nullable": false,
+        "position": 9,
+        "table": "SecuritySessions",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "StartedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_SecuritySessions_DeviceId_StartedAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TokenVersion",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityChallenges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TokenVersion",
+        "nullable": false,
+        "position": 3,
+        "table": "SecuritySessions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Trusted",
+        "nullable": false,
+        "position": 4,
+        "table": "SecurityDevices",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TrustedOnly",
+        "nullable": false,
+        "position": 12,
+        "table": "SecurityPreferences",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityTotps",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityChallenges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityDevices",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": false,
+        "position": 2,
+        "table": "SecuritySessions",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityChallenges_UserId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecurityEvents_UserId_At",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_SecuritySessions_UserId_EndedAt_ExpiresAt",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityDevices",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityPreferences",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_SecurityTotps",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "UserId",
+        "nullable": true,
+        "position": 3,
+        "table": "SecurityEvents",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Version",
+        "nullable": false,
+        "position": 9,
+        "table": "SecurityTotps",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "WorkEnd",
+        "nullable": false,
+        "position": 4,
+        "table": "SecurityPolicies",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "WorkStart",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityPolicies",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "is_called",
+        "nullable": false,
+        "position": 3,
+        "table": "SecurityEvents_Id_seq",
+        "type": "boolean"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "last_value",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityEvents_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "log_cnt",
+        "nullable": false,
+        "position": 2,
+        "table": "SecurityEvents_Id_seq",
+        "type": "bigint"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "d",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "SecurityEvents",
+        "type": "bigint"
+      }
+    ],
+    "removed": []
+  },
+  "migrations": {
+    "added": [
+      {
+        "MigrationId": "20261214080905_AddSecurityCenterPostgreSql",
+        "ProductVersion": "9.0.9"
+      }
+    ],
+    "removed": []
+  },
+  "relations": {
+    "added": [
+      {
+        "forceRowSecurity": false,
+        "kind": "S",
+        "name": "SecurityEvents_Id_seq",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ObjectAuditEvents_SessionId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityChallenges_ExpiresAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityChallenges_UserId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityDevices_DeviceId_LastSeenAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_Alert_ReviewedAt_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_DeviceId_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_Kind_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_SessionId_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecurityEvents_UserId_At",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecuritySessions_DeviceId_StartedAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecuritySessions_ExpiresAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_SecuritySessions_UserId_EndedAt_ExpiresAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityChallenges",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityDevices",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityEvents",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityPolicies",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityPreferences",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecuritySessions",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_SecurityTotps",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityChallenges",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityDevices",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityEvents",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityPolicies",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityPreferences",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecuritySessions",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "SecurityTotps",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      }
+    ],
+    "removed": []
+  },
+  "constraints": {
+    "added": [
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_SecurityChallenges_Users_UserId",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_SecurityDevices_Users_UserId",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_SecurityPreferences_Users_UserId",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_SecuritySessions_Users_UserId",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "name": "FK_SecurityTotps_Users_UserId",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AccessEnd\"",
+        "name": "SecurityPreferences_AccessEnd_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AccessStart\"",
+        "name": "SecurityPreferences_AccessStart_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"AlertAdmins\"",
+        "name": "SecurityPolicies_AlertAdmins_not_null",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Alert\"",
+        "name": "SecurityEvents_Alert_not_null",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"At\"",
+        "name": "SecurityEvents_At_not_null",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Blocked\"",
+        "name": "SecurityDevices_Blocked_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Browser\"",
+        "name": "SecurityDevices_Browser_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Browser\"",
+        "name": "SecuritySessions_Browser_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"DailyReauth\"",
+        "name": "SecurityPreferences_DailyReauth_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"DeviceId\"",
+        "name": "SecurityChallenges_DeviceId_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"DeviceId\"",
+        "name": "SecurityDevices_DeviceId_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"DeviceId\"",
+        "name": "SecuritySessions_DeviceId_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Digest\"",
+        "name": "SecurityChallenges_Digest_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"EnforcedSingleSession\"",
+        "name": "SecurityPreferences_EnforcedSingleSession_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"EnforcedTotp\"",
+        "name": "SecurityPreferences_EnforcedTotp_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"EnforcedTrustedOnly\"",
+        "name": "SecurityPreferences_EnforcedTrustedOnly_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ExpiresAt\"",
+        "name": "SecurityChallenges_ExpiresAt_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ExpiresAt\"",
+        "name": "SecuritySessions_ExpiresAt_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"FailedAttempts\"",
+        "name": "SecurityTotps_FailedAttempts_not_null",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"FirstSeenAt\"",
+        "name": "SecurityDevices_FirstSeenAt_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"FreshLogin\"",
+        "name": "SecuritySessions_FreshLogin_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "SecurityEvents_Id_not_null",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "SecurityPolicies_Id_not_null",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "SecuritySessions_Id_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"IdleMinutes\"",
+        "name": "SecurityPreferences_IdleMinutes_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Kind\"",
+        "name": "SecurityEvents_Kind_not_null",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"LastSeenAt\"",
+        "name": "SecurityDevices_LastSeenAt_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"LastSeenAt\"",
+        "name": "SecuritySessions_LastSeenAt_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Method\"",
+        "name": "SecurityChallenges_Method_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Method\"",
+        "name": "SecuritySessions_Method_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Muted\"",
+        "name": "SecurityEvents_Muted_not_null",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Name\"",
+        "name": "SecurityDevices_Name_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"NotifyNewDevice\"",
+        "name": "SecurityPreferences_NotifyNewDevice_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"NotifySwitch\"",
+        "name": "SecurityPreferences_NotifySwitch_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"PinFailures\"",
+        "name": "SecurityPreferences_PinFailures_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ProtectedSecret\"",
+        "name": "SecurityTotps_ProtectedSecret_not_null",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RecoveryHashes\"",
+        "name": "SecurityTotps_RecoveryHashes_not_null",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequireSession\"",
+        "name": "SecurityPreferences_RequireSession_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RestrictHours\"",
+        "name": "SecurityPreferences_RestrictHours_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RetentionDays\"",
+        "name": "SecurityPolicies_RetentionDays_not_null",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SingleSession\"",
+        "name": "SecurityPreferences_SingleSession_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"StartedAt\"",
+        "name": "SecuritySessions_StartedAt_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TokenVersion\"",
+        "name": "SecurityChallenges_TokenVersion_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TokenVersion\"",
+        "name": "SecuritySessions_TokenVersion_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TrustedOnly\"",
+        "name": "SecurityPreferences_TrustedOnly_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Trusted\"",
+        "name": "SecurityDevices_Trusted_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"UserId\"",
+        "name": "SecurityChallenges_UserId_not_null",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"UserId\"",
+        "name": "SecurityDevices_UserId_not_null",
+        "table": "SecurityDevices",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"UserId\"",
+        "name": "SecurityPreferences_UserId_not_null",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"UserId\"",
+        "name": "SecuritySessions_UserId_not_null",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"UserId\"",
+        "name": "SecurityTotps_UserId_not_null",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Version\"",
+        "name": "SecurityTotps_Version_not_null",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"WorkEnd\"",
+        "name": "SecurityPolicies_WorkEnd_not_null",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"WorkStart\"",
+        "name": "SecurityPolicies_WorkStart_not_null",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Digest\")",
+        "name": "PK_SecurityChallenges",
+        "table": "SecurityChallenges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_SecurityEvents",
+        "table": "SecurityEvents",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_SecurityPolicies",
+        "table": "SecurityPolicies",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_SecuritySessions",
+        "table": "SecuritySessions",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"UserId\")",
+        "name": "PK_SecurityPreferences",
+        "table": "SecurityPreferences",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"UserId\")",
+        "name": "PK_SecurityTotps",
+        "table": "SecurityTotps",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"UserId\", \"DeviceId\")",
+        "name": "PK_SecurityDevices",
+        "table": "SecurityDevices",
+        "validated": true
+      }
+    ],
+    "removed": []
+  },
+  "indexes": {
+    "added": [
+      {
+        "definition": "CREATE INDEX \"IX_ObjectAuditEvents_SessionId\" ON public.\"ObjectAuditEvents\" USING btree (\"SessionId\") WHERE (\"SessionId\" IS NOT NULL)",
+        "live": true,
+        "name": "IX_ObjectAuditEvents_SessionId",
+        "ready": true,
+        "table": "ObjectAuditEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityChallenges_ExpiresAt\" ON public.\"SecurityChallenges\" USING btree (\"ExpiresAt\")",
+        "live": true,
+        "name": "IX_SecurityChallenges_ExpiresAt",
+        "ready": true,
+        "table": "SecurityChallenges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityChallenges_UserId\" ON public.\"SecurityChallenges\" USING btree (\"UserId\")",
+        "live": true,
+        "name": "IX_SecurityChallenges_UserId",
+        "ready": true,
+        "table": "SecurityChallenges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityDevices_DeviceId_LastSeenAt\" ON public.\"SecurityDevices\" USING btree (\"DeviceId\", \"LastSeenAt\")",
+        "live": true,
+        "name": "IX_SecurityDevices_DeviceId_LastSeenAt",
+        "ready": true,
+        "table": "SecurityDevices",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_Alert_ReviewedAt_At\" ON public.\"SecurityEvents\" USING btree (\"Alert\", \"ReviewedAt\", \"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_Alert_ReviewedAt_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_At\" ON public.\"SecurityEvents\" USING btree (\"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_DeviceId_At\" ON public.\"SecurityEvents\" USING btree (\"DeviceId\", \"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_DeviceId_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_Kind_At\" ON public.\"SecurityEvents\" USING btree (\"Kind\", \"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_Kind_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_SessionId_At\" ON public.\"SecurityEvents\" USING btree (\"SessionId\", \"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_SessionId_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecurityEvents_UserId_At\" ON public.\"SecurityEvents\" USING btree (\"UserId\", \"At\")",
+        "live": true,
+        "name": "IX_SecurityEvents_UserId_At",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecuritySessions_DeviceId_StartedAt\" ON public.\"SecuritySessions\" USING btree (\"DeviceId\", \"StartedAt\")",
+        "live": true,
+        "name": "IX_SecuritySessions_DeviceId_StartedAt",
+        "ready": true,
+        "table": "SecuritySessions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecuritySessions_ExpiresAt\" ON public.\"SecuritySessions\" USING btree (\"ExpiresAt\")",
+        "live": true,
+        "name": "IX_SecuritySessions_ExpiresAt",
+        "ready": true,
+        "table": "SecuritySessions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_SecuritySessions_UserId_EndedAt_ExpiresAt\" ON public.\"SecuritySessions\" USING btree (\"UserId\", \"EndedAt\", \"ExpiresAt\")",
+        "live": true,
+        "name": "IX_SecuritySessions_UserId_EndedAt_ExpiresAt",
+        "ready": true,
+        "table": "SecuritySessions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityChallenges\" ON public.\"SecurityChallenges\" USING btree (\"Digest\")",
+        "live": true,
+        "name": "PK_SecurityChallenges",
+        "ready": true,
+        "table": "SecurityChallenges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityDevices\" ON public.\"SecurityDevices\" USING btree (\"UserId\", \"DeviceId\")",
+        "live": true,
+        "name": "PK_SecurityDevices",
+        "ready": true,
+        "table": "SecurityDevices",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityEvents\" ON public.\"SecurityEvents\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_SecurityEvents",
+        "ready": true,
+        "table": "SecurityEvents",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityPolicies\" ON public.\"SecurityPolicies\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_SecurityPolicies",
+        "ready": true,
+        "table": "SecurityPolicies",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityPreferences\" ON public.\"SecurityPreferences\" USING btree (\"UserId\")",
+        "live": true,
+        "name": "PK_SecurityPreferences",
+        "ready": true,
+        "table": "SecurityPreferences",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecuritySessions\" ON public.\"SecuritySessions\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_SecuritySessions",
+        "ready": true,
+        "table": "SecuritySessions",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_SecurityTotps\" ON public.\"SecurityTotps\" USING btree (\"UserId\")",
+        "live": true,
+        "name": "PK_SecurityTotps",
+        "ready": true,
+        "table": "SecurityTotps",
+        "valid": true
+      }
+    ],
+    "removed": []
+  },
+  "triggers": {
+    "added": [
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityChallenges_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityChallenges",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"Users\" FROM \"SecurityChallenges\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityChallenges_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityChallenges",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"Users\" FROM \"SecurityChallenges\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityChallenges_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityChallenges",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"SecurityChallenges\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityChallenges"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityChallenges_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityChallenges",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"SecurityChallenges\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityChallenges"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityDevices_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityDevices",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"Users\" FROM \"SecurityDevices\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityDevices_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityDevices",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"Users\" FROM \"SecurityDevices\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityDevices_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityDevices",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"SecurityDevices\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityDevices"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityDevices_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityDevices",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"SecurityDevices\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityDevices"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityPreferences_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityPreferences",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"Users\" FROM \"SecurityPreferences\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityPreferences_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityPreferences",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"Users\" FROM \"SecurityPreferences\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityPreferences_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityPreferences",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"SecurityPreferences\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityPreferences"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityPreferences_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityPreferences",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"SecurityPreferences\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityPreferences"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecuritySessions_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecuritySessions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"Users\" FROM \"SecuritySessions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecuritySessions_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecuritySessions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"Users\" FROM \"SecuritySessions\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecuritySessions_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecuritySessions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"SecuritySessions\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecuritySessions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecuritySessions_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecuritySessions",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"SecuritySessions\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecuritySessions"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityTotps_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityTotps",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER DELETE ON \"Users\" FROM \"SecurityTotps\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_cascade_del\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityTotps_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityTotps",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_a__\" AFTER UPDATE ON \"Users\" FROM \"SecurityTotps\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_noaction_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_a__",
+        "table": "Users"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityTotps_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityTotps",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER INSERT ON \"SecurityTotps\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_ins\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityTotps"
+      },
+      {
+        "constraintDefinition": "FOREIGN KEY (\"UserId\") REFERENCES \"Users\"(\"Id\") ON DELETE CASCADE",
+        "constraintName": "FK_SecurityTotps_Users_UserId",
+        "constraintReferencedTable": "Users",
+        "constraintTable": "SecurityTotps",
+        "constraintType": "f",
+        "definition": "CREATE CONSTRAINT TRIGGER \"__internal_fk_trigger_c__\" AFTER UPDATE ON \"SecurityTotps\" FROM \"Users\" NOT DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION \"RI_FKey_check_upd\"()",
+        "enabled": "O",
+        "internal": true,
+        "name": "__internal_fk_trigger_c__",
+        "table": "SecurityTotps"
+      }
+    ],
+    "removed": []
+  },
+  "routines": {
+    "added": [],
+    "removed": []
+  },
+  "sequences": {
+    "added": [
+      {
+        "cache": 1,
+        "cycle": false,
+        "increment": 1,
+        "max": 9223372036854775807,
+        "min": 1,
+        "name": "SecurityEvents_Id_seq",
+        "start": 1,
+        "type": "bigint"
+      }
+    ],
+    "removed": []
+  },
+  "policies": {
+    "added": [],
+    "removed": []
+  },
+  "types": {
+    "added": [
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityChallenges",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityDevices",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityEvents",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityPolicies",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityPreferences",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecuritySessions",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_SecurityTotps",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityChallenges",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityDevices",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityEvents",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityPolicies",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityPreferences",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecuritySessions",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "SecurityTotps",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      }
+    ],
+    "removed": []
+  }
+}

@@ -22,6 +22,8 @@ import type {
 } from '../../types';
 import type { BaseDictItem } from '../../types/dictionaries';
 import { apiService, type PagedResult } from '../../services/api';
+import { createPinInvoice, savePinInvoiceMode } from '../../utils/pinInvoice';
+import type { User as PinUser } from '../../services/authService';
 import { storeInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
@@ -742,6 +744,79 @@ describe('InvoiceModal integration', () => {
       expect(screen.queryByText('Счёт изменился после начала редактирования. Ваши правки сохранены в форме.')).toBeNull();
       expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', false);
       expect(screen.getByLabelText('Цена')).toHaveProperty('value', '9 999,00');
+    });
+    it.each([false, true])('keeps unsaved edits across a PIN lock and detects a concurrent change: %s', async changed => {
+      const pinInvoice = createPinInvoice();
+      const current = props();
+      const actor = { ...printAuthState.user, isActive: true, isApproved: true } as PinUser;
+      const rules = { userId: actor.id, sessionId: 'tab-session' };
+      const view = render(<InvoiceModal {...current} pinInvoice={pinInvoice} presentation="page" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Редактировать счёт' }));
+      fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'PIN-НОВЫЙ' } });
+      const saved = pinInvoice.capture(actor, rules);
+      expect(saved?.snapshot.draft.form.number).toBe('PIN-НОВЫЙ');
+      pinInvoice.clear();
+      view.unmount();
+      expect(pinInvoice.take(actor)).toBeNull();
+      expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('PIN-НОВЫЙ');
+      pinInvoice.confirm(saved, actor, rules);
+      const recovered = pinInvoice.take(actor);
+      expect(pinInvoice.take(actor)).toBeNull();
+      render(<InvoiceModal {...current} invoice={changed ? changedInvoice(current) : current.invoice}
+        presentation="page" pinInvoice={pinInvoice} resumeDraft={recovered} />);
+      expect(await screen.findByLabelText('Номер счёта')).toHaveProperty('value', 'PIN-НОВЫЙ');
+      expect(Boolean(screen.queryByText(/Счёт изменился после начала редактирования/))).toBe(changed);
+      expect(current.onSubmit).not.toHaveBeenCalled();
+      expect(apiService.updateInvoice).not.toHaveBeenCalled();
+    });
+    it('does not transfer a paused invoice between tabs, logins, accounts or permissions', async () => {
+      const pinInvoice = createPinInvoice();
+      const current = props();
+      const actor = { ...printAuthState.user, isActive: true, isApproved: true } as PinUser;
+      const rules = { userId: actor.id, sessionId: 'original' };
+      const view = render(<InvoiceModal {...current} pinInvoice={pinInvoice} />);
+      fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'ЛИЧНЫЙ' } });
+      const saved = pinInvoice.capture(actor, rules);
+      expect(saved).toBeDefined();
+      const key = 'pp.invoice-pin-mode.v1.' + actor.id;
+      try {
+        localStorage.setItem(key, 'discard');
+        expect(pinInvoice.capture(actor, rules)).toBeUndefined();
+        pinInvoice.confirm(saved, actor, rules);
+        expect(pinInvoice.take(actor)).toBeNull();
+        // Another tab discards, then re-enables recovery before the storage event or unlock arrives.
+        expect(savePinInvoiceMode(actor.id, 'memory')).toBe(true);
+        pinInvoice.confirm(saved, actor, rules);
+        expect(pinInvoice.take(actor)).toBeNull();
+        const newer = pinInvoice.capture(actor, rules);
+        expect(newer).toBeDefined();
+        pinInvoice.confirm(newer, actor, rules);
+        expect(savePinInvoiceMode(actor.id, 'discard')).toBe(true);
+        expect(savePinInvoiceMode(actor.id, 'memory')).toBe(true);
+        expect(pinInvoice.take(actor)).toBeNull();
+        const fresh = pinInvoice.capture(actor, rules);
+        pinInvoice.confirm(fresh, actor, rules);
+        expect(pinInvoice.take(actor)).toBe(fresh?.snapshot.draft);
+        localStorage.setItem(key, 'invalid-mode');
+        expect(pinInvoice.capture(actor, rules)).toBeUndefined();
+      } finally {
+        localStorage.removeItem(key);
+      }
+      view.unmount();
+      pinInvoice.clear();
+      expect(createPinInvoice().take(actor)).toBeNull();
+      pinInvoice.confirm(saved, actor, { ...rules, sessionId: 'replacement' });
+      expect(pinInvoice.take(actor)).toBeNull();
+      pinInvoice.confirm(saved, { ...actor, id: 8 }, { ...rules, userId: 8 });
+      expect(pinInvoice.take(actor)).toBeNull();
+      pinInvoice.confirm(saved, { ...actor, role: { ...actor.role, id: 99 } }, rules);
+      expect(pinInvoice.take(actor)).toBeNull();
+      pinInvoice.confirm(saved, { ...actor, companyIds: [81] }, rules);
+      expect(pinInvoice.take(actor)).toBeNull();
+      pinInvoice.confirm(saved, actor, rules);
+      pinInvoice.clear();
+      expect(pinInvoice.take(actor)).toBeNull();
+      expect(current.onSubmit).not.toHaveBeenCalled();
     });
     it('restores a matching bridge draft once and does not carry it into another login', async () => {
       const current = props(); const resumeDraft: InvoiceEditorDraftState = { mode: 'edit', presentation: 'modal', invoiceId: 91, pageViewMode: false,
@@ -3982,6 +4057,7 @@ describe('InvoiceModal integration', () => {
 
       expect(screen.queryByLabelText('Номер акта')).toBeNull();
       expect(storeInvoiceEditorDraftMock).toHaveBeenCalledTimes(1);
+      expect(storeInvoiceEditorDraftMock.mock.calls[0]?.[1]).toBe(7);
       expect(storeInvoiceEditorDraftMock.mock.calls[0]?.[0]).toMatchObject({
         invoiceId: 618,
         mode: 'edit',

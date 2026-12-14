@@ -79,6 +79,8 @@ if current_baseline:
         accepted_baselines={'0132ebfd3a296dce168756cf5735f2a25a500d3c':baseline_hash}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql+'):
         accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'5571b37c5c3a6444790407c5c06c4eda0a23568a4432f66926bd567ddac91d65'}
+    if c['expectedMigration']=='20261214080905_AddSecurityCenterPostgreSql':
+        accepted_baselines={'1ae00787b782f1faea18164f26f0f9b5c02a1396':'f2591daae95a67c6de5d2b5d3d9483eba80bf1e1b717fc9ab0945dee083487cb'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -182,7 +184,7 @@ if p['baselineSha256'] is None:
  assert all(type(v) is int and v>=0 for v in p['newPolicyNonNullCounts'].values()),'Expected installed nullable policy columns required'
  spec=importlib.util.spec_from_file_location('database_proof',proof_path)
  proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
- if c['previousRevision'] in proof.ANDREY_INSTALLED_BASELINE_SHA256:
+ if c['previousRevision']==proof.SECURITY_CENTER_REVISION or c['previousRevision'] in proof.ANDREY_INSTALLED_BASELINE_SHA256:
   proof.validate_installed_andrey_source(p,c['previousRevision'])
 assert all(p['controls'][n]==0 for n in ['legacyActive','pendingContractor','invalidIndexes','invalidConstraints'])
 PY
@@ -430,6 +432,9 @@ if [[ "$PHASE" == backup ]]; then
   fi
   if [[ -f "$HERE/deploy-case-workflow-review.json" ]]; then
     cp -a "$HERE/deploy-case-workflow-review.json" "$HERE/deploy-case-workflow-delta.json" "$BACKUP/"
+  fi
+  if [[ -f "$HERE/deploy-security-center-review.json" ]]; then
+    cp -a "$HERE/deploy-security-center-review.json" "$HERE/deploy-security-center-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

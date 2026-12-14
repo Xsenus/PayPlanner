@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.SignalR;
+using PayPlanner.Api.Data;
 using PayPlanner.Api.Hubs;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Security;
 
 namespace PayPlanner.Api.Services.Notifications;
 
@@ -8,13 +10,19 @@ public sealed class SignalRRealtimeNotificationPublisher : IRealtimeNotification
 {
     private readonly IHubContext<NotificationsHub> _hubContext;
     private readonly ILogger<SignalRRealtimeNotificationPublisher> _logger;
+    private readonly PaymentContext? _db;
+    private readonly TimeProvider _clock;
 
     public SignalRRealtimeNotificationPublisher(
         IHubContext<NotificationsHub> hubContext,
-        ILogger<SignalRRealtimeNotificationPublisher> logger)
+        ILogger<SignalRRealtimeNotificationPublisher> logger,
+        PaymentContext? db = null,
+        TimeProvider? clock = null)
     {
         _hubContext = hubContext;
         _logger = logger;
+        _db = db;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task PublishUserNotificationAsync(
@@ -39,6 +47,11 @@ public sealed class SignalRRealtimeNotificationPublisher : IRealtimeNotification
             return;
         }
 
+        if (_db is null) throw new InvalidOperationException("Session verification is required for private notifications.");
+        var groups = await RealtimeSessionGroups.ForRecipientsAsync(_db,
+            _db.Users.Where(user => user.Id == notification.RecipientUserId), _clock.GetUtcNow().UtcDateTime, cancellationToken);
+        if (groups.Length == 0) return;
+
         var payload = new RealtimeUserNotificationDto(
             notification.Id,
             notification.RecipientUserId,
@@ -55,7 +68,7 @@ public sealed class SignalRRealtimeNotificationPublisher : IRealtimeNotification
             notification.CreatedAt);
 
         await _hubContext.Clients
-            .Group(NotificationsHub.UserGroup(notification.RecipientUserId))
+            .Groups(groups)
             .SendAsync(NotificationsHub.UserNotificationCreatedEvent, payload, cancellationToken);
     }
 

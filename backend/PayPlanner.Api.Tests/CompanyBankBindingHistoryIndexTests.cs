@@ -48,11 +48,12 @@ public sealed class CompanyBankBindingHistoryIndexTests
     private static async Task VerifyAsync(PaymentContext db, string previous, string migration)
     {
         await db.Database.MigrateAsync(previous);
-        var f = await Cmd.SeedAsync(db); var service = new CompanyBankAccountBindingService(db);
-        var first = await service.BindAsync(Cmd.Principal(f.Actor), f.Connection, f.Bank, "local-id", await Cmd.VersionAsync(db, f), default);
-        await service.RevokeAsync(Cmd.Principal(f.Actor), f.Connection, first.BindingId, await Cmd.VersionAsync(db, f), default);
-        await service.BindAsync(Cmd.Principal(f.Actor), f.Connection, f.Bank, "local-id", await Cmd.VersionAsync(db, f), default);
-        var history = await Cmd.HistoryAsync(db); var bindings = await BindingsAsync(db);
+        await using var seed = HistoricalAuditSeed.Open(db);
+        var f = await Cmd.SeedAsync(seed); var service = new CompanyBankAccountBindingService(seed);
+        var first = await service.BindAsync(Cmd.Principal(f.Actor), f.Connection, f.Bank, "local-id", await Cmd.VersionAsync(seed, f), default);
+        await service.RevokeAsync(Cmd.Principal(f.Actor), f.Connection, first.BindingId, await Cmd.VersionAsync(seed, f), default);
+        await service.BindAsync(Cmd.Principal(f.Actor), f.Connection, f.Bank, "local-id", await Cmd.VersionAsync(seed, f), default);
+        var history = await Cmd.HistoryAsync(seed); var bindings = await BindingsAsync(seed);
         await db.Database.MigrateAsync();
         Assert.Contains(migration, await db.Database.GetAppliedMigrationsAsync());
         Assert.Empty(await db.Database.GetPendingMigrationsAsync()); Assert.False(db.Database.HasPendingModelChanges());

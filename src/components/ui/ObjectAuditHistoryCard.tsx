@@ -1,6 +1,7 @@
 import { Clock3, Loader2, RefreshCw, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useAuth } from '../../contexts/AuthContext';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService, type ObjectAuditEventDto } from '../../services/api';
 import {
@@ -60,6 +61,15 @@ function EmptyState({
   );
 }
 
+function AdminSessionLink({ id }: { id: string }) {
+  const { isAdmin } = useAuth();
+  if (!isAdmin()) return null;
+  return <a className="text-xs font-semibold text-blue-700 hover:underline" target="_blank" rel="noopener noreferrer"
+    href={`/?ppTab=settings&settingsSection=security-center#security-session=${encodeURIComponent(id)}`}>
+    События сеанса
+  </a>;
+}
+
 function HistoryTimeline({ items, timeZoneId }: { items: ObjectAuditEventDto[]; timeZoneId?: string | null }) {
   return (
     <div className="space-y-4">
@@ -86,6 +96,7 @@ function HistoryTimeline({ items, timeZoneId }: { items: ObjectAuditEventDto[]; 
                     {getObjectAuditActionLabel(item.action)}
                   </span>
                   <span className="text-xs text-slate-400">{formatDateTime(item.createdAt, timeZoneId)}</span>
+                  {item.sessionId && <AdminSessionLink id={item.sessionId} />}
                 </div>
 
                 <p className="mt-3 break-words text-sm font-semibold text-slate-900">

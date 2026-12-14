@@ -8,7 +8,7 @@ import {
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KeyRound, Link2, Loader2, RefreshCw, Save, ShieldCheck, Unlink2, Upload } from 'lucide-react';
 import {
   authService,
@@ -74,6 +74,7 @@ type PendingPhotoCropState = {
   mimeType: string;
 };
 
+const SecurityCenter = lazy(() => import('../Security/SecurityCenter').then(module => ({ default: module.SecurityCenter })));
 type ProfileSectionTab = 'profile' | 'tasks' | 'calendars' | 'security' | 'audit';
 
 type ContractorBalanceGroup = {
@@ -155,7 +156,7 @@ const PROFILE_SECTION_TABS: Array<{ id: ProfileSectionTab; label: string; descri
   {
     id: 'security',
     label: 'Вход и безопасность',
-    description: 'Способы входа и пароль',
+    description: 'Защита, устройства и пароль',
   },
   {
     id: 'audit',
@@ -337,6 +338,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
   const [pendingPhotoCrop, setPendingPhotoCrop] = useState<PendingPhotoCropState | null>(null);
   const [profilePhotoFailed, setProfilePhotoFailed] = useState(false);
   const [activeSectionTab, setActiveSectionTab] = useState<ProfileSectionTab>('profile');
+  const [securityGuarded, setSecurityGuarded] = useState(false);
   const canViewProfileAudit = user.role?.name === 'admin' || permissions.audit?.canView === true;
   const canViewProfileCalendars = user.role?.name === 'admin' || permissions.calendar?.canView === true;
   const visibleProfileSectionTabs = useMemo(
@@ -804,7 +806,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
             <button
               type="button"
               onClick={() => void refreshProfile()}
-              disabled={reservation.busy}
+              disabled={reservation.busy || securityGuarded}
               className="inline-flex items-center gap-2 rounded-2xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <RefreshCw className="h-4 w-4" />
@@ -823,6 +825,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                   type="button"
                   role="tab"
                   aria-selected={isActive}
+                  disabled={securityGuarded && !isActive}
                   onClick={() => setActiveSectionTab(tab.id)}
                   className={`rounded-2xl px-4 py-3 text-left transition ${
                     isActive
@@ -1119,7 +1122,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                   <span className="text-sm font-medium text-slate-700">Часовой пояс</span>
                   <SystemSelect
                     aria-label="Часовой пояс"
-                    aria-describedby={!timeZoneConfirmed ? "profile-timezone-load-status" : undefined}
+                    aria-describedby={!timeZoneConfirmed ? "profile-timezone-load-status profile-timezone-session" : "profile-timezone-session"}
                     value={timeZoneId}
                     onChange={(event) => { draftVersion.current += 1; timeZoneEdit.current += 1; setTimeZoneConfirmed(true); setTimeZoneId(event.target.value); }}
                     className="w-full rounded-2xl border border-slate-300 px-3 py-3"
@@ -1128,6 +1131,9 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                       <option key={option.value} value={option.value}>{option.label}</option>
                     ))}
                   </SystemSelect>
+                  <span id="profile-timezone-session" className="block text-xs text-slate-600">
+                    Если включены часы доступа или ежедневный вход, после смены часового пояса потребуется заново войти на всех устройствах.
+                  </span>
                   {!timeZoneConfirmed ? <span id="profile-timezone-load-status" role="status" className="block text-xs text-amber-800">Часовой пояс не загрузился. Пока показан пояс браузера; сохранение контактов его не заменит. Выберите пояс вручную или обновите данные.</span> : null}
                 </label>
               </div>
@@ -1198,6 +1204,9 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
 
         {activeSectionTab === 'security' ? (
           <div className="space-y-6" role="tabpanel" aria-label="Вход и безопасность профиля">
+            <Suspense fallback={<p role="status" className="text-sm text-slate-500">Загрузка центра безопасности…</p>}>
+              <SecurityCenter timeZoneId={timeZoneId} externalBusy={reservation.busy} onGuardChange={setSecurityGuarded} />
+            </Suspense>
             <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
               <div className="flex items-center gap-3">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
@@ -1227,7 +1236,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                             key={item.id}
                             type="button"
                             onClick={() => void handleLink(item.id)}
-                            disabled={reservation.busy || linkingProvider !== null || unlinkingProvider !== null || uploadingPhoto}
+                            disabled={reservation.busy || securityGuarded || linkingProvider !== null || unlinkingProvider !== null || uploadingPhoto}
                             className="inline-flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition hover:border-slate-300 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             {isLinking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
@@ -1266,7 +1275,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                           <button
                             type="button"
                             onClick={() => void handleDetach(item.id)}
-                            disabled={reservation.busy || isUnlinking || isLinking}
+                            disabled={reservation.busy || securityGuarded || isUnlinking || isLinking}
                             className="inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-white px-4 py-2 text-sm font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             {isUnlinking ? <Loader2 className="h-4 w-4 animate-spin" /> : <Unlink2 className="h-4 w-4" />}
@@ -1337,7 +1346,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
                 <button
                   type="button"
                   onClick={() => void handlePasswordSave()}
-                  disabled={reservation.busy || !profile}
+                  disabled={reservation.busy || securityGuarded || !profile}
                   className="inline-flex items-center gap-2 rounded-2xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {changingPassword ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}

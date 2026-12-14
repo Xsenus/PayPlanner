@@ -1,5 +1,23 @@
 import { setTimeout as delay } from 'node:timers/promises';
 
+// Serialized into the CLI fixture. Only a successful security check on this API
+// can identify the session whose empty activity POST is unrelated to the case.
+export function createSessionActivityCheck(page, api) {
+  let authorization;
+  page.on('response', response => {
+    if (response.url() !== api + '/api/security/me') return;
+    const request = response.request();
+    if (request.method() !== 'GET') return;
+    const bearer = request.headers().authorization;
+    if (response.status() === 200 && /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(bearer)) authorization = bearer;
+    else authorization = undefined;
+  });
+  return request => !!authorization && request.method() === 'POST'
+    && request.url() === api + '/api/security/activity'
+    && request.headers().authorization === authorization
+    && !request.postDataBuffer()?.length;
+}
+
 // Serialized into the isolated CLI session. Chrome exposes its built-in PDF
 // viewer to context-wide routing. These packaged files have no network origin.
 export function isNativePdfViewerAsset(request, printing) {

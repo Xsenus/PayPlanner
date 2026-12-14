@@ -23,8 +23,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var previous = postgres ? "20261201214502_TrackTerminationRefundEscalationPostgres" : "20261201214455_TrackTerminationRefundEscalation";
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "SYN-TERM-FINAL-DEADLINE", Date = DateTime.UnixEpoch, Status = ContractStatus.Terminated };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "Синтетическое закрытие");
         draft.CompletedAtUtc = DateTime.UnixEpoch.AddDays(1);
         await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
@@ -72,8 +71,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var previous = postgres ? "20261201192539_RecordTerminationContractOffsetPostgres" : "20261201192532_RecordTerminationContractOffset";
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "SYN-TERM-FINAL-EMAIL", Date = new DateTime(2026, 5, 1), Status = ContractStatus.Terminated };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "Синтетическое закрытие");
         draft.CompletedAtUtc = DateTime.UnixEpoch.AddDays(1);
         await TerminationEvidenceTestData.InsertLegacyProcessAsync(db, draft);
@@ -133,9 +131,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Status = ContractStatus.Concluded,
             Amount = 100_000m,
         };
-        db.Contracts.Add(contract);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        await using var previousSchema = upgrade ? HistoricalAuditSeed.Open(db) : null;
+        var seed = previousSchema ?? db;
+        seed.Contracts.Add(contract);
+        await seed.SaveChangesAsync();
+        seed.ChangeTracker.Clear();
         if (upgrade) await db.Database.MigrateAsync();
 
         Assert.False(db.Database.HasPendingModelChanges());
@@ -190,8 +190,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         // Seed a real previous-schema draft without referencing the new columns.
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "SYN-EVIDENCE-MIGRATION", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draftId = Guid.NewGuid();
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "ContractTerminationProcesses"
@@ -275,8 +274,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             Amount = 100m,
         };
         var task = new TaskJournalItem { Title = "Ожидается подпись", ObjectName = "Тестовый акт", DueAt = stamp };
-        db.AddRange(receipt, refund);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, receipt, refund);
         await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
         var archive = new ClientReconciliationVersion
         {
@@ -340,8 +338,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var previous = postgres ? "20261201022156_EscalateClientReconciliationSignaturePostgres" : "20261201022148_EscalateClientReconciliationSignature";
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "ТЕСТ-АРХИВ-МИГРАЦИЯ", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "Условия до обновления");
         await SeedPreviousDraftAsync(db, draft);
         db.ChangeTracker.Clear();
@@ -397,8 +394,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var previous = postgres ? "20261201031749_ArchiveContractTerminationReconciliationPostgres" : "20261201031740_ArchiveContractTerminationReconciliation";
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "ТЕСТ-ПОЧТА-СВЕРКИ", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "Условия до добавления почты");
         await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
@@ -475,8 +471,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await db.Database.MigrateAsync(previous);
 
         var contract = new Contract { Number = "ТЕСТ-ПОДПИСАННЫЙ-АКТ", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "Черновик до появления подписей");
         await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
@@ -557,10 +552,11 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await db.Database.MigrateAsync(previous);
 
         var contract = new Contract { Number = "ТЕСТ-РАЗНОГЛАСИЯ", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await using var seed = HistoricalAuditSeed.Open(db);
+        seed.Add(contract);
+        await seed.SaveChangesAsync();
         var draft = Draft(contract.Id, "Черновик до появления разногласий");
-        await SeedPreviousDraftAsync(db, draft);
+        await SeedPreviousDraftAsync(seed, draft);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
@@ -575,7 +571,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             PreparedByUserId = 3,
             PreparedAtUtc = DateTime.UnixEpoch,
         };
-        var file = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var file = await TerminationEvidenceTestData.AddDocumentAsync(seed, contract.Id);
         var signature = new ContractTerminationReconciliationSignature
         {
             Version = version,
@@ -585,9 +581,9 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             RecordedByUserId = 3,
             RecordedAtUtc = DateTime.UnixEpoch.AddDays(2),
         };
-        db.AddRange(version, signature);
-        await db.SaveChangesAsync();
-        db.ChangeTracker.Clear();
+        seed.AddRange(version, signature);
+        await seed.SaveChangesAsync();
+        seed.ChangeTracker.Clear();
 
         var beforeEscalation = postgres
             ? "20261201060128_TrackTerminationReconciliationSignaturePostgres"
@@ -761,8 +757,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var previous = postgres ? "20261201050411_RecordTerminationReconciliationObjectionsPostgres" : "20261201050400_RecordTerminationReconciliationObjections";
         await db.Database.MigrateAsync(previous);
         var contract = new Contract { Number = "СИН-ПРОВЕРКА-СРОКА", Date = new DateTime(2026, 5, 1) };
-        db.Add(contract);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract);
         var draft = Draft(contract.Id, "До постановки задачи");
         await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
@@ -836,8 +831,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var date = new DateTime(2026, 5, 1);
         var contract = new Contract { Number = "СИН-ОСТАТОК", Date = date };
         var act = new Act { Number = "СИН-АКТ", Date = date, Amount = 100m };
-        db.AddRange(contract, act);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract, act);
         var draft = Draft(contract.Id, "Сумма к оплате");
         await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
@@ -911,8 +905,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var invoice = new Invoice { Number = "СИН-СЧЁТ-ГРАФИК", Date = date };
         var representative = new Payment { Invoice = invoice, Date = date, Amount = 100m, DocumentKind = DocumentKind.Invoice };
         var retired = new Payment { Invoice = invoice, Date = date.AddDays(4), Amount = 100m, DocumentKind = DocumentKind.Payment };
-        db.AddRange(contract, representative, retired);
-        await db.SaveChangesAsync();
+        await HistoricalAuditSeed.InsertAsync(db, contract, representative, retired);
         var draft = Draft(contract.Id, "Замена оставшихся взносов");
         await SeedPreviousDraftAsync(db, draft);
         var version = new ContractTerminationReconciliationVersion
@@ -937,7 +930,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         await db.Database.MigrateAsync(previous);
         await db.Database.MigrateAsync();
         var due = date.AddDays(10);
-        var replacement = new Payment { Invoice = invoice, Date = due, Amount = 100m, DocumentKind = DocumentKind.Payment };
+        var replacement = new Payment { InvoiceId = invoice.Id, Date = due, Amount = 100m, DocumentKind = DocumentKind.Payment };
         db.TerminationScheduleReplacements.Add(new()
         {
             ProcessId = draft.Id,
@@ -994,12 +987,13 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         var company = new LegalEntity { ShortName = "Синтетическая фирма" };
         var account = new MoneyAccount { Company = company, Name = "Синтетический счёт", Source = MoneyOperationSource.Bank };
         var task = new TaskJournalItem { Title = "Вернуть переплату", ObjectName = contract.Number, DueAt = DateTime.UnixEpoch.AddDays(5) };
-        db.AddRange(contract, account);
-        await db.SaveChangesAsync();
-        await TaskMigrationTestData.InsertHistoricalTaskAsync(db, task);
+        await using var seed = HistoricalAuditSeed.Open(db);
+        seed.AddRange(contract, account);
+        await seed.SaveChangesAsync();
+        await TaskMigrationTestData.InsertHistoricalTaskAsync(seed, task);
         var draft = Draft(contract.Id, "Возврат");
-        await SeedPreviousDraftAsync(db, draft);
-        var proof = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        await SeedPreviousDraftAsync(seed, draft);
+        var proof = await TerminationEvidenceTestData.AddDocumentAsync(seed, contract.Id);
         var version = new ContractTerminationReconciliationVersion
         {
             Id = Guid.NewGuid(),
@@ -1014,8 +1008,8 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
             PreparedByUserId = 3,
             PreparedAtUtc = DateTime.UnixEpoch,
         };
-        db.Add(version);
-        await db.SaveChangesAsync();
+        seed.Add(version);
+        await seed.SaveChangesAsync();
         if (balanceCredit)
         {
             await TestBalanceCreditMigrationAsync();
@@ -1067,7 +1061,7 @@ public sealed class ContractTerminationProcessMigrationTests(PostgreSqlMigratedT
         async Task TestBalanceCreditMigrationAsync()
         {
             const int assignee = 31;
-            await TerminationEvidenceTestData.EnableCaseAccessAsync(db, assignee);
+            await TerminationEvidenceTestData.EnableCaseAccessAsync(seed, assignee);
             var old = new ClientBalanceTransaction
             {
                 ClientId = proof.ClientCase.ClientId,

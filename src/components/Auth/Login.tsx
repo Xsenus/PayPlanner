@@ -5,6 +5,7 @@ import type { ApiError } from '../../services/authService';
 import { ExternalAuthPanel } from './ExternalAuthPanel';
 
 interface LoginProps {
+  locked?: boolean;
   onShowRegister?: () => void;
   onPendingApproval?: () => void;
 }
@@ -13,8 +14,8 @@ function hasCode(error: unknown): error is ApiError {
   return error instanceof Error && 'code' in error;
 }
 
-export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
-  const { signIn } = useAuth();
+export const Login = ({ onShowRegister, onPendingApproval, locked = false }: LoginProps) => {
+  const { signIn, switchUser, rememberedAccount, lockReason } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -31,7 +32,8 @@ export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
     } catch (nextError: unknown) {
       if (hasCode(nextError)) {
         if (nextError.code === 'PendingApproval') {
-          onPendingApproval?.();
+          if (onPendingApproval) onPendingApproval();
+          else setError('Ваш аккаунт ожидает одобрения администратором.');
           setLoading(false);
           return;
         }
@@ -61,8 +63,13 @@ export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
             <img src="/logo.png" alt="ElitPravo CRM" className="h-28 w-auto object-contain" />
           </div>
 
-          <h1 className="text-3xl font-bold text-center text-slate-900 mb-2">Вход в аккаунт</h1>
-          <p className="text-center text-slate-600 mb-8">Войдите, чтобы продолжить работу в crm.elitpravo.com</p>
+          <h1 className="text-3xl font-bold text-center text-slate-900 mb-2">
+            {locked ? 'Сеанс заблокирован' : 'Вход в аккаунт'}
+          </h1>
+          <p className="text-center text-slate-600 mb-8">
+            {lockReason === 'hours' ? 'Рабочее время закончилось. Повторите вход в разрешённые часы.'
+              : locked ? 'Срок сеанса истёк или доступ отозван. Войдите снова.' : 'Войдите, чтобы продолжить работу в crm.elitpravo.com'}
+          </p>
 
           {error && (
             <div role="alert" className="mb-6 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
@@ -71,7 +78,7 @@ export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-6">
-            <div>
+            {(!locked || !rememberedAccount) && <div>
               <label htmlFor="email" className="block text-sm font-medium text-slate-700 mb-2">
                 Email
               </label>
@@ -86,7 +93,7 @@ export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
                 maxLength={320}
                 autoComplete="email"
               />
-            </div>
+            </div>}
 
             <div>
               <label htmlFor="password" className="block text-sm font-medium text-slate-700 mb-2">
@@ -123,11 +130,22 @@ export const Login = ({ onShowRegister, onPendingApproval }: LoginProps) => {
             </button>
           </form>
 
+          {locked && (
+            <button
+              type="button"
+              disabled={loading}
+              className="mt-4 w-full rounded-lg border border-slate-200 px-4 py-3 text-sm hover:bg-slate-50 disabled:opacity-50"
+              onClick={switchUser}
+            >
+              Сменить пользователя
+            </button>
+          )}
+
           <ExternalAuthPanel
             disabled={loading}
             onPendingApproval={onPendingApproval}
-            onInactive={(message) => setError(message)}
-            onError={(message) => setError(message)}
+            onInactive={setError}
+            onError={setError}
           />
 
           {onShowRegister && (

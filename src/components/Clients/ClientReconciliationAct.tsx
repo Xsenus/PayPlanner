@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useAuth } from "../../contexts/AuthContext";
 import { useUserTimeZone } from "../../hooks/useUserTimeZone";
 import { apiService, type PagedResult, type ReconciliationCompanyParty } from "../../services/api";
 import type {
@@ -116,8 +117,9 @@ function createDefaultDraft(clientId: number): ReconciliationDraft {
   };
 }
 
-function storageKey(clientId: number) {
-  return `${STORAGE_PREFIX}.${clientId}.v1`;
+function storageKey(ownerId: number, clientId: number) {
+  // The v1 entry only identifies a client. It cannot safely be assigned to the next viewer.
+  return `${STORAGE_PREFIX}.${ownerId}.${clientId}.v2`;
 }
 
 function extractItems<T>(response: MaybePaged<T> | null | undefined): T[] {
@@ -636,16 +638,7 @@ function downloadText(filename: string, content: string, type = "text/plain;char
   URL.revokeObjectURL(url);
 }
 
-export function ClientReconciliationAct({
-  clientId,
-  client,
-  clientName,
-  canViewVersions = false,
-  canSaveVersion = false,
-  canSendVersion = false,
-  canRecordSignature = false,
-  canReadSignature = false,
-}: {
+type ReconciliationProps = {
   clientId: number;
   client: Client | null;
   clientName: string;
@@ -654,13 +647,34 @@ export function ClientReconciliationAct({
   canSendVersion?: boolean;
   canRecordSignature?: boolean;
   canReadSignature?: boolean;
-}) {
+};
+
+export function ClientReconciliationAct(props: ReconciliationProps) {
+  const { user } = useAuth();
+  if (!user || !Number.isSafeInteger(user.id) || user.id <= 0) return null;
+  return <ReconciliationEditor key={storageKey(user.id, props.clientId)} {...props} ownerId={user.id} />;
+}
+
+function ReconciliationEditor({
+  ownerId,
+  clientId,
+  client,
+  clientName,
+  canViewVersions = false,
+  canSaveVersion = false,
+  canSendVersion = false,
+  canRecordSignature = false,
+  canReadSignature = false,
+}: ReconciliationProps & { ownerId: number }) {
   const [draft, setDraft] = useState<ReconciliationDraft>(() => {
     const fallback = createDefaultDraft(clientId);
     try {
-      const saved = window.localStorage.getItem(storageKey(clientId));
+      const saved = window.localStorage.getItem(storageKey(ownerId, clientId));
       if (!saved) return fallback;
-      return { ...fallback, ...JSON.parse(saved) };
+      const entry = JSON.parse(saved);
+      if (entry?.ownerId !== ownerId || entry.clientId !== clientId || !entry.draft
+        || typeof entry.draft !== "object" || Array.isArray(entry.draft)) return fallback;
+      return { ...fallback, ...entry.draft };
     } catch {
       return fallback;
     }
@@ -678,6 +692,7 @@ export function ClientReconciliationAct({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const activeLoad = useRef<AbortController | null>(null);
   const timeZoneId = useUserTimeZone();
 
@@ -685,6 +700,7 @@ export function ClientReconciliationAct({
     <K extends keyof ReconciliationDraft>(patch: DraftPatch<K>) => {
       setDraft((current) => ({ ...current, ...patch }));
       setSavedLabel(null);
+      setSaveFailed(false);
     },
     [],
   );
@@ -872,8 +888,14 @@ export function ClientReconciliationAct({
   );
 
   const saveDraft = () => {
-    window.localStorage.setItem(storageKey(clientId), JSON.stringify(draft));
-    setSavedLabel(`Черновик сохранён ${new Date().toLocaleTimeString("ru-RU")}`);
+    try {
+      window.localStorage.setItem(storageKey(ownerId, clientId), JSON.stringify({ ownerId, clientId, draft }));
+      setSaveFailed(false);
+      setSavedLabel(`Черновик сохранён ${new Date().toLocaleTimeString("ru-RU")}`);
+    } catch {
+      setSavedLabel(null);
+      setSaveFailed(true);
+    }
   };
 
   const exportExcel = () => {
@@ -1145,6 +1167,7 @@ export function ClientReconciliationAct({
               PDF
             </button>
           </div>
+          {saveFailed && <div role="alert" className="mt-3 text-xs text-rose-700">Не удалось сохранить черновик на этом устройстве. Повторите попытку.</div>}
           {savedLabel ? (
             <div className="mt-3 flex items-center gap-2 text-xs text-emerald-700">
               <CheckCircle2 className="h-4 w-4" />

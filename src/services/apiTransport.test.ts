@@ -19,6 +19,23 @@ function isolated() {
 }
 
 describe('shared API transport', () => {
+  it('sends the device cookie only to API paths and respects explicit credential exclusions', async () => {
+    vi.stubEnv('VITE_RESTORED_RUNTIME_ISOLATION', 'false');
+    vi.stubEnv('VITE_API_URL', API);
+    const native = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', native);
+    const { apiFetch } = await import('./apiTransport');
+    await apiFetch(`${API}/security/me`);
+    await apiFetch(`${API}/auth/refresh`, { method: 'POST' });
+    await apiFetch(`${API}/security/activity`, { credentials: 'omit' });
+    await apiFetch(`${API}/../public`);
+    await apiFetch(`${API}2/auth/login`);
+    await apiFetch('https://other.invalid/api/auth/login');
+    expect(native.mock.calls.map(([, init]) => init?.credentials)).toEqual([
+      'include', 'include', 'omit', undefined, undefined, undefined,
+    ]);
+  });
+
   it('keeps the signed-in session when access to a client is forbidden', async () => {
     vi.stubEnv('VITE_RESTORED_RUNTIME_ISOLATION', 'false');
     const native = vi.fn<typeof fetch>().mockImplementation(async input =>
