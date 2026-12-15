@@ -15,6 +15,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
@@ -532,6 +533,59 @@ public class ActsControllerTests
         Assert.Equal("act", notification.ObjectType);
         Assert.Equal(act.Id, notification.ObjectId);
         Assert.Contains("Подписан", notification.BodyPreview);
+    }
+
+    [Theory]
+    [InlineData("mark-signed")]
+    [InlineData("workflow-status")]
+    [InlineData("edit")]
+    public async Task SigningLinkedAct_PreservesInvoiceLinkAndAmount(string command)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-618", new DateTime(2026, 4, 20), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Unit = "шт", Quantity = 1m, Price = 15_000m }]);
+        var act = await CreateManualActAsync(db, client.Id, "ACT-61", 12_345.67m, ActStatus.Created, invoice.Id);
+        act.WorkflowStatus = ActWorkflowStatus.RequiresClientSignature;
+        act.InvoiceNumber = invoice.Account;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var before = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetById(act.Id, CancellationToken.None)).Result).Value);
+        Assert.Equal(invoice.Id, before.InvoiceId);
+        Assert.Equal(ActWorkflowStatus.RequiresClientSignature, before.WorkflowStatus);
+
+        var result = command switch
+        {
+            "mark-signed" => await controller.MarkSigned(act.Id, CancellationToken.None),
+            "workflow-status" => await controller.UpdateWorkflowStatus(act.Id,
+                new UpdateNamedStatusRequest { Status = ActWorkflowStatus.Signed }, CancellationToken.None),
+            _ => await controller.Update(act.Id, new UpsertActRequest
+            {
+                Number = before.Number,
+                Date = before.Date,
+                ClientId = before.ClientId,
+                InvoiceId = before.InvoiceId,
+                InvoiceNumber = before.InvoiceNumber,
+                CreationMode = ActCreationMode.Manual,
+                Amount = before.Amount,
+                Status = ActStatus.Signed,
+                WorkflowStatus = ActWorkflowStatus.Signed,
+            }, CancellationToken.None),
+        };
+
+        var signed = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(ActWorkflowStatus.Signed, signed.WorkflowStatus);
+        Assert.Equal(invoice.Id, signed.InvoiceId);
+        Assert.Equal(invoice.Account, signed.InvoiceNumber);
+        db.ChangeTracker.Clear();
+        var stored = await db.Acts.AsNoTracking().ApplyInvoiceActOwnership(db.Payments).SingleAsync(row => row.Id == act.Id);
+        Assert.Equal(ActStatus.Signed, stored.Status);
+        Assert.Equal(invoice.Id, stored.InvoiceId);
+        Assert.Equal(invoice.Account, stored.InvoiceNumber);
+        Assert.Equal(12_345.67m, stored.Amount);
     }
 
     [Fact]
