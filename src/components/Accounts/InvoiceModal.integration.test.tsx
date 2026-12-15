@@ -989,6 +989,27 @@ describe('InvoiceModal integration', () => {
     expect(within(editor).getAllByTestId('invoice-line-item-service-trigger')).toHaveLength(19);
   });
 
+  it.each([
+    { status: 'Cancelled', workflowStatus: 'Draft' },
+    { status: 'Pending', workflowStatus: 'Cancelled' },
+  ])('keeps an annulled invoice in the document preview (%j)', async (state) => {
+    const invoice = {
+      id: 688, number: '688', date: '2026-12-14', dueDate: '2026-12-15',
+      amount: 11000, type: 'Income', clientId: 69, ...state,
+    } as unknown as Invoice;
+    const onSubmit = vi.fn();
+    render(<InvoiceModal open mode="edit" invoice={invoice} onClose={vi.fn()} onSubmit={onSubmit}
+      submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} presentation="page" />);
+
+    await screen.findByTitle('Печатный шаблон счета 688');
+    const edit = screen.getByRole('button', { name: 'Редактировать счёт' }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(true);
+    expect(screen.getByText(/Аннулированный счёт нельзя вернуть в работу сменой статуса/)).toBeTruthy();
+    fireEvent.click(edit);
+    expect(document.getElementById('invoice-edit-form')).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('opens invoice preview without requesting financial data or enabling export', async () => {
     permissionState.value = {
       ...defaultRolePermissions,

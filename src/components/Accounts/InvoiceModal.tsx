@@ -1036,7 +1036,10 @@ export function InvoiceModal({
   const [caseDropdownOpen, setCaseDropdownOpen] = useState(false);
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
   const [createActOpen, setCreateActOpen] = useState(false);
-  const [pageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
+  const [requestedPageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
+  const annulledInvoicePage = presentation === 'page' && mode === 'edit'
+    && (invoice?.status === 'Cancelled' || invoice?.workflowStatus === 'Cancelled');
+  const pageViewMode = annulledInvoicePage || requestedPageViewMode;
   const [createActError, setCreateActError] = useState<string | null>(null);
   const [draftAct, setDraftAct] = useState<DraftActForm>({
     number: '',
@@ -4370,7 +4373,8 @@ export function InvoiceModal({
               <button
                 type="button"
                 onClick={() => setPageViewMode(false)}
-                className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50"
+                disabled={annulledInvoicePage}
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label="Редактировать счёт"
                 title="Редактировать счёт"
               >
@@ -4409,6 +4413,12 @@ export function InvoiceModal({
           </button>
         )}
       </div>
+
+      {annulledInvoicePage && (
+        <p className="mx-3 my-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          Аннулированный счёт нельзя вернуть в работу сменой статуса. Если счёт нужно выставить снова, сначала сверьте связанные оплаты и акты.
+        </p>
+      )}
 
       {editorConflict && <div role="alert" className="mx-3 my-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         <p>{INVOICE_DRAFT_CONFLICT}</p>
