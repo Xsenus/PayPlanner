@@ -38,7 +38,7 @@ def apply(root):
     ], check=True, cwd=root)
 
 
-def measure(name, prior=None):
+def measure(name, prior=None, source=baseline):
     # Exercise the same read-only projections as the installer. Route only
     # the fixed psql invocation to the isolated PostgreSQL service.
     def run(command, **options):
@@ -54,10 +54,10 @@ def measure(name, prior=None):
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(proof, "subprocess", SimpleNamespace(run=run)))
         stack.enter_context(patch.object(sys, "argv", args))
-        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=baseline["previousRevision"]))
+        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=source["previousRevision"]))
         proof.main()
     result = proof.read_json(path)
-    assert set(result["projectionColumns"]) == set(baseline["expectedProtectedTables"])
+    assert set(result["projectionColumns"]) == set(source["expectedProtectedTables"])
     assert set(result["schemaObjects"]) == {
         "relations", "constraints", "indexes", "triggers", "routines", "sequences", "policies", "types",
     }
@@ -73,7 +73,21 @@ assert len(before["migrationRows"]) == 273
 apply(scripts.parent)
 after = measure("after", "before")
 assert len(after["migrationRows"]) == 274
+# Once 1.14.979 is installed, the next release must also preserve existing session rows.
+installed = proof.read_json(scripts / "deployment-baseline-1.14.979-installed.json")
+assert proof.validate_candidate_plan(installed) == []
+current = measure("installed", source=installed)
+assert current["migrationRows"] == installed["expectedBaselineMigrationRows"]
+proof.require_security_fingerprints(current)
+protected = proof.installed_unified_tables(proof.reviewed_unified_delta(proof.reviewed_unified(proof.SECURITY_CENTER_MIGRATION)))
+assert set(proof.SECURITY_CENTER_TABLES) <= set(protected)
+assert "SessionId" in current["unifiedProjectionColumns"]["ObjectAuditEvents"]
 apply(scripts.parent)
+unchanged = measure("unchanged", "installed", source=installed)
+proof.require_security_fingerprints(unchanged)
+proof.compare_unified_fingerprints(current, unchanged, protected)
+for key in ("schemaColumns", "schemaObjects", "migrationRows", "controls", "fingerprints", "releaseRows", "releaseItems"):
+    assert current[key] == unchanged[key], "Repeated update changed " + key
 repeated = measure("repeated", "before")
 assert {k: v for k, v in repeated.items() if k != "utc"} == {
     k: v for k, v in after.items() if k != "utc"

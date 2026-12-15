@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -623,6 +623,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.972', release972InstalledRevision, '1.14.973', '2026-12-08-client-payment-links-yandex', 2],
   ['1.14.976-2546aa67f', audit976InstalledRevision, '1.14.977', '2026-12-13-payplanner-crm-feedback', 8, 273],
   ['1.14.977', release977InstalledRevision, '1.14.978', '2026-12-13-payplanner-case-calendar-contacts', 7, 273],
+  ['1.14.979', release979InstalledRevision, '1.14.980', '2026-12-15-payplanner-acts-invoices-payments', 6, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -698,7 +699,7 @@ test('1.14.979 preserves all 273 installed migration rows and adds exactly one r
   assert.deepEqual(candidate.expectedBaselineMigrationRows, source.expectedBaselineMigrationRows);
   assert.deepEqual(candidate.expectedBaselineMigrations, source.expectedBaselineMigrations);
   const previous = catalogStartingAt('2026-12-13-payplanner-case-calendar-contacts');
-  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const current = catalogStartingAt('2026-12-14-payplanner-security-center');
   assert.equal(sha256(previous), source.expectedReleaseCatalogSha256);
   assert.equal(sha256(current), candidate.expectedReleaseCatalogSha256);
   assert.deepEqual(candidate.expectedReleaseSeeds.map(seed => seed.version), ['1.14.979']);
@@ -715,7 +716,7 @@ test('rejects dropping, extending or redirecting the security migration even wit
   for (const key of ['expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256']) {
     assert.throws(() => validateReviewedBaseline({ ...candidate, [key]: 'f'.repeat(64) }, resolve('.')), /security-center baseline differs/);
   }
-  const input = fixture(t, false, false, readFileSync(resolve('backend/AppReleases/releases.json')));
+  const input = fixture(t, false, false, catalogStartingAt('2026-12-14-payplanner-security-center'));
   input.operator.expectedPreviousRevision = release978InstalledRevision;
   const profile = join(input.root, 'scripts/deployment-baseline-security-center.json');
   writeFileSync(profile, JSON.stringify(candidate));
@@ -728,7 +729,7 @@ test('rejects dropping, extending or redirecting the security migration even wit
 });
 
 test('admits the measured security-center upgrade only with its exact review, sources and schema delta', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const catalog = catalogStartingAt('2026-12-14-payplanner-security-center');
   const input = fixture(t, false, false, catalog);
   input.operator.expectedPreviousRevision = release978InstalledRevision;
   const reviewFile = 'scripts/deploy-security-center-review.json';
@@ -754,4 +755,20 @@ test('admits the measured security-center upgrade only with its exact review, so
     assert.throws(() => createPlan(input), message);
     copyFileSync(resolve(file), join(input.root, file));
   }
+});
+
+test('1.14.980 preserves the installed security schema and appends only the invoice release', () => {
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.979-installed.json')));
+  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-security-center.json')));
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const oldCatalog = catalogStartingAt('2026-12-14-payplanner-security-center');
+  assert.equal(sha256(oldCatalog), previous.expectedReleaseCatalogSha256);
+  assert.equal(sha256(catalog), installed.expectedReleaseCatalogSha256);
+  assert.deepEqual(JSON.parse(catalog), [...installed.expectedReleaseSeeds, ...JSON.parse(oldCatalog)]);
+  assert.deepEqual(installed.expectedBaselineMigrationRows, [...previous.expectedBaselineMigrationRows,
+    { MigrationId: securityCenterMigration, ProductVersion: '9.0.9' }]);
+  assert.deepEqual(installed.expectedBaselineMigrations, installed.expectedBaselineMigrationRows.map(row => row.MigrationId));
+  assert.equal(sha256(Buffer.from(JSON.stringify(installed.expectedBaselineMigrations))), installed.expectedBaselineMigrationIdsSha256);
+  assert.equal(installed.expectedMigration, null);
+  assert.throws(() => validateReviewedBaseline({ ...installed, expectedMigration: securityCenterMigration }, resolve('.')));
 });

@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision,
-  qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision,
+  qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
   securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
@@ -29,7 +29,7 @@ export const linuxFiles = Object.freeze([
   'deploy-andrey-review.json', 'deploy-andrey-delta.json',
   'deployment-baseline-1.14.976-installed.json', 'deployment-baseline-1.14.976-2546aa67f-installed.json', 'deployment-baseline-1.14.977-installed.json',
   'deployment-baseline-case-workflow.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json',
-  'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json',
+  'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json', 'deployment-baseline-1.14.979-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
@@ -305,13 +305,16 @@ export async function deploy(config, options = {}) {
           prepared.plan.expectedMigration?.endsWith('+20261203153001_AddTaskObserverSubscriptionsPostgres')) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
-      if ([release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
+      if ([release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision].includes(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
         controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');
       }
       if (prepared.plan.previousRevision === release978InstalledRevision || prepared.plan.expectedMigration === securityCenterMigration) {
         assert.equal(prepared.plan.previousRevision, release978InstalledRevision);
         assert.equal(prepared.plan.expectedMigration, securityCenterMigration);
+        controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json');
+      } else if (prepared.plan.previousRevision === release979InstalledRevision) {
+        assert.equal(prepared.plan.expectedMigration, null);
         controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json');
       }
       for (const name of controlFiles) writeFileSync(join(directory, name), content.get(join(config.root, 'scripts', name)), { flag: 'wx' });

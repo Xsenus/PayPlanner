@@ -26,6 +26,7 @@ export const release976InstalledRevision = '5d1520e802ff5c02b0b249ef342e82a0898b
 export const audit976InstalledRevision = '2546aa67f6f753a2791671e18f4215ec66c136b9';
 export const release977InstalledRevision = '1d22c130013436b8f493225ddc7b2b9ee2b20ae0';
 export const release978InstalledRevision = '1ae00787b782f1faea18164f26f0f9b5c02a1396';
+export const release979InstalledRevision = '4d1517ac6c222fa121ab6aefff6bea4039117a27';
 export const securityCenterMigration = '20261214080905_AddSecurityCenterPostgreSql';
 const securityCenterInstalledSha = 'bffca6b270a357e4d2cefa030ea3fde613b8346ca08056a998abfb9c86f2eedc';
 const securityCenterBaselineSha = '747e56c98bb625e010b04cee911af19ea0ec8044d4eaf113a4637a96c5336ddc';
@@ -44,6 +45,7 @@ const andreyInstalledBaselines = new Map([
   [release976InstalledRevision, { file: 'deployment-baseline-1.14.976-installed.json', sha256: '565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1' }],
   [audit976InstalledRevision, { file: 'deployment-baseline-1.14.976-2546aa67f-installed.json', sha256: 'e5c0311add4bf98528c81562fad581a212b948bc685c6b167d637902c2ecfe3d' }],
   [release977InstalledRevision, { file: 'deployment-baseline-1.14.977-installed.json', sha256: '98d901d2af2fa6c33024cd8d1733c2bf74e8a37ae7879c008e31630dd935e038' }],
+  [release979InstalledRevision, { file: 'deployment-baseline-1.14.979-installed.json', sha256: '1db8bef8a05070e0c6739130d7e78ffcf937bc206c69ad5b217353a14a8ab803' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
