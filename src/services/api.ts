@@ -2292,6 +2292,8 @@ export interface InvoiceMenuCounterSettingsDto {
 }
 
 export interface InvoiceRulesSettingsDto {
+  installmentCaseMode?: 'FromInvoice' | 'WhenInvoiceEmpty' | 'PerInstallment';
+  closePaymentAfterSave?: boolean;
   maxClientCasesPerInvoice: number;
   maxActsPerInvoice: number;
 }
@@ -5481,8 +5483,8 @@ export class ApiService {
     return this.request<boolean>(`/invoices/${invoiceId}/viewed`, { method: 'POST', signal });
   }
 
-  async getInvoiceRulesSettings() {
-    return this.request<InvoiceRulesSettingsDto>('/invoices/rules-settings');
+  async getInvoiceRulesSettings(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<InvoiceRulesSettingsDto>('/invoices/rules-settings', { signal: options?.signal, cache: 'no-store' });
   }
 
   async updateInvoiceRulesSettings(payload: InvoiceRulesSettingsDto) {

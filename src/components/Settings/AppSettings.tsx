@@ -223,6 +223,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   const [invoiceNumberingMessage, setInvoiceNumberingMessage] = useState<string | null>(null);
   const [invoiceRules, setInvoiceRules] = useState<InvoiceRulesSettingsDto>({ maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1 });
   const [invoiceRulesLoading, setInvoiceRulesLoading] = useState(false);
+  const [invoiceRulesReady, setInvoiceRulesReady] = useState(false);
   const [invoiceRulesMessage, setInvoiceRulesMessage] = useState<string | null>(null);
   const [contractNumbering, setContractNumbering] = useState<ContractNumberingSettingsDto>({
     startNumber: 1,
@@ -646,11 +647,13 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   };
 
   const loadInvoiceRules = async () => {
+    setInvoiceRulesReady(false);
     setInvoiceRulesLoading(true);
     setInvoiceRulesMessage(null);
     try {
       const response = await apiService.getInvoiceRulesSettings();
       setInvoiceRules(response);
+      setInvoiceRulesReady(true);
     } catch (e) {
       setInvoiceRulesMessage(e instanceof Error ? e.message : 'Не удалось загрузить ограничения счёта');
     } finally {
@@ -659,9 +662,10 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   };
 
   const saveInvoiceRules = async () => {
+    if (!isAdminRole || !invoiceRulesReady || invoiceRulesLoading) return;
     const approved = await confirm({
       title: 'Подтверждение действия',
-      description: 'Сохранить ограничения по количеству дел и актов в счёте',
+      description: 'Сохранить ограничения счёта и правила платежей для всех сотрудников?',
       confirmLabel: 'Сохранить',
       cancelLabel: 'Отмена',
     });
@@ -673,9 +677,11 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
       const response = await apiService.updateInvoiceRulesSettings({
         maxClientCasesPerInvoice: Math.max(1, Number(invoiceRules.maxClientCasesPerInvoice) || 1),
         maxActsPerInvoice: Math.max(1, Number(invoiceRules.maxActsPerInvoice) || 1),
+        installmentCaseMode: invoiceRules.installmentCaseMode ?? 'FromInvoice',
+        closePaymentAfterSave: invoiceRules.closePaymentAfterSave ?? false,
       });
       setInvoiceRules(response);
-      const message = 'Ограничения счёта сохранены';
+      const message = 'Правила счетов и платежей сохранены';
       setInvoiceRulesMessage(message);
       toast.success(message, 'Настройки');
     } catch (e) {
@@ -838,6 +844,9 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
       void loadContractNumbering();
       void loadContractRules();
     }
+  }, [activeSection]);
+
+  useEffect(() => {
     if (activeSection === 'db-import') {
       void loadDatabaseStatus();
     }
@@ -1211,9 +1220,9 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                       <div className="flex h-full flex-col rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
                         <div className="space-y-4">
                           <div>
-                            <h5 className="text-base font-semibold text-gray-900">Ограничения счёта</h5>
+                            <h5 className="text-base font-semibold text-gray-900">Счета и платежи</h5>
                             <p className="mt-1 text-sm text-gray-600">
-                              Временно можно ограничить количество связанных дел и актов в одном счёте. Ограничение действует и в форме, и на сервере.
+                              Правила действуют для всех сотрудников. Смена настройки сама по себе не изменит сохранённые платежи.
                             </p>
                           </div>
 
@@ -1240,6 +1249,39 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                               />
                             </label>
                           </div>
+                          {isAdminRole && invoiceRulesReady && (
+                            <fieldset disabled={invoiceRulesLoading} className="space-y-3">
+                              <label className="block">
+                                <span className="text-sm font-medium text-gray-700">Дело в платеже рассрочки</span>
+                                <SystemSelect
+                                  aria-label="Дело в платеже рассрочки"
+                                  disabled={invoiceRulesLoading}
+                                  value={invoiceRules.installmentCaseMode ?? 'FromInvoice'}
+                                  onChange={event => setInvoiceRules(prev => ({ ...prev, installmentCaseMode: event.target.value as InvoiceRulesSettingsDto['installmentCaseMode'] }))}
+                                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                                >
+                                  <option value="FromInvoice">Только из счёта</option>
+                                  <option value="WhenInvoiceEmpty">Разрешить выбор, если в счёте нет дела</option>
+                                  <option value="PerInstallment">Разрешить отдельное дело для каждого взноса</option>
+                                </SystemSelect>
+                                <span className="mt-1 block text-xs text-gray-600">Выбор ограничен доступными делами того же клиента или юрлица. Привязка самого счёта не меняется.</span>
+                              </label>
+                              <label className="block">
+                                <span className="text-sm font-medium text-gray-700">После подтверждённой полной оплаты</span>
+                                <SystemSelect
+                                  aria-label="После подтверждённой полной оплаты"
+                                  disabled={invoiceRulesLoading}
+                                  value={invoiceRules.closePaymentAfterSave ? 'close' : 'keep'}
+                                  onChange={event => setInvoiceRules(prev => ({ ...prev, closePaymentAfterSave: event.target.value === 'close' }))}
+                                  className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                                >
+                                  <option value="keep">Оставлять карточку платежа открытой</option>
+                                  <option value="close">Закрывать карточку платежа</option>
+                                </SystemSelect>
+                                <span className="mt-1 block text-xs text-gray-600">При ошибке, частичной оплате и переносе остатка карточка останется открытой.</span>
+                              </label>
+                            </fieldset>
+                          )}
                         </div>
 
                         <div className="mt-auto flex min-h-10 items-end justify-between gap-3 pt-6">
@@ -1250,12 +1292,13 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                           )}
                           <button
                             type="button"
-                            onClick={saveInvoiceRules}
-                            disabled={invoiceRulesLoading}
+                            aria-label={invoiceRulesReady ? 'Сохранить правила счетов и платежей' : 'Повторить загрузку правил счетов и платежей'}
+                            onClick={invoiceRulesReady ? saveInvoiceRules : loadInvoiceRules}
+                            disabled={invoiceRulesLoading || !isAdminRole}
                             className="ml-auto inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                           >
                             <Save className="h-4 w-4" />
-                            <span>{invoiceRulesLoading ? 'Сохранение…' : 'Сохранить'}</span>
+                            <span>{invoiceRulesLoading ? 'Подождите…' : invoiceRulesReady ? 'Сохранить' : 'Повторить загрузку'}</span>
                           </button>
                         </div>
                       </div>
