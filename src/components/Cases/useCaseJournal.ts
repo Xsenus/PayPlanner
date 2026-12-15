@@ -5,15 +5,16 @@ import {
   apiService,
   type CaseJournalDraft,
   type CaseJournalKind,
+  type CaseJournalPage,
   type CaseJournalRow,
-  type PagedResult,
 } from '../../services/api';
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
 
 type PageQuery = { search?: string; page: number; pageSize: number };
-type PageRead<T> = { key: string; result?: PagedResult<T>; error?: string; denied?: boolean };
+type PageRead<T> = { key: string; result?: CaseJournalPage<T>; error?: string; denied?: boolean };
 const positiveId = (value: number) => Number.isSafeInteger(value) && value > 0;
 const isDenied = (error: unknown) => [401, 403, 404].some(status => isHttpErrorStatus(error, status));
 const deniedMessage = 'Нет доступа к записям этого дела. Обновите страницу.';
@@ -24,10 +25,13 @@ function validRow(kind: CaseJournalKind, row: CaseJournalRow<CaseJournalKind>) {
       (row.documentId != null && !positiveId(row.documentId)) ||
       ![row.authorName, row.documentName, row.note].every(value => value == null || typeof value === 'string')) return false;
   if (kind === 'postal') {
-    return 'direction' in row && ['incoming', 'outgoing'].includes(row.direction) &&
-      ['letter', 'packet'].includes(row.itemType) && ['registered', 'sent', 'received', 'error'].includes(row.status) &&
-      typeof row.correspondent === 'string' && typeof row.subject === 'string' &&
-      (row.trackingNumber == null || typeof row.trackingNumber === 'string');
+    if (!('direction' in row) || typeof row.correspondent !== 'string' || typeof row.subject !== 'string' ||
+        (row.trackingNumber != null && (typeof row.trackingNumber !== 'string' ||
+          parsePostalTracking(row.trackingNumber) !== row.trackingNumber))) return false;
+    const tracked = isPostalTrackingStatus(row.status);
+    return (tracked ? !!row.trackingNumber : ['registered', 'sent', 'received', 'error'].includes(row.status)) &&
+      (['incoming', 'outgoing'].includes(row.direction) || (tracked && row.direction === 'unspecified')) &&
+      (['letter', 'packet'].includes(row.itemType) || (tracked && row.itemType === 'unspecified'));
   }
   return 'amount' in row && ['opened', 'active', 'partial', 'terminated', 'completed'].includes(row.status) &&
     [row.proceedingNumber, row.department, row.debtor, row.action].every(value => typeof value === 'string') &&
@@ -40,7 +44,7 @@ function validRow(kind: CaseJournalKind, row: CaseJournalRow<CaseJournalKind>) {
 export function useJournalPage<T extends { id: number }>(
   scope: string,
   pageSize: number,
-  load: (params: PageQuery, signal: AbortSignal) => Promise<PagedResult<T>>,
+  load: (params: PageQuery, signal: AbortSignal) => Promise<CaseJournalPage<T>>,
 ) {
   const [search, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -87,6 +91,7 @@ export function useJournalPage<T extends { id: number }>(
     search, setSearch, page, setPage, pageSize, reload,
     items: visible?.result?.items ?? [],
     total: visible?.result?.total ?? 0,
+    trackingAvailable: visible?.result?.trackingAvailable,
     error: authenticated ? visible?.error ?? null : deniedMessage,
     loading: authenticated && !visible,
     accessDenied: !authenticated || !!read?.denied,
@@ -116,7 +121,8 @@ export function useCaseJournal<K extends CaseJournalKind>(
       ...(allEvents && { allEvents: true }),
     }, signal);
     // Older servers ignore the new query parameter and return only current versions.
-    if ((result.allEvents ?? false) !== allEvents || result.items.some(row => !validRow(kind, row) ||
+    if ((kind === 'postal' && result.trackingAvailable !== undefined && typeof result.trackingAvailable !== 'boolean') ||
+        (result.allEvents ?? false) !== allEvents || result.items.some(row => !validRow(kind, row) ||
         (entryId !== null && row.entryId !== entryId))) {
       throw new Error('Не удалось подтвердить записи журнала.');
     }
@@ -177,6 +183,8 @@ export function useCaseJournal<K extends CaseJournalKind>(
       const row = await apiService.saveCaseJournal<K>(caseId, kind, command, controller.signal);
       if (!operation.isCurrent()) return false;
       if (!validRow(kind, row) ||
+          ('trackingNumber' in draft && draft.trackingNumber &&
+            (!('trackingNumber' in row) || row.trackingNumber !== draft.trackingNumber)) ||
           (draft.entryId !== undefined && row.entryId !== draft.entryId) ||
           row.version !== (draft.expectedVersion ?? 0) + 1 || row.status !== draft.status) {
         throw new Error('Не удалось подтвердить сохранение.');

@@ -138,6 +138,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.976-installed.json', 'deployment-baseline-1.14.976-2546aa67f-installed.json', 'deployment-baseline-1.14.977-installed.json',
     'deployment-baseline-case-workflow.json', 'deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json',
     'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json', 'deployment-baseline-1.14.979-installed.json',
+    'deployment-baseline-1.14.980-installed.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
@@ -163,7 +164,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(!existsSync(state.directory()));
 });
 
-for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', 'security-center', '1.14.979-installed']) {
+const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed'];
+for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
     const state = harness(config);
@@ -181,7 +183,7 @@ for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa6
       }
     }
     for (const part of ['review', 'delta']) {
-      assert.equal(controls.args.includes(join(state.directory(), `deploy-security-center-${part}.json`)), ['security-center', '1.14.979-installed'].includes(baseline));
+      assert.equal(controls.args.includes(join(state.directory(), `deploy-security-center-${part}.json`)), securityBaselines.includes(baseline));
     }
   });
 }
@@ -420,6 +422,7 @@ test('native backup streaming writes exact bytes with bounded memory and propaga
 test('changed history or security-center evidence after Linux preflight cannot reach archive upload', async t => {
   for (const name of ['deploy-history-archive.py', 'deploy-history-archive.test.py',
     'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json', 'deployment-baseline-1.14.979-installed.json',
+    'deployment-baseline-1.14.980-installed.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {
       const { config } = fixture(child);

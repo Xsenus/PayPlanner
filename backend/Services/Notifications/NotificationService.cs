@@ -5369,12 +5369,15 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
     {
         if (_context.Database.CurrentTransaction is not null)
             throw new InvalidOperationException("Case notification delivery requires a committed context.");
-        // CaseDocument is silent in the notification catalog: only update the CRM inbox.
+        // Both queued case notification types are silent and only refresh the CRM inbox.
         if (channel != "realtime") return "skipped";
         var notification = await _context.UserNotifications.AsNoTracking()
-            .SingleOrDefaultAsync(n => n.Id == notificationId && n.Type == UserNotificationTypes.CaseDocument
+            .SingleOrDefaultAsync(n => n.Id == notificationId
+                && (n.Type == UserNotificationTypes.CaseDocument || n.Type == UserNotificationTypes.CasePostalStatus)
                 && n.ObjectType == "case" && n.DeletedAt == null && !n.IsArchived, ct);
         if (notification?.ObjectId is not > 0) return "skipped";
+        if (notification.Type == UserNotificationTypes.CasePostalStatus)
+            return await DispatchPostalStatusAsync(notification, ownsLease, ct);
         int documentId;
         string? action;
         try

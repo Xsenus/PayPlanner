@@ -754,7 +754,7 @@ function AppContent() {
   );
 
   const openCaseDetailSection = useCallback(
-    (caseId: number, section: 'tasks' | 'documents' | 'court' | 'workOrder') => {
+    (caseId: number, section: 'tasks' | 'documents' | 'court' | 'workOrder' | 'postal') => {
       if (!permissions.cases.canView || !(caseId > 0)) {
         return;
       }
@@ -1366,6 +1366,7 @@ function AppContent() {
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'notifications' }) : undefined}
             onOpenCase={permissions.cases.canView ? openRelatedCase : undefined}
             onOpenCaseDocument={permissions.cases.canView ? (caseId) => openCaseDetailSection(caseId, 'documents') : undefined}
+            onOpenCasePostal={permissions.cases.canView ? (caseId) => openCaseDetailSection(caseId, 'postal') : undefined}
             onOpenPayment={permissions.payments.canView ? (paymentId, paymentType) => openPaymentPage(paymentId, paymentType) : undefined}
             onOpenInvoice={permissions.accounts.canView ? (invoiceId) => openInvoicePage(invoiceId, { returnTo: { tab: 'notifications' } }) : undefined}
             onOpenAct={permissions.acts.canView ? (actId) => openActDetail(actId, { tab: 'notifications' }) : undefined}

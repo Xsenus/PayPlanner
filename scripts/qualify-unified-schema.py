@@ -82,6 +82,14 @@ proof.require_security_fingerprints(current)
 protected = proof.installed_unified_tables(proof.reviewed_unified_delta(proof.reviewed_unified(proof.SECURITY_CENTER_MIGRATION)))
 assert set(proof.SECURITY_CENTER_TABLES) <= set(protected)
 assert "SessionId" in current["unifiedProjectionColumns"]["ObjectAuditEvents"]
+# The invoice release added no migration. Its proof must still cover every installed row and column.
+invoices = proof.read_json(scripts / "deployment-baseline-1.14.980-installed.json")
+assert proof.validate_candidate_plan(invoices) == []
+assert invoices["expectedBaselineMigrationRows"] == installed["expectedBaselineMigrationRows"]
+invoice_snapshot = measure("installed-980", source=invoices)
+assert {k: v for k, v in invoice_snapshot.items() if k != "utc"} == {
+    k: v for k, v in current.items() if k != "utc"
+}, "Installed invoice release changed the database proof scope"
 apply(scripts.parent)
 unchanged = measure("unchanged", "installed", source=installed)
 proof.require_security_fingerprints(unchanged)

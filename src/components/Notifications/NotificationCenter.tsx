@@ -81,6 +81,7 @@ type NotificationCenterProps = {
   onOpenTask?: (taskId: number) => void;
   onOpenCase?: (caseId: number) => void;
   onOpenCaseDocument?: (caseId: number, documentId?: number) => void;
+  onOpenCasePostal?: (caseId: number) => void;
   onOpenPayment?: (paymentId: number, type?: PaymentKind) => void;
   onOpenInvoice?: (invoiceId: number) => void;
   onOpenAct?: (actId: number) => void;
@@ -183,6 +184,7 @@ export function NotificationCenter({
   onOpenTask,
   onOpenCase,
   onOpenCaseDocument,
+  onOpenCasePostal,
   onOpenPayment,
   onOpenInvoice,
   onOpenAct,
@@ -519,21 +521,22 @@ export function NotificationCenter({
     }
   };
 
-  const handleOpenCase = async (item: UserNotificationDto) => {
-    const caseId = getClientCaseIdFromNotification(item);
-    if (!caseId || (!onOpenCase && !onOpenCaseDocument)) {
-      return;
+  const getCaseAction = (item: UserNotificationDto, caseId: number | null, documentId: number | null) => {
+    if (!caseId) return null;
+    if (item.type === 'casePostalStatus') {
+      if (item.objectType !== 'case' || caseId !== item.objectId) return null;
+      if (onOpenCasePostal) return { label: 'К почтовому журналу', open: () => onOpenCasePostal(caseId) };
+    } else if (documentId && onOpenCaseDocument) {
+      return { label: 'К документам', open: () => onOpenCaseDocument(caseId, documentId) };
     }
+    return onOpenCase ? { label: 'К делу', open: () => onOpenCase(caseId) } : null;
+  };
 
+  const handleOpenCase = async (item: UserNotificationDto, open: () => void) => {
     try {
       setBusyId(item.id);
       await markRead(item);
-      const documentId = getClientCaseDocumentIdFromNotification(item);
-      if (documentId && onOpenCaseDocument) {
-        onOpenCaseDocument(caseId, documentId);
-      } else {
-        onOpenCase?.(caseId);
-      }
+      open();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Не удалось открыть дело.');
     } finally {
@@ -1381,7 +1384,7 @@ export function NotificationCenter({
                   const caseDocumentId = getClientCaseDocumentIdFromNotification(item);
                   const caseId = getClientCaseIdFromNotification(item);
               const isCaseInactivity = CASE_INACTIVITY_NOTIFICATION_TYPES.has(item.type) && Boolean(caseId);
-              const caseButtonLabel = caseDocumentId && onOpenCaseDocument ? 'К документам' : 'К делу';
+              const caseAction = getCaseAction(item, caseId, caseDocumentId);
               return (
                 <Fragment key={item.id}>
                   {showDateSeparator ? (
@@ -1468,18 +1471,18 @@ export function NotificationCenter({
                         К задаче
                       </button>
                     ) : null}
-                    {caseId ? (
+                    {caseAction ? (
                       <button
                         type="button"
                         disabled={itemBusy}
                         onClick={(event) => {
                           event.stopPropagation();
-                          void handleOpenCase(item);
+                          void handleOpenCase(item, caseAction.open);
                         }}
                         className="inline-flex h-9 items-center gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 text-sm font-medium text-violet-700 transition hover:bg-violet-100 disabled:cursor-wait disabled:opacity-60"
                       >
                         <ExternalLink className="h-4 w-4" />
-                        {caseButtonLabel}
+                        {caseAction.label}
                       </button>
                     ) : null}
                     {isCaseInactivity ? (

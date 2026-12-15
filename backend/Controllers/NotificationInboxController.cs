@@ -681,6 +681,7 @@ public partial class NotificationInboxController : ControllerBase
                 || item.Type == UserNotificationTypes.CourtSyncFailed
                 || item.Type == UserNotificationTypes.CaseProceduralDeadline
                 || item.Type == UserNotificationTypes.CaseDocument
+                || item.Type == UserNotificationTypes.CasePostalStatus
                 || item.Type == UserNotificationTypes.CaseInactivityReminder),
             "system" => query.Where(item =>
                 item.Type == UserNotificationTypes.SystemAdminWarning
@@ -849,6 +850,19 @@ public partial class NotificationInboxController : ControllerBase
         PaymentContext context,
         NotificationTargetVisibility visibility)
     {
+        // Postal updates are for current responsible users, including when they can see all cases.
+        // Require an explicit grant here too: the general visibility fallback for an empty role is Own.
+        var userId = visibility.UserId;
+        var postalReaders = context.Users.Where(user => user.Id == userId && user.IsActive && user.IsApproved
+            && user.Role != null && (user.Role.Name == "admin" || user.Role.Permissions.Any(permission =>
+                permission.Section == RolePermissionCatalog.Cases && permission.CanView)));
+        var responsibleCases = context.ClientCases.Where(clientCase => clientCase.ResponsibleUserId == userId
+            || (clientCase.Client != null && clientCase.Client.ResponsibleUserId == userId)
+            || (clientCase.LegalEntity != null && clientCase.LegalEntity.ResponsibleUserId == userId));
+        query = query.Where(item => item.Type != UserNotificationTypes.CasePostalStatus
+            || (item.RecipientUserId == userId && item.ObjectType == "case" && !item.TaskJournalItemId.HasValue
+                && item.ObjectId.HasValue && postalReaders.Any() && responsibleCases.Any(c => c.Id == item.ObjectId.Value)));
+
         var visibleNoteIds = context.StickyNotes
             .Where(note =>
                 visibility.CanViewNotes

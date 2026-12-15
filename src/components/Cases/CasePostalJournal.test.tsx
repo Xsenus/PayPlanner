@@ -26,6 +26,12 @@ const packet: Row = {
   occurredAt: '2026-09-08T23:15:00', createdAt: '2026-09-09T02:18:12Z',
   correspondent: 'Арбитражный суд', subject: 'Заявление и документы', status: 'sent',
 };
+const tracked: Row = {
+  id: 83, entryId: 81, version: 3, direction: 'unspecified', itemType: 'unspecified',
+  occurredAt: '2026-09-05T07:22:15.365Z', createdAt: '2026-09-06T08:23:43Z',
+  correspondent: '', subject: '', trackingNumber: '00123456789012', status: 'transit',
+  note: 'Прибыло в сортировочный центр', authorName: 'Почта России',
+};
 const page = (items: Row[], current = 1, total = items.length) => ({ items, total, page: current, pageSize: 20 });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
@@ -58,6 +64,13 @@ async function editLetter() {
   render(<CasePostalJournal {...props} />);
   fireEvent.click(await screen.findByRole('button', { name: /Входящее письмо/ }));
   fireEvent.click(button('Изменить статус'));
+}
+
+async function editTracked(row = tracked) {
+  api.getCaseJournal.mockResolvedValue({ ...page([row]), trackingAvailable: true });
+  render(<CasePostalJournal {...props} />);
+  fireEvent.click(await screen.findByRole('button', { name: /00123456789012/ }));
+  fireEvent.click(button('Изменить сведения'));
 }
 
 function fillUntrackedLetter() {
@@ -93,7 +106,133 @@ function expectNewLetterBlocked() {
   const addButton = screen.queryByRole('button', { name: 'Добавить отправление' });
   if (addButton) expect(addButton).toHaveProperty('disabled', true);
   expect(screen.queryByRole('form', { name: 'Новое отправление' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Добавить по трек-номеру' })).toBeNull();
 }
+
+describe('Отслеживание Почты России', () => {
+  it('проверяет номер перед отправкой и повторяет только тот же запрос с заполненной темой', async () => {
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+    render(<CasePostalJournal {...props} />);
+    await screen.findByText('Входящее письмо');
+    fireEvent.click(button('Добавить по трек-номеру'));
+    const save = button('Сохранить отправление');
+    for (const value of [' ', 'https://example.test/tracking#RA123456789RU', 'RA123456789RU 12345678901234']) {
+      change('Трек-номер или ссылка', value);
+      fireEvent.click(save);
+      expect(screen.getByRole('alert').textContent).toContain('один полный трек-номер');
+    }
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    change('Трек-номер или ссылка', ' 00 123456 789012 ');
+    change('Тема или содержание', '  Оригиналы  ');
+    act(() => { save.click(); save.click(); });
+    expect((await screen.findByRole('alert')).textContent).toContain('Сохранение не подтверждено');
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    fireEvent.click(save);
+    await screen.findByText('Отправление сохранено.');
+    const [first, retry] = api.saveCaseJournal.mock.calls;
+    expect(first[2]).toMatchObject({
+      trackingNumber: tracked.trackingNumber, subject: 'Оригиналы', status: 'tracking', operationId: expect.any(String),
+    });
+    expect(retry[2]).toEqual(first[2]);
+  });
+
+  it.each([
+    ['tracking', 'Ожидает обновления'], ['accepted', 'Принято Почтой России'], ['transit', 'В пути'],
+    ['ready', 'Ожидает получения'], ['failedAttempt', 'Неудачная попытка вручения'],
+    ['returning', 'Возвращается отправителю'], ['delivered', 'Доставлено'], ['returned', 'Возвращено отправителю'],
+  ] as const)('при уточнении темы сохраняет статус %s и время события', async (status, label) => {
+    await editTracked({ ...tracked, status });
+    expect(screen.getByLabelText('Трек-номер')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Статус')).toHaveProperty('readOnly', true);
+    expect(screen.getByLabelText('Статус')).toHaveProperty('value', label);
+    expect(screen.getByLabelText('Дата и время события')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Комментарий')).toHaveProperty('value', '');
+    expect(!!screen.queryByText(/Отслеживание завершено/)).toBe(status === 'delivered' || status === 'returned');
+    change('Тема или содержание', ' Претензия ');
+    fireEvent.click(button('Сохранить сведения'));
+    await screen.findByText('Сведения сохранены.');
+    expect(api.saveCaseJournal.mock.calls[0][2]).toMatchObject({
+      status, occurredAt: tracked.occurredAt, entryId: tracked.entryId, expectedVersion: 3,
+      direction: 'unspecified', itemType: 'unspecified', correspondent: '', subject: 'Претензия', note: null,
+    });
+  });
+
+  it('позволяет уточнить сведения и перейти в ручной режим с обязательным подтверждением получения', async () => {
+    await editTracked({ ...tracked, status: 'delivered' });
+    const mode = screen.getByRole('checkbox', { name: 'Использовать статус Почты России' });
+    fireEvent.click(mode);
+    const save = button('Сохранить событие');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('Выберите направление и вид');
+    select('Направление', 'Входящее');
+    select('Вид отправления', 'Бандероль');
+    change('Отправитель', ' Суд ');
+    change('Тема или содержание', ' Ответ ');
+    fireEvent.click(mode);
+    expect(screen.getByLabelText('Статус')).toHaveProperty('value', 'Доставлено');
+    fireEvent.click(mode);
+    select('Статус', 'Получено');
+    fireEvent.click(save);
+    expect(screen.getByRole('alert').textContent).toContain('чем подтверждено получение');
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    change('Подтверждение получения', ' Расписка ');
+    fireEvent.click(save);
+    await screen.findByText('Событие сохранено.');
+    expect(api.saveCaseJournal.mock.calls[0][2]).toMatchObject({
+      entryId: tracked.entryId, status: 'received', direction: 'incoming', itemType: 'packet', correspondent: 'Суд',
+      subject: 'Ответ', note: 'Расписка', trackingNumber: tracked.trackingNumber,
+    });
+  });
+
+  it('включает автоматическое обновление ручной записи только после указания номера', async () => {
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Исходящая бандероль/ }));
+    fireEvent.click(button('Изменить статус'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Использовать статус Почты России' }));
+    expect(screen.getByText(/передаст трек-номер Почте России/)).toBeTruthy();
+    fireEvent.click(button('Сохранить событие'));
+    expect(screen.getByRole('alert').textContent).toContain('полный трек-номер');
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    change('Трек-номер', 'https://pochta.ru/tracking?barcode=ra123456789ru');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText('Событие сохранено.');
+    expect(api.saveCaseJournal.mock.calls[0][2]).toMatchObject({
+      entryId: packet.entryId, expectedVersion: packet.version, direction: 'outgoing', itemType: 'packet',
+      trackingNumber: 'RA123456789RU', status: 'tracking', subject: packet.subject, correspondent: packet.correspondent,
+    });
+  });
+
+  it('сохраняет фильтры и историю статусов у читателя без права менять записи', async () => {
+    api.getCaseJournal.mockImplementation(async (_caseId, _kind, query: CaseJournalQuery) =>
+      page(query.entryId ? [tracked, { ...tracked, id: 81, version: 1, status: 'tracking', note: null }] : [tracked]));
+    render(<CasePostalJournal {...props} canEdit={false} />);
+    const shipment = await screen.findByRole('button', { name: /00123456789012/ });
+    expect(shipment.textContent).not.toMatch(/Входящее|Исходящее|Кому|От кого|Тема|Содержание/);
+    expect(screen.getByText(/не подтверждает юридическое вручение/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Добавить/ })).toBeNull();
+    select('Фильтр по направлению', 'Без направления');
+    await screen.findByText('В пути');
+    select('Фильтр по статусу', 'В пути');
+    fireEvent.click(await screen.findByRole('button', { name: /00123456789012/ }));
+    expect(screen.queryByRole('button', { name: /Изменить/ })).toBeNull();
+    fireEvent.click(button('История отправления'));
+    await screen.findByText('Ожидает обновления');
+    expect(screen.getByText('Прибыло в сортировочный центр')).toBeTruthy();
+    expect(screen.queryByText(/Записано вручную/)).toBeNull();
+    fireEvent.click(button('К журналу'));
+    await screen.findByRole('button', { name: /00123456789012/ });
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'transit', direction: 'unspecified' });
+  });
+
+  it('не принимает данные с отсутствующим номером или неизвестным направлением в ручной записи', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page([{ ...tracked, trackingNumber: null }]))
+      .mockResolvedValueOnce(page([{ ...letter, direction: 'unspecified' }]));
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    await screen.findByRole('alert');
+    expect(button('Добавить по трек-номеру')).toHaveProperty('disabled', true);
+  });
+});
 
 describe('Журнал Почта РФ', () => {
   it('показывает ручные события в часовом поясе дела и доступное вложение без кнопок записи для читателя', async () => {
