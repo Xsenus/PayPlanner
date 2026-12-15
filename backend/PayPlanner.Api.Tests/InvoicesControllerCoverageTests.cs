@@ -513,6 +513,44 @@ public class InvoicesControllerCoverageTests
     }
 
     [Fact]
+    public async Task UpsertRulesSettings_PaymentDefaultsAreCompatibleAndOnlyAdminCanChangeThem()
+    {
+        await using var db = await CreateContextAsync();
+        var reader = CreateController(db, isAdmin: false, userId: await CreateUserAsync(db, "Reader"));
+        var admin = CreateController(db, isAdmin: true, userId: await CreateUserAsync(db, "Admin", roleName: "admin"));
+
+        async Task<InvoiceRulesSettingsDto> Read()
+        {
+            var result = await reader.GetRulesSettings(CancellationToken.None);
+            return Assert.IsType<InvoiceRulesSettingsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var request = new InvoiceRulesSettingsRequest { InstallmentCaseMode = "WhenInvoiceEmpty", ClosePaymentAfterSave = true };
+        Assert.IsType<ForbidResult>((await reader.UpsertRulesSettings(request, CancellationToken.None)).Result);
+        var defaults = await Read();
+        Assert.Equal("FromInvoice", defaults.InstallmentCaseMode);
+        Assert.False(defaults.ClosePaymentAfterSave);
+
+        Assert.IsType<OkObjectResult>((await admin.UpsertRulesSettings(request, CancellationToken.None)).Result);
+        Assert.IsType<BadRequestObjectResult>((await admin.UpsertRulesSettings(new InvoiceRulesSettingsRequest
+        {
+            InstallmentCaseMode = "Unknown",
+            ClosePaymentAfterSave = false,
+        }, CancellationToken.None)).Result);
+        var legacy = new InvoiceRulesSettingsRequest { MaxActsPerInvoice = 3 };
+        Assert.IsType<OkObjectResult>((await admin.UpsertRulesSettings(legacy, CancellationToken.None)).Result);
+        db.ChangeTracker.Clear();
+        var saved = await Read();
+        Assert.Equal("WhenInvoiceEmpty", saved.InstallmentCaseMode);
+        Assert.True(saved.ClosePaymentAfterSave);
+        Assert.Equal(3, saved.MaxActsPerInvoice);
+        request.InstallmentCaseMode = "PerInstallment";
+        request.ClosePaymentAfterSave = false;
+        Assert.IsType<OkObjectResult>((await admin.UpsertRulesSettings(request, CancellationToken.None)).Result);
+        Assert.False((await Read()).ClosePaymentAfterSave);
+    }
+
+    [Fact]
     public async Task UpsertRulesSettings_RequiresAdmin_AndPersistsValues()
     {
         await using var db = await CreateContextAsync();

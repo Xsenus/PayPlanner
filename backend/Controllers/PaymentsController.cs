@@ -2015,7 +2015,8 @@ public class PaymentsController : ControllerBase
             e.Notes = originalNotes;
         }
 
-        await SyncInvoiceManagedPaymentBindingsAsync(e, ct, originalTransferPayment);
+        if (await SyncInvoiceManagedPaymentBindingsAsync(e, ct, originalTransferPayment) is { } bindingError)
+            return bindingError;
         await PopulateMissingExpenseAttributionFromCaseAsync(e, ct);
         var invoiceManagedValidationError = await ValidatePaymentAttributionAsync(e, ct);
         if (invoiceManagedValidationError is not null) return invoiceManagedValidationError;
@@ -2488,7 +2489,8 @@ public class PaymentsController : ControllerBase
                 source.Notes = originalNotes;
             }
 
-            await SyncInvoiceManagedPaymentBindingsAsync(source, ct);
+            if (await SyncInvoiceManagedPaymentBindingsAsync(source, ct) is { } bindingError)
+                return bindingError;
         }
         else
         {
@@ -4105,18 +4107,20 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private async Task SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct, Payment? previous = null)
+    private async Task<ActionResult?> SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct, Payment? previous = null)
     {
         if (!(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
               || InvoiceManagedPaymentRules.IsGeneratedInvoiceRemainderPayment(payment))
             || !payment.InvoiceId.HasValue
             || payment.InvoiceId.Value <= 0)
         {
-            return;
+            return null;
         }
 
         var representative = await _db.Payments
             .Include(item => item.Responsibles)
+            .Include(item => item.InvoiceClientCases)
+            .AsSplitQuery()
             .AsNoTracking()
             .FirstOrDefaultAsync(
                 item => item.InvoiceId == payment.InvoiceId.Value
@@ -4124,7 +4128,7 @@ public class PaymentsController : ControllerBase
                 ct);
         if (representative is null)
         {
-            return;
+            return null;
         }
 
         if (previous is not null
@@ -4139,7 +4143,21 @@ public class PaymentsController : ControllerBase
             // even if later invoice edits changed the representative details.
             payment.ContractId = previous.ContractId;
             payment.ClientCaseId = previous.ClientCaseId;
-            return;
+            return null;
+        }
+
+        var generated = InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment);
+        var mode = generated
+            ? await _db.SystemSettings.AsNoTracking()
+                .Where(setting => setting.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey)
+                .Select(setting => setting.Value).SingleOrDefaultAsync(ct)
+            : null;
+        var allowCase = generated && InvoiceManagedPaymentRules.AllowsPaymentCase(mode, representative);
+        var selectedCase = payment.ClientCaseId;
+        if (generated && !allowCase && selectedCase is > 0 && selectedCase != representative.ClientCaseId
+            && previous is not null && selectedCase != previous.ClientCaseId)
+        {
+            return BadRequest(new { message = "Дело этого платежа задаётся в счёте. Обновите карточку перед сохранением." });
         }
 
         payment.Account = representative.Account;
@@ -4150,8 +4168,16 @@ public class PaymentsController : ControllerBase
         payment.ExpenseClientId = representative.ExpenseClientId;
         payment.ExpenseLegalEntityId = representative.ExpenseLegalEntityId;
         payment.ContractId = representative.ContractId;
-        payment.ClientCaseId = representative.ClientCaseId;
-        payment.ClientCaseReference = representative.ClientCaseReference;
+        // The caller validates the selected case against the invoice's actual owner and the writer's visibility.
+        payment.ClientCaseId = allowCase && selectedCase is > 0 ? selectedCase : representative.ClientCaseId;
+        var separateCase = payment.ClientCaseId != representative.ClientCaseId;
+        payment.ClientCaseReference = separateCase ? null : representative.ClientCaseReference;
+        if (generated && (separateCase || previous?.ClientCaseId != payment.ClientCaseId))
+        {
+            await SyncPaymentInvoiceClientCasesAsync(payment, separateCase
+                ? [payment.ClientCaseId!.Value]
+                : representative.InvoiceClientCases.Select(link => link.ClientCaseId).ToArray(), ct);
+        }
         payment.PaymentSourceId ??= representative.PaymentSourceId;
         payment.ServiceId ??= representative.ServiceId;
         payment.IncomeTypeId ??= representative.IncomeTypeId;
@@ -4160,6 +4186,7 @@ public class PaymentsController : ControllerBase
         payment.CounterpartyName = null;
 
         await SyncPaymentResponsiblesAsync(payment, representative.Responsibles.Select(item => item.UserId), ct);
+        return null;
     }
 
     private async Task SyncPaymentResponsiblesAsync(Payment payment, IEnumerable<int> responsibleIds, CancellationToken ct)
