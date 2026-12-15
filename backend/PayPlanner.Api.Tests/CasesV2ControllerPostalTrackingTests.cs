@@ -107,7 +107,10 @@ public partial class CasesV2ControllerTests
         Assert.Equal(1, await db.UserNotifications.CountAsync(x => x.RecipientUserId == owner.Id));
         var update = TrackingRequest() with
         {
-            EntryId = saved.EntryId, ExpectedVersion = 4, Subject = "Доверенность", OccurredAt = JournalDate.AddMinutes(10)
+            EntryId = saved.EntryId,
+            ExpectedVersion = 4,
+            Subject = "Доверенность",
+            OccurredAt = JournalDate.AddMinutes(10)
         };
         Assert.IsType<BadRequestObjectResult>(await controller.SaveCaseJournal(id, "postal", update));
         var edited = SavedRevision(await controller.SaveCaseJournal(id, "postal", update with { Status = "ready" }));
@@ -141,7 +144,10 @@ public partial class CasesV2ControllerTests
             var entry = await db.CaseJournalEntries.SingleAsync(x => x.NumberKey == number);
             SavedRevision(await controller.SaveCaseJournal(id, "postal", PostalCommand() with
             {
-                EntryId = entry.Id, ExpectedVersion = 1, TrackingNumber = number, OccurredAt = JournalDate.AddMinutes(1)
+                EntryId = entry.Id,
+                ExpectedVersion = 1,
+                TrackingNumber = number,
+                OccurredAt = JournalDate.AddMinutes(1)
             }));
             return [new PostalOperation(JournalDate, "delivered", "Вручено")];
         });
