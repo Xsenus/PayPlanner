@@ -50,9 +50,9 @@
 
 Актуальные позиции изменённых операций:
 
-- `backend/Controllers/V2/CasesV2Controller.cs:5560`
-- `backend/Controllers/V2/CasesV2Controller.cs:5800`
-- `backend/Controllers/V2/CasesV2Controller.cs:5969`
+- `backend/Controllers/V2/CasesV2Controller.cs:5564`
+- `backend/Controllers/V2/CasesV2Controller.cs:5804`
+- `backend/Controllers/V2/CasesV2Controller.cs:5973`
 - `backend/Data/PaymentContext.cs:5308`
 - `backend/Data/PaymentContext.cs:5311`
 - `backend/Data/PaymentContext.cs:5319`

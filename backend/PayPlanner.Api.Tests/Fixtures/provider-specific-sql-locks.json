@@ -829,6 +829,18 @@
       ]
     },
     {
+      "Path": "backend/Services/Postal/PostalTrackingWorker.cs",
+      "SourceSha256": "788a4628dc63f54176ad92589343773e683ad4ada10c784916a78c23cd01d97a",
+      "HasDirectProviderGuard": true,
+      "Statements": [
+        {
+          "Method": "ApplyAsync",
+          "Line": 94,
+          "Text": "$\"SELECT \\\"Id\\\" FROM \\\"ClientCases\\\" WHERE \\\"Id\\\" = {candidate.CaseId} FOR UPDATE NOWAIT\", ct);"
+        }
+      ]
+    },
+    {
       "Path": "backend/Services/Requests/SalesRequestService.cs",
       "SourceSha256": "d0060bcb289b34c38aba1a587936dcb9ee3d5d374506a7b4c85d4fcf4baa1db7",
       "HasDirectProviderGuard": true,
