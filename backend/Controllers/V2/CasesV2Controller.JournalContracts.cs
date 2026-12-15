@@ -36,6 +36,8 @@ public partial class CasesV2Controller
         public DateTime CreatedAt { get; init; }
         public required string AuthorName { get; init; }
         public string? DocumentName { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+        public bool TrackingPaused { get; init; }
     }
 
     public sealed record JournalPage(IReadOnlyList<JournalRow> Items, int Total, int Page, int PageSize, bool AllEvents = false,
@@ -47,6 +49,10 @@ public partial class CasesV2Controller
         public Guid OperationId { get; init; }
         public int? EntryId { get; init; }
         public int? ExpectedVersion { get; init; }
+
+        // Omission preserves both the current mode and the request hashes of earlier clients.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? TrackingPaused { get; init; }
 
         internal JournalCommand Normalize() => this with
         {
@@ -76,6 +82,9 @@ public partial class CasesV2Controller
                 return "Укажите дату и время события в UTC.";
             if (DocumentId is <= 0 || Note is { Length: > 1000 })
                 return "Проверьте документ и длину примечания (до 1000 символов).";
+            if (TrackingPaused.HasValue &&
+                (kind != "postal" || !EntryId.HasValue || Status == null || !PostalStatuses.Active.Contains(Status)))
+                return "Изменить отслеживание можно только у незавершённого отслеживаемого отправления.";
             if (!IsJournalStatus(kind, Status))
                 return "Выберите статус записи.";
             if (new[] { TrackingNumber, Subject, Correspondent, ProceedingNumber, Department, Debtor, Officer, Action, Note }
@@ -159,15 +168,16 @@ public partial class CasesV2Controller
         CreatedAt = DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc),
         AuthorName = row.AuthorName,
         OccurredAt = DateTime.SpecifyKind(row.OccurredAt, DateTimeKind.Utc),
-        Status = row.Status,
+        Status = PostalStatuses.DisplayStatus(row.Status),
+        TrackingPaused = PostalStatuses.IsPaused(row.Status),
         Note = row.Note,
         DocumentId = documentName == null ? null : row.DocumentId,
         DocumentName = documentName,
         Direction = row.Direction,
         ItemType = row.ItemType,
-        Correspondent = row.Correspondent ?? (PostalStatuses.IsTracked(row.Status) ? "" : null),
+        Correspondent = row.Correspondent ?? (PostalStatuses.IsTracked(PostalStatuses.DisplayStatus(row.Status)) ? "" : null),
         TrackingNumber = row.TrackingNumber,
-        Subject = row.Subject ?? (PostalStatuses.IsTracked(row.Status) ? "" : null),
+        Subject = row.Subject ?? (PostalStatuses.IsTracked(PostalStatuses.DisplayStatus(row.Status)) ? "" : null),
         ProceedingNumber = row.ProceedingNumber,
         Department = row.Department,
         Debtor = row.Debtor,

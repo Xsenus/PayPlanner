@@ -35,6 +35,57 @@ async function enterLink() {
 }
 
 describe('Почтовый журнал и API', () => {
+  it('останавливает и возобновляет опрос только по трек-номеру даже без подключения, не меняя событие', async () => {
+    const paused = { ...saved, id: 82, version: 2, trackingPaused: true };
+    const resumed = { ...saved, id: 83, version: 3, trackingPaused: false };
+    request.mockResolvedValueOnce(page(false, [saved]))
+      .mockResolvedValueOnce(Response.json(paused)).mockResolvedValueOnce(page(false, [paused]))
+      .mockResolvedValueOnce(Response.json(resumed)).mockResolvedValueOnce(page(false, [resumed]));
+    render(<CasePostalJournal caseId={15} timeZoneId="Asia/Novosibirsk" canEdit />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Не отслеживать' }));
+    await screen.findByText('Отслеживание остановлено');
+    expect(screen.getByRole('button', { name: /RA123456789RU/ }).textContent).toContain('Ожидает обновления');
+    expect(screen.getByText(/Автоматическая проверка не подключена на сервере/)).toBeTruthy();
+    fireEvent.click(button('Возобновить отслеживание'));
+    await screen.findByRole('button', { name: 'Не отслеживать' });
+    expect(screen.queryByText('Отслеживание остановлено')).toBeNull();
+    const posts = request.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(posts).toHaveLength(2);
+    const [pause, resume] = posts.map(([target, command]) => {
+      expect(String(target)).toMatch(/\/v2\/cases\/15\/journals\/postal$/);
+      return JSON.parse(String(command?.body));
+    });
+    const unchanged = {
+      entryId: 81, occurredAt: saved.occurredAt, documentId: null, note: null, status: 'tracking',
+      direction: 'unspecified', itemType: 'unspecified', correspondent: '', subject: '', trackingNumber: saved.trackingNumber,
+    };
+    expect(pause).toEqual({ ...unchanged, operationId: expect.any(String), expectedVersion: 1, trackingPaused: true });
+    expect(resume).toEqual({ ...unchanged, operationId: expect.any(String), expectedVersion: 2, trackingPaused: false });
+    expect(resume.operationId).not.toBe(pause.operationId);
+  });
+
+  it('в обычной правке сведений опускает trackingPaused и оставляет паузу у текущей записи и в истории', async () => {
+    const paused = { ...saved, status: 'ready', trackingPaused: true, version: 2, id: 82 };
+    const updated = { ...paused, id: 83, version: 3, subject: 'Опись' };
+    request.mockResolvedValueOnce(page(true, [paused]))
+      .mockResolvedValueOnce(Response.json(updated)).mockResolvedValueOnce(page(true, [updated]))
+      .mockResolvedValueOnce(page(true, [updated, paused, saved]));
+    render(<CasePostalJournal caseId={15} timeZoneId="Asia/Novosibirsk" canEdit />);
+    fireEvent.click(await screen.findByRole('button', { name: /RA123456789RU/ }));
+    fireEvent.click(button('Изменить сведения'));
+    expect(screen.getByText(/При сохранении сведений оно останется на паузе/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: updated.subject } });
+    fireEvent.click(button('Сохранить сведения'));
+    await screen.findByText('Тема: Опись');
+    expect(JSON.parse(String(request.mock.calls[1][1]?.body))).not.toHaveProperty('trackingPaused');
+    fireEvent.click(screen.getByRole('button', { name: /RA123456789RU/ }));
+    fireEvent.click(button('История отправления'));
+    await screen.findByText('Ожидает обновления');
+    expect(screen.getAllByText('Отслеживание остановлено')).toHaveLength(2);
+    expect(screen.getAllByText('Ожидает получения')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Не отслеживать|Возобновить отслеживание|Изменить/ })).toBeNull();
+  });
+
   it('при отключённом опросе предупреждает до и после записи и передаёт в API только номер без ссылки', async () => {
     request.mockResolvedValueOnce(page(false))
       .mockResolvedValueOnce(Response.json(saved))

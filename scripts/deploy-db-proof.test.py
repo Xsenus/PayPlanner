@@ -1275,6 +1275,14 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.add_seed(invoice['expectedReleaseSeeds'][0])
         self.check_installed_security_release('1.14.980', proof.INVOICE_INSTALLED_REVISION, '1.14.981')
 
+    def test_installed_981_preserves_security_and_postal_rows_and_admits_only_the_next_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        for source in ('1.14.979', '1.14.980'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{source}-installed.json'))
+            self.add_seed(previous['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.981', proof.POSTAL_INSTALLED_REVISION, '1.14.982')
+
     def check_installed_security_release(self, installed_version, revision, version):
         self.before = copy.deepcopy(self.after)
         self.before['baselineSha256'] = None

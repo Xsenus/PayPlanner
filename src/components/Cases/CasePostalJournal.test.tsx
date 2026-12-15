@@ -109,6 +109,151 @@ function expectNewLetterBlocked() {
   expect(screen.queryByRole('button', { name: 'Добавить по трек-номеру' })).toBeNull();
 }
 
+describe('Пауза отслеживания Почты России', () => {
+  const paused = { ...tracked, id: 84, version: 4, trackingPaused: true };
+
+  it.each(['tracking', 'accepted', 'transit', 'ready', 'failedAttempt', 'returning'] as const)(
+    'из строки %s сохраняет все данные без открытия редактора', async status => {
+      const row = { ...letter, status, occurredAt: '2026-09-05T07:22:15.365721Z' };
+      api.getCaseJournal.mockResolvedValueOnce(page([row]))
+        .mockResolvedValueOnce(page([{ ...row, id: 72, version: 3, trackingPaused: true }]));
+      render(<CasePostalJournal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Не отслеживать' }));
+      await screen.findByText('Отслеживание остановлено');
+      expect(screen.queryByRole('form')).toBeNull();
+      expect(api.saveCaseJournal).toHaveBeenCalledExactlyOnceWith(props.caseId, 'postal', {
+        operationId: expect.any(String), entryId: row.entryId, expectedVersion: row.version, status, trackingPaused: true,
+        occurredAt: row.occurredAt, note: row.note, documentId: row.documentId, trackingNumber: row.trackingNumber,
+        itemType: row.itemType, direction: row.direction, correspondent: row.correspondent, subject: row.subject,
+      }, expect.any(AbortSignal));
+    });
+
+  it('оставляет фильтр, сортировку и страницу при изменении режима', async () => {
+    api.getCaseJournal.mockImplementation(async (_caseId, _kind, query: CaseJournalQuery) =>
+      page([api.saveCaseJournal.mock.calls.length ? paused : tracked], query.page, 21));
+    render(<CasePostalJournal {...props} />);
+    await screen.findByRole('button', { name: 'Не отслеживать' });
+    select('Фильтр по статусу', 'В пути');
+    select('Сортировка по дате', 'Сначала старые');
+    change('Поиск по отправлениям', '001234');
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Не отслеживать' }));
+    await screen.findByText('Отслеживание остановлено');
+    expect(button(/00123456789012/).textContent).toContain('В пути');
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2]).toMatchObject({
+      search: '001234', order: 'asc', status: 'transit', page: 2,
+    });
+  });
+
+  it('не предлагает паузу читателю, для ручных и завершённых записей', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page([
+      { ...tracked, status: 'delivered' }, { ...tracked, id: 84, entryId: 84, status: 'returned' }, letter, packet,
+    ])).mockResolvedValueOnce(page([paused, { ...tracked, entryId: 85 }]));
+    const view = render(<CasePostalJournal {...props} />);
+    await screen.findByText('Входящее письмо');
+    expect(screen.queryByRole('button', { name: /Не отслеживать|Возобновить отслеживание/ })).toBeNull();
+    view.rerender(<CasePostalJournal {...props} canEdit={false} />);
+    await screen.findByText('Отслеживание остановлено');
+    expect(screen.queryByRole('button', { name: /Не отслеживать|Возобновить отслеживание/ })).toBeNull();
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('позволяет перейти из паузы в ручной режим отдельно от возобновления', async () => {
+    await editTracked({ ...paused, direction: 'incoming', itemType: 'letter', correspondent: 'Суд', subject: 'Ответ' });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Использовать статус Почты России' }));
+    select('Статус', 'Получено');
+    fireEvent.click(button('Сохранить событие'));
+    expect(screen.getByRole('alert').textContent).toContain('чем подтверждено получение');
+    change('Подтверждение получения', 'Расписка');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText('Событие сохранено.');
+    const command = api.saveCaseJournal.mock.calls[0][2];
+    expect(command).toMatchObject({ entryId: tracked.entryId, expectedVersion: 4, status: 'received', note: 'Расписка' });
+    expect(command).not.toHaveProperty('trackingPaused');
+  });
+
+  it.each([true, false])('не подтверждает изменение с trackingPaused=%s, если сервер не вернул признак', async trackingPaused => {
+    api.getCaseJournal.mockResolvedValue(page([{ ...tracked, trackingPaused }]));
+    api.saveCaseJournal.mockResolvedValueOnce({ ...tracked, id: 84, version: 4 });
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: trackingPaused ? 'Возобновить отслеживание' : 'Не отслеживать' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('не подтверждено');
+    expect(screen.queryByText('Режим отслеживания сохранён.')).toBeNull();
+    expect(button('Повторить сохранение')).toBeTruthy();
+    expect(api.getCaseJournal).toHaveBeenCalledOnce();
+  });
+
+  it('защищает от двойного клика и повторяет прерванную остановку только по команде с прежним ключом', async () => {
+    const retainedAttempt = { current: null };
+    api.getCaseJournal.mockResolvedValueOnce(page([tracked])).mockResolvedValueOnce(page([tracked])).mockResolvedValueOnce(page([paused]));
+    api.saveCaseJournal.mockReturnValueOnce(new Promise<Row>(() => {}));
+    const view = render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    const pause = await screen.findByRole('button', { name: 'Не отслеживать' });
+    act(() => { pause.click(); pause.click(); });
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    expect(pause).toHaveProperty('disabled', true);
+    expect(button('Добавить отправление')).toHaveProperty('disabled', true);
+    const [, , command, signal] = api.saveCaseJournal.mock.calls[0];
+    view.unmount();
+    expect(signal.aborted).toBe(true);
+    render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    const retry = await screen.findByRole('button', { name: 'Повторить сохранение' });
+    expect(screen.getByText(/Запрос на остановку отслеживания 00123456789012/)).toBeTruthy();
+    expectNewLetterBlocked();
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    fireEvent.click(retry);
+    await screen.findByText('Отслеживание остановлено');
+    expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(command);
+    expect(retainedAttempt.current).toBeNull();
+  });
+
+  it('отменяет повтор после потери ответа, если при сверке запись уже изменилась', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page([paused]))
+      .mockResolvedValueOnce(page([{ ...tracked, id: 85, version: 5, status: 'delivered' }]));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Возобновить отслеживание' }));
+    await screen.findByRole('button', { name: 'Повторить сохранение' });
+    fireEvent.click(button('Обновить почтовый журнал'));
+    await screen.findByText(/Запись уже изменилась/);
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    fireEvent.click(button('Сверка завершена'));
+    expect(screen.queryByRole('button', { name: /Не отслеживать|Возобновить отслеживание/ })).toBeNull();
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+  });
+
+  it('разрешает повтор только после сверки с видимой строкой и сохраняет ключ при ошибке сети', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page([tracked])).mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([tracked])).mockResolvedValueOnce(page([paused]));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+    render(<CasePostalJournal {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Не отслеживать' }));
+    await screen.findByRole('button', { name: 'Повторить сохранение' });
+    select('Фильтр по направлению', 'Входящие');
+    await screen.findByText(/Найдите отправление в журнале/);
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    select('Фильтр по направлению', 'Все направления');
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение' }));
+    await screen.findByText('Отслеживание остановлено');
+    expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(api.saveCaseJournal.mock.calls[0][2]);
+  });
+
+  it.each([400, 403, 409])('не оставляет команду для повтора при отказе HTTP %s', async status => {
+    const retainedAttempt = { current: null };
+    api.getCaseJournal.mockResolvedValueOnce(page([tracked])).mockResolvedValueOnce(page([paused]));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error(`HTTP ${status} - Проверьте актуальную запись.`));
+    render(<CasePostalJournal {...props} retainedAttempt={retainedAttempt} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Не отслеживать' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Режим отслеживания сохранён.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    expect(retainedAttempt.current).toBeNull();
+    if (status === 409) await screen.findByText('Отслеживание остановлено');
+    if (status === 403) expect(screen.queryByText(/00123456789012/)).toBeNull();
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+  });
+});
+
 describe('Отслеживание Почты России', () => {
   it('проверяет номер перед отправкой и повторяет только тот же запрос с заполненной темой', async () => {
     api.saveCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));

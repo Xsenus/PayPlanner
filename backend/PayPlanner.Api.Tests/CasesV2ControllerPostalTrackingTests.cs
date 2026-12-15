@@ -172,6 +172,94 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task PostalTracking_PauseRetainsNumberHistoryAndStatusUntilExplicitResume()
+    {
+        await using var db = await CreateContextAsync();
+        var (owner, id) = await JournalCaseAsync(db);
+        var controller = CreateController(db, owner);
+        var initial = TrackingRequest();
+        Assert.IsType<BadRequestObjectResult>(await controller.SaveCaseJournal(id, "postal", initial with { TrackingPaused = true }));
+        var first = SavedRevision(await controller.SaveCaseJournal(id, "postal", initial));
+        var pause = TrackingRequest() with { EntryId = first.EntryId, ExpectedVersion = 1, TrackingPaused = true };
+        var paused = SavedRevision(await controller.SaveCaseJournal(id, "postal", pause));
+        Assert.True(paused.TrackingPaused);
+        Assert.Equal(first.OccurredAt, paused.OccurredAt);
+        Assert.Equal(first.TrackingNumber, paused.TrackingNumber);
+        Assert.Equal("tracking", paused.Status);
+        Assert.Equal("", paused.Subject);
+        Assert.Equal(paused, SavedRevision(await controller.SaveCaseJournal(id, "postal", pause)));
+        Assert.IsType<ConflictObjectResult>(await controller.SaveCaseJournal(id, "postal", pause with { TrackingPaused = false }));
+
+        var clock = new PostalClock();
+        var carrier = new PostalStub(_ => Task.FromResult<IReadOnlyList<PostalOperation>>([
+            new(JournalDate.AddHours(2), "failedAttempt", "Неудачная попытка вручения")]));
+        var processor = new PostalTrackingProcessor(db, carrier, Options.Create(PostalOptions()), CreateNotificationService(db), clock);
+        await processor.PollAsync(default);
+        var edit = TrackingRequest() with { EntryId = first.EntryId, ExpectedVersion = 2, Subject = "Уточнённая тема" };
+        var edited = SavedRevision(await controller.SaveCaseJournal(id, "postal", edit));
+        Assert.True(edited.TrackingPaused);
+        await processor.PollAsync(default);
+        Assert.Empty(carrier.Numbers);
+        Assert.Empty(await db.UserNotifications.ToListAsync());
+        var resume = edit with { OperationId = Guid.NewGuid(), ExpectedVersion = 3, TrackingPaused = false };
+        Assert.IsType<BadRequestObjectResult>(await controller.SaveCaseJournal(id, "postal", resume with { Status = "ready" }));
+        var active = SavedRevision(await controller.SaveCaseJournal(id, "postal", resume));
+        Assert.False(active.TrackingPaused);
+        await processor.PollAsync(default);
+        Assert.Single(carrier.Numbers);
+        var current = Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "postal")).Items);
+        Assert.Equal("failedAttempt", current.Status);
+        var stop = resume with
+        {
+            OperationId = Guid.NewGuid(),
+            ExpectedVersion = current.Version,
+            TrackingPaused = true,
+            Status = current.Status,
+            Note = current.Note
+        };
+        var stopped = SavedRevision(await controller.SaveCaseJournal(id, "postal", stop));
+        Assert.Equal(current.Status, stopped.Status);
+        Assert.Equal(current.Note, stopped.Note);
+        Assert.Equal(current.OccurredAt, stopped.OccurredAt);
+        Assert.Equal(edit.Subject, stopped.Subject);
+        Assert.True(stopped.TrackingPaused);
+        Assert.Equal(stopped, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "postal", status: current.Status)).Items));
+        var history = ReadJournal(await controller.GetCaseJournal(id, "postal", entryId: first.EntryId));
+        Assert.Equal(6, history.Total);
+        Assert.Equal(3, history.Items.Count(x => x.TrackingPaused));
+        clock.Now = clock.Now.AddDays(1);
+        await processor.PollAsync(default);
+        Assert.Single(carrier.Numbers);
+        Assert.Single(await db.UserNotifications.Where(x => x.RecipientUserId == owner.Id).ToListAsync());
+        Assert.All(PostalStatuses.Active, status => Assert.InRange(PostalStatuses.PausedCode(status).Length, 1, 16));
+    }
+
+    [Fact]
+    public async Task PostalTracking_PauseWhileRequestIsInFlightDiscardsLateDeliveryAndDoesNotNotify()
+    {
+        await using var db = await CreateContextAsync();
+        var (owner, id) = await JournalCaseAsync(db);
+        var controller = CreateController(db, owner);
+        var first = SavedRevision(await controller.SaveCaseJournal(id, "postal", TrackingRequest()));
+        var pause = TrackingRequest() with { EntryId = first.EntryId, ExpectedVersion = 1, TrackingPaused = true };
+        var clock = new PostalClock();
+        var carrier = new PostalStub(async _ =>
+        {
+            Assert.True(SavedRevision(await controller.SaveCaseJournal(id, "postal", pause)).TrackingPaused);
+            return [new PostalOperation(JournalDate.AddHours(3), "delivered", "Вручено")];
+        });
+        var processor = new PostalTrackingProcessor(db, carrier, Options.Create(PostalOptions()), CreateNotificationService(db), clock);
+        await processor.PollAsync(default);
+        clock.Now = clock.Now.AddDays(1);
+        await processor.PollAsync(default);
+        Assert.Single(carrier.Numbers);
+        Assert.Equal(2, await db.CaseJournalRevisions.CountAsync());
+        Assert.False(await db.UserNotifications.AnyAsync());
+        Assert.True(Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "postal")).Items).TrackingPaused);
+        Assert.IsType<ConflictObjectResult>(await controller.SaveCaseJournal(id, "postal", pause with { OperationId = Guid.NewGuid() }));
+    }
+
+    [Fact]
     public async Task PostalTracking_FailedCallConsumesSlotAndReturnDoesNotMarkAddresseeAsDelivered()
     {
         await using var db = await CreateContextAsync();
