@@ -362,6 +362,46 @@ describe('InvoiceModal integration', () => {
   });
   describe('invoice direct writes lifecycle', () => {
     const pageProps = () => ({ ...paymentReadProps(), presentation: 'page' as const, onRefreshRequested: vi.fn() });
+    it('retains unsaved edits and explains why a refreshed annulled invoice cannot be saved', async () => {
+      const props = paymentReadProps();
+      const view = render(<InvoiceModal {...props} />);
+      fireEvent.change(await screen.findByLabelText('Номер счёта'), { target: { value: 'РУЧНОЙ-91' } });
+      view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, workflowStatus: 'Cancelled' }} />);
+      expect(screen.getByText(/Счёт аннулирован. Сохранение недоступно/)).toBeTruthy();
+      expect(screen.getByLabelText('Номер счёта')).toHaveProperty('value', 'РУЧНОЙ-91');
+      expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      expect(props.onSubmit).not.toHaveBeenCalled();
+    });
+    it('does not apply a signature confirmed after invoice cancellation', async () => {
+      const confirmation = createDeferred<boolean>();
+      confirmMock.mockReturnValueOnce(confirmation.promise);
+      const props = pageProps();
+      const view = render(<InvoiceModal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Подписан' }));
+      expect(confirmMock).toHaveBeenCalledOnce();
+      view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, status: 'Cancelled' }} />);
+      await act(async () => confirmation.resolve(true));
+      expect(apiService.updateInvoiceWorkflowStatus).not.toHaveBeenCalled();
+    });
+    it.each(['status', 'workflowStatus'] as const)('blocks status actions after cancellation by %s without blocking copy', async field => {
+      const props = pageProps();
+      const view = render(<InvoiceModal {...props} />);
+      const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+      const actions = ['Не подписан', 'На подписание', 'Подписан', 'Оплачен', 'Отменен'];
+      await screen.findByRole('button', { name: 'Оплачен' });
+      for (const name of actions) expect(button(name).disabled).toBe(false);
+      view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, [field]: 'Cancelled' }} />);
+      for (const name of actions) {
+        expect(button(name).disabled).toBe(true);
+        fireEvent.click(button(name));
+      }
+      expect(button('Копировать').disabled).toBe(false);
+      expect(screen.queryByTestId('invoice-cancel-dialog')).toBeNull();
+      expect(confirmMock).not.toHaveBeenCalled();
+      expect(apiService.updateInvoice).not.toHaveBeenCalled();
+      expect(apiService.updateInvoiceWorkflowStatus).not.toHaveBeenCalled();
+    });
     beforeEach(() => {
       vi.mocked(apiService.updateInvoice).mockReset();
       vi.mocked(apiService.deleteInvoice).mockReset();
