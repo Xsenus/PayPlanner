@@ -650,6 +650,14 @@ export function Accounts({
   const paymentReadOwner = useAsyncOperationOwner(paymentReadScope);
   const paymentModalOwner = useAsyncOperationOwner(JSON.stringify([paymentReadScope, paymentModalOpen, editingPayment?.id]));
   const paymentRefreshSequence = useRef(0);
+  const paymentConfirmation = useRef<(() => boolean) | null>(null);
+  // Состояние относится к открытой карточке, а не к отдельному чтению группы:
+  // смена прав или подписание обновляют группу, но не подтверждают сам счёт.
+  // Храним только признак, без данных предыдущего запроса или области прав.
+  const [invoicePairStale, setInvoicePairStale] = useState(false);
+  const markInvoicePairStale = useCallback(() => setInvoicePairStale(true), []);
+  const invoiceReturnRead = useRef<AbortController | null>(null);
+  const { capture: capturePaymentPage, isCurrent: isPaymentPageCurrent } = paymentReadOwner;
   const paymentReadRequest = useRef<AbortController | null>(null);
   useEffect(() => () => paymentReadRequest.current?.abort(), [paymentReadScope]);
   const [pageEditingInvoice, setPageEditingInvoice] = useState<Invoice | null>(null);
@@ -740,6 +748,8 @@ export function Accounts({
   const entityId = invoiceEntityId(pageEditingInvoice);
   const readInvoicePayments = useCallback(async (signal: AbortSignal) => {
     if (!invoicePaymentId) return EMPTY_INVOICE_PAYMENTS;
+    // Явная повторная загрузка и результат сохранения важнее фонового чтения.
+    if (invoiceReturnRead.current?.signal !== signal) invoiceReturnRead.current?.abort();
     const result = await apiService.getAccountsRegistry({ invoiceId: invoicePaymentId, page: 1, pageSize: 1 }, { signal });
     const row = result?.items?.[0];
     const rowEntityId = invoiceEntityId(row?.invoice);
@@ -751,11 +761,49 @@ export function Accounts({
     }
     return row.payments;
   }, [invoicePaymentId, entityId]);
-  const { value: invoicePayments, loading: invoicePaymentsLoading, error: invoicePaymentsError, refresh: refreshInvoicePayments } =
+  const { value: invoicePayments, loading: invoicePaymentsLoading, error: invoicePaymentsError,
+    refresh: refreshInvoicePayments, capture: captureInvoicePayments, updateValue: updateInvoicePayments } =
     useDictionarySnapshot(readInvoicePayments, EMPTY_INVOICE_PAYMENTS, {
       enabled: permissions.accounts.canView && canViewPayments && Boolean(invoicePaymentId),
       ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions.accounts, permissions.payments, invoicePaymentId, entityId]),
     }, false);
+  // При возврате читаем только открытый счёт и его группу. Открытие платежа
+  // отменяет этот запрос, а подтверждение записи всегда приоритетнее чтения.
+  const refreshInvoiceOnReturn = useCallback(async (request: AbortController, onConfirmed: () => void) => {
+    if (!invoicePaymentId || !permissions.accounts.canView || !canViewPayments || paymentModalOpen
+      || paymentConfirmation.current?.() || (paymentReadRequest.current && !paymentReadRequest.current.signal.aborted)) return;
+    const owner = captureInvoicePayments();
+    if (!owner) return;
+    const pageEpoch = capturePaymentPage();
+    const sequence = paymentRefreshSequence.current;
+    paymentReadRequest.current = request;
+    invoiceReturnRead.current = request;
+    const { signal } = request;
+    const current = () => !signal.aborted && owner.isCurrent() && paymentReadRequest.current === request
+      && isPaymentPageCurrent(pageEpoch) && paymentRefreshSequence.current === sequence;
+    try {
+      const [invoice, payments] = await Promise.all([
+        apiService.getInvoice(invoicePaymentId, { signal }), readInvoicePayments(signal),
+      ]);
+      if (!current()) return;
+      if (invoice.id !== invoicePaymentId || invoiceEntityId(invoice) !== entityId) {
+        throw new Error('Счёт изменился. Откройте его повторно.');
+      }
+      setInvoicePairStale(false);
+      setPageEditingInvoice(invoice);
+      updateInvoicePayments(() => payments);
+      onConfirmed();
+    } catch (error) {
+      if (!current()) return;
+      request.abort();
+      setInvoicePairStale(true);
+      updateInvoicePayments(() => EMPTY_INVOICE_PAYMENTS, extractDisplayErrorMessage(error, 'Не удалось обновить оплату. Откройте счёт повторно.'));
+    } finally {
+      if (paymentReadRequest.current === request) paymentReadRequest.current = null;
+      if (invoiceReturnRead.current === request) invoiceReturnRead.current = null;
+    }
+  }, [invoicePaymentId, entityId, permissions.accounts.canView, canViewPayments, paymentModalOpen,
+    capturePaymentPage, isPaymentPageCurrent, captureInvoicePayments, readInvoicePayments, updateInvoicePayments]);
   const refreshAccounts = useCallback(async () => {
     await Promise.all([refreshRegistry(), refreshInvoicePayments()]);
   }, [refreshInvoicePayments, refreshRegistry]);
@@ -1376,6 +1424,7 @@ export function Accounts({
       setModalError(null);
       return;
     }
+    setInvoicePairStale(false);
     setPageEditingInvoiceId(invoiceId);
     setPageEditingInvoice(null);
     setPageInvoiceLoading(true);
@@ -2281,18 +2330,20 @@ export function Accounts({
       if (!paymentReadOwner.isCurrent(pageEpoch)) return;
       const sequence = ++paymentRefreshSequence.current;
       const isCurrent = () => paymentReadOwner.isCurrent(pageEpoch) && paymentRefreshSequence.current === sequence;
+      paymentConfirmation.current = isCurrent;
       try {
         await refreshAccounts();
+        if (!pageEditingInvoiceId || !isCurrent()) return;
+        try {
+          const invoice = await apiService.getInvoice(pageEditingInvoiceId);
+          if (isCurrent()) setPageEditingInvoice(invoice);
+        } catch (err) {
+          if (!ignoreInvoiceReadFailure) throw err;
+        }
       } catch (err) {
         if (isCurrent()) throw err;
-        return;
-      }
-      if (!pageEditingInvoiceId || !isCurrent()) return;
-      try {
-        const invoice = await apiService.getInvoice(pageEditingInvoiceId);
-        if (isCurrent()) setPageEditingInvoice(invoice);
-      } catch (err) {
-        if (isCurrent() && !ignoreInvoiceReadFailure) throw err;
+      } finally {
+        if (paymentConfirmation.current === isCurrent) paymentConfirmation.current = null;
       }
     };
     return { refresh, isCurrentModal };
@@ -2704,10 +2755,16 @@ export function Accounts({
           defaultResponsibleId={user?.id}
           defaultType={typeFilter === 'All' ? undefined : typeFilter}
           lockType={lockType}
-          relatedPayments={invoicePaymentsLoading || invoicePaymentsError ? EMPTY_INVOICE_PAYMENTS : invoicePayments}
+          relatedPayments={invoicePaymentsLoading || invoicePaymentsError || invoicePairStale ? EMPTY_INVOICE_PAYMENTS : invoicePayments}
           paymentsLoading={invoicePaymentsLoading}
           paymentsError={invoicePaymentsError}
-          onRetryPayments={canViewPayments ? refreshInvoicePayments : undefined}
+          invoicePairStale={invoicePairStale}
+          onInvoicePairStale={markInvoicePairStale}
+          onRetryPayments={canViewPayments && !invoicePairStale ? refreshInvoicePayments : undefined}
+          onInvoiceReturn={!paymentModalOpen && canViewPayments && permissions.accounts.canView ? refreshInvoiceOnReturn : undefined}
+          onStatusConfirmed={canViewPayments ? changes => setPageEditingInvoice(previous => (
+            previous === currentPageInvoice ? { ...previous, ...changes } : previous
+          )) : undefined}
           onRefreshRequested={refreshAccounts}
           onAddRelatedPayment={canCreatePayment ? () => openPaymentCreateModal(currentPageInvoice) : undefined}
           onEditRelatedPayment={canEditPayment ? (payment) => void openLinkedPaymentEditModal(payment, currentPageInvoice) : undefined}
