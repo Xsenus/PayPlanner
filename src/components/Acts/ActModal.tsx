@@ -632,7 +632,14 @@ export function ActModal({
     setInvoiceOptionsError(null);
 
     void apiService
-      .getInvoices({ page: 1, pageSize: 200 })
+      // Сначала ограничиваем выборку контрагентом на сервере, затем ниже
+      // сверяем роль владельца: в расходном счёте клиент и поставщик могут отличаться.
+      .getInvoices({
+        page: 1,
+        pageSize: 200,
+        ...(form.clientId ? { clientId: Number(form.clientId) } : {}),
+        ...(form.legalEntityId ? { legalEntityId: Number(form.legalEntityId) } : {}),
+      })
       .then((response) => {
         if (cancelled) {
           return;
@@ -680,7 +687,7 @@ export function ActModal({
     return () => {
       cancelled = true;
     };
-  }, [actUnavailable, canViewInvoices, editorScope, open]);
+  }, [actUnavailable, canViewInvoices, editorScope, form.clientId, form.legalEntityId, open]);
 
   useEffect(() => {
     if (!open || !linkedInvoiceId || !canViewInvoices || actUnavailable) {
