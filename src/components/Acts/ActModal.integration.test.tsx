@@ -202,7 +202,7 @@ describe('ActModal integration', () => {
       pageSize: 25,
     });
     getInvoiceMock.mockResolvedValue(null);
-    getInvoicesMock.mockResolvedValue({ items: [] });
+    getInvoicesMock.mockReset().mockResolvedValue({ items: [] });
     const legalEntityLookups = [
       {
         id: 301,
@@ -388,6 +388,52 @@ describe('ActModal integration', () => {
     expect(payload.lineItems).toEqual([{ sourceKey: 'db:101', quantity: 2 }]);
   });
 
+  it.each([
+    { owner: 'client', selected: { clientId: 7 }, invoiceOwner: { clientId: 7 }, type: 'Income' },
+    { owner: 'supplier', selected: { clientId: 7 }, invoiceOwner: { clientId: 99, expenseClientId: 7 }, type: 'Expense' },
+    { owner: 'legal entity', selected: { legalEntityId: 301 }, invoiceOwner: { legalEntityId: 301 }, type: 'Income' },
+  ] as const)('finds the selected $owner invoice beyond the first 200 unrelated invoices', async ({ selected, invoiceOwner, type }) => {
+    const invoice = { id: 201, number: 'INV-201', date: '2026-04-20', amount: 100, type, ...invoiceOwner, lineItems: [], acts: [] };
+    const firstPage = Array.from({ length: 200 }, (_, i) => ({
+      id: i + 1, number: 'OTHER-' + i, date: '2026-04-21', type: 'Income', clientId: 99, amount: 100, lineItems: [], acts: [],
+    }));
+    getInvoicesMock.mockImplementation(async (query: { clientId?: number; legalEntityId?: number }) => {
+      const scoped = 'clientId' in selected ? query.clientId === selected.clientId : query.legalEntityId === selected.legalEntityId;
+      return { items: scoped ? [invoice] : firstPage, total: scoped ? 1 : 201, page: 1, pageSize: 200 };
+    });
+    getInvoiceMock.mockResolvedValue(invoice);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(7, 'Тестовый клиент')]} responsibles={[]} lookupsLoading={false}
+      initialValues={selected} presentation="page" />);
+    const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
+    const option = screen.getByText(/Счет №INV-201 от/).closest('button')!;
+    expect(screen.queryByText(/OTHER-/)).toBeNull();
+    fireEvent.click(option);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(201));
+    expect(getInvoicesMock).toHaveBeenCalledTimes(1);
+    expect(getInvoicesMock).toHaveBeenCalledWith({ page: 1, pageSize: 200, ...selected });
+  });
+
+  it('ignores a previous client page that arrives after the counterparty changes', async () => {
+    let finishFirst!: (value: object) => void;
+    const first = new Promise<object>((resolve) => { finishFirst = resolve; });
+    const invoice = { id: 201, number: 'INV-201', date: '2026-04-20', type: 'Income', clientId: 7, amount: 100 };
+    getInvoicesMock.mockReturnValueOnce(first).mockResolvedValueOnce({ items: [invoice] });
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(1, 'Базовый клиент'), createClient(7, 'Иван Иванов')]}
+      responsibles={[]} lookupsLoading={false} defaultClientId={1} presentation="page" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
+    await selectPickerOption('Иван Иванов');
+    await waitFor(() => expect(getInvoicesMock).toHaveBeenLastCalledWith({ page: 1, pageSize: 200, clientId: 7 }));
+    await act(async () => { finishFirst({ items: [{ ...invoice, id: 999, number: 'OLD-999', clientId: 1 }] }); });
+    fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
+    expect(screen.getByText(/Счет №INV-201 от/)).toBeTruthy();
+    expect(screen.queryByText(/OLD-999/)).toBeNull();
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+  });
+
   it('filters invoices by selected counterparty and recalculates the amount by selected positions', async () => {
     const invoice = {
       id: 618,
@@ -447,8 +493,10 @@ describe('ActModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
     await selectPickerOption('ООО Поставщик');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
+    await waitFor(() => expect(getInvoicesMock).toHaveBeenLastCalledWith({ page: 1, pageSize: 200, clientId: 2 }));
+    const invoicePicker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(invoicePicker.disabled).toBe(false));
+    fireEvent.click(invoicePicker);
     expect(await screen.findByText(/Счет №INV-618 от 2026-04-10/i)).toBeTruthy();
     expect(screen.queryByText(/Счет №INV-999 от 2026-04-11/i)).toBeNull();
     fireEvent.click((await screen.findByText(/Счет №INV-618 от 2026-04-10/i)).closest('button') as HTMLButtonElement);
