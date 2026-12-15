@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe,it,expect } from 'vitest';
 import { exactMoneyCents } from './lineItemMoney';
 describe('exact JSON money cents',()=>{

@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -787,6 +787,40 @@ test('1.14.981 preserves all 274 installed migration rows and appends only the p
 test('1.14.982 preserves all 274 installed migration rows and appends only the tracking pause release', () => {
   checkReleaseWithoutMigration('1.14.981', '1.14.980', readFileSync(resolve('backend/AppReleases/releases.json')),
     catalogStartingAt('2026-12-15-payplanner-postal-tracking'));
+});
+
+test('redeploys 1.14.982 only with the installed schema and byte-identical catalog and without release seeds', t => {
+  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const file = 'scripts/deployment-baseline-1.14.982-installed.json';
+  const baseline = JSON.parse(readFileSync(resolve(file)));
+  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.981-installed.json')));
+  const input = fixture(t, false, false, catalog);
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release982InstalledRevision;
+  const { plan, qualificationRaw } = createPlan(input);
+  const qualification = JSON.parse(qualificationRaw);
+  assert.equal(plan.previousRevision, release982InstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.deepEqual(plan.expectedReleaseSeeds, []);
+  assert.deepEqual(qualification.expectedReleaseSeeds, []);
+  assert.equal(qualification.activeReleaseJsonSha256, previous.expectedReleaseCatalogSha256);
+  assert.deepEqual(baseline, { ...previous, previousRevision: release982InstalledRevision, expectedReleaseSeeds: [],
+    expectedPreviousApiSha256: 'e745bc97e07d954039168856ccfbfa86c544e445b006ec783a7725365658ffa9',
+    expectedPreviousMigrationsSha256: '908910251ec1cfab5266109007199ff2927a50a573d60459a762157b843cea5e' });
+  for (const change of [
+    { expectedReleaseSeeds: previous.expectedReleaseSeeds }, { expectedMigration: 'unexpected' },
+    { expectedPreviousApiSha256: previous.expectedPreviousApiSha256 },
+    { expectedPreviousMigrationsSha256: previous.expectedPreviousMigrationsSha256 },
+    { expectedBaselineMigrationRows: previous.expectedBaselineMigrationRows.slice(0, -1) },
+    { expectedProtectedTables: ['unexpected', ...previous.expectedProtectedTables.slice(1)] },
+  ]) {
+    writeFileSync(join(input.root, file), JSON.stringify({ ...baseline, ...change }));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
+  }
+  const changed = fixture(t, false, false, Buffer.concat([catalog, Buffer.from('\n')]));
+  copyFileSync(resolve(file), join(changed.root, file));
+  changed.operator.expectedPreviousRevision = release982InstalledRevision;
+  assert.throws(() => createPlan(changed), /Review all release catalog changes/u);
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {

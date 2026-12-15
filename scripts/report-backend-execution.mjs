@@ -117,6 +117,28 @@ function directory(path) {
   assert.ok(info.isDirectory() && !info.isSymbolicLink(), 'Execution directory must be ordinary');
 }
 
+// TRX may repeat captured output on failures. These are observations only,
+// never a substitute for the native result or the scheduler's wall clock.
+function observedTemplateSetup(text) {
+  const summary = { pgModel: 0, pgMigrated: 0, sqlite: 0, totalMs: 0 };
+  const markers = /Owned (bank-model|PostgreSQL|SQLite migrated) template: [^\r\n<]{0,180}?; prepareMs=(\d{1,8})\b/g;
+  for (const match of text.matchAll(markers)) {
+    if (match[1] === 'bank-model') summary.pgModel++;
+    else if (match[1] === 'PostgreSQL') summary.pgMigrated++;
+    else summary.sqlite++;
+    summary.totalMs += Number(match[2]);
+  }
+  return summary;
+}
+
+function batchElapsedMs(run) {
+  const utc = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?Z$/;
+  const times = [run?.StartedUtc, run?.FinishedUtc];
+  if (!times.every(value => typeof value === 'string' && utc.test(value))) return null;
+  const elapsed = Date.parse(times[1]) - Date.parse(times[0]);
+  return elapsed >= 0 && elapsed <= 86_400_000 ? elapsed : null;
+}
+
 function trxSummary(path) {
   let text;
   try {
@@ -168,7 +190,7 @@ function trxSummary(path) {
   }
   return { available: true, capturedOutcomes: counts, unsuccessfulIds: unsuccessfulIds.slice(0, 100), unsuccessfulCaseDetails,
     browserFailureStages: [...browserFailureStages].sort(),
-    retirementDiagnostics: retirementDiagnostics(text),
+    retirementDiagnostics: retirementDiagnostics(text), observedTemplateSetup: observedTemplateSetup(text),
     omittedIds: Math.max(0, unsuccessfulIds.length - 100) };
 }
 
@@ -201,7 +223,7 @@ export function executionReport(resultsRoot, shard) {
       assert.match(name, batchPattern);
       directory(join(batchRoot, name));
       const run = readJson(join(batchRoot, name, 'run.json'));
-      batches.push({ batch: name, metadataPresent: run !== null,
+      batches.push({ batch: name, metadataPresent: run !== null, elapsedMs: batchElapsedMs(run),
         exitCode: Number.isSafeInteger(run?.ExitCode) ? run.ExitCode : null,
         errorKind: errorKinds.has(run?.ErrorKind) ? run.ErrorKind : run?.ErrorKind ? 'other' : null,
         results: trxSummary(join(batchRoot, name, 'results.trx')),

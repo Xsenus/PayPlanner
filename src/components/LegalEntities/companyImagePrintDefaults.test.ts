@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest';
 import { companyImagePrintDraft, companyImagePrintDraftChanged, companyImagePrintPayload } from './companyImagePrintDefaults';
 import type { LegalEntityDetail } from '../../types';

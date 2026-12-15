@@ -80,7 +80,22 @@ run alone and are included in the user-facing heavy suite. A checked-in timing b
 provides scheduling estimates on a fresh checkout; `--timings <prior-run>/timings.json`
 can supply newer qualified measurements. Estimates never authorize skipping tests.
 Unreviewed new methods use the conservative serial lane until their resource use has
-been reviewed. All Theory rows belonging to one method remain in the same batch.
+been reviewed. The bounded planner (profile 3) groups measured methods from a single
+class and lane in the same shard and testhost to amortize class fixture setup.
+Packs have at most 48 methods, 192 cases and an estimated 15 seconds of fast
+or 120 seconds of other work. An oversized method stays intact. Small catalogs
+fall back to separate methods to fill all partitions. The one reviewed bank-scope
+theory retains its existing display-name partitions within its shard. Database
+leases remain separate. Historical profiles 1 and 2 remain readable.
+
+For a slow hosted run, compare the first attempt and retries separately. Inspect
+`Report bounded execution diagnostics` in each backend shard (or run
+`node scripts/report-backend-execution.mjs 0` with the downloaded shard under
+`test-results/shard-0`). Each batch includes `elapsedMs` from native start/finish
+and `observedTemplateSetup` counts and summed setup milliseconds from TRX.
+Captured output can repeat on failures. Parallel durations overlap, so use the
+last finishing job to measure elapsed time. Compare counts and exact identities
+in the qualified manifest before attributing a speedup to scheduling.
 
 ```powershell
 # Short development feedback, with an explicitly partial receipt.

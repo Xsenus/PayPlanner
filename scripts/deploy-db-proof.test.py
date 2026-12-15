@@ -1283,6 +1283,14 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
             self.add_seed(previous['expectedReleaseSeeds'][0])
         self.check_installed_security_release('1.14.981', proof.POSTAL_INSTALLED_REVISION, '1.14.982')
 
+    def test_installed_982_preserves_all_rows_and_rejects_replaying_the_postal_pause_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        for source in ('1.14.979', '1.14.980', '1.14.981'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{source}-installed.json'))
+            self.add_seed(previous['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.982', proof.POSTAL_PAUSE_INSTALLED_REVISION, None)
+
     def check_installed_security_release(self, installed_version, revision, version):
         self.before = copy.deepcopy(self.after)
         self.before['baselineSha256'] = None
@@ -1292,10 +1300,12 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.assertEqual(self.plan['expectedBaselineMigrationRows'], self.before['migrationRows'])
         self.assertEqual(self.plan['previousRevision'], revision)
         self.assertEqual(self.plan['expectedMigration'], None)
-        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], [version])
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], [] if version is None else [version])
+        invalid_seeds = [] if version is not None else proof.read_json(
+            Path(__file__).with_name('deployment-baseline-1.14.981-installed.json'))['expectedReleaseSeeds']
         for invalid in [dict(self.plan, expectedMigration=proof.SECURITY_CENTER_MIGRATION),
                         dict(self.plan, expectedBaselineMigrationRows=self.before['migrationRows'][:-1]),
-                        dict(self.plan, expectedReleaseSeeds=[])]:
+                        dict(self.plan, expectedReleaseSeeds=invalid_seeds)]:
             with self.assertRaises(AssertionError):
                 proof.validate_candidate_plan(invalid)
         schema = [self.before['schemaColumns'], self.before['schemaObjects']]
@@ -1310,12 +1320,21 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.refresh_proof_pair()
         self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 274)
         self.after['utc'] = '2026-10-26T00:02:00+00:00'
-        self.add_seed(self.plan['expectedReleaseSeeds'][0])
-        self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
-        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
-        with patch.dict(self.after['releaseRows'][-2], Title='Changed prior release'):
-            with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
-                self.compare('startup')
+        if version is None:
+            result = self.compare('startup')
+            self.assertEqual(result['reviewedReleaseSeeds'], 0)
+            self.assertTrue(result['releaseCatalogUnchanged'])
+            for row, key in [(self.after['releaseRows'][-1], 'Title'), (self.after['releaseItems'][-1], 'Text')]:
+                with patch.dict(row, {key: 'Changed prior release'}):
+                    with self.assertRaisesRegex(AssertionError, 'Release catalog changed'):
+                        self.compare('startup')
+        else:
+            self.add_seed(self.plan['expectedReleaseSeeds'][0])
+            self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
+            self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+            with patch.dict(self.after['releaseRows'][-2], Title='Changed prior release'):
+                with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
+                    self.compare('startup')
         with patch.dict(self.after['fingerprints'][0], hash='invalid'):
             with self.assertRaisesRegex(AssertionError, 'Invalid security center protected row evidence'):
                 self.compare('startup')

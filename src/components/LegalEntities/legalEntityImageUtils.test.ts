@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it, vi } from 'vitest';
 import {
   LEGAL_ENTITY_IMAGE_UPLOAD_PROFILES,

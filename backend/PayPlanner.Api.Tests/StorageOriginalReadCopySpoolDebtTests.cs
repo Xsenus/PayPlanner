@@ -110,11 +110,13 @@ public sealed partial class StorageStageCapacityServiceTests
     public async Task OriginalReadProducerHonorsPendingLocalCopyAndSpoolDebtAfterMinimumChanges(bool postgres, bool beforeCreate)
     {
         await using var f = await CreateWriterFixtureAsync(postgres);
-        var (stages, service, policy, root) = CreateSharedBudgetServices(f);
+        const long availableBound = 64L * 1024 * 1024;
+        var (_, service, policy, root) = CreateSharedBudgetServices(f,
+            local => new OriginalCopyBudgetNativeProvider(local, availableBound));
         var native = LocalStorageCapacityProbe.Observe(root, "owned-local", 0);
         var spool = LocalStorageCapacityProbe.Observe(Path.GetTempPath(), "owned-spool", 0);
         Assert.Equal(native.GroupId, spool.GroupId);
-        Assert.True(native.AvailableBytes > 64L * 1024 * 1024);
+        Assert.True(native.AvailableBytes > availableBound && spool.AvailableBytes >= availableBound);
         const long copyBytes = 8L * 1024 * 1024;
         var item = new StorageObject
         {
@@ -151,10 +153,11 @@ public sealed partial class StorageStageCapacityServiceTests
         void RaiseMinimum()
         {
             raised++;
-            var current = Assert.IsType<long>(LocalStorageCapacityProbe.Observe(root, "owned-local", 0).AvailableBytes);
+            Assert.True(LocalStorageCapacityProbe.Observe(root, "owned-local", 0).AvailableBytes >= availableBound);
+            // The original and either charge alone fit exactly. Charging both must fail.
             var headroom = bytes.LongLength + copyBytes;
-            policy.UploadMinimumFreeBytes = current - headroom;
-            Assert.True(headroom >= bytes.LongLength);
+            policy.UploadMinimumFreeBytes = availableBound - headroom;
+            Assert.Equal(bytes.LongLength + copyBytes, availableBound - policy.UploadMinimumFreeBytes);
             Assert.True(headroom < bytes.LongLength + copyBytes * 2);
         }
         async Task Run()
@@ -168,7 +171,8 @@ public sealed partial class StorageStageCapacityServiceTests
                     return Task.FromResult(new StorageReadResult(StorageOperationStatus.Succeeded, "owned-original", source, bytes.LongLength));
                 }, default);
         }
-        await Assert.ThrowsAsync<InvalidOperationException>(Run);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(Run);
+        Assert.Equal("Stage pending copy, spool and reservation debt exceeds fresh physical headroom.", error.Message);
         Assert.Equal(1, raised);
         var own = await f.Db.StorageCapacityReservations.AsNoTracking().SingleAsync();
         Assert.Equal(StorageCapacityReservationStatuses.Released, own.Status);

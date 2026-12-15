@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest';
 import { buildCaseUpdatePayload } from './caseEditPayload';
 import type { ClientCase } from '../types';

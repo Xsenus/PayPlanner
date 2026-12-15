@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest';
 import type { ActWorkflowStatus, ContractStatus, DocumentStatusEntity, InvoiceWorkflowStatus } from '../types';
 import { getDocumentStatusCodes, getDocumentStatusLabels, isDocumentStatusCodeAllowedForKind } from './documentStatusSettings';

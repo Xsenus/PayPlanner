@@ -7,6 +7,92 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class TestShardCoverageTests
 {
+    [Theory]
+    [InlineData(4)]
+    [InlineData(16)]
+    public void BoundedPlanKeepsSmallFixturesInOneHostPerLaneWithoutChangingIsolation(int shards)
+    {
+        using var f = new Fixture();
+        var cases = (from type in Enumerable.Range(0, shards * 8)
+                     from method in Enumerable.Range(0, 6)
+                     from row in Enumerable.Range(0, 2)
+                     let name = $"Tests.Fixture{type:D3}.Check{method}"
+                     select new DiscoveredCase(Guid.NewGuid(), name, $"{name}({row})")).ToArray();
+        var timings = cases.GroupBy(c => c.FullyQualifiedName).Select(g => new MethodTiming(g.Key,
+            g.Key[^1] < '2' ? TimeSpan.TicksPerMillisecond : 2 * TimeSpan.TicksPerSecond, g.Count())).ToArray();
+        // The last two methods in every class have timings but no resource review.
+        var profile = ExecutionProfile.Bounded() with
+        {
+            ReviewedMethods = timings.Select(t => t.FullyQualifiedName).Where(name => name[^1] < '4').ToArray()
+        };
+        TestPlan Create(ExecutionProfile policy, bool reverse = false) => ShardPlan.Create(f.Plan.Revision,
+            "tests.dll", f.Plan.Artifacts, reverse ? cases.Reverse() : cases, shards,
+            reverse ? timings.Reverse().ToArray() : timings, policy, weightExclusiveLoad: true);
+        var previous = Create(profile with { SchemaVersion = 1 });
+        var current = Create(profile);
+        ShardPlan.Validate(previous);
+        ShardPlan.Validate(current);
+        Assert.Equal(JsonSerializer.Serialize(current), JsonSerializer.Serialize(Create(profile, true)));
+        Assert.Equal(previous.Cases.Select(c => c with { Shard = 0 }), current.Cases.Select(c => c with { Shard = 0 }));
+        Assert.Equal(shards, current.Cases.Select(c => c.Shard).Distinct().Count());
+
+        var batches = Enumerable.Range(0, shards).SelectMany(i => ExecutionScheduling.Batches(current, i, batchCount: 2)).ToArray();
+        Assert.Equal(cases.Select(c => c.Id).Order(), batches.SelectMany(b => b.Cases).Select(c => c.Id).Order());
+        foreach (var batch in batches)
+        {
+            Assert.All(batch.Cases, c => Assert.Equal(c.FullyQualifiedName[^1] switch
+            {
+                < '2' => "fast",
+                < '4' => "heavy",
+                _ => "exclusive"
+            }, batch.Lane));
+        }
+        var hosts = batches.SelectMany(b => b.Cases.Select(c => (Class: c.FullyQualifiedName.Split('.')[1], b.Lane, c.Shard, b.Id)));
+        Assert.All(hosts.GroupBy(row => (row.Class, row.Lane)), group =>
+            Assert.Single(group.Select(row => (row.Shard, row.Id)).Distinct()));
+    }
+
+    [Fact]
+    public void HostedPlanningDoesNotCountAnIndivisibleSlowTestAsTwoParallelHalves()
+    {
+        using var f = new Fixture();
+        var cases = Enumerable.Range(0, 10).Select(i => new DiscoveredCase(Guid.NewGuid(),
+            $"Tests.Fixture{i}.Check", $"row {i}")).ToArray();
+        var timings = cases.Select((row, index) => new MethodTiming(row.FullyQualifiedName,
+            TimeSpan.FromSeconds(index switch { 0 => 100, < 4 => 40, _ => 10 }).Ticks, 1)).ToArray();
+        var profile = ExecutionProfile.Bounded() with { ReviewedMethods = [cases[0].FullyQualifiedName] };
+        var plan = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, cases, 4, timings, profile, true);
+        var slowShard = plan.Cases.Single(c => c.Id == cases[0].Id).Shard;
+        Assert.Single(plan.Cases, c => c.Shard == slowShard);
+        Assert.All(plan.Cases.Where(c => c.Shard != slowShard), c =>
+            Assert.Equal("exclusive", ExecutionScheduling.Lane(plan, c.FullyQualifiedName)));
+        ShardPlan.Validate(plan);
+    }
+
+    [Fact]
+    public void FixturePackingPreservesSeparateUnmeasuredMethodsLargeTheoriesAndMinimumWidth()
+    {
+        using var f = new Fixture();
+        var methods = Enumerable.Range(0, 12).Select(i => $"Tests.Shared.Method{i:D2}").ToArray();
+        var rows = methods.SelectMany((method, index) => Enumerable.Range(0, index == 0 ? 200 : 1)
+            .Select(i => new DiscoveredCase(Guid.NewGuid(), method, $"{method}({i})"))).ToArray();
+        var timings = methods.Take(8).Select((m, i) => new MethodTiming(m,
+            (i == 1 ? 181 : 1) * TimeSpan.TicksPerSecond, i == 0 ? 200 : 1)).ToArray();
+        var profile = ExecutionProfile.Bounded();
+        var estimates = timings.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks);
+        var groups = rows.GroupBy(c => c.FullyQualifiedName).ToArray();
+        var packs = ExecutionScheduling.PackFixtures(groups, profile, 4, g => g.Key, g => g.Count(),
+            g => (decimal)estimates.GetValueOrDefault(g.Key, 1) * g.Count(), estimates);
+        Assert.Equal(7, packs.Length);
+        Assert.Single(packs, pack => pack.Length == 6);
+        Assert.Equal(200, Assert.Single(packs[0]).Count());
+        Assert.All(packs.Where(pack => pack.Any(g => !estimates.ContainsKey(g.Key))), pack => Assert.Single(pack));
+        var plan = ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts, rows, 12, timings, profile);
+        Assert.Equal(12, plan.Cases.Select(c => c.Shard).Distinct().Count());
+        Assert.All(plan.Cases.GroupBy(c => c.FullyQualifiedName), group => Assert.Single(group.Select(c => c.Shard).Distinct()));
+        ShardPlan.Validate(plan);
+    }
+
     [Fact]
     public void TimingPlanSeparatesSlowMethodsWithoutLosingTheoryRowsOrNewMethods()
     {
