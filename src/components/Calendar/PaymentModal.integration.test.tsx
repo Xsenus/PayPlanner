@@ -3020,14 +3020,21 @@ describe('PaymentModal integration', () => {
       expect(onClose).not.toHaveBeenCalled();
     });
 
-    it('closes once after full confirmation, never on a rejected request', async () => {
-      const { onClose, onSubmit } = renderInstallment('PerInstallment', null, true);
-      onSubmit.mockRejectedValueOnce(new Error('Повторите позже'));
+    it.each([409, 503])('keeps the form open on HTTP %i and closes once after confirmed retry', async status => {
+      const { onClose, onSubmit, payment } = renderInstallment('PerInstallment', null, true);
+      onSubmit.mockRejectedValueOnce(Object.assign(new Error('Повторите позже'), { status }));
       await waitFor(() => expect(document.querySelector('select[name="clientCaseId"]')).toHaveProperty('disabled', false));
       fireEvent.click(screen.getByRole('button', { name: 'save' }));
       await screen.findByText('Повторите позже');
       expect(onClose).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      let confirmRetry!: (value: typeof payment) => void;
+      onSubmit.mockReturnValueOnce(new Promise<typeof payment>(resolve => { confirmRetry = resolve; }));
+      const retry = screen.getByRole('button', { name: 'save' });
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+      expect(onClose).not.toHaveBeenCalled();
+      confirmRetry(payment);
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       expect(onSubmit).toHaveBeenCalledTimes(2);
     });

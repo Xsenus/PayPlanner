@@ -762,3 +762,19 @@ it('не предлагает продолжить отмену, если по �
   expect(screen.queryByText(/заново откройте отмену/)).toBeNull();
   expect(cancelInvoice).not.toHaveBeenCalled();
 });
+
+it.each(['status', 'workflowStatus'] as const)('external cancellation by %s on return locks invoice changes', async field => {
+  await openPage();
+  const getButton = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+  const controls = ['Редактировать счёт', 'Подписан', 'Оплачен', 'Отменен'];
+  expect(controls.map(label => getButton(label).disabled)).toEqual([false, false, false, false]);
+  Object.assign(current.invoice, { [field]: 'Cancelled' });
+  if (field === 'status') Object.assign(current.payments[0], { status: 'Cancelled' });
+  await returnToTab();
+  expect(screen.getByText(/Аннулированный счёт нельзя вернуть в работу/)).toBeTruthy();
+  expect(controls.map(label => getButton(label).disabled)).toEqual([true, true, true, true]);
+  expect(details).toHaveBeenCalledTimes(2);
+  expect(cancelInvoice).not.toHaveBeenCalled();
+  expect(saveInvoice).not.toHaveBeenCalled();
+  expect(saveWorkflow).not.toHaveBeenCalled();
+});
