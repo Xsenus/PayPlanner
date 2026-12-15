@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Diagnostics;
@@ -34,10 +35,12 @@ public sealed class CaseRetirementBrowserBundle : IAsyncLifetime, IAsyncDisposab
 
     internal Lease Acquire()
     {
-        if (faulted || Interlocked.CompareExchange(ref active, 1, 0) != 0)
+        if (Interlocked.CompareExchange(ref active, 1, 0) != 0)
             throw new InvalidOperationException("The class-owned API address is busy or unproven.");
         try
         {
+            // Read the previous lease's result only after taking its released slot.
+            if (faulted) throw new InvalidOperationException("The class-owned API address was not returned.");
             ValidateOwner();
             if (File.Exists(Path.Combine(Root, "failure.json")) || File.Exists(Path.Combine(Root, "bundle-use.lock"))
                 || (File.Exists(Path.Combine(Root, "build-attempt.json")) && !File.Exists(Path.Combine(Root, "bundle-ready.json"))))
@@ -74,6 +77,28 @@ public sealed class CaseRetirementBrowserBundle : IAsyncLifetime, IAsyncDisposab
         var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
         try { listener.Start(); return listener; }
         catch { listener.Stop(); throw; }
+    }
+
+    private static bool HasListener(int port) =>
+        IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port
+            && (endpoint.Address.Equals(IPAddress.Loopback) || endpoint.Address.Equals(IPAddress.Any)
+                || endpoint.Address.Equals(IPAddress.IPv6Any) || endpoint.Address.Equals(IPAddress.Loopback.MapToIPv6())));
+
+    internal static TcpListener ReclaimWindowsPort(int port, Func<int, TcpListener> bind, Func<int, bool> hasListener)
+    {
+        // Process exit and release of its TCP endpoint need not be simultaneous.
+        // Only an exclusive bind to the original port proves it is ours again.
+        var started = Stopwatch.GetTimestamp();
+        var wait = new SpinWait();
+        while (true)
+        {
+            try { return bind(port); }
+            catch (SocketException error) when (error.SocketErrorCode == SocketError.AddressAlreadyInUse
+                && wait.Count < 64 && Stopwatch.GetElapsedTime(started).TotalMilliseconds < 250 && !hasListener(port))
+            {
+                wait.SpinOnce();
+            }
+        }
     }
 
     private static void RejectReparse(string path)
@@ -193,12 +218,15 @@ public sealed class CaseRetirementBrowserBundle : IAsyncLifetime, IAsyncDisposab
         {
             if (disposed) return;
             disposed = true;
-            // Called only after the particular owned backend has exited. A surviving listener
-            // or bind race is a failure, never permission to use it or choose another address.
+            // The runtime confirms process exit before disposal. Hold the lease through
+            // rebind; a surviving listener must never be adopted or given another address.
             try
             {
                 owner.ValidateOwner();
-                if (handedToProcess) owner.reservation = Reserve(owner.ApiAddress.Port);
+                if (handedToProcess)
+                    owner.reservation = OperatingSystem.IsWindows()
+                        ? ReclaimWindowsPort(owner.ApiAddress.Port, Reserve, HasListener)
+                        : Reserve(owner.ApiAddress.Port);
             }
             catch { owner.faulted = true; throw; }
             finally { Interlocked.Exchange(ref owner.active, 0); }

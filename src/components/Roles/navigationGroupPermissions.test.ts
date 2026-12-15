@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { expect, it } from 'vitest';
 import { defaultRolePermissions } from '../../types/permissions';
 import { navigationGroupSections, revokeNavigationGroup } from './navigationGroupPermissions';

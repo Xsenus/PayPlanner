@@ -45,6 +45,29 @@ test('reports memory floor and native batch failure without leaking free text', 
   assert.equal(report.batches[0].qualified, false);
 });
 
+test('reports only bounded durations and fixture counts without reflecting database names or conferring qualification', t => {
+  const f = fixture(t);
+  const dir = 'batches/heavy-0';
+  mkdirSync(join(f.shard, dir), { recursive: true });
+  f.write(dir + '/run.json', { StartedUtc: '2026-12-01T10:10:00.1000000Z', FinishedUtc: '2026-12-01T10:10:12.3Z' });
+  writeFileSync(join(f.shard, dir, 'results.trx'), [
+    'Owned PostgreSQL template: private-name; migrations=274; prepareMs=20123',
+    'Owned bank-model template: private-name; prepareMs=134',
+    'Owned SQLite migrated template: migrations=274; prepareMs=450',
+    'Owned PostgreSQL clone: private-name; createMs=123',
+    'Owned PostgreSQL template: private-name; prepareMs=999999999',
+  ].join('\n'));
+  const [batch] = executionReport(f.root, 0).batches;
+  assert.deepEqual(batch.results.observedTemplateSetup, { pgModel: 1, pgMigrated: 1, sqlite: 1, totalMs: 20707 });
+  assert.equal(batch.elapsedMs, 12200);
+  assert.equal(batch.qualified, false);
+  assert.equal(JSON.stringify(batch).includes('private-name'), false);
+  for (const end of ['private-date', '2026-11-30T09:09:00Z', '2026-12-03T10:10:00Z']) {
+    f.write(dir + '/run.json', { StartedUtc: '2026-12-01T10:10:00Z', FinishedUtc: end });
+    assert.equal(executionReport(f.root, 0).batches[0].elapsedMs, null);
+  }
+});
+
 test('distinguishes qualification from native success and missing metadata', t => {
   const f = fixture(t);
   for (const name of ['fast-0', 'heavy-0']) mkdirSync(join(f.shard, 'batches', name), { recursive: true });

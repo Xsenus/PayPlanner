@@ -52,15 +52,21 @@ public sealed partial class StorageStageCapacityServiceTests
         var environment = new TestEnvironment(f.Root);
         var policy = new StorageOrchestrationOptions { Enabled = true, UploadCapacityChecksEnabled = true, UploadMinimumFreeBytes = 0 };
         var monitor = new StaticOptions(policy);
+        const long availableBound = 64L * 1024 * 1024;
+        var local = new OriginalCopyBudgetNativeProvider(new LocalStorageProvider(environment, configuration), availableBound);
         var stages = new StorageStageCapacityService(f.Db,
-            new StorageProviderRegistry([new LocalStorageProvider(environment, configuration)]), monitor, environment, configuration);
+            new StorageProviderRegistry([local]), monitor, environment, configuration);
         var cleanupLog = new OriginalReadCleanupLogger();
         var service = new StorageOriginalReadStagingService(stages, environment, configuration, monitor, cleanupLog);
         const long otherUpper = 8L * 1024 * 1024;
         var bytes = new byte[StorageStageFileReceipt.MaximumBlockBytes + 4];
         bytes[0] = 1; bytes[^1] = 2;
         var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        Assert.True(LocalStorageCapacityProbe.Observe(root, "owned-observation", 0).AvailableBytes > 64L * 1024 * 1024);
+        Assert.True(LocalStorageCapacityProbe.Observe(root, "owned-observation", 0).AvailableBytes > availableBound);
+        // A pending local copy makes the checkpoint reobserve the capped provider. Space
+        // freed by other processes between opening the source and writing cannot lift the cap.
+        const long copyBytes = 4;
+        var copy = await AddOwnedCopyBudgetOperationAsync(f, copyBytes, StorageOperationStatuses.Pending, "local");
         var other = Assert.IsType<StorageStageCapacityTicket>((await stages.ReserveAsync(
             "shared-stage-other:" + Guid.NewGuid().ToString("N"), Path.Combine(root, "other-pending.tmp"), otherUpper, default)).Ticket);
         var raised = 0;
@@ -68,10 +74,11 @@ public sealed partial class StorageStageCapacityServiceTests
         void RaiseMinimum()
         {
             raised++;
-            var current = Assert.IsType<long>(LocalStorageCapacityProbe.Observe(root, "owned-observation", 0).AvailableBytes);
+            Assert.True(LocalStorageCapacityProbe.Observe(root, "owned-observation", 0).AvailableBytes >= availableBound);
             var headroom = bytes.LongLength + otherUpper / 2;
-            policy.UploadMinimumFreeBytes = current - headroom;
-            Assert.True(headroom >= bytes.LongLength);
+            policy.UploadMinimumFreeBytes = availableBound - headroom;
+            // The original, copy and spool all fit. Only the other stage tips the balance.
+            Assert.True(headroom >= bytes.LongLength + 2 * copyBytes);
             Assert.True(headroom < bytes.LongLength + otherUpper);
         }
         try
@@ -89,7 +96,8 @@ public sealed partial class StorageStageCapacityServiceTests
                         return new StorageReadResult(StorageOperationStatus.Succeeded, "owned-original", source, bytes.LongLength);
                     }, default);
             }
-            await Assert.ThrowsAsync<InvalidOperationException>(Run);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(Run);
+            Assert.Equal("Stage pending copy, spool and reservation debt exceeds fresh physical headroom.", error.Message);
             Assert.Equal(1, raised);
             var own = await f.Db.StorageCapacityReservations.AsNoTracking().SingleAsync(r => r.ObjectId == ownId);
             Assert.Null(cleanupLog.Failure);
@@ -104,7 +112,9 @@ public sealed partial class StorageStageCapacityServiceTests
             Assert.Equal(StorageCapacityReservationStatuses.Pending, await f.StatusAsync(other.Key));
             Assert.False(File.Exists(other.AbsolutePath));
             Assert.Empty(Directory.EnumerateFiles(Path.Combine(root, ".original-read-staging"), "*.tmp"));
-            Assert.Equal(0, await f.Db.StorageObjects.CountAsync());
+            Assert.Equal(copy.StorageObjectId, await f.Db.StorageObjects.Select(o => o.Id).SingleAsync());
+            Assert.Equal(StorageOperationStatuses.Pending, await f.Db.StorageOperations
+                .Where(o => o.Id == copy.Id).Select(o => o.Status).SingleAsync());
         }
         finally { await other.CloseWriterAsync(); }
     }

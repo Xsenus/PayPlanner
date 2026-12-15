@@ -58,9 +58,10 @@ public static partial class ShardPlan
         var fallback = timings is { Length: > 0 } ? timings.Select(row => row.AverageTicks).Order().ElementAt(timings.Length / 2) : 1L;
         var isExclusive = weightExclusiveLoad ? ExecutionScheduling.CreateExclusiveClassifier(execution!) : null;
         // Hosted workers run two ordinary batches but only one exclusive batch at a time.
+        decimal Duration(IGrouping<string, DiscoveredCase> group) =>
+            (decimal)estimates.GetValueOrDefault(group.Key, fallback) * group.Count();
         decimal Weight(IGrouping<string, DiscoveredCase> group) =>
-            (decimal)estimates.GetValueOrDefault(group.Key, fallback) * group.Count()
-            * (isExclusive?.Invoke(group.Key) == true ? 2 : 1);
+            Duration(group) * (isExclusive?.Invoke(group.Key) == true ? 2 : 1);
         var groups = cases.GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
             .OrderByDescending(Weight).ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
         Require(groups.Length >= shardCount, "Too few methods for the requested nonempty shards.");
@@ -73,18 +74,42 @@ public static partial class ShardPlan
             ["exclusive"] = new decimal[shardCount],
         };
         var loads = new decimal[shardCount];
+        var hostedLane = execution is { SchemaVersion: ExecutionProfile.FixtureBalancedVersion } && weightExclusiveLoad
+            ? ExecutionScheduling.CreateLaneSelector(execution, estimates) : null;
+        var longestFast = new decimal[shardCount];
+        var longestHeavy = new decimal[shardCount];
         var planned = new List<PlannedCase>(cases.Length);
-        foreach (var group in groups)
+        var packs = ExecutionScheduling.PackFixtures(groups, execution, shardCount, group => group.Key,
+            group => group.Count(), Duration, estimates);
+        foreach (var pack in packs.OrderByDescending(items => items.Sum(Weight)))
         {
             // Lanes run one after another. Balance each phase and use total load
             // to spread new lanes across runners, even with a small catalogue.
-            var lane = selectLane is null ? loads : laneLoads[selectLane(group.Key)];
+            var lane = selectLane is null ? loads : laneLoads[selectLane(pack[0].Key)];
             var shard = Enumerable.Range(0, shardCount)
                 .OrderBy(index => lane[index]).ThenBy(index => loads[index]).First();
-            foreach (var row in group) planned.Add(new(row.Id, row.FullyQualifiedName, row.DisplayName, shard));
-            var duration = Weight(group);
-            if (selectLane is not null) lane[shard] += duration;
-            loads[shard] += duration;
+            foreach (var group in pack)
+                foreach (var row in group) planned.Add(new(row.Id, row.FullyQualifiedName, row.DisplayName, shard));
+            var duration = pack.Sum(Weight);
+            if (hostedLane is null)
+            {
+                if (selectLane is not null) lane[shard] += duration;
+                loads[shard] += duration;
+                continue;
+            }
+            // Two ordinary workers cannot finish a lane earlier than its largest
+            // indivisible pack. Express that lower bound in worker ticks. Exclusive
+            // packs already carry twice their duration in Weight.
+            var phase = hostedLane(pack[0].Key);
+            laneLoads[phase][shard] += duration;
+            if (pack[0].Key != ExecutionScheduling.SplitBankScopeTheory)
+            {
+                if (phase == "fast") longestFast[shard] = Math.Max(longestFast[shard], duration);
+                if (phase == "heavy") longestHeavy[shard] = Math.Max(longestHeavy[shard], duration);
+            }
+            loads[shard] = laneLoads["exclusive"][shard]
+                + Math.Max(laneLoads["fast"][shard], 2 * longestFast[shard])
+                + Math.Max(laneLoads["heavy"][shard], 2 * longestHeavy[shard]);
         }
         return new(SchemaVersion, revision, shardCount, assemblyPath, artifacts.OrderBy(pin => pin.Path, StringComparer.Ordinal).ToArray(),
             planned.OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray(),

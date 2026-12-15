@@ -117,6 +117,65 @@ public sealed class CaseRetirementBrowserBundleTests
     }
 
     [Fact]
+    public void ReturnedWindowsAddressRequiresAnExclusiveBindOnTheOriginalPort()
+    {
+        const int port = 51120;
+        using var reservation = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+        var attempts = new List<int>();
+        var inspected = new List<int>();
+        var result = CaseRetirementBrowserBundle.ReclaimWindowsPort(port, candidate =>
+        {
+            attempts.Add(candidate);
+            if (attempts.Count == 1) throw new SocketException((int)SocketError.AddressAlreadyInUse);
+            return reservation;
+        }, candidate =>
+        {
+            inspected.Add(candidate);
+            return false;
+        });
+
+        Assert.Same(reservation, result);
+        Assert.Equal(new[] { port, port }, attempts);
+        Assert.Equal(new[] { port }, inspected);
+    }
+
+    [Theory]
+    [InlineData(SocketError.AddressAlreadyInUse, true)]
+    [InlineData(SocketError.AccessDenied, false)]
+    [InlineData(SocketError.NoBufferSpaceAvailable, false)]
+    public void WindowsReclaimStopsOnListenerOrUnrelatedSocketErrors(SocketError code, bool listening)
+    {
+        var error = new SocketException((int)code);
+        var attempts = 0;
+        var inspections = 0;
+        var observed = Assert.Throws<SocketException>(() => CaseRetirementBrowserBundle.ReclaimWindowsPort(51120, _ =>
+        {
+            attempts++;
+            throw error;
+        }, _ =>
+        {
+            inspections++;
+            return listening;
+        }));
+        Assert.Same(error, observed);
+        Assert.Equal(1, attempts);
+        Assert.Equal(listening ? 1 : 0, inspections);
+    }
+
+    [Fact]
+    public void WindowsReclaimFailsClosedWhenThePortStaysUnavailableWithoutAListener()
+    {
+        var attempts = 0;
+        var observed = Assert.Throws<SocketException>(() => CaseRetirementBrowserBundle.ReclaimWindowsPort(51120, _ =>
+        {
+            attempts++;
+            throw new SocketException((int)SocketError.AddressAlreadyInUse);
+        }, _ => false));
+        Assert.Equal(SocketError.AddressAlreadyInUse, observed.SocketErrorCode);
+        Assert.InRange(attempts, 1, 65);
+    }
+
+    [Fact]
     public async Task SurvivingListenerCannotBeAdoptedOrSilentlyAssignedAnotherPort()
     {
         var owner = new CaseRetirementBrowserBundle();

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest';
 import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { BILLING_REASONS, billingPayload, billingPreview, checkedBillingResult, freezeBillingSelection } from './taskBulkBilling';

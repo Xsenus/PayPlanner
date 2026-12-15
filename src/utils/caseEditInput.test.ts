@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from 'vitest';
 import { captureCaseEditSource, caseWritSubmissionInput } from './caseEditInput';
 import type { ClientCase } from '../types';

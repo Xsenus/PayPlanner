@@ -7,8 +7,9 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
     string[] ExclusiveClasses, string[] ExclusiveMethods, string[] ReviewedMethods)
 {
     public const int LaneBalancedVersion = 2;
+    public const int FixtureBalancedVersion = 3;
 
-    public static ExecutionProfile Bounded() => new(1, TimeSpan.TicksPerSecond, 4,
+    public static ExecutionProfile Bounded() => new(FixtureBalancedVersion, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
             // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
@@ -75,7 +76,8 @@ public static class ExecutionScheduling
 
     public static void Validate(ExecutionProfile profile)
     {
-        ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
+        ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion or ExecutionProfile.FixtureBalancedVersion
+            && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })
             ShardPlan.Require(names is not null && names.SequenceEqual(names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
@@ -108,6 +110,47 @@ public static class ExecutionScheduling
         plan.Timings?.ToDictionary(row => row.FullyQualifiedName, row => row.AverageTicks, StringComparer.Ordinal)
         ?? new(StringComparer.Ordinal);
 
+    // xUnit creates a fresh class fixture in each testhost. Pack small methods of
+    // the same class together at BOTH scheduling levels. Keep the input in the
+    // original longest-first order, including the tie break for bank cases.
+    internal static T[][] PackFixtures<T>(T[] ordered, ExecutionProfile? profile, int minimumGroups,
+        Func<T, string> method, Func<T, int> rows, Func<T, decimal> cost,
+        IReadOnlyDictionary<string, long> estimates)
+    {
+        T[][] Separate() => ordered.Select(item => new[] { item }).ToArray();
+        if (profile is not { SchemaVersion: ExecutionProfile.FixtureBalancedVersion }) return Separate();
+
+        var laneOf = CreateLaneSelector(profile, estimates);
+        var packs = new List<List<T>>();
+        var open = new Dictionary<(string Class, string Lane), (List<T> Items, int Cases, decimal Cost)>();
+        foreach (var item in ordered)
+        {
+            var name = method(item);
+            // Unmeasured methods have no reliable upper estimate. Preserve the
+            // existing, individually addressable display groups of the bank theory.
+            if (name == SplitBankScopeTheory || !estimates.ContainsKey(name))
+            {
+                packs.Add([item]);
+                continue;
+            }
+            var lane = laneOf(name);
+            var key = (name[..name.LastIndexOf('.')], lane);
+            var count = rows(item);
+            var ticks = cost(item);
+            var limit = (lane == "fast" ? 15 : 120) * TimeSpan.TicksPerSecond;
+            if (!open.TryGetValue(key, out var pack) || pack.Items.Count >= 48 ||
+                pack.Cases + count > 192 || pack.Cost + ticks > limit)
+            {
+                pack = ([], 0, 0);
+                packs.Add(pack.Items);
+            }
+            pack.Items.Add(item);
+            open[key] = (pack.Items, pack.Cases + count, pack.Cost + ticks);
+        }
+        // Small catalogues must still fill every requested shard / batch.
+        return packs.Count < minimumGroups ? Separate() : packs.Select(pack => pack.ToArray()).ToArray();
+    }
+
     public static ExecutionBatch[] Batches(TestPlan plan, int shard, string suite = "all", int? batchCount = null)
     {
         ShardPlan.Require(shard >= 0 && shard < plan.ShardCount, "Invalid shard index.");
@@ -137,11 +180,15 @@ public static class ExecutionScheduling
             var count = Math.Min(selected.Length, lane == "exclusive" ? profile.BatchCount : partitions);
             var loads = new decimal[count];
             var rows = Enumerable.Range(0, count).Select(_ => new List<PlannedCase>()).ToArray();
-            foreach (var group in selected)
+            var packs = PackFixtures(selected, profile, count, group => group.Method, group => group.Cases.Length, Weight, estimates);
+            foreach (var pack in packs.OrderByDescending(items => items.Sum(Weight)))
             {
                 var index = Enumerable.Range(0, count).OrderBy(index => loads[index]).ThenBy(index => index).First();
-                rows[index].AddRange(group.Cases);
-                loads[index] += Weight(group);
+                foreach (var group in pack)
+                {
+                    rows[index].AddRange(group.Cases);
+                    loads[index] += Weight(group);
+                }
             }
             for (var index = 0; index < count; index++) result.Add(new($"{lane}-{index}", lane,
                 rows[index].OrderBy(row => row.FullyQualifiedName, StringComparer.Ordinal).ThenBy(row => row.Id).ToArray(), loads[index]));
