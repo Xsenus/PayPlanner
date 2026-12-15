@@ -201,7 +201,7 @@ describe('ActModal integration', () => {
       page: 1,
       pageSize: 25,
     });
-    getInvoiceMock.mockResolvedValue(null);
+    getInvoiceMock.mockReset().mockResolvedValue(null);
     getInvoicesMock.mockResolvedValue({ items: [] });
     const legalEntityLookups = [
       {
@@ -878,6 +878,108 @@ describe('ActModal integration', () => {
       expect(unavailable).toHaveBeenCalledTimes(1);
       expect(unavailable).toHaveBeenCalledWith(61, 404);
       expect(submit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { invoiceId: null, invoiceNumber: null },
+      { invoiceId: 617, invoiceNumber: 'INV-617' },
+      { invoiceId: 618, invoiceNumber: 'PREVIOUS-618' },
+      { invoiceId: null, invoiceNumber: 'INV-618' },
+    ])('uses the current invoice when signing from stale list data ($invoiceId/$invoiceNumber)', async (cachedLink) => {
+      const current = sourceAct({ workflowStatus: 'RequiresClientSignature' });
+      getActMock.mockResolvedValue(current);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element({ ...current, ...cachedLink }, submit));
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({
+        workflowStatus: 'Signed', status: 'Signed', clientId: 901, invoiceId: 618, invoiceNumber: 'INV-618', amount: 12345.67,
+      });
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+      expect(getInvoicesMock).not.toHaveBeenCalled();
+    });
+
+    it('does not restore a removed invoice when signing from a stale linked act', async () => {
+      getActMock.mockResolvedValue(sourceAct({ invoiceId: null, invoiceNumber: null }));
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element(sourceAct(), submit));
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', invoiceId: undefined, invoiceNumber: undefined, amount: 12345.67 });
+    });
+
+    it('keeps an unsaved draft but blocks a stale link until the user reloads the changed act', async () => {
+      const stale = sourceAct({ invoiceId: null, invoiceNumber: null });
+      const current = sourceAct({ amount: 85.75, workflowStatus: 'RequiresClientSignature' });
+      getActMock.mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValue(current);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element(stale, submit));
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку акта' });
+      fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: 'Не потерять' } });
+      fireEvent.click(retry);
+      const reload = await screen.findByRole('button', { name: 'Отменить правки и загрузить акт' });
+      expect(screen.getByDisplayValue('Не потерять')).toBeTruthy();
+      expect(saveButton().disabled).toBe(true);
+      fireEvent.submit(screen.getByLabelText('Номер акта').closest('form')!);
+      expect(submit).not.toHaveBeenCalled();
+
+      fireEvent.click(reload);
+      await ready();
+      expect(getActMock).toHaveBeenCalledTimes(3);
+      expect(screen.queryByDisplayValue('Не потерять')).toBeNull();
+      expect(screen.getByDisplayValue('85.75')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', invoiceId: 618, invoiceNumber: 'INV-618', amount: 85.75 });
+    });
+
+    it('does not reapply the new invoice if the required reload denies access', async () => {
+      const pending = deferred<Act>();
+      getActMock.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      const unavailable = vi.fn();
+      render(element(sourceAct({ invoiceId: null, invoiceNumber: null }), submit, unavailable));
+      fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: 'Мой черновик' } });
+      await act(async () => { pending.resolve(sourceAct()); });
+      fireEvent.click(await screen.findByRole('button', { name: 'Отменить правки и загрузить акт' }));
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(screen.queryByDisplayValue('Мой черновик')).toBeNull();
+      expect(screen.queryByText(/INV-618/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+      expect(unavailable).toHaveBeenCalledWith(61, 403);
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('discards old invoice details after the act gains a different linked invoice', async () => {
+      const pending = deferred<Act>();
+      const old = sourceAct({ invoiceId: 617, invoiceNumber: 'INV-617' });
+      getActMock.mockReturnValueOnce(pending.promise);
+      const freshInvoice = deferred<object>();
+      getInvoiceMock.mockResolvedValueOnce({
+        id: 617, number: 'INV-617', date: '2026-04-20', amount: 12345.67, type: 'Income', clientId: 901, lineItems: [], acts: [],
+      }).mockReturnValueOnce(freshInvoice.promise);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(<ActModal open mode="edit" act={old} onClose={vi.fn()} onSubmit={submit}
+        submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} presentation="page" />);
+      await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(617));
+      await act(async () => { pending.resolve(sourceAct({ amount: 95.25, clientId: 902 })); });
+      await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(618));
+      expect(screen.queryByText(/INV-617/)).toBeNull();
+      expect(saveButton().disabled).toBe(true);
+      await act(async () => { freshInvoice.resolve({
+        id: 618, number: 'INV-618', date: '2026-04-20', amount: 15000, type: 'Income', clientId: 902, lineItems: [], acts: [],
+      }); });
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', clientId: 902, invoiceId: 618, invoiceNumber: 'INV-618', amount: 95.25 });
     });
 
     it('keeps a same-session draft after network failure and retries GET before allowing one save', async () => {

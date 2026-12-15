@@ -63,7 +63,7 @@ interface ActModalProps {
   onActUnavailable?: (actId: number, status: 401 | 403 | 404) => void;
 }
 
-type ActReadState = { scope: string; kind: 'loading' | 'ready' | 'retry' | 'unavailable'; status?: 401 | 403 | 404 };
+type ActReadState = { scope: string; kind: 'loading' | 'ready' | 'retry' | 'invoiceConflict' | 'unavailable'; status?: 401 | 403 | 404 };
 
 function actUnavailableMessage(status: 401 | 403 | 404): string {
   if (status === 401) return 'Сеанс истёк. Войдите снова, чтобы открыть акт.';
@@ -526,6 +526,7 @@ export function ActModal({
   const editorScopeRef = useRef(editorScope);
   editorScopeRef.current = editorScope;
   const verifiedActorScopeRef = useRef(actorScope);
+  const draftTouchedRef = useRef(false);
   const onActUnavailableRef = useRef(onActUnavailable);
   onActUnavailableRef.current = onActUnavailable;
   const actReadRevisionRef = useRef(0);
@@ -585,6 +586,7 @@ export function ActModal({
 
   useEffect(() => {
     if (open) {
+      draftTouchedRef.current = false;
       setForm(normalizeActToForm(act, defaultClientId, defaultResponsibleId, initialValues, profileTimeZoneIdRef.current));
       setSellerSelection({ companyId: initialValues?.sellerCompanyId ?? null, branchId: initialValues?.sellerBranchId ?? null });
       setLocalError(null);
@@ -754,10 +756,24 @@ export function ActModal({
       .then((value) => {
         if (!isCurrent()) return;
         if (!value || value.id !== act.id) { unavailable(404); return; }
-        if (verifiedActorScopeRef.current !== actorScope) {
+        const actorChanged = verifiedActorScopeRef.current !== actorScope;
+        const invoiceChanged = (act.invoiceId ?? null) !== (value.invoiceId ?? null)
+          || (act.invoiceNumber ?? '').trim() !== (value.invoiceNumber ?? '').trim();
+        // PUT передаёт весь акт. Нельзя смешивать актуальные позиции со старой связью из списка.
+        if (invoiceChanged && !actorChanged && draftTouchedRef.current) {
+          setRead('invoiceConflict');
+          setActDetailsError('Связь акта со счётом изменилась. Перед сохранением скопируйте нужные правки и загрузите актуальный акт.');
+          return;
+        }
+        if (actorChanged || invoiceChanged) {
           const defaults = formDefaultsRef.current;
           setForm(normalizeActToForm(value, defaults.defaultClientId, defaults.defaultResponsibleId, defaults.initialValues, profileTimeZoneIdRef.current));
+          setInvoiceDetails((previous) => previous?.id === value.invoiceId ? previous : null);
           setLocalError(null);
+          selectionSeedRef.current = null;
+          manualLineItemsSeedRef.current = null;
+          setLineItemPickerOpen(false);
+          setCounterpartyPickerOpen(false);
         }
         verifiedActorScopeRef.current = actorScope;
         setActDetails(value);
@@ -796,12 +812,14 @@ export function ActModal({
     [invoiceSeed, linkedInvoiceId],
   );
   const effectiveInvoiceDetails = useMemo(
-    () => mergeInvoiceDetails(invoiceDetails, invoiceSeedRecord, selectedInvoiceLookupRecord),
-    [invoiceDetails, invoiceSeedRecord, selectedInvoiceLookupRecord],
+    () => canViewInvoices
+      ? mergeInvoiceDetails(invoiceDetails?.id === linkedInvoiceId ? invoiceDetails : null, invoiceSeedRecord, selectedInvoiceLookupRecord)
+      : null,
+    [canViewInvoices, invoiceDetails, invoiceSeedRecord, linkedInvoiceId, selectedInvoiceLookupRecord],
   );
   const actType = useMemo<PaymentKind | null>(
-    () => effectiveInvoiceDetails?.type ?? act?.type ?? null,
-    [act?.type, effectiveInvoiceDetails?.type],
+    () => effectiveInvoiceDetails?.type ?? currentAct?.type ?? null,
+    [currentAct?.type, effectiveInvoiceDetails?.type],
   );
   const counterpartyLabel = useMemo(() => resolveCounterpartyLabel(actType), [actType]);
   const linkedCounterpartyOwner = useMemo(
@@ -822,6 +840,7 @@ export function ActModal({
   );
   const selectedCounterpartyKey = useMemo(() => buildOwnerKey(selectedCounterpartyOwner), [selectedCounterpartyOwner]);
   const invoiceLookupOptions = useMemo<LookupSelectOption[]>(() => {
+    if (!canViewInvoices) return [];
     const items = [...invoiceOptions];
 
     if (
@@ -868,7 +887,7 @@ export function ActModal({
         invoice.type === 'Expense' ? 'расход поставщик' : 'доход клиент',
       ],
     }));
-  }, [effectiveInvoiceDetails, form.invoiceNumber, invoiceOptions, linkedInvoiceId, selectedCounterpartyKey]);
+  }, [canViewInvoices, effectiveInvoiceDetails, form.invoiceNumber, invoiceOptions, linkedInvoiceId, selectedCounterpartyKey]);
 
   useEffect(() => {
     if (!open || !effectiveInvoiceDetails) {
@@ -1655,7 +1674,13 @@ export function ActModal({
               companyId={sellerSelection.companyId} branchId={sellerSelection.branchId} onChanged={setSellerSelection} />
           </div>
         ) : null}
-        <div className={isPageMode ? 'grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_320px]' : 'space-y-6'}>
+        <div
+          className={isPageMode ? 'grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_320px]' : 'space-y-6'}
+          onChangeCapture={() => { draftTouchedRef.current = true; }}
+          onClickCapture={(event) => {
+            if (event.target instanceof Element && event.target.closest('button, [role="button"]')) draftTouchedRef.current = true;
+          }}
+        >
           <div className="space-y-6">
             <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
               <div className="mb-4">
@@ -1868,7 +1893,7 @@ export function ActModal({
                         ? 'У выбранного контрагента нет счетов'
                         : 'Счета не найдены'
                   }
-                  disabled={invoiceOptionsLoading}
+                  disabled={!canViewInvoices || invoiceOptionsLoading}
                 />
 
                 {invoiceOptionsError ? (
@@ -1931,7 +1956,7 @@ export function ActModal({
                           )
                         ) : (
                           <div className="mt-2 text-sm text-slate-500">
-                            Связанный счет будет показан после загрузки.
+                            {canViewInvoices ? 'Связанный счет будет показан после загрузки.' : 'Просмотр связанного счета недоступен.'}
                           </div>
                         )}
                       </div>
@@ -2391,6 +2416,12 @@ export function ActModal({
             {lookupsError && onRetryLookups ? <button type="button" onClick={() => { if (open && editorScopeRef.current === editorScope && !lookupsLoading) onRetryLookups(); }} disabled={lookupsLoading} className="ml-2 underline">Повторить загрузку справочников</button> : null}
             {isEdit && actReadState.scope === editorScope && actReadState.kind === 'retry' ? (
               <button type="button" onClick={() => setActReadAttempt((attempt) => attempt + 1)} className="ml-2 underline">Повторить загрузку акта</button>
+            ) : null}
+            {isEdit && actReadState.scope === editorScope && actReadState.kind === 'invoiceConflict' ? (
+              <button type="button" onClick={() => {
+                draftTouchedRef.current = false;
+                setActReadAttempt((attempt) => attempt + 1);
+              }} className="ml-2 underline">Отменить правки и загрузить акт</button>
             ) : null}
           </div>
         )}
