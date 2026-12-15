@@ -588,6 +588,96 @@ public class ActsControllerTests
         Assert.Equal(12_345.67m, stored.Amount);
     }
 
+    [Theory]
+    [InlineData(ActCreationMode.Full, "unchanged")]
+    [InlineData(ActCreationMode.Partial, "unchanged")]
+    [InlineData(ActCreationMode.Full, "price")]
+    [InlineData(ActCreationMode.Partial, "price")]
+    [InlineData(ActCreationMode.Partial, "name")]
+    [InlineData(ActCreationMode.Full, "forbidden")]
+    public async Task SigningLinkedAct_ValidatesTheStoredInvoiceSnapshotInsideEdit(string mode, string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-619", new DateTime(2026, 4, 20), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Unit = "шт", Quantity = 2m, Price = 5_000m }]);
+        var source = await db.InvoiceLineItems.SingleAsync(item => item.PaymentId == invoice.Id);
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Number = "ACT-62",
+            Date = invoice.Date.AddDays(1),
+            InvoiceId = invoice.Id,
+            InvoiceNumber = invoice.Account,
+            ClientId = client.Id,
+            Status = ActStatus.Created,
+            WorkflowStatus = ActWorkflowStatus.RequiresClientSignature,
+            CreationMode = mode,
+            LineItems = [new ActLineItemRequest { SourceKey = $"db:{source.Id}", Quantity = mode == ActCreationMode.Full ? 2m : 1m }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(request, CancellationToken.None)).Result);
+        var id = Assert.IsType<ActDto>(created.Value).Id;
+        var before = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(
+            (await controller.GetById(id, CancellationToken.None)).Result).Value);
+        var original = Assert.Single(before.LineItems);
+        Assert.Equal(mode == ActCreationMode.Full ? 10_000m : 5_000m, before.Amount);
+
+        // После GET, но до PUT счёт могли изменить в другом окне.
+        var changed = await db.InvoiceLineItems.SingleAsync(item => item.Id == source.Id);
+        if (scenario == "name") changed.Name = "Другая услуга";
+        if (scenario is "price" or "forbidden") changed.Price = 5_750m;
+        if (scenario == "forbidden")
+        {
+            var denied = await CreateActsUserAsync(db, "no-edit", canExport: false, canView: false);
+            controller = CreateControllerForUser(db, denied.Id);
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        request.Number = before.Number;
+        request.Amount = before.Amount;
+        request.WorkflowStatus = ActWorkflowStatus.Signed;
+        request.Status = ActStatus.Signed;
+
+        var result = await controller.Update(id, request, CancellationToken.None);
+        if (scenario == "unchanged")
+            Assert.IsType<OkObjectResult>(result.Result);
+        else
+        {
+            if (scenario == "forbidden") Assert.IsType<ForbidResult>(result.Result);
+            else
+            {
+                var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+                Assert.Contains("статус", conflict.Value?.ToString());
+            }
+            db.ChangeTracker.Clear();
+            var rejected = await db.Acts.AsNoTracking().Include(row => row.LineItems).SingleAsync(row => row.Id == id);
+            Assert.Equal(before.UpdatedAt, rejected.UpdatedAt);
+            Assert.Equal(before.Status, rejected.Status);
+            Assert.Equal(before.WorkflowStatus, rejected.WorkflowStatus);
+            Assert.Null(rejected.SignedAt);
+            Assert.Equal(before.InvoiceId, rejected.InvoiceId);
+            Assert.Equal(before.Amount, rejected.Amount);
+            Assert.Equal(original.Id, Assert.Single(rejected.LineItems).Id);
+            if (scenario == "forbidden") return;
+
+            var signOnly = await controller.UpdateWorkflowStatus(id,
+                new UpdateNamedStatusRequest { Status = ActWorkflowStatus.Signed }, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(signOnly.Result);
+        }
+
+        db.ChangeTracker.Clear();
+        var saved = await db.Acts.AsNoTracking().Include(row => row.LineItems).SingleAsync(row => row.Id == id);
+        Assert.Equal(ActStatus.Signed, saved.Status);
+        Assert.Equal(before.InvoiceId, saved.InvoiceId);
+        Assert.Equal(before.Amount, saved.Amount);
+        Assert.Equal(mode, saved.CreationMode);
+        var line = Assert.Single(saved.LineItems);
+        Assert.Equal(original.Id, line.Id);
+        Assert.Equal(original.Name, line.Name);
+        Assert.Equal(original.Quantity, line.Quantity);
+        Assert.Equal(original.Price, line.Price);
+    }
+
     [Fact]
     public async Task UpdateWorkflowStatus_AcceptsRequiresClientSignature()
     {
