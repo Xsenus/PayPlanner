@@ -27,6 +27,8 @@ interface LookupSelectProps {
   overlayClassName?: string;
   presentation?: 'dialog' | 'inline-search';
   onSearchPendingChange?: (pending: boolean) => void;
+  onDialogQueryChange?: (query: string) => void;
+  dialogSearchStatus?: string;
   inlineResultLimit?: number;
   noOptionsText?: string;
 }
@@ -106,6 +108,8 @@ export function LookupSelect({
   overlayClassName = 'z-[2300]',
   presentation = 'dialog',
   onSearchPendingChange,
+  onDialogQueryChange,
+  dialogSearchStatus,
   inlineResultLimit = 10,
   noOptionsText = 'Ничего не найдено',
 }: LookupSelectProps) {
@@ -157,6 +161,7 @@ export function LookupSelect({
     setQuery('');
     setActiveIndex(-1);
     onSearchPendingChange?.(false);
+    onDialogQueryChange?.('');
   };
 
   const handleSelect = (nextValue: string) => {
@@ -352,7 +357,10 @@ export function LookupSelect({
                   <input
                     type="text"
                     value={query}
-                    onChange={(event) => setQuery(event.target.value)}
+                    onChange={(event) => {
+                      setQuery(event.target.value);
+                      onDialogQueryChange?.(event.target.value.trim());
+                    }}
                     placeholder={searchPlaceholder}
                     autoFocus
                     className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-10 pr-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -360,6 +368,7 @@ export function LookupSelect({
                 </div>
 
                 <div className="text-sm text-slate-500">
+                  {dialogSearchStatus && filteredOptions.length > 0 ? <div role="status">{dialogSearchStatus}</div> : null}
                   Всего: {filteredOptions.length}
                   {query.trim() ? ` из ${options.length}` : ''}
                 </div>
@@ -390,7 +399,7 @@ export function LookupSelect({
 
                   {filteredOptions.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-10 text-center text-sm text-slate-500">
-                      {noOptionsText}
+                      {dialogSearchStatus ?? noOptionsText}
                     </div>
                   ) : (
                     filteredOptions.map((option) => {

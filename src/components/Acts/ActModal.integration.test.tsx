@@ -416,6 +416,98 @@ describe('ActModal integration', () => {
     expect(getInvoicesMock).toHaveBeenCalledWith({ page: 1, pageSize: 200, ...selected });
   });
 
+  it('selects the older supplier invoice by number when the supplier has over 200 invoices', async () => {
+    const owner = { clientId: 9, expenseClientId: 7, type: 'Expense' };
+    const target = { ...owner, id: 801, number: 'OLD-201', date: '2026-01-01', amount: 100, lineItems: [], acts: [] };
+    const firstPage = Array.from({ length: 200 }, (_, i) => ({ ...target, id: i + 1, number: 'NEW-' + i }));
+    getInvoicesMock.mockImplementation(async (query: { clientId?: number; search?: string }) => {
+      if (query.clientId !== 7) return { items: [], total: 0 };
+      if (query.search === target.number) {
+        return { items: [target, { ...target, id: 802, clientId: 7, expenseClientId: 65 }], total: 2 };
+      }
+      return { items: firstPage, total: 201, page: 1, pageSize: 200 };
+    });
+    getInvoiceMock.mockResolvedValue(target);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(7, 'Поставщик')]} responsibles={[]} lookupsLoading={false}
+      defaultClientId={7} presentation="page" />);
+    const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
+    fireEvent.change(screen.getByPlaceholderText(/Поиск по номеру счета/), { target: { value: 'OLD-201' } });
+    const option = await screen.findByText(/Счет №OLD-201 от/);
+    expect(screen.getAllByText(/Счет №OLD-201 от/)).toHaveLength(1);
+    fireEvent.click(option);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(target.id));
+    expect(getInvoiceMock).not.toHaveBeenCalledWith(802);
+  });
+
+  describe('invoice lookup past the first page', () => {
+    const older = { id: 701, number: 'OLD-701', type: 'Income', clientId: 7, amount: 100, date: '2026-01-01' };
+    const page = { items: [{ ...older, id: 1, number: 'FIRST' }], total: 201 };
+    const form = (canViewInvoices = true) => (
+      <ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+        submitting={false} clients={[createClient(7, 'Клиент')]} responsibles={[]} lookupsLoading={false}
+        defaultClientId={7} canViewInvoices={canViewInvoices} presentation="page" />
+    );
+    const openLookup = async () => {
+      const view = render(form());
+      const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+      await waitFor(() => expect(picker.disabled).toBe(false));
+      fireEvent.click(picker);
+      const input = screen.getByPlaceholderText(/Поиск по номеру счета/);
+      return { ...view, search: (value: string) => fireEvent.change(input, { target: { value } }) };
+    };
+
+    it('ignores a late response even when its number matches the newer shorter query', async () => {
+      let finish!: (value: object) => void;
+      const pending = new Promise<object>(resolve => { finish = resolve; });
+      getInvoicesMock.mockResolvedValueOnce(page).mockReturnValueOnce(pending)
+        .mockResolvedValueOnce({ items: [{ ...older, id: 702, number: 'OLD-702' }], total: 1 });
+      const { search } = await openLookup();
+      search('OLD-701');
+      await waitFor(() => expect(getInvoicesMock).toHaveBeenCalledTimes(2));
+      search('OLD-7');
+      await screen.findByText(/Счет №OLD-702 от/);
+      await act(async () => { finish({ items: [older], total: 1 }); });
+      expect(screen.queryByText(/Счет №OLD-701 от/)).toBeNull();
+      expect(screen.getByText(/Счет №OLD-702 от/)).toBeTruthy();
+      search('');
+      expect(screen.queryByText(/Счет №OLD-702 от/)).toBeNull();
+      expect(screen.getByText(/Счет №FIRST от/)).toBeTruthy();
+    });
+
+    it('clears results and cancels a pending lookup when invoice access is withdrawn', async () => {
+      let finish!: (value: object) => void;
+      const pending = new Promise<object>(resolve => { finish = resolve; });
+      getInvoicesMock.mockResolvedValueOnce(page).mockReturnValueOnce(pending);
+      const { search, rerender } = await openLookup();
+      search('OLD-701');
+      await waitFor(() => expect(getInvoicesMock).toHaveBeenCalledTimes(2));
+      const signal: AbortSignal = getInvoicesMock.mock.calls[1][1].signal;
+      rerender(form(false));
+      expect(signal.aborted).toBe(true);
+      await act(async () => { finish({ items: [older], total: 1 }); });
+      expect(screen.queryByText(/Счет №OLD-701 от/)).toBeNull();
+      expect(screen.queryByPlaceholderText(/Поиск по номеру счета/)).toBeNull();
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+    });
+
+    it('reports an incomplete search and allows retry without losing the original list', async () => {
+      getInvoicesMock.mockResolvedValueOnce(page).mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ items: [older], total: 1 });
+      const { search } = await openLookup();
+      search('OLD');
+      await screen.findByText(/Не удалось проверить остальные счета/);
+      expect(screen.queryByText('У выбранного контрагента нет счетов')).toBeNull();
+      search('OLD-701');
+      await screen.findByText(/Счет №OLD-701 от/);
+      expect(screen.queryByText(/Не удалось проверить остальные счета/)).toBeNull();
+      search('');
+      expect(screen.getByText(/Счет №FIRST от/)).toBeTruthy();
+    });
+  });
+
   it('ignores a previous client page that arrives after the counterparty changes', async () => {
     let finishFirst!: (value: object) => void;
     const first = new Promise<object>((resolve) => { finishFirst = resolve; });

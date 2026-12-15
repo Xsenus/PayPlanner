@@ -552,7 +552,12 @@ export function ActModal({
   const [invoiceDetails, setInvoiceDetails] = useState<Invoice | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
-  const [invoiceOptions, setInvoiceOptions] = useState<InvoiceLookupRecord[]>([]);
+  const [invoicePage, setInvoicePage] = useState<{ scope: string; items: InvoiceLookupRecord[]; more: boolean } | null>(null);
+  const [invoiceQuery, setInvoiceQuery] = useState('');
+  const [pickedInvoice, setPickedInvoice] = useState<{ scope: string; item: InvoiceLookupRecord } | null>(null);
+  const [invoiceMatches, setInvoiceMatches] = useState<{
+    scope: string; query: string; items: InvoiceLookupRecord[]; status?: string;
+  } | null>(null);
   const [invoiceOptionsLoading, setInvoiceOptionsLoading] = useState(false);
   const [invoiceOptionsError, setInvoiceOptionsError] = useState<string | null>(null);
   const [actDetails, setActDetails] = useState<Act | null>(null);
@@ -619,75 +624,78 @@ export function ActModal({
     defaultDateRef.current = defaultDate;
   }, [defaultDate, isEdit, open]);
 
+  const invoiceScope = JSON.stringify([editorScope, form.clientId, form.legalEntityId, canViewInvoices, actUnavailable]);
+  const invoiceFilter = useMemo(() => ({
+    ...(form.clientId ? { clientId: Number(form.clientId) } : {}),
+    ...(form.legalEntityId ? { legalEntityId: Number(form.legalEntityId) } : {}),
+  }), [form.clientId, form.legalEntityId]);
+
   useEffect(() => {
+    setInvoicePage(null);
+    setInvoiceQuery('');
+    setInvoiceOptionsError(null);
     if (!open || !canViewInvoices || actUnavailable) {
-      setInvoiceOptions([]);
       setInvoiceOptionsLoading(false);
-      setInvoiceOptionsError(null);
       return;
     }
 
     let cancelled = false;
     setInvoiceOptionsLoading(true);
-    setInvoiceOptionsError(null);
-
-    void apiService
-      // Сначала ограничиваем выборку контрагентом на сервере, затем ниже
-      // сверяем роль владельца: в расходном счёте клиент и поставщик могут отличаться.
-      .getInvoices({
-        page: 1,
-        pageSize: 200,
-        ...(form.clientId ? { clientId: Number(form.clientId) } : {}),
-        ...(form.legalEntityId ? { legalEntityId: Number(form.legalEntityId) } : {}),
-      })
-      .then((response) => {
-        if (cancelled) {
-          return;
-        }
-
-        setInvoiceOptions(
-          (response.items ?? [])
-            .filter((invoice): invoice is Invoice => typeof invoice?.id === 'number' && invoice.id > 0)
-            .map((invoice) => ({
-              id: invoice.id,
-              number: invoice.number,
-              date: invoice.date,
-              amount: invoice.amount,
-              type: invoice.type,
-              clientId: invoice.clientId,
-              legalEntityId: invoice.legalEntityId,
-              expenseClientId: invoice.expenseClientId,
-              expenseLegalEntityId: invoice.expenseLegalEntityId,
-              clientName: invoice.clientName,
-              legalEntityName: invoice.legalEntityName,
-              expenseClientName: invoice.expenseClientName,
-              expenseLegalEntityName: invoice.expenseLegalEntityName,
-              legalEntityInn: invoice.legalEntityInn,
-              expenseLegalEntityInn: invoice.expenseLegalEntityInn,
-              description: invoice.description,
-              lineItems: invoice.lineItems ?? [],
-              acts: invoice.acts ?? [],
-            })),
-        );
+    void apiService.getInvoices({ page: 1, pageSize: 200, ...invoiceFilter })
+      .then(({ items = [], total }) => {
+        if (cancelled) return;
+        setInvoicePage({
+          scope: invoiceScope,
+          items: items.map(toInvoiceLookupRecord).filter(item => item !== null),
+          more: total > items.length || (total == null && items.length === 200),
+        });
       })
       .catch((error) => {
-        if (cancelled) {
-          return;
-        }
-
-        setInvoiceOptions([]);
-        setInvoiceOptionsError(extractDisplayErrorMessage(error, 'Не удалось загрузить список счетов'));
+        if (!cancelled) setInvoiceOptionsError(extractDisplayErrorMessage(error, 'Не удалось загрузить список счетов'));
       })
       .finally(() => {
-        if (!cancelled) {
-          setInvoiceOptionsLoading(false);
-        }
+        if (!cancelled) setInvoiceOptionsLoading(false);
       });
+    return () => { cancelled = true; };
+  }, [actUnavailable, canViewInvoices, invoiceFilter, invoiceScope, open]);
 
+  const currentPage = invoicePage?.scope === invoiceScope ? invoicePage : null;
+  const remoteQuery = currentPage?.more ? invoiceQuery : '';
+  useEffect(() => {
+    setInvoiceMatches(null);
+    if (!remoteQuery) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void apiService.getInvoices({ page: 1, pageSize: 200, ...invoiceFilter, search: remoteQuery }, { signal: controller.signal })
+        .then(({ items = [], total }) => {
+          if (controller.signal.aborted) return;
+          setInvoiceMatches({
+            scope: invoiceScope, query: remoteQuery,
+            items: items.map(toInvoiceLookupRecord).filter(item => item !== null),
+            status: total > items.length ? 'Найдено больше 200 счетов. Уточните номер.' : undefined,
+          });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setInvoiceMatches({
+            scope: invoiceScope, query: remoteQuery, items: [],
+            status: 'Не удалось проверить остальные счета. Повторите поиск.',
+          });
+        });
+    }, 250);
     return () => {
-      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
     };
-  }, [actUnavailable, canViewInvoices, editorScope, form.clientId, form.legalEntityId, open]);
+  }, [invoiceFilter, invoiceScope, remoteQuery]);
+
+  const matches = invoiceMatches?.scope === invoiceScope && invoiceMatches.query === remoteQuery ? invoiceMatches : null;
+  const searchStatus = remoteQuery ? (matches ? matches.status : 'Ищем по всем счетам…') : undefined;
+  const invoiceOptions = useMemo(() => {
+    // Keep local matches (including supplier and type keywords), and preserve distinct IDs for equal numbers.
+    const options = new Map(currentPage?.items.map(item => [item.id, item]));
+    for (const item of matches?.items ?? []) options.set(item.id, item);
+    return Array.from(options.values());
+  }, [currentPage, matches]);
 
   useEffect(() => {
     if (!open || !linkedInvoiceId || !canViewInvoices || actUnavailable) {
@@ -814,15 +822,25 @@ export function ActModal({
     () => invoiceOptions.find((item) => String(item.id) === String(form.invoiceId)) ?? null,
     [form.invoiceId, invoiceOptions],
   );
+  // Only the selected invoice may outlive the search dialog or the first page.
+  useEffect(() => {
+    if (!linkedInvoiceId || !open || !canViewInvoices || actUnavailable) {
+      setPickedInvoice(null);
+    } else if (selectedInvoiceLookupRecord) {
+      setPickedInvoice({ scope: editorScope, item: selectedInvoiceLookupRecord });
+    }
+  }, [actUnavailable, canViewInvoices, editorScope, linkedInvoiceId, open, selectedInvoiceLookupRecord]);
+  const pickedRecord = pickedInvoice?.scope === editorScope && pickedInvoice.item.id === linkedInvoiceId
+    ? pickedInvoice.item : null;
   const invoiceSeedRecord = useMemo(
     () => (linkedInvoiceId && invoiceSeed?.id === linkedInvoiceId ? toInvoiceLookupRecord(invoiceSeed) : null),
     [invoiceSeed, linkedInvoiceId],
   );
   const effectiveInvoiceDetails = useMemo(
     () => canViewInvoices
-      ? mergeInvoiceDetails(invoiceDetails?.id === linkedInvoiceId ? invoiceDetails : null, invoiceSeedRecord, selectedInvoiceLookupRecord)
+      ? mergeInvoiceDetails(invoiceDetails?.id === linkedInvoiceId ? invoiceDetails : null, invoiceSeedRecord, pickedRecord, selectedInvoiceLookupRecord)
       : null,
-    [canViewInvoices, invoiceDetails, invoiceSeedRecord, linkedInvoiceId, selectedInvoiceLookupRecord],
+    [canViewInvoices, invoiceDetails, invoiceSeedRecord, linkedInvoiceId, pickedRecord, selectedInvoiceLookupRecord],
   );
   const actType = useMemo<PaymentKind | null>(
     () => effectiveInvoiceDetails?.type ?? currentAct?.type ?? null,
@@ -1375,6 +1393,7 @@ export function ActModal({
     }
 
     const selectedInvoice = invoiceOptions.find((item) => String(item.id) === value) ?? null;
+    setPickedInvoice(selectedInvoice ? { scope: editorScope, item: selectedInvoice } : null);
     const counterpartyOwner = resolveInvoiceLookupCounterpartyOwner(selectedInvoice);
 
     setForm((previous) => ({
@@ -1878,7 +1897,10 @@ export function ActModal({
                 <LookupSelect
                   label="Счет"
                   value={form.invoiceId}
+                  key={invoiceScope}
                   options={invoiceLookupOptions}
+                  onDialogQueryChange={setInvoiceQuery}
+                  dialogSearchStatus={searchStatus}
                   onChange={handleInvoiceSelect}
                   title="Выбор счета"
                   dictionaryLabel="Справочник"
