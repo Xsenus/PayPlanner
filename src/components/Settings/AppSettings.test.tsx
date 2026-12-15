@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defaultRestrictedRolePermissions, defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import { AppSettings } from './AppSettings';
+import { apiService } from '../../services/api';
 
 vi.mock('./CalendarSyncProviderSettings', () => ({
   CalendarSyncProviderSettings: () => <div>Настройки календарей mock</div>,
@@ -34,18 +35,17 @@ vi.mock('../../hooks/useRolePermissions', () => ({
   useRolePermissions: () => permissionsMockState.permissions,
 }));
 
+const confirmSettings = vi.hoisted(() => vi.fn());
 vi.mock('../../hooks/useDialog', () => ({
   useDialog: () => ({
-    confirm: vi.fn(),
+    confirm: confirmSettings,
   }),
 }));
 
-vi.mock('../../hooks/useToast', () => ({
-  useToast: () => ({
-    success: vi.fn(),
-    error: vi.fn(),
-  }),
-}));
+vi.mock('../../hooks/useToast', () => {
+  const toast = { success: vi.fn(), error: vi.fn() };
+  return { useToast: () => toast };
+});
 
 vi.mock('../../hooks/useUserTimeZone', () => ({
   useUserTimeZone: () => 'Asia/Novosibirsk',
@@ -119,7 +119,10 @@ describe('AppSettings', () => {
     permissionsMockState.permissions = defaultRolePermissions;
 
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes('/integrations/dadata/settings')) {
+      if (String(input).includes('/invoices/document-template-settings')) {
+      return Response.json(String(input).includes('/history') ? [] : { activeTemplateKey: '', templates: [] });
+    }
+    if (String(input).includes('/integrations/dadata/settings')) {
         return new Response(JSON.stringify({
           apiKeyConfigured: true,
           secretConfigured: true,
@@ -136,6 +139,58 @@ describe('AppSettings', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
+  });
+
+  it('retries an unavailable rule read without writing the default payment options', async () => {
+    const load = vi.spyOn(apiService, 'getInvoiceRulesSettings')
+      .mockRejectedValueOnce(new Error('Нет связи'))
+      .mockResolvedValue({ maxClientCasesPerInvoice: 2, maxActsPerInvoice: 3, installmentCaseMode: 'PerInstallment' });
+    const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings');
+    try {
+      render(<AppSettings initialSection="general" />);
+      await screen.findByText('Нет связи');
+      expect(screen.queryByText('Дело в платеже рассрочки')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку правил счетов и платежей' }));
+      const label = await screen.findByText('Дело в платеже рассрочки');
+      expect(label.closest('label')?.querySelector('select')?.value).toBe('PerInstallment');
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('lets the administrator persist both payment options alongside the current invoice limits', async () => {
+    const existing = { maxClientCasesPerInvoice: 3, maxActsPerInvoice: 2, installmentCaseMode: 'FromInvoice' as const, closePaymentAfterSave: false };
+    const numbering = vi.spyOn(apiService, 'getInvoiceNumberingSettings').mockResolvedValue({ startNumber: 1, allocationStrategy: 'max-plus-one' });
+    const load = vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue(existing);
+    const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings').mockImplementation(async input => input);
+    try {
+      render(<AppSettings initialSection="general" />);
+      const caseLabel = await screen.findByText('Дело в платеже рассрочки');
+      const caseSelect = caseLabel.closest('label')!.querySelector('select')!;
+      const closeSelect = screen.getByText('После подтверждённой полной оплаты').closest('label')!.querySelector('select')!;
+      expect(caseSelect.value).toBe('FromInvoice');
+      expect(closeSelect.value).toBe('keep');
+      fireEvent.change(caseSelect, { target: { value: 'WhenInvoiceEmpty' } });
+      fireEvent.change(closeSelect, { target: { value: 'close' } });
+      const save = screen.getByRole('button', { name: 'Сохранить правила счетов и платежей' });
+      expect(load).toHaveBeenCalledOnce();
+      confirmSettings.mockResolvedValueOnce(false);
+      fireEvent.click(save);
+      await waitFor(() => expect(confirmSettings).toHaveBeenCalledOnce());
+      expect(write).not.toHaveBeenCalled();
+      confirmSettings.mockResolvedValueOnce(true);
+      fireEvent.click(save);
+      await waitFor(() => expect(write).toHaveBeenCalledWith({ ...existing, installmentCaseMode: 'WhenInvoiceEmpty', closePaymentAfterSave: true }));
+      expect(await screen.findByText('Правила счетов и платежей сохранены')).toBeTruthy();
+    } finally {
+      numbering.mockRestore();
+      load.mockRestore();
+      write.mockRestore();
+      confirmSettings.mockReset();
+    }
   });
 
   it('opens the administrator security journal from an audit session link and clears the filter on navigation', async () => {

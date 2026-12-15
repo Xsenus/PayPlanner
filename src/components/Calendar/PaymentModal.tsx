@@ -8,7 +8,7 @@ import { useClients } from '../../hooks/useClients';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useDictionaries } from '../../hooks/useDictionaries';
 import { useTranslation } from '../../hooks/useTranslation';
-import { apiService } from '../../services/api';
+import { apiService, type InvoiceRulesSettingsDto } from '../../services/api';
 import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import { acknowledgeCreatedPayment, canContinueCreatedPayment, isPaymentSourceConfirmationToken, PaymentCreateAdoptedError, PAYMENT_CREATE_CHANGED, PaymentCreateRecoveryError, paymentCreateSessionVersion, type PaymentCreateContext } from '../../services/paymentCreateAttempts';
 import { PaymentCreateRecovery } from '../Payments/PaymentCreateRecovery';
@@ -42,6 +42,7 @@ import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { getAppliedClientBalanceAmount, getVisibleSystemNoteLines } from '../../utils/systemNotes';
 import { ObjectAuditLauncher } from '../ui/ObjectAuditModal';
 import {
+  isGeneratedInstallmentPayment,
   isPartialRemainderSourcePayment,
   isTransferredRemainderPayment,
   parsePartialRemainderTransferMetadata,
@@ -401,6 +402,24 @@ export function PaymentModal({
     if (request && request.sourceId === payment?.id) request.controller.abort();
   }, [payment?.id]);
   const confirmationContext = useMemo(() => captureConfirmationOwner(), [captureConfirmationOwner]);
+  const [paymentRules, setPaymentRules] = useState<{ scope: string; value: InvoiceRulesSettingsDto | null } | null>(null);
+  const rulesScope = confirmationOwner.scope;
+  const activeRules = paymentRules?.scope === rulesScope ? paymentRules.value : undefined;
+  useEffect(() => {
+    if (!isOpen || !canSavePayment || !confirmationContext?.isCurrent()) return;
+    const controller = new AbortController();
+    const commit = (value: InvoiceRulesSettingsDto | null) => {
+      if (!controller.signal.aborted && confirmationContext.isCurrent()) setPaymentRules({ scope: rulesScope, value });
+    };
+    void (async () => {
+      try {
+        commit(await apiService.getInvoiceRulesSettings({ signal: controller.signal }));
+      } catch {
+        commit(null);
+      }
+    })();
+    return () => controller.abort();
+  }, [isOpen, canSavePayment, confirmationContext, rulesScope]);
   const pendingConfirmations = useRef(new Set<AbortController>());
   useEffect(() => {
     const pending = pendingConfirmations.current;
@@ -677,6 +696,9 @@ export function PaymentModal({
   const canSplitRemainder = payment?.documentKind !== 'Invoice';
   const transferredPayment = payment && (isTransferredRemainderPayment(payment) || isPartialRemainderSourcePayment(payment)) ? payment : null;
   const hasLockedBinding = hasLockedInvoice || transferredPayment !== null;
+  const managedInstallment = Boolean(payment?.invoiceId && isGeneratedInstallmentPayment(payment) && !transferredPayment);
+  const caseFromInvoice = managedInstallment && !(activeRules?.installmentCaseMode === 'PerInstallment'
+    || (activeRules?.installmentCaseMode === 'WhenInvoiceEmpty' && !linkedInvoice?.clientCaseId));
   const canChangePaymentType = !hasLockedBinding || !payment;
   const canEditExpenseAttribution = !hasLockedBinding || (!payment && formData.type === 'Expense');
   const isLegacyInvoiceInstallment = payment?.documentKind === 'Invoice'
@@ -2192,7 +2214,13 @@ export function PaymentModal({
           await completePendingRemainder(scope);
         } else {
           if (!receiptAcknowledged) setSaveError('Платёж сохранён, но подтверждение не завершено. Проверьте результат в разделе восстановления.');
-          else setSaveNotice('Платёж сохранён.');
+          else if (managedInstallment && paymentData.clientCaseId && paymentData.clientCaseId !== saved.clientCaseId) {
+            setSaveError('Платёж сохранён, но выбранное дело не подтверждено. Проверьте привязку в счёте. Не проводите платёж повторно.');
+          } else if (createRemainder && !shouldCreateRemainder && activeRules?.closePaymentAfterSave === true
+            && saved.status === 'Completed' && saved.isPaid && saved.paidAmount >= saved.amount
+            && permissionRevision === permissionRevisionRef.current && confirmationContext?.isCurrent()) {
+            onClose();
+          } else setSaveNotice('Платёж сохранён.');
         }
         return true;
       };
@@ -4016,7 +4044,7 @@ export function PaymentModal({
                         name="clientCaseId"
                         value={formData.clientCaseId}
                         onChange={handleChange}
-                        disabled={!!transferredPayment || !caseOwnerKey}
+                        disabled={!!transferredPayment || !caseOwnerKey || caseFromInvoice}
                         className="w-full px-3 py-2 border border-gray-300 rounded-lg disabled:bg-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
                         <option value="">{t('selectCase') ?? 'Без дела'}</option>
 
@@ -4036,6 +4064,13 @@ export function PaymentModal({
                           </option>
                         ))}
                       </SystemSelect>
+                      {caseFromInvoice && (
+                        <p className="mt-1 text-xs text-gray-600">
+                          {activeRules === undefined ? 'Проверяем правила платежей…' : activeRules === null
+                            ? 'Не удалось загрузить правила платежей. Для выбора дела откройте карточку повторно.'
+                            : 'Дело этого платежа задаётся в карточке счёта.'}
+                        </p>
+                      )}
                     </div>
 
                     <div>

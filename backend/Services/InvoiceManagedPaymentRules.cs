@@ -5,6 +5,29 @@ namespace PayPlanner.Api.Services;
 
 public static class InvoiceManagedPaymentRules
 {
+    internal const string InstallmentCaseModeKey = "invoices.rules.installmentCaseMode";
+    internal const string ClosePaymentAfterSaveKey = "invoices.rules.closePaymentAfterSave";
+    internal const string FromInvoice = "FromInvoice";
+    internal const string WhenInvoiceEmpty = "WhenInvoiceEmpty";
+    internal const string PerInstallment = "PerInstallment";
+
+    internal static bool IsKnownCaseMode(string? mode)
+        => mode is FromInvoice or WhenInvoiceEmpty or PerInstallment;
+
+    internal static bool AllowsPaymentCase(string? mode, Payment invoice)
+    {
+        var hasClient = (invoice.Type == PaymentType.Expense ? invoice.ExpenseClientId : invoice.ClientId) is > 0;
+        var hasEntity = (invoice.Type == PaymentType.Expense ? invoice.ExpenseLegalEntityId : invoice.LegalEntityId) is > 0;
+        if (hasClient == hasEntity) return false;
+        return mode == PerInstallment || (mode == WhenInvoiceEmpty
+            && invoice.ClientCaseId is not > 0 && !invoice.InvoiceClientCases.Any(link => link.ClientCaseId > 0));
+    }
+
+    internal static bool SameCaseOwner(Payment payment, Payment invoice)
+        => payment.Type == invoice.Type && (invoice.Type == PaymentType.Expense
+            ? payment.ExpenseClientId == invoice.ExpenseClientId && payment.ExpenseLegalEntityId == invoice.ExpenseLegalEntityId
+            : payment.ClientId == invoice.ClientId && payment.LegalEntityId == invoice.LegalEntityId);
+
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";

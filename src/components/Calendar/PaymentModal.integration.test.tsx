@@ -163,6 +163,7 @@ vi.mock('../../hooks/useUserTimeZone', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     getPayment: vi.fn(),
+    getInvoiceRulesSettings: vi.fn(),
     inspectPaymentCreate: vi.fn(), openPaymentCreate: vi.fn(), acknowledgePaymentCreate: vi.fn(), fencePaymentCreateAdoption: vi.fn(),
     getInvoices: getInvoicesMock,
     getActResponsibles: getActResponsiblesMock,
@@ -776,6 +777,9 @@ describe('PaymentModal integration', () => {
     getActResponsiblesMock.mockReset();
     getCaseMock.mockReset();
     getCasesMock.mockReset();
+    vi.mocked(apiService.getInvoiceRulesSettings).mockReset().mockResolvedValue({
+      maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1, installmentCaseMode: 'FromInvoice', closePaymentAfterSave: false,
+    });
     getContractsMock.mockReset();
     getInvoicesMock.mockReset();
     getClientsMock.mockReset();
@@ -2973,6 +2977,103 @@ describe('PaymentModal integration', () => {
       await waitFor(() => expect(Array.from(contract.options, option => option.value)).toContain('319'));
       expect(contract.matches(':disabled')).toBe(true);
       expect(contract.value).toBe('318');
+    });
+  });
+
+  describe('administrator payment rules', () => {
+    const renderInstallment = (mode: 'FromInvoice' | 'WhenInvoiceEmpty' | 'PerInstallment', invoiceCase: number | null, close = false) => {
+      vi.mocked(apiService.getInvoiceRulesSettings).mockResolvedValue({
+        maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1, installmentCaseMode: mode, closePaymentAfterSave: close,
+      });
+      getCasesMock.mockResolvedValue([
+        { id: 501, title: 'Дело счёта', clientId: 69 }, { id: 502, title: 'Дело платежа', clientId: 69 },
+      ]);
+      const payment = doc04Payment({
+        invoiceId: 680, clientCaseId: invoiceCase, systemNotes: '[pp:installment-payment] {"Sequence":1}',
+        paidAmount: 100, outstandingAmount: 0, status: 'Completed', isPaid: true, paidDate: '2026-04-10', lastPaymentDate: '2026-04-10',
+      });
+      const onSubmit = vi.fn().mockImplementation(async payload => ({ ...payment, ...payload }));
+      const onClose = vi.fn();
+      const view = render(<PaymentModal isOpen onClose={onClose} onSubmit={onSubmit} payment={payment}
+        linkedInvoice={{ invoiceEntityId: 680, invoiceRecordId: 7710, number: 'T-28', date: '2026-04-03', clientId: 69, clientCaseId: invoiceCase }} />);
+      return { onClose, onSubmit, payment, view };
+    };
+
+    it.each([
+      ['FromInvoice', null, true], ['WhenInvoiceEmpty', 501, true],
+      ['WhenInvoiceEmpty', null, false], ['PerInstallment', 501, false],
+    ] as const)('applies %s with invoice case %s without losing the confirmed case', async (mode, invoiceCase, locked) => {
+      const { onClose, onSubmit } = renderInstallment(mode, invoiceCase);
+      await screen.findByText('Дело платежа');
+      const select = () => document.querySelector<HTMLSelectElement>('select[name="clientCaseId"]')!;
+      await waitFor(() => expect(select().disabled).toBe(locked));
+      if (locked) {
+        expect(await screen.findByText('Дело этого платежа задаётся в карточке счёта.')).toBeTruthy();
+        expect(onSubmit).not.toHaveBeenCalled();
+        return;
+      }
+      fireEvent.change(select(), { target: { value: '502' } });
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await screen.findByText('Платёж сохранён.');
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ clientCaseId: 502, invoiceId: 680 }));
+      expect(select().value).toBe('502');
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('closes once after full confirmation, never on a rejected request', async () => {
+      const { onClose, onSubmit } = renderInstallment('PerInstallment', null, true);
+      onSubmit.mockRejectedValueOnce(new Error('Повторите позже'));
+      await waitFor(() => expect(document.querySelector('select[name="clientCaseId"]')).toHaveProperty('disabled', false));
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await screen.findByText('Повторите позже');
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(onSubmit).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([true, false])('only closes a regular payment after full settlement (full=%s)', async full => {
+      vi.mocked(apiService.getInvoiceRulesSettings).mockResolvedValue({
+        maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1, closePaymentAfterSave: true,
+      });
+      const payment = doc04Payment({
+        paidAmount: full ? 100 : 40, outstandingAmount: full ? 0 : 60, status: full ? 'Completed' : 'Processing',
+        hasPartialPayment: !full, isPaid: full, paidDate: full ? '2026-04-10' : undefined, lastPaymentDate: '2026-04-10',
+      });
+      const onClose = vi.fn();
+      const onSubmit = vi.fn().mockResolvedValue(payment);
+      render(<PaymentModal isOpen onClose={onClose} onSubmit={onSubmit} payment={payment} />);
+      await waitFor(() => expect(apiService.getInvoiceRulesSettings).toHaveBeenCalledOnce());
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      if (full) await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      else {
+        await screen.findByText('Платёж сохранён.');
+        expect(onClose).not.toHaveBeenCalled();
+      }
+      expect(onSubmit).toHaveBeenCalledOnce();
+    });
+
+    it('keeps invoice ownership and stays open if payment rules are unavailable', async () => {
+      vi.mocked(apiService.getInvoiceRulesSettings).mockRejectedValueOnce(new Error('offline'));
+      const { onClose, onSubmit } = renderInstallment('PerInstallment', 501, true);
+      await screen.findByText(/Не удалось загрузить правила платежей/);
+      expect(document.querySelector('select[name="clientCaseId"]')).toHaveProperty('disabled', true);
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await screen.findByText('Платёж сохранён.');
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ clientCaseId: 501 }));
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('does not close or claim success if the server omitted the selected case', async () => {
+      const { onClose, onSubmit, payment } = renderInstallment('WhenInvoiceEmpty', null, true);
+      onSubmit.mockResolvedValueOnce(payment);
+      await screen.findByText('Дело платежа');
+      const select = document.querySelector<HTMLSelectElement>('select[name="clientCaseId"]')!;
+      fireEvent.change(select, { target: { value: '502' } });
+      fireEvent.click(screen.getByRole('button', { name: 'save' }));
+      await screen.findByText(/выбранное дело не подтверждено/);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onSubmit).toHaveBeenCalledOnce();
     });
   });
 

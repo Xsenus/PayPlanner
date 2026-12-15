@@ -2279,6 +2279,67 @@ public class InvoicesControllerCrudTests
         Assert.Equal(new[] { responsibleId2 }, updatedInstallmentResponsibleIds);
     }
 
+    [Theory]
+    [InlineData("WhenInvoiceEmpty", false, false)]
+    [InlineData("WhenInvoiceEmpty", true, true)]
+    [InlineData("PerInstallment", false, false)]
+    [InlineData("PerInstallment", true, true)]
+    public async Task Update_InstallmentCaseOverrideSurvivesInvoiceResave(string mode, bool replacePlan, bool paid)
+    {
+        await using var db = await CreateContextAsync();
+        await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
+        db.SystemSettings.Add(new SystemSetting { Key = "invoices.rules.installmentCaseMode", Value = mode });
+        await db.SaveChangesAsync();
+        var userId = await CreateUserAsync(db, "Admin User", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Case Override Client");
+        var contractId = await CreateContractAsync(db, clientId, "CTR-OVERRIDE");
+        var manual = await CreateClientCaseAsync(db, clientId, "For one installment");
+        int? original = mode == "PerInstallment" ? await CreateClientCaseAsync(db, clientId, "Original") : null;
+        int? revised = original.HasValue ? await CreateClientCaseAsync(db, clientId, "Revised") : null;
+        var controller = CreateController(db, isAdmin: true, userId: userId);
+
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-OVERRIDE", clientId, date, 12_000m);
+        request.ContractId = contractId;
+        request.ClientCaseIds = original.HasValue ? [original.Value] : [];
+        request.InstallmentPlan = CreateInstallmentPlanRequest(12_000m, date, date.AddMonths(1), date.AddMonths(2));
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+
+        db.ChangeTracker.Clear();
+        var invoiceId = (await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == dto.Id)).InvoiceId!.Value;
+        var first = await db.Payments.Include(p => p.InvoiceClientCases)
+            .Where(p => p.InvoiceId == invoiceId && p.Id != dto.Id).OrderBy(p => p.Date).ThenBy(p => p.Id).FirstAsync();
+        first.ClientCaseId = manual;
+        first.InvoiceClientCases.Clear();
+        first.InvoiceClientCases.Add(new InvoiceClientCase { PaymentId = first.Id, ClientCaseId = manual });
+        if (paid)
+        {
+            first.PaidAmount = first.Amount;
+            first.IsPaid = true;
+            first.PaidDate = date;
+            first.Status = PaymentStatus.Completed;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var edit = CreateRequest("INV-OVERRIDE", clientId, date, 12_000m);
+        edit.ContractId = contractId;
+        edit.ClientCaseIds = revised.HasValue ? [revised.Value] : [];
+        if (replacePlan) edit.InstallmentPlan = request.InstallmentPlan;
+        var result = await controller.Update(dto.Id, edit, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(result.Result);
+
+        db.ChangeTracker.Clear();
+        var rows = await LoadInstallmentPaymentsAsync(db, invoiceId, dto.Id);
+        Assert.True(rows.Count > 1);
+        var separate = Assert.Single(rows, row => row.Id == first.Id);
+        Assert.Equal(manual, separate.ClientCaseId);
+        Assert.Equal(manual, Assert.Single(separate.InvoiceClientCases).ClientCaseId);
+        Assert.Equal(first.PaidAmount, separate.PaidAmount);
+        Assert.All(rows.Where(row => row.Id != first.Id), row => Assert.Equal(revised, row.ClientCaseId));
+    }
+
     [Fact]
     public async Task Update_WithoutReplacingInstallmentPlan_SyncsGeneratedInstallmentCaseLinks()
     {

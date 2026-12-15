@@ -1402,6 +1402,70 @@ public class PaymentsControllerTests
             $"System notes must contain timestamp in Europe/Samara. Expected {before} or {after}. Notes: {stored.SystemNotes}");
     }
 
+    [Theory]
+    [InlineData("FromInvoice", false, false, false)]
+    [InlineData("WhenInvoiceEmpty", false, false, true)]
+    [InlineData("WhenInvoiceEmpty", true, false, false)]
+    [InlineData("PerInstallment", true, false, true)]
+    [InlineData("PerInstallment", false, true, false)]
+    [InlineData("WhenInvoiceEmpty", false, true, false)]
+    [InlineData("WhenInvoiceEmpty", false, false, false, true)]
+    public async Task UpdateInvoiceManaged_InstallmentCaseSelectionFollowsAdminRuleAndOwner(
+        string mode, bool assignedInvoice, bool foreignCase, bool accepted, bool onlyLinkedCase = false)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = new Client { Name = "Installment owner" };
+        var invoiceCase = new ClientCase { Client = owner, Title = "Invoice case" };
+        var selection = new ClientCase { Client = foreignCase ? new Client { Name = "Other owner" } : owner, Title = "Payment case" };
+        var invoice = new Invoice { Number = "T-17", Date = new DateTime(2026, 11, 19) };
+        db.AddRange(invoiceCase, selection, invoice,
+            new SystemSetting { Key = "invoices.rules.installmentCaseMode", Value = mode });
+        await db.SaveChangesAsync();
+        var parent = CreatePayment(invoice.Date, 100_000m, "Invoice");
+        parent.DocumentKind = DocumentKind.Invoice;
+        parent.InvoiceId = invoice.Id;
+        parent.ClientId = owner.Id;
+        parent.ClientCaseId = assignedInvoice ? invoiceCase.Id : null;
+        if (onlyLinkedCase) parent.InvoiceClientCases.Add(new InvoiceClientCase { ClientCaseId = invoiceCase.Id });
+        var installment = CreatePayment(invoice.Date, 17_000m, "Installment 1/6");
+        installment.InvoiceId = invoice.Id;
+        installment.ClientId = owner.Id;
+        installment.ClientCaseId = parent.ClientCaseId;
+        installment.SystemNotes = $"{InstallmentPaymentMarker} {{\"Sequence\":1}}";
+        db.Payments.AddRange(parent, installment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        var update = CreatePayment(invoice.Date, installment.Amount, installment.Description);
+        update.InvoiceId = invoice.Id;
+        update.ClientId = owner.Id;
+        update.ClientCaseId = selection.Id;
+        update.SystemNotes = installment.SystemNotes;
+        update.Status = PaymentStatus.Completed;
+        update.PaidAmount = update.Amount;
+        update.PaidDate = update.LastPaymentDate = invoice.Date;
+        var result = await controller.UpdateInvoiceManaged(installment.Id, update, CancellationToken.None);
+        if (accepted)
+        {
+            var saved = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(result).Value);
+            Assert.Equal(selection.Id, saved.ClientCaseId);
+        }
+        else
+        {
+            Assert.IsType<BadRequestObjectResult>(result);
+        }
+
+        db.ChangeTracker.Clear();
+        var actual = await db.Payments.Include(item => item.InvoiceClientCases).SingleAsync(item => item.Id == installment.Id);
+        Assert.Equal(accepted ? selection.Id : installment.ClientCaseId, actual.ClientCaseId);
+        Assert.Equal(accepted ? installment.Amount : 0m, actual.PaidAmount);
+        Assert.Equal(invoice.Id, actual.InvoiceId);
+        Assert.Equal(parent.ClientCaseId, (await db.Payments.SingleAsync(item => item.Id == parent.Id)).ClientCaseId);
+        if (accepted) Assert.Equal(selection.Id, Assert.Single(actual.InvoiceClientCases).ClientCaseId);
+    }
+
     [Fact]
     public async Task UpdateInvoiceManaged_UpdatesGeneratedInstallmentPayment_AndPreservesInvoiceLink()
     {
