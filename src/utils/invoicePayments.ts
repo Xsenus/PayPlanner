@@ -13,6 +13,10 @@ export interface PartialRemainderTransferMetadata {
   remainderDate?: string;
 }
 
+export function isAnnulledInvoice(invoice: Pick<Invoice, 'status' | 'workflowStatus'>): boolean {
+  return invoice.status === 'Cancelled' || invoice.workflowStatus === 'Cancelled';
+}
+
 export function normalizeInvoiceNumberKey(value?: string | null): string | null {
   const normalized = String(value ?? '').trim().toLowerCase();
   if (!normalized) return null;
