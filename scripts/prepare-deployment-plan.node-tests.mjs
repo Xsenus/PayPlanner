@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext, reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision, release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
+  reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
+  release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
+  release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
+  release981InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -625,6 +629,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.977', release977InstalledRevision, '1.14.978', '2026-12-13-payplanner-case-calendar-contacts', 7, 273],
   ['1.14.979', release979InstalledRevision, '1.14.980', '2026-12-15-payplanner-acts-invoices-payments', 7, 274],
   ['1.14.980', release980InstalledRevision, '1.14.981', '2026-12-15-payplanner-postal-tracking', 4, 274],
+  ['1.14.981', release981InstalledRevision, '1.14.982', '2026-12-16-payplanner-postal-pause', 2, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -775,11 +780,19 @@ test('1.14.980 preserves the installed security schema and appends only the invo
 });
 
 test('1.14.981 preserves all 274 installed migration rows and appends only the postal release', () => {
-  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.980-installed.json')));
-  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.979-installed.json')));
+  checkReleaseWithoutMigration('1.14.980', '1.14.979', catalogStartingAt('2026-12-15-payplanner-postal-tracking'),
+    catalogStartingAt('2026-12-15-payplanner-acts-invoices-payments'));
+});
+
+test('1.14.982 preserves all 274 installed migration rows and appends only the tracking pause release', () => {
+  checkReleaseWithoutMigration('1.14.981', '1.14.980', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-15-payplanner-postal-tracking'));
+});
+
+function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {
+  const installed = JSON.parse(readFileSync(resolve(`scripts/deployment-baseline-${source}-installed.json`)));
+  const previous = JSON.parse(readFileSync(resolve(`scripts/deployment-baseline-${priorSource}-installed.json`)));
   validateReviewedBaseline(installed, resolve('.'));
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
-  const oldCatalog = catalogStartingAt('2026-12-15-payplanner-acts-invoices-payments');
   assert.equal(sha256(oldCatalog), previous.expectedReleaseCatalogSha256);
   assert.equal(sha256(catalog), installed.expectedReleaseCatalogSha256);
   assert.deepEqual(JSON.parse(catalog), [...installed.expectedReleaseSeeds, ...JSON.parse(oldCatalog)]);
@@ -789,4 +802,4 @@ test('1.14.981 preserves all 274 installed migration rows and appends only the p
   assert.deepEqual(installed.expectedProtectedTables, previous.expectedProtectedTables);
   assert.equal(installed.expectedMigration, null);
   assert.throws(() => validateReviewedBaseline({ ...installed, expectedMigration: securityCenterMigration }, resolve('.')));
-});
+}

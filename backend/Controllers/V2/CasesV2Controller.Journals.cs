@@ -61,7 +61,12 @@ public partial class CasesV2Controller
                 ((row.TrackingNumber != null || row.ProceedingNumber != null)
                     && row.Entry.NumberKey != null && row.Entry.NumberKey.Contains(number)));
         }
-        if (status != null) query = query.Where(row => row.Status == status);
+        if (kind == "postal" && status != null && PostalStatuses.Active.Contains(status))
+        {
+            var paused = PostalStatuses.PausedCode(status);
+            query = query.Where(row => row.Status == status || row.Status == paused);
+        }
+        else if (status != null) query = query.Where(row => row.Status == status);
         if (direction != null) query = query.Where(row => row.Direction == direction);
 
         var total = await query.CountAsync(ct);
@@ -138,9 +143,18 @@ public partial class CasesV2Controller
                 .Select(row => new { row.Entry, row.OccurredAt, row.Status }).SingleOrDefaultAsync(ct);
             if (current == null) return NotFound();
             if (current.Entry.CurrentVersion != command.ExpectedVersion) return await ConflictOrReplayAsync();
-            previousStatus = current.Status;
-            if (kind == "postal" && PostalStatuses.IsTracked(current.Status) && command.Status == current.Status)
+            previousStatus = PostalStatuses.DisplayStatus(current.Status);
+            var wasPaused = PostalStatuses.IsPaused(current.Status);
+            if (command.TrackingPaused.HasValue &&
+                (command.Status != previousStatus || command.TrackingPaused.Value == wasPaused))
+                return BadRequest(new { message = "Обновите журнал и проверьте текущий режим отслеживания." });
+
+            if (kind == "postal" && PostalStatuses.IsTracked(previousStatus) && command.Status == previousStatus)
+            {
                 revision.OccurredAt = current.OccurredAt;
+                if (command.TrackingPaused ?? wasPaused)
+                    revision.Status = PostalStatuses.PausedCode(previousStatus);
+            }
             else if (command.OccurredAt < current.OccurredAt)
                 return BadRequest(new { message = "Новое событие не может быть раньше предыдущего." });
             if (current.Entry.NumberKey != null && current.Entry.NumberKey != command.NumberKey)

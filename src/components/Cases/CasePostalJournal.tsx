@@ -1,7 +1,7 @@
-import { ArrowLeft, ChevronRight, ExternalLink, History, Mail, Package, Pencil, Plus, RefreshCw, Search, Truck } from 'lucide-react';
+import { ArrowLeft, ChevronRight, ExternalLink, History, Mail, Package, Pause, Pencil, Play, Plus, RefreshCw, Search, Truck } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
 import type { CaseJournalDraft, CaseJournalRow } from '../../services/api';
-import { isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
+import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, parseInstant, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
 import { SystemDateInput } from '../ui/SystemDateInput';
@@ -168,7 +168,8 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
       )}
       {tracked && (
         <p className="rounded-lg bg-blue-50 p-2 text-xs text-blue-900">
-          {draft.status === 'delivered' || draft.status === 'returned' ? 'Отслеживание завершено.'
+          {previous?.trackingPaused ? 'Отслеживание остановлено. При сохранении сведений оно останется на паузе.'
+            : !isActivePostalTrackingStatus(draft.status) ? 'Отслеживание завершено.'
             : journal.trackingAvailable ? 'Для автоматического обновления статуса система передаст трек-номер Почте России.'
               : 'Для автоматического обновления статуса система передаст трек-номер Почте России после подключения сервиса.'}
           {' '}{trackingDisclaimer}
@@ -254,44 +255,67 @@ const postalTitles = {
   packet: { incoming: 'Входящая бандероль', outgoing: 'Исходящая бандероль', unspecified: 'Бандероль' },
 };
 
-function PostalItem({ row, caseId, timeZoneId, history, onHistory, onEdit }: {
+// A pause is a new revision of the same event, including its original note and time.
+function trackingChange(row: PostalRow): PostalDraft {
+  const { entryId, version, occurredAt, status, direction, itemType, correspondent, trackingNumber, subject, note, documentId } = row;
+  return {
+    entryId, expectedVersion: version, occurredAt, status, direction, itemType, correspondent, trackingNumber, subject,
+    note: note ?? null, documentId: documentId ?? null, trackingPaused: !row.trackingPaused,
+  };
+}
+
+function PostalItem({ row, caseId, timeZoneId, history, saving, onHistory, onEdit, onToggle }: {
   row: PostalRow;
   caseId: number;
   timeZoneId: string;
   history: boolean;
+  saving: boolean;
   onHistory: () => void;
   onEdit?: () => void;
+  onToggle?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
+  const trackingId = useId();
   const tracked = isPostalTrackingStatus(row.status);
-  const Icon = row.itemType === 'letter' ? Mail : row.itemType === 'packet' ? Package : Truck;
+  const Icon = row.trackingPaused ? Pause : row.itemType === 'letter' ? Mail : row.itemType === 'packet' ? Package : Truck;
+  const iconStyle = row.trackingPaused ? 'bg-slate-200 text-slate-600' : 'bg-slate-100 text-blue-900';
+  const badgeStyle = row.trackingPaused ? 'bg-slate-200 text-slate-700' : statuses[row.status].style;
   const title = postalTitles[row.itemType][row.direction];
   const correspondent = row.direction === 'incoming' ? 'От кого' : row.direction === 'outgoing' ? 'Кому' : 'Корреспондент';
   const summary = (
     <span className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 sm:grid-cols-[auto_5rem_minmax(0,1fr)_auto_auto] sm:gap-x-3">
-      <span className="row-span-2 rounded-lg bg-slate-100 p-1.5 text-blue-900 sm:row-span-1"><Icon aria-hidden="true" className="h-4 w-4" /></span>
-      <time dateTime={row.occurredAt} className="text-xs leading-5 text-slate-500">{formatDateTimeInTimeZone(row.occurredAt, timeZoneId)}</time>
+      <span className={`row-span-2 rounded-lg p-1.5 sm:row-span-1 ${iconStyle}`}><Icon aria-hidden="true" className="h-4 w-4" /></span>
+      <time dateTime={row.occurredAt} className="text-xs leading-5 text-slate-600">{formatDateTimeInTimeZone(row.occurredAt, timeZoneId)}</time>
       <span className="col-span-2 col-start-2 row-start-2 min-w-0 space-y-0.5 text-slate-600 [overflow-wrap:anywhere] sm:col-span-1 sm:col-start-3 sm:row-start-1">
-        <span className="block font-semibold text-slate-900">{title}</span>
+        <span className={row.trackingPaused ? 'block font-medium text-slate-600' : 'block font-semibold text-slate-900'}>{title}</span>
         {row.correspondent && <span className="block">{correspondent}: {row.correspondent}</span>}
-        {row.trackingNumber ? <span className="block">Трек-номер: {row.trackingNumber}</span> : null}
+        {row.trackingNumber ? <span id={trackingId} className="block text-slate-700">Трек-номер: {row.trackingNumber}</span> : null}
         {row.subject && <span className="block">{row.itemType === 'packet' ? 'Содержание' : 'Тема'}: {row.subject}</span>}
+        {row.trackingPaused && <span className="block text-xs text-slate-600">Отслеживание остановлено</span>}
       </span>
-      <span className={`col-start-2 row-start-3 max-w-44 justify-self-start rounded-lg px-2 py-1 text-xs font-medium sm:col-start-4 sm:row-start-1 ${statuses[row.status].style}`}>
+      <span className={`col-start-2 row-start-3 max-w-44 justify-self-start rounded-lg px-2 py-1 text-xs font-medium sm:col-start-4 sm:row-start-1 ${badgeStyle}`}>
         {statuses[row.status].label}
       </span>
       {!history ? <ChevronRight aria-hidden="true" className={`mt-1 h-4 w-4 text-slate-500 ${expanded ? 'rotate-90' : ''}`} /> : null}
     </span>
   );
   return (
-    <li className="py-1">
+    <li className={row.trackingPaused ? 'rounded-lg bg-slate-50 py-1 pr-1' : 'py-1'}>
       {history ? <div className="px-1 py-2">{summary}</div> : (
-        <button type="button" aria-expanded={expanded} aria-controls={detailsId}
-          className="block w-full rounded-lg px-1 py-2 text-left hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500"
-          onClick={() => setExpanded(!expanded)}>
-          {summary}
-        </button>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <button type="button" aria-expanded={expanded} aria-controls={detailsId}
+            className="min-w-0 flex-[1_1_27rem] rounded-lg px-1 py-2 text-left hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-blue-500"
+            onClick={() => setExpanded(!expanded)}>
+            {summary}
+          </button>
+          {onToggle && (
+            <button type="button" className={`${secondary} ml-auto`} aria-describedby={trackingId} disabled={saving} onClick={onToggle}>
+              {row.trackingPaused ? <Play aria-hidden="true" className="h-4 w-4" /> : <Pause aria-hidden="true" className="h-4 w-4" />}
+              {row.trackingPaused ? 'Возобновить отслеживание' : 'Не отслеживать'}
+            </button>
+          )}
+        </div>
       )}
       {expanded || history ? (
         <div id={detailsId} className="mb-2 ml-10 space-y-2 text-sm text-slate-700 [overflow-wrap:anywhere] sm:ml-[8.5rem]">
@@ -302,8 +326,8 @@ function PostalItem({ row, caseId, timeZoneId, history, onHistory, onEdit }: {
           {row.documentId ? <JournalDocumentDownload caseId={caseId} documentId={row.documentId} documentName={row.documentName} /> : null}
           {!history ? (
             <div className="flex flex-wrap gap-2">
-              <button type="button" onClick={onHistory} className={secondary}><History aria-hidden="true" className="h-4 w-4" />История отправления</button>
-              {onEdit ? <button type="button" onClick={onEdit} className={secondary}><Pencil aria-hidden="true" className="h-4 w-4" />
+              <button type="button" onClick={onHistory} disabled={saving} className={secondary}><History aria-hidden="true" className="h-4 w-4" />История отправления</button>
+              {onEdit ? <button type="button" onClick={onEdit} disabled={saving} className={secondary}><Pencil aria-hidden="true" className="h-4 w-4" />
                 {tracked ? 'Изменить сведения' : 'Изменить статус'}
               </button> : null}
             </div>
@@ -316,7 +340,7 @@ function PostalItem({ row, caseId, timeZoneId, history, onHistory, onEdit }: {
 
 function PostalFilters({ journal }: { journal: PostalJournal }) {
   return (
-    <div className="grid items-center gap-2 sm:grid-cols-3 2xl:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
+    <fieldset disabled={journal.saving} className="grid min-w-0 items-center gap-2 sm:grid-cols-3 2xl:grid-cols-[minmax(12rem,1fr)_auto_auto_auto]">
       <label className="relative min-w-0 sm:col-span-3 2xl:col-span-1">
         <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-500" />
         <input type="search" aria-label="Поиск по отправлениям" placeholder="Поиск по отправлениям…" maxLength={100}
@@ -337,7 +361,7 @@ function PostalFilters({ journal }: { journal: PostalJournal }) {
         <option value="desc">Сначала новые</option>
         <option value="asc">Сначала старые</option>
       </SystemSelect>
-    </div>
+    </fieldset>
   );
 }
 
@@ -347,11 +371,19 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
   const [editor, setEditor] = useState<{ previous: PostalRow | null; zone: string; quick: boolean } | null>(null);
   const [notice, setNotice] = useState('');
   const history = journal.entryId !== null;
+  const editable = canEdit && !history && !interrupted && !journal.accessDenied;
+  const addDisabled = journal.loading || journal.saving || !!journal.error;
   const filtered = !!(journal.search.trim() || journal.status || journal.direction);
   const edit = (previous: PostalRow | null, quick = false) => {
     setEditor({ previous, zone: timeZoneId, quick });
     setNotice('');
     journal.beginDraft();
+  };
+  const saveFromList = async (draft: PostalDraft) => {
+    setNotice('');
+    if (await journal.save(draft)) {
+      setNotice(draft.trackingPaused === undefined ? 'Отправление сохранено.' : 'Режим отслеживания сохранён.');
+    }
   };
   return (
     <JournalPanel title="Журнал Почта РФ" icon={Mail}
@@ -361,26 +393,26 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
           className="inline-flex items-center gap-1 text-blue-700 hover:underline">
           Отследить отправление <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
         </a>
-        {!editor && !interrupted && canEdit && !history && !journal.accessDenied ? (
+        {!editor && editable ? (
           <>
-            <button type="button" className={primary} disabled={journal.loading || !!journal.error} onClick={() => edit(null, true)}>
+            <button type="button" className={primary} disabled={addDisabled} onClick={() => edit(null, true)}>
               <Plus aria-hidden="true" className="h-4 w-4" />Добавить по трек-номеру
             </button>
-            <button type="button" className={secondary} disabled={journal.loading || !!journal.error} onClick={() => edit(null)}>
+            <button type="button" className={secondary} disabled={addDisabled} onClick={() => edit(null)}>
               <Plus aria-hidden="true" className="h-4 w-4" />Добавить отправление
             </button>
           </>
         ) : null}
         {!editor && !journal.accessDenied ? (
           <button type="button" aria-label="Обновить почтовый журнал" title="Обновить" className={secondary}
-            onClick={() => { setNotice(''); journal.reload(); }} disabled={journal.loading}>
+            onClick={() => { setNotice(''); journal.clearSaveError(); journal.reload(); }} disabled={journal.loading || journal.saving}>
             <RefreshCw aria-hidden="true" className="h-4 w-4" />
           </button>
         ) : null}
       </>}>
       {!journal.accessDenied && journal.trackingAvailable === false && (
         <p role="status" className="rounded-lg bg-amber-50 p-2 text-amber-900">
-          Автоматическая проверка не подключена на сервере. Записи сохраняются в журнале. Статусы начнут обновляться после подключения Почты России.
+          Автоматическая проверка не подключена на сервере. Записи сохраняются в журнале. После подключения Почты России будут проверяться только отправления с включённым отслеживанием.
         </p>
       )}
       {journal.accessDenied ? (
@@ -401,18 +433,21 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
           ) : <PostalFilters journal={journal} />}
           {interrupted && canEdit && !journal.loading && !journal.error && !history ? (
             <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-950">
-              <p>Сохранение отправления не подтверждено. Сверьте журнал или повторите тот же запрос.</p>
-              {journal.saveError ? <p role="alert">{journal.saveError}</p> : null}
+              <p>{interrupted.trackingPaused === undefined
+                ? 'Сохранение отправления не подтверждено. Сверьте журнал или повторите тот же запрос.'
+                : `Запрос на ${interrupted.trackingPaused ? 'остановку' : 'возобновление'} отслеживания ${interrupted.trackingNumber} не подтверждён. Сверьте запись в журнале.`}</p>
+              {(journal.retryError || journal.saveError) && <p role="alert">{journal.retryError || journal.saveError}</p>}
               <div className="flex flex-wrap gap-2">
-                <button type="button" className={primary} disabled={journal.saving} onClick={async () => {
-                  if (await journal.save(interrupted)) setNotice('Отправление сохранено.');
-                }}>Повторить сохранение</button>
+                {!journal.retryError && <button type="button" className={primary} disabled={journal.saving} onClick={() => void saveFromList(interrupted)}>
+                  Повторить сохранение
+                </button>}
                 <button type="button" className={secondary} disabled={journal.saving} onClick={journal.beginDraft}>
                   Сверка завершена
                 </button>
               </div>
             </div>
           ) : null}
+          {!interrupted && journal.saveError && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-800">{journal.saveError}</p>}
           {notice ? <p role="status" className="text-emerald-800">{notice}</p> : null}
           {journal.loading ? <p role="status" className="py-3 text-slate-600">Загрузка почтового журнала…</p>
             : journal.error ? (
@@ -431,12 +466,14 @@ function PostalPanel({ caseId, timeZoneId, canEdit, retainedAttempt }: PostalPro
                 )}
                 <ol className="divide-y divide-slate-100 border-t border-slate-100">
                   {journal.items.map(row => (
-                    <PostalItem key={row.id} row={row} caseId={caseId} timeZoneId={timeZoneId} history={history}
+                    <PostalItem key={row.id} row={row} caseId={caseId} timeZoneId={timeZoneId} history={history} saving={journal.saving}
                       onHistory={() => { setNotice(''); journal.setEntryId(row.entryId); }}
-                      onEdit={canEdit && !history && !interrupted ? () => edit(row) : undefined} />
+                      onToggle={editable && isActivePostalTrackingStatus(row.status) ? () => void saveFromList(trackingChange(row)) : undefined}
+                      onEdit={editable ? () => edit(row) : undefined} />
                   ))}
                 </ol>
-                <JournalPagination page={journal.page} pageSize={journal.pageSize} total={journal.total} onChange={journal.setPage} />
+                <JournalPagination page={journal.page} pageSize={journal.pageSize} total={journal.total}
+                  onChange={page => { if (!journal.saving) journal.setPage(page); }} />
               </>
             )}
         </>

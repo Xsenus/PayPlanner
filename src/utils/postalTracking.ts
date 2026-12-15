@@ -7,6 +7,10 @@ export function isPostalTrackingStatus(status: string): status is PostalTracking
   return trackingStatuses.some(value => value === status);
 }
 
+export function isActivePostalTrackingStatus(status: string): boolean {
+  return isPostalTrackingStatus(status) && status !== 'delivered' && status !== 'returned';
+}
+
 export function parsePostalTracking(input: string): string | null {
   let value = input.trim();
   // Check the literal origin before any URL normalization can hide a port or credentials.

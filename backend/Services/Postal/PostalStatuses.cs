@@ -7,6 +7,13 @@ internal static class PostalStatuses
     // Only an explicit switch to tracking opts a journal entry into requests to Russian Post.
     internal static readonly string[] Active = ["tracking", "accepted", "transit", "ready", "failedAttempt", "returning"];
 
+    // A paused revision retains the carrier status, outside the worker's active set.
+    // The longest code, p:failedAttempt, fits the existing 16-character status column.
+    private const string PausePrefix = "p:";
+    internal static string PausedCode(string status) => PausePrefix + status;
+    internal static bool IsPaused(string status) => status.StartsWith(PausePrefix, StringComparison.Ordinal);
+    internal static string DisplayStatus(string status) => IsPaused(status) ? status[PausePrefix.Length..] : status;
+
     internal static bool IsTracked(string? status)
         => status is "delivered" or "returned" || status != null && Active.Contains(status);
 

@@ -1661,7 +1661,7 @@
 | GET | {id:int}/hearing-preparation | CasesV2Controller | GetHearingPreparation | backend/Controllers/V2/CasesV2Controller.HearingPreparation.cs:32 | не задано | да | нет |
 | PUT | {id:int}/hearing-preparation | CasesV2Controller | UpdateHearingPreparation | backend/Controllers/V2/CasesV2Controller.HearingPreparation.cs:57 | не задано | да | нет |
 | GET | {id:int}/journals/{kind} | CasesV2Controller | GetCaseJournal | backend/Controllers/V2/CasesV2Controller.Journals.cs:34 | не задано | да | docs/case-journals-2026-12-12.md |
-| POST | {id:int}/journals/{kind} | CasesV2Controller | SaveCaseJournal | backend/Controllers/V2/CasesV2Controller.Journals.cs:84 | не задано | да | docs/case-journals-2026-12-12.md |
+| POST | {id:int}/journals/{kind} | CasesV2Controller | SaveCaseJournal | backend/Controllers/V2/CasesV2Controller.Journals.cs:89 | не задано | да | docs/case-journals-2026-12-12.md |
 | POST | {id:int}/next-hearing-confirmation | CasesV2Controller | ConfirmNextHearing | backend/Controllers/V2/CasesV2Controller.NextHearingConfirmation.cs:20 | не задано | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
 | POST | {id:int}/next-hearing-confirmation/checked | CasesV2Controller | ConfirmNextHearing | backend/Controllers/V2/CasesV2Controller.NextHearingConfirmation.cs:21 | не задано | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |
 | POST | {id:int}/position-review | CasesV2Controller | ReviewCasePosition | backend/Controllers/V2/CasesV2Controller.PositionReview.cs:17 | не задано | да | docs/company-reference-ownership-checkpoint-2026-11-01.md |

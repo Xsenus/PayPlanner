@@ -11,7 +11,7 @@ import {
 import { captureAuthSessionIdentity } from '../../services/authService';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
-import { isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
+import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
 
 type PageQuery = { search?: string; page: number; pageSize: number };
 type PageRead<T> = { key: string; result?: CaseJournalPage<T>; error?: string; denied?: boolean };
@@ -26,6 +26,8 @@ function validRow(kind: CaseJournalKind, row: CaseJournalRow<CaseJournalKind>) {
       ![row.authorName, row.documentName, row.note].every(value => value == null || typeof value === 'string')) return false;
   if (kind === 'postal') {
     if (!('direction' in row) || typeof row.correspondent !== 'string' || typeof row.subject !== 'string' ||
+        (row.trackingPaused !== undefined && typeof row.trackingPaused !== 'boolean') ||
+        (row.trackingPaused && !isActivePostalTrackingStatus(row.status)) ||
         (row.trackingNumber != null && (typeof row.trackingNumber !== 'string' ||
           parsePostalTracking(row.trackingNumber) !== row.trackingNumber))) return false;
     const tracked = isPostalTrackingStatus(row.status);
@@ -132,7 +134,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
   const [saveError, setSaveError] = useState<string | null>(null);
   const [writeDenied, setWriteDenied] = useState(false);
   // A reconnect remounts the screen even if case and access scope did not change.
-  // Restore only an unconfirmed creation. Never automatically POST on mount.
+  // Restore unconfirmed creations and explicit tracking changes. Never POST on mount.
   const [interrupted, setInterrupted] = useState(() =>
     canEdit && retained?.current?.caseId === caseId ? retained.current.command : null);
   const attempt = useRef<string | null>(interrupted?.operationId ?? null);
@@ -167,22 +169,40 @@ export function useCaseJournal<K extends CaseJournalKind>(
     list.setSearch('');
     setFilters({ ...initialFilters, entryId: id });
   };
+  const trackingChangeError = (draft: CaseJournalDraft<K>) => {
+    if (kind !== 'postal' || !('trackingPaused' in draft) || draft.trackingPaused === undefined) return null;
+    const current = list.items.find(row => row.entryId === draft.entryId);
+    if (!current || entryId !== null) return 'Найдите отправление в журнале, чтобы сверить сведения перед повтором.';
+    if (!('direction' in current) || !isActivePostalTrackingStatus(current.status) ||
+        current.version !== draft.expectedVersion || current.status !== draft.status ||
+        current.trackingNumber !== draft.trackingNumber || !!current.trackingPaused === draft.trackingPaused) {
+      return 'Запись уже изменилась. Проверьте актуальные сведения перед новым действием.';
+    }
+    return null;
+  };
   const save = async (draft: CaseJournalDraft<K>): Promise<boolean> => {
-    if (!canEdit || list.accessDenied || writeDenied || !positiveId(caseId)) return false;
+    if (!canEdit || list.accessDenied || writeDenied || !positiveId(caseId) || trackingChangeError(draft)) return false;
+    const toggle = kind === 'postal' && 'trackingPaused' in draft && draft.trackingPaused !== undefined;
+    const previous = kind === 'postal' && !toggle && draft.entryId != null
+      ? list.items.find(row => row.entryId === draft.entryId) : undefined;
+    const expectedPause = toggle ? draft.trackingPaused
+      : previous && 'direction' in previous && previous.status === draft.status ? previous.trackingPaused : undefined;
     const operation = owner.begin('journal-save');
     if (!operation) return false;
     const controller = new AbortController();
     pending.current = controller;
     setSaveError(null);
+    let command: CaseJournalDraft<K> & { operationId: string } | undefined;
     try {
       // An edited retry may follow a lost acknowledgement. Keep the same key until the
       // editor closes so the server can reject a second, different untracked letter.
       attempt.current ??= createClientRequestId();
-      const command = Object.assign({}, draft, { operationId: attempt.current });
-      if (retained && draft.entryId == null) retained.current = { caseId, command };
+      command = Object.assign({}, draft, { operationId: attempt.current });
+      if (retained && (draft.entryId == null || toggle)) retained.current = { caseId, command };
       const row = await apiService.saveCaseJournal<K>(caseId, kind, command, controller.signal);
       if (!operation.isCurrent()) return false;
       if (!validRow(kind, row) ||
+          (expectedPause !== undefined && (!('direction' in row) || row.trackingPaused !== expectedPause)) ||
           ('trackingNumber' in draft && draft.trackingNumber &&
             (!('trackingNumber' in row) || row.trackingNumber !== draft.trackingNumber)) ||
           (draft.entryId !== undefined && row.entryId !== draft.entryId) ||
@@ -190,11 +210,15 @@ export function useCaseJournal<K extends CaseJournalKind>(
         throw new Error('Не удалось подтвердить сохранение.');
       }
       forgetAttempt();
-      setEntryId(null);
+      if (!toggle) setEntryId(null);
       list.reload();
       return true;
     } catch (error) {
       if (!operation.isCurrent()) return false;
+      if (toggle && command) {
+        if (isDenied(error) || isHttpErrorStatus(error, 409) || isHttpErrorStatus(error, 400)) forgetAttempt();
+        else setInterrupted(command);
+      }
       if (isDenied(error)) {
         setWriteDenied(true);
         setSaveError(deniedMessage);
@@ -216,6 +240,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
 
   return {
     ...list, ...filters, save, saveError, saving: owner.busy, setEntryId, interrupted,
+    retryError: interrupted && trackingChangeError(interrupted),
     accessDenied: list.accessDenied || writeDenied,
     clearSaveError: () => setSaveError(null),
     beginDraft: () => {

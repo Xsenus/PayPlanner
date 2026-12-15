@@ -201,6 +201,7 @@ interface CaseJournalFields {
     itemType: 'letter' | 'packet' | 'unspecified';
     correspondent: string;
     trackingNumber?: string | null;
+    trackingPaused?: boolean;
     subject: string;
     status: 'registered' | 'sent' | 'received' | 'error' | PostalTrackingStatus;
   };
@@ -255,8 +256,8 @@ function journalCommand(kind: CaseJournalKind, draft: CaseJournalDraft<CaseJourn
   const { operationId, entryId, expectedVersion, occurredAt, status, documentId, note } = draft;
   const common = { operationId, entryId, expectedVersion, occurredAt, status, documentId, note };
   if (kind === 'postal' && 'direction' in draft) {
-    const { direction, itemType, correspondent, trackingNumber, subject } = draft;
-    return { ...common, direction, itemType, correspondent, trackingNumber, subject };
+    const { direction, itemType, correspondent, trackingNumber, trackingPaused, subject } = draft;
+    return { ...common, direction, itemType, correspondent, trackingNumber, trackingPaused, subject };
   }
   if (kind === 'enforcement' && 'proceedingNumber' in draft) {
     const { proceedingNumber, department, debtor, officer, amount, balance, action } = draft;
