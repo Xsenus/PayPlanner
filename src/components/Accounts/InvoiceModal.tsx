@@ -74,6 +74,7 @@ import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import {
   filterRepresentativeInvoiceWhenInstallmentsExist,
   getStatusSourcePaymentsForInvoice,
+  isAnnulledInvoice,
   isGeneratedInstallmentPayment,
   isInvoiceManagedPayment,
 } from '../../utils/invoicePayments';
@@ -1727,7 +1728,8 @@ export function InvoiceModal({
     && hydratedEditor.current!.plan !== serverPlanKey && localPlanKey !== serverPlanKey;
   const editorConflict = Boolean(metadataConflict || planConflict);
   const editorReadsReady = !canViewPayments || planConfirmed;
-  const draftState = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady,
+  const invoiceAnnulled = mode === 'edit' && ((!!invoice && isAnnulledInvoice(invoice)) || isAnnulledInvoice(form));
+  const draftState = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady, invoiceAnnulled,
     installmentReadKey: installmentReadBlocked ? null : installmentReadKey };
   const latestEditorDraft = useRef(draftState);
   latestEditorDraft.current = draftState;
@@ -1737,7 +1739,7 @@ export function InvoiceModal({
   const numberPreviewScope = JSON.stringify([editorDraftOwner.scope, form.date, numberPreviewEnabled, numberPreviewReload]);
   const { capture: captureNumberPreview, isCurrent: isNumberPreviewCurrent } = useAsyncOperationOwner(numberPreviewScope);
   const numberPreviewError = numberPreviewFailure?.scope === numberPreviewScope ? numberPreviewFailure.message : null;
-  const canEditInvoice = isAdmin || permissions.accounts.canEdit;
+  const canEditInvoice = (isAdmin || permissions.accounts.canEdit) && !invoiceAnnulled;
   const canDeleteInvoice = isAdmin || permissions.accounts.canDelete;
   const invoiceWriteOwner = useDocumentDeliveryOwner(JSON.stringify([editorDraftOwner.scope, invoice?.id, invoice?.invoiceEntityId,
     currentUser?.requiresFinancialActionReason]));
@@ -3869,7 +3871,7 @@ export function InvoiceModal({
               ? 'SignedByClient'
               : 'NotSigned';
         const reason = await requestFinancialActionReason('смены статуса документа');
-        if (reason === undefined || !operation.isCurrent()) return;
+        if (reason === undefined || !operation.isCurrent() || latestEditorDraft.current.invoiceAnnulled) return;
 
         const updated = await awaitOwnedUiResult(() => apiService.updateInvoiceWorkflowStatus(
           invoice.id,
@@ -4482,7 +4484,7 @@ export function InvoiceModal({
                 <button
                   type="submit"
                   form="invoice-edit-form"
-                  disabled={submitting || paymentsReadBlocked || editorConflict}
+                  disabled={submitting || paymentsReadBlocked || editorConflict || invoiceAnnulled}
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -4973,6 +4975,11 @@ export function InvoiceModal({
         </div>
       ) : (
       <form id="invoice-edit-form" onSubmit={handleSubmit} className={`${isPageMode ? 'px-6 py-5' : 'max-h-[75vh] overflow-y-auto px-6 py-5'} space-y-6`}>
+        {invoiceAnnulled && (
+          <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Счёт аннулирован. Сохранение недоступно. Скопируйте нужные правки перед закрытием.
+          </p>
+        )}
         {pendingCredit && (
           <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             <p role="status">Сохранение счёта №{pendingCredit.number} с зачётом {formatCurrencySmart(pendingCredit.creationCredit!.amount).full} пока не подтверждено.</p>
@@ -5843,7 +5850,7 @@ export function InvoiceModal({
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="submit"
-                disabled={submitting || paymentsReadBlocked || editorConflict}
+                disabled={submitting || paymentsReadBlocked || editorConflict || invoiceAnnulled}
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
