@@ -19,6 +19,7 @@ using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalEntities;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Postal;
 using PayPlanner.Api.Services.UserActivity;
 using PayPlanner.Api.Services.Storage;
 using System.Diagnostics;
@@ -305,6 +306,16 @@ builder.Services.AddSingleton(sp => new SudrfCourtRequestPolicy(
 builder.Services.AddHttpClient<ILegalEntityEnrichmentService, DadataLegalEntityEnrichmentService>();
 builder.Services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>();
 builder.Services.AddHttpClient<IYandexDiskService, YandexDiskService>();
+builder.Services.Configure<PostalTrackingOptions>(builder.Configuration.GetSection("PostalTracking"));
+builder.Services.PostConfigure<PostalTrackingOptions>(options =>
+{
+    if (!builder.Environment.IsProduction() || !builder.Configuration.GetValue("BackgroundServices:Enabled", true)
+        || builder.Configuration.GetValue(RestoredRuntimeIsolation.EnabledKey, false))
+        options.Enabled = false;
+});
+builder.Services.AddHttpClient<IRussianPostClient, RussianPostClient>(http => http.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<PostalTrackingProcessor>();
 builder.Services.AddHttpClient();
 builder.Services.AddRestoredRuntimeIsolation();
 builder.Services.AddScoped<IExternalCalendarSyncCoordinator, ExternalCalendarSyncCoordinator>();
@@ -367,6 +378,7 @@ if (builder.Configuration.GetValue("BackgroundServices:Enabled", true))
     builder.Services.AddHostedService<MessengerDocumentOutboxWorker>();
     builder.Services.AddHostedService<MaxOutboxWorker>();
     builder.Services.AddHostedService<CaseDocumentNotificationDispatchWorker>();
+    builder.Services.AddHostedService<PostalTrackingWorker>();
     builder.Services.AddHostedService<TaskDeadlineReviewerDispatchWorker>();
     builder.Services.AddHostedService<TaskStatusNotificationDispatchWorker>();
     builder.Services.AddHostedService<CaseCourtNotificationDispatchWorker>();

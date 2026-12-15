@@ -27,6 +27,7 @@ using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
 using PayPlanner.Api.Services.Notifications;
+using PayPlanner.Api.Services.Postal;
 using PayPlanner.Api.Services.Storage;
 using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Filters;
@@ -127,6 +128,7 @@ public partial class CasesV2Controller : ControllerBase
     private readonly ICourtSyncProviderRegistry? _courtSyncProviderRegistry;
     private readonly IConfiguration _configuration;
     private readonly IOptionsMonitor<AppFeatureFlagsOptions>? _featureFlags;
+    private readonly IOptions<PostalTrackingOptions>? _postalTracking;
     private readonly INotificationService? _notificationService;
     private readonly CourtSyncMetrics? _courtSyncMetrics;
     private readonly IExternalWorkOrderApprovalService? _externalWorkOrderApprovalService;
@@ -161,7 +163,8 @@ public partial class CasesV2Controller : ControllerBase
         IManagedCaseDocumentUploadService? managedCaseUploads = null,
         ICaseDocumentUploadStatusReader? caseUploadStatusReader = null,
         CaseDocumentUploadRetirementService? caseUploadRetirement = null,
-        GeneratedFinancialDocumentPublication? financialDocumentPublication = null)
+        GeneratedFinancialDocumentPublication? financialDocumentPublication = null,
+        IOptions<PostalTrackingOptions>? postalTracking = null)
     {
         _db = db;
         _productStorageReader = productStorageReader;
@@ -177,6 +180,7 @@ public partial class CasesV2Controller : ControllerBase
         _configuration = configuration ?? new ConfigurationBuilder().Build();
         _featureFlags = featureFlags;
         _notificationService = notificationService;
+        _postalTracking = postalTracking;
         _courtSyncMetrics = courtSyncMetrics;
         _externalWorkOrderApprovalService = externalWorkOrderApprovalService;
         _realtimePublisher = realtimePublisher ?? NoOpRealtimeNotificationPublisher.Instance;

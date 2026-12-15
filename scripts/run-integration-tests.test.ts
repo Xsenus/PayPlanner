@@ -55,6 +55,7 @@ describe('integration runner', () => {
       'src/components/Acts/ActModal.integration.test.tsx',
       'src/components/Calendar/Calendar.integration.test.tsx',
       'src/components/Calendar/PaymentModal.integration.test.tsx',
+      'src/components/Cases/CasePostalJournal.integration.test.tsx',
       'src/components/Clients/ClientAddressEntriesForm.integration.test.tsx',
       'src/components/Clients/ClientDetail.integration.test.tsx',
       'src/components/Clients/ClientPassportEntriesForm.integration.test.tsx',

@@ -8,7 +8,7 @@ namespace PayPlanner.Api.Tests;
 public partial class ProviderSpecificSqlTests
 {
     private const string SupplementarySqlInventoryPath = "backend/PayPlanner.Api.Tests/Fixtures/provider-specific-sql-locks.json";
-    private const string SupplementarySqlInventorySha256 = "1be04b5fb92fbfe55e26ee715cf903043a31f3be5e8efc7bde24a30ee1458254";
+    private const string SupplementarySqlInventorySha256 = "fb92863f21dab921d45a74c93d412a201e32c0c468196bed8ce0c8bc0d0586c2";
 
     // Keep every original owner-specific guard assertion. The additional owners
     // bind the complete source, including caller/helper transaction and provider
@@ -66,11 +66,11 @@ public partial class ProviderSpecificSqlTests
     {
         var root = FindRepositoryRoot();
         var expected = ReadSupplementarySqlInventory(root);
-        Assert.Equal(29, expected.Entries.Select(entry => entry.Path).Distinct(StringComparer.Ordinal).Count());
-        Assert.Equal(48, expected.Entries.SelectMany(entry => entry.Statements.Select(statement => (entry.Path, statement.Method))).Distinct().Count());
+        Assert.Equal(30, expected.Entries.Select(entry => entry.Path).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(49, expected.Entries.SelectMany(entry => entry.Statements.Select(statement => (entry.Path, statement.Method))).Distinct().Count());
         var approved = new HashSet<string>(StringComparer.Ordinal);
         ApproveSupplementarySqlLocks(root, path => File.ReadAllText(Path.Combine(root, path)), approved);
-        Assert.Equal(132, approved.Count);
+        Assert.Equal(133, approved.Count);
     }
 
     private static SupplementarySqlInventory ReadSupplementarySqlInventory(string root)
@@ -80,8 +80,8 @@ public partial class ProviderSpecificSqlTests
         var inventory = JsonSerializer.Deserialize<SupplementarySqlInventory>(source);
         Assert.NotNull(inventory);
         Assert.Equal(1, inventory.SchemaVersion);
-        Assert.Equal(29, inventory.Entries.Length);
-        Assert.Equal(132, inventory.Entries.Sum(entry => entry.Statements.Length));
+        Assert.Equal(30, inventory.Entries.Length);
+        Assert.Equal(133, inventory.Entries.Sum(entry => entry.Statements.Length));
         Assert.All(inventory.Entries, entry =>
         {
             Assert.StartsWith("backend/", entry.Path, StringComparison.Ordinal);

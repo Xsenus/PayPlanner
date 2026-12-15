@@ -36,10 +36,13 @@ SECURITY_CENTER_TABLES=('SecurityChallenges','SecurityDevices','SecurityEvents',
                        'SecurityPreferences','SecuritySessions','SecurityTotps')
 SECURITY_CENTER_COLUMN=('ObjectAuditEvents','SessionId')
 SECURITY_INSTALLED_REVISION='4d1517ac6c222fa121ab6aefff6bea4039117a27'
+INVOICE_INSTALLED_REVISION='96399d57a600b6690ddbe2ef54e0bb2ed8722d07'
+SECURITY_SCHEMA_REVISIONS=frozenset((SECURITY_INSTALLED_REVISION,INVOICE_INSTALLED_REVISION))
 SECURITY_INSTALLED_SCHEMA_SHA256='78c72251f2f996f6804f22deb76a8495594737265719561729696de54425cd79'
-CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION,SECURITY_CENTER_REVISION,SECURITY_INSTALLED_REVISION))
+CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION,SECURITY_CENTER_REVISION,*SECURITY_SCHEMA_REVISIONS))
 CASE_INSTALLED_SCHEMA_SHA256='520a82424a8e82a855b26eacd21aba8ad4318f1866fb62d4e3e7c565340eaa32'
 ANDREY_INSTALLED_BASELINE_SHA256={
+ INVOICE_INSTALLED_REVISION:'8b40065a039ec6e6189bb03554d8776a4bda918e376d14c55648a03df5b37926',
  SECURITY_INSTALLED_REVISION:'6d73c65075e20544f0784fc87f04d858a81ee2a8bb5762d1ace2ee389bb24205',
  CASE_INSTALLED_REVISION:'565393b799a8b2700e247b420e641d0632d6afb57625fa8634d48ec0c20e2cf1',
  AUDIT_INSTALLED_REVISION:'bb7055e646b371e63cd78aad3f8c9cad9624f04f8ce6bca12f14be44636453c4',
@@ -180,7 +183,7 @@ def validate_candidate_plan(plan):
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256[plan['previousRevision']],
        'Reviewed installed Andrey baseline differs')
   need(plan['expectedMigration'] is None,'Installed Andrey baseline requires a release without new migrations')
-  if plan['previousRevision']==SECURITY_INSTALLED_REVISION:
+  if plan['previousRevision'] in SECURITY_SCHEMA_REVISIONS:
    reviewed_unified_delta(reviewed_unified(SECURITY_CENTER_MIGRATION))
   if plan['previousRevision'] in CASE_SCHEMA_REVISIONS:
    reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS))
@@ -454,7 +457,7 @@ def validate_installed_andrey_source(snapshot,revision):
  need(is_postgres18(snapshot.get('serverVersionNum')),'Installed Andrey baseline requires PostgreSQL 18')
  schema=[snapshot['schemaColumns'],snapshot['schemaObjects']]
  expected=CASE_INSTALLED_SCHEMA_SHA256 if revision in CASE_SCHEMA_REVISIONS else ANDREY_INSTALLED_SCHEMA_SHA256
- if revision==SECURITY_INSTALLED_REVISION:expected=SECURITY_INSTALLED_SCHEMA_SHA256
+ if revision in SECURITY_SCHEMA_REVISIONS:expected=SECURITY_INSTALLED_SCHEMA_SHA256
  need(hashlib.sha256(canonical(schema).encode()).hexdigest()==expected,
       'Installed Andrey schema or ownership differs')
 
@@ -503,12 +506,12 @@ def compare(plan_path,a_path,b_path,phase):
  need(a.get('serverVersionNum')==b.get('serverVersionNum'),'PostgreSQL version changed during delivery')
  if andrey_installed:
   validate_installed_andrey_source(a,plan['previousRevision'])
-  if security or plan['previousRevision']==SECURITY_INSTALLED_REVISION:
+  if security or plan['previousRevision'] in SECURITY_SCHEMA_REVISIONS:
    require_security_fingerprints(a)
    require_security_fingerprints(b)
   if not security and plan['expectedMigration']!=CASE_WORKFLOW_MIGRATIONS:
    profile=CASE_WORKFLOW_MIGRATIONS if plan['previousRevision'] in CASE_SCHEMA_REVISIONS else '+'+ANDREY_LAST_MIGRATION
-   if plan['previousRevision']==SECURITY_INSTALLED_REVISION:profile=SECURITY_CENTER_MIGRATION
+   if plan['previousRevision'] in SECURITY_SCHEMA_REVISIONS:profile=SECURITY_CENTER_MIGRATION
    compare_unified_fingerprints(a,b,installed_unified_tables(reviewed_unified_delta(reviewed_unified(profile))))
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
  need(a['projectionColumns']==b['projectionColumns'],'Pinned all-column projection changed')
@@ -540,7 +543,7 @@ def compare(plan_path,a_path,b_path,phase):
   compare_payment_attempt_schema(a,b,expected_schema)
  else:need(a['schemaColumns']==b['schemaColumns'] and a['schemaObjects']==b['schemaObjects'],'Unexpected schema mutation')
  need({k:v for k,v in a['controls'].items() if k!='migrations'}=={k:v for k,v in b['controls'].items() if k!='migrations'},'Protected financial/integrity controls changed')
- expected_migration_count=(274 if plan.get('previousRevision')==SECURITY_INSTALLED_REVISION else
+ expected_migration_count=(274 if plan.get('previousRevision') in SECURITY_SCHEMA_REVISIONS else
                            273 if plan.get('previousRevision') in CASE_SCHEMA_REVISIONS else
                            267 if andrey_installed else 228 if post_annual else 227 if post_candidate else 209)
  need(len(am)==expected_migration_count and am==plan['expectedBaselineMigrations'],'Baseline is not the accepted installed migration catalog')
@@ -613,7 +616,7 @@ def main():
   # have their own complete empty-data proof at the startup boundary.
   known_new_tables=unified_new_tables(delta)
   tables=sorted(set(tables)-set(known_new_tables)-set(unified_new_tables(installed_delta)))
-  if source_revision==SECURITY_INSTALLED_REVISION:
+  if source_revision in SECURITY_SCHEMA_REVISIONS:
    # All session tables and the audit link already exist. Compare every column, including nonempty rows.
    unified_tables=installed_unified_tables(reviewed_unified_delta(reviewed_unified(SECURITY_CENTER_MIGRATION)))
    known_new_tables=()

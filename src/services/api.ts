@@ -18,6 +18,7 @@ import { beginCaseDocumentUpload, beginCaseDocumentGeneration, confirmCaseDocume
   confirmRetiredCaseDocumentUpload, confirmCompletedCaseDocumentUpload, isCaseDocumentUploadActorCurrent,
   getUnconfirmedCaseDocumentUploadKeys, isCaseFolderBindingVersion } from './caseDocumentUploadAttempts';
 import type { TaskStickerStyles } from '../utils/taskStickerStyles';
+import type { PostalTrackingStatus } from '../utils/postalTracking';
 
 export const AUTH_SESSION_EXPIRED_EVENT = 'payplanner:auth-session-expired';
 const CASE_DOCUMENT_UPLOAD_TIMEOUT_MS = 300_000;
@@ -196,12 +197,12 @@ export interface PagedResult<T> {
 
 interface CaseJournalFields {
   postal: {
-    direction: 'incoming' | 'outgoing';
-    itemType: 'letter' | 'packet';
+    direction: 'incoming' | 'outgoing' | 'unspecified';
+    itemType: 'letter' | 'packet' | 'unspecified';
     correspondent: string;
     trackingNumber?: string | null;
     subject: string;
-    status: 'registered' | 'sent' | 'received' | 'error';
+    status: 'registered' | 'sent' | 'received' | 'error' | PostalTrackingStatus;
   };
   enforcement: {
     proceedingNumber: string;
@@ -235,6 +236,8 @@ export type CaseJournalRow<K extends CaseJournalKind> = JournalData<K> & {
   documentName?: string | null;
   authorName?: string | null;
 };
+
+export type CaseJournalPage<T> = PagedResult<T> & { allEvents?: boolean; trackingAvailable?: boolean };
 
 export interface CaseJournalQuery {
   page: number;
@@ -8807,7 +8810,7 @@ export class ApiService {
   async getCaseJournal<K extends CaseJournalKind>(caseId: number, kind: K, query: CaseJournalQuery, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const params = buildQuery({ ...query });
-    return this.request<PagedResult<CaseJournalRow<K>> & { allEvents?: boolean }>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
+    return this.request<CaseJournalPage<CaseJournalRow<K>>>(`/v2/cases/${caseId}/journals/${kind}${params}`, {
       signal, cache: 'no-store', expectedStatus: 200,
     });
   }

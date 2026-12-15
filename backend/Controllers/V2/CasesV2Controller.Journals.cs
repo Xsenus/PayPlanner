@@ -6,6 +6,7 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Postal;
 using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers.V2;
@@ -43,7 +44,7 @@ public partial class CasesV2Controller
             || entryId is <= 0 || order is not ("asc" or "desc") || search is { Length: > 100 }
             || (allEvents && (kind != "enforcement" || entryId.HasValue))
             || search?.Contains('\0') == true || (status != null && !IsJournalStatus(kind, status))
-            || (direction != null && (kind != "postal" || direction is not ("incoming" or "outgoing"))))
+            || (direction != null && (kind != "postal" || direction is not ("incoming" or "outgoing" or "unspecified"))))
             return BadRequest(new { message = "Проверьте параметры поиска и номер страницы журнала." });
 
         var query = JournalRows(id, kind);
@@ -76,7 +77,8 @@ public partial class CasesV2Controller
             .ToListAsync(ct);
         // Между подсчётом и выборкой могла появиться ещё одна запись.
         if (items.Count > 0) total = Math.Max(total, offset + items.Count);
-        return Ok(new JournalPage(items, total, page, pageSize, allEvents));
+        var available = kind == "postal" && _postalTracking?.Value.IsConfigured == true;
+        return Ok(new JournalPage(items, total, page, pageSize, allEvents, available));
     }
 
     [HttpPost("{id:int}/journals/{kind}")]
@@ -128,14 +130,18 @@ public partial class CasesV2Controller
                 return Conflict(new { message = "Документ изменился. Выберите его заново." });
         }
 
+        string? previousStatus = null;
         if (command.EntryId is int entryId)
         {
             var current = await JournalRows(id, kind).AsTracking()
                 .Where(row => row.EntryId == entryId && row.Version == row.Entry.CurrentVersion)
-                .Select(row => new { row.Entry, row.OccurredAt }).SingleOrDefaultAsync(ct);
+                .Select(row => new { row.Entry, row.OccurredAt, row.Status }).SingleOrDefaultAsync(ct);
             if (current == null) return NotFound();
             if (current.Entry.CurrentVersion != command.ExpectedVersion) return await ConflictOrReplayAsync();
-            if (command.OccurredAt < current.OccurredAt)
+            previousStatus = current.Status;
+            if (kind == "postal" && PostalStatuses.IsTracked(current.Status) && command.Status == current.Status)
+                revision.OccurredAt = current.OccurredAt;
+            else if (command.OccurredAt < current.OccurredAt)
                 return BadRequest(new { message = "Новое событие не может быть раньше предыдущего." });
             if (current.Entry.NumberKey != null && current.Entry.NumberKey != command.NumberKey)
                 return BadRequest(new { message = "Номер зарегистрированной записи нельзя заменить. Создайте отдельную запись." });
@@ -146,6 +152,13 @@ public partial class CasesV2Controller
         {
             revision.Entry = new CaseJournalEntry { ClientCaseId = id, Kind = kind };
         }
+
+        // Only the polling service can claim a carrier event. A person can correct the
+        // details of an existing event or opt in/out without forging a delivery.
+        if (kind == "postal" && command.Status != previousStatus
+            && (PostalStatuses.IsCarrierStatus(command.Status)
+                || (command.Status == "tracking" && PostalStatuses.IsCarrierStatus(previousStatus))))
+            return BadRequest(new { message = "Этот статус может установить только Почта России." });
 
         revision.Entry.NumberKey = command.NumberKey;
         revision.Entry.CurrentVersion = revision.Version;
@@ -167,6 +180,10 @@ public partial class CasesV2Controller
         {
             return Conflict(new { message = "Дело или документ изменились. Обновите журнал." });
         }
+        if (kind == "postal" && previousStatus != null && previousStatus != command.Status
+            && command.Status != "tracking" && _notificationService != null)
+            await _notificationService.NotifyPostalStatusAsync(id, revision.Id, ct);
+
         return Ok(JournalResult(revision, verified?.OriginalFileName));
 
         async Task<ActionResult?> ReplayAsync()

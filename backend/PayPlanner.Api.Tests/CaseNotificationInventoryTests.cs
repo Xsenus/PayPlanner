@@ -197,6 +197,7 @@ public class CaseNotificationInventoryTests
         Assert.Contains("UserNotificationTypes.CourtSyncFailed", inboxSource, StringComparison.Ordinal);
         Assert.Contains("UserNotificationTypes.CaseProceduralDeadline", inboxSource, StringComparison.Ordinal);
         Assert.Contains("UserNotificationTypes.CaseDocument", inboxSource, StringComparison.Ordinal);
+        Assert.Contains("UserNotificationTypes.CasePostalStatus", inboxSource, StringComparison.Ordinal);
         Assert.Contains("visibleCaseIds.Contains", inboxSource, StringComparison.Ordinal);
         Assert.Contains("visibleCaseDocumentIds.Contains", inboxSource, StringComparison.Ordinal);
     }
@@ -235,6 +236,7 @@ public class CaseNotificationInventoryTests
             [UserNotificationTypes.CaseProceduralDeadline] = new(UserNotificationDomains.Case, NotificationPriorities.High, RequiresAction: true, ShowToast: true, PushEligible: true),
             [UserNotificationTypes.CaseConversation] = new(UserNotificationDomains.Case, NotificationPriorities.Normal, RequiresAction: false, ShowToast: true, PushEligible: true),
             [UserNotificationTypes.CaseDocument] = new(UserNotificationDomains.Case, NotificationPriorities.Silent, RequiresAction: false, ShowToast: false, PushEligible: false),
+            [UserNotificationTypes.CasePostalStatus] = new(UserNotificationDomains.Case, NotificationPriorities.Silent, RequiresAction: false, ShowToast: false, PushEligible: false),
             [UserNotificationTypes.CaseInactivityReminder] = new(UserNotificationDomains.Case, NotificationPriorities.High, RequiresAction: true, ShowToast: true, PushEligible: true),
             [UserNotificationTypes.ExternalWorkOrderDecision] = new(UserNotificationDomains.Case, NotificationPriorities.High, RequiresAction: true, ShowToast: true, PushEligible: true),
             [UserNotificationTypes.ExternalWorkOrderExpired] = new(UserNotificationDomains.Case, NotificationPriorities.High, RequiresAction: true, ShowToast: true, PushEligible: true),

@@ -1266,15 +1266,25 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_security_center_preserves_all_rows_and_admits_only_the_release(self):
         self.qualified_fixture()
         self.apply_fixture()
+        self.check_installed_security_release('1.14.979', proof.SECURITY_INSTALLED_REVISION, '1.14.980')
+
+    def test_installed_980_preserves_security_and_invoice_rows_and_admits_only_the_postal_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        invoice = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.979-installed.json'))
+        self.add_seed(invoice['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.980', proof.INVOICE_INSTALLED_REVISION, '1.14.981')
+
+    def check_installed_security_release(self, installed_version, revision, version):
         self.before = copy.deepcopy(self.after)
         self.before['baselineSha256'] = None
         self.before['serverVersionNum'] = 180007
-        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.979-installed.json'))
+        self.plan = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{installed_version}-installed.json'))
         self.assertEqual(proof.validate_candidate_plan(self.plan), [])
         self.assertEqual(self.plan['expectedBaselineMigrationRows'], self.before['migrationRows'])
-        self.assertEqual(self.plan['previousRevision'], proof.SECURITY_INSTALLED_REVISION)
+        self.assertEqual(self.plan['previousRevision'], revision)
         self.assertEqual(self.plan['expectedMigration'], None)
-        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.980'])
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], [version])
         for invalid in [dict(self.plan, expectedMigration=proof.SECURITY_CENTER_MIGRATION),
                         dict(self.plan, expectedBaselineMigrationRows=self.before['migrationRows'][:-1]),
                         dict(self.plan, expectedReleaseSeeds=[])]:
@@ -1295,6 +1305,12 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.add_seed(self.plan['expectedReleaseSeeds'][0])
         self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
         self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+        with patch.dict(self.after['releaseRows'][-2], Title='Changed prior release'):
+            with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
+                self.compare('startup')
+        with patch.dict(self.after['fingerprints'][0], hash='invalid'):
+            with self.assertRaisesRegex(AssertionError, 'Invalid security center protected row evidence'):
+                self.compare('startup')
         for table in (*proof.SECURITY_CENTER_TABLES, 'Users', 'ObjectAuditEvents'):
             row = next(item for item in self.after['unifiedFingerprints'] if item['table'] == table)
             row['hash'] = 'd'*32

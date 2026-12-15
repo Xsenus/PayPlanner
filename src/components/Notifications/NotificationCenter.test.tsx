@@ -123,6 +123,31 @@ describe('NotificationCenter', () => {
     expect(screen.getByText('Срочные уведомления показывать сразу')).toBeTruthy();
   });
 
+  it('saves the personal postal status switch in the case group with only the CRM inbox channel', async () => {
+    apiMock.getUserNotifications.mockResolvedValue(createPage([]));
+    apiMock.getUserNotificationTypes.mockResolvedValue([{
+      key: 'casePostalStatus',
+      label: 'Статус почтового отправления',
+      description: 'Изменился статус в почтовом журнале.',
+      priority: 'silent',
+      domain: 'case',
+      domainLabel: 'Дела',
+      channels: ['inApp'],
+    }]);
+    render(<NotificationCenter />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Типы' }));
+    const setting = await screen.findByRole('checkbox', { name: /Статус почтового отправления/ });
+    expect(screen.getByRole('heading', { name: 'Дела' })).toBeTruthy();
+    expect((setting as HTMLInputElement).checked).toBe(true);
+    expect(screen.getAllByTitle(/^Канал:/).map(channel => channel.title)).toEqual(['Канал: Центр']);
+    fireEvent.click(setting);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.upsertUserSetting).toHaveBeenCalledWith(
+      'notifications.typePreferences.v1',
+      JSON.stringify({ disabledTypes: ['casePostalStatus'], disabledChannels: {} }),
+    ));
+  });
+
   it('selects notifications on the page and archives selected items', async () => {
     const first = createNotification({ id: 10, title: 'Первое уведомление' });
     const second = createNotification({ id: 11, title: 'Второе уведомление' });
@@ -564,6 +589,30 @@ describe('NotificationCenter', () => {
 
     expect(await screen.findByText(`Закрытый связанный объект ${objectType}`)).toBeTruthy();
     expect(screen.queryByRole('button', { name: buttonLabel })).toBeNull();
+  });
+
+  it('opens the postal journal of the linked case and ignores unrelated metadata', async () => {
+    const onOpenCasePostal = vi.fn();
+    const onOpenCaseDocument = vi.fn();
+    const item = createNotification({
+      id: 104,
+      type: 'casePostalStatus',
+      title: 'Изменился статус почтового отправления',
+      bodyPreview: 'В пути',
+      objectType: 'case',
+      objectId: 88,
+      taskId: null,
+      metadataJson: '{"clientCaseId":199,"clientCaseDocumentId":17}',
+    });
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    const { rerender } = render(<NotificationCenter />);
+    expect(await screen.findByText('В пути')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'К почтовому журналу' })).toBeNull();
+    rerender(<NotificationCenter onOpenCasePostal={onOpenCasePostal} onOpenCaseDocument={onOpenCaseDocument} />);
+    fireEvent.click(screen.getByRole('button', { name: 'К почтовому журналу' }));
+    await waitFor(() => expect(onOpenCasePostal).toHaveBeenCalledWith(88));
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(104);
+    expect(onOpenCaseDocument).not.toHaveBeenCalled();
   });
 
   it('opens case document notifications on the documents tab', async () => {

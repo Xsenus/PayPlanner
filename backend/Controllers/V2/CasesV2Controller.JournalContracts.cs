@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Postal;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -38,7 +38,8 @@ public partial class CasesV2Controller
         public string? DocumentName { get; init; }
     }
 
-    public sealed record JournalPage(IReadOnlyList<JournalRow> Items, int Total, int Page, int PageSize, bool AllEvents = false);
+    public sealed record JournalPage(IReadOnlyList<JournalRow> Items, int Total, int Page, int PageSize, bool AllEvents = false,
+        bool TrackingAvailable = false);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed record JournalCommand : JournalFields
@@ -49,7 +50,8 @@ public partial class CasesV2Controller
 
         internal JournalCommand Normalize() => this with
         {
-            TrackingNumber = Number(NormalizeOptional(TrackingNumber)),
+            TrackingNumber = TrackingNumber?.Any(c => !char.IsAscii(c) && !char.IsWhiteSpace(c)) == true
+                ? TrackingNumber : Number(NormalizeOptional(TrackingNumber)),
             Subject = NormalizeOptional(Subject),
             Correspondent = NormalizeOptional(Correspondent),
             ProceedingNumber = NormalizeOptional(ProceedingNumber),
@@ -85,12 +87,14 @@ public partial class CasesV2Controller
                 if (ProceedingNumber != null || Department != null || Debtor != null || Officer != null
                     || Amount != null || Balance != null || Action != null)
                     return "Поля исполнительного производства не относятся к почтовому отправлению.";
-                if (Direction is not ("incoming" or "outgoing") || ItemType is not ("letter" or "packet"))
+                var tracked = PostalStatuses.IsTracked(Status);
+                if ((Direction is not ("incoming" or "outgoing") && !(tracked && Direction == "unspecified"))
+                    || (ItemType is not ("letter" or "packet") && !(tracked && ItemType == "unspecified")))
                     return "Выберите направление и вид отправления.";
-                if (Correspondent is null or { Length: > 250 } || Subject is null or { Length: > 500 })
+                if (Correspondent is { Length: > 250 } || Subject is { Length: > 500 }
+                    || (!tracked && (Correspondent == null || Subject == null)))
                     return "Заполните отправителя или получателя (до 250 символов) и тему (до 500 символов).";
-                if (TrackingNumber != null && (TrackingNumber.Length > 14
-                    || !Regex.IsMatch(TrackingNumber, @"\A(?:[0-9]{14}|[A-Z]{2}[0-9]{9}[A-Z]{2})\z")))
+                if ((tracked || TrackingNumber != null) && !PostalStatuses.IsTrackingNumber(TrackingNumber))
                     return "Трек-номер должен содержать 14 цифр или две буквы, девять цифр и две латинские буквы.";
                 if (Status is "received" or "error" && Note == null)
                     return "Укажите в примечании основание получения или описание ошибки.";
@@ -144,7 +148,7 @@ public partial class CasesV2Controller
     }
 
     private static bool IsJournalStatus(string kind, string? status) => kind == "postal"
-        ? status is "registered" or "sent" or "received" or "error"
+        ? status is "registered" or "sent" or "received" or "error" || PostalStatuses.IsTracked(status)
         : status is "opened" or "active" or "partial" or "terminated" or "completed";
 
     private static JournalRow JournalResult(CaseJournalRevision row, string? documentName) => new()
@@ -161,9 +165,9 @@ public partial class CasesV2Controller
         DocumentName = documentName,
         Direction = row.Direction,
         ItemType = row.ItemType,
-        Correspondent = row.Correspondent,
+        Correspondent = row.Correspondent ?? (PostalStatuses.IsTracked(row.Status) ? "" : null),
         TrackingNumber = row.TrackingNumber,
-        Subject = row.Subject,
+        Subject = row.Subject ?? (PostalStatuses.IsTracked(row.Status) ? "" : null),
         ProceedingNumber = row.ProceedingNumber,
         Department = row.Department,
         Debtor = row.Debtor,

@@ -120,6 +120,7 @@ public static class UserNotificationDomains
                 or UserNotificationTypes.CaseProceduralDeadline
                 or UserNotificationTypes.CaseConversation
                 or UserNotificationTypes.CaseDocument
+                or UserNotificationTypes.CasePostalStatus
                 or UserNotificationTypes.CaseInactivityReminder => Case,
             UserNotificationTypes.ChatMessage
                 or UserNotificationTypes.ChatMention
@@ -227,6 +228,7 @@ public static class UserNotificationTypes
     public const string CaseProceduralDeadline = "caseProceduralDeadline";
     public const string CaseConversation = "caseConversation";
     public const string CaseDocument = "caseDocument";
+    public const string CasePostalStatus = "casePostalStatus";
     public const string CaseInactivityReminder = "caseInactivityReminder";
     public const string ExternalWorkOrderDecision = "externalWorkOrderDecision";
     public const string ExternalWorkOrderExpired = "externalWorkOrderExpired";
@@ -313,6 +315,7 @@ public static class UserNotificationTypes
         new(CaseProceduralDeadline, "Процессуальный срок", "По делу добавлен, перенесен, закрыт или приближается процессуальный срок.", "amber", "high", NotificationChannels.All, false, false),
         new(CaseConversation, "Переписка дела", "По делу добавлено сообщение или вложение во внутренней переписке.", "emerald", "normal", NotificationChannels.All, true, true),
         new(CaseDocument, "Документы дела", "По делу загружен, сформирован, обновлен или удален документ.", "emerald", NotificationPriorities.Silent, NotificationChannels.All, false, false),
+        new(CasePostalStatus, "Статус почтового отправления", "Статус отправления в деле изменился вручную или при отслеживании. Уведомление появится только в центре CRM.", "blue", NotificationPriorities.Silent, [NotificationChannels.InApp], true, false),
         new(CaseInactivityReminder, "Напоминание о неактивности", "По делу давно не было значимой активности, требуется проверка ответственного.", "amber", "high", NotificationChannels.All, true, false),
         new(ExternalWorkOrderDecision, "Решение по заказ-наряду", "Клиент согласовал заказ-наряд или вернул его с замечаниями.", "emerald", NotificationPriorities.High, NotificationChannels.All, true, false),
         new(ExternalWorkOrderExpired, "Истекло согласование заказ-наряда", "Клиент не принял решение по внешней ссылке в установленный срок.", "amber", NotificationPriorities.High, NotificationChannels.All, true, false),
@@ -1292,6 +1295,8 @@ public interface INotificationService
     }
     Task NotifyCaseConversationAsync(ClientCase clientCase, string messageText, int attachmentCount, string actorName, int actorUserId, IReadOnlyCollection<int> recipientUserIds, DateTime occurredAtUtc, CancellationToken cancellationToken = default);
     Task NotifyCaseDocumentAsync(ClientCase clientCase, ClientCaseDocument document, string action, string actorName, int actorUserId, IReadOnlyCollection<int> recipientUserIds, CancellationToken cancellationToken = default);
+    Task NotifyPostalStatusAsync(int caseId, int revisionId, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Postal status notifications are not supported by this notification service.");
     Task NotifyCaseAccessRequestedAsync(ClientCase clientCase, string requesterName, int requesterUserId, string? reason, DateTime requestedAt, IReadOnlyCollection<int> managerUserIds, CancellationToken cancellationToken = default);
     Task NotifyCaseAccessResolvedAsync(ClientCase clientCase, bool granted, string actorName, int actorUserId, int requestedByUserId, string requestedByUserName, string? requestReason, string? comment, DateTime resolvedAt, CancellationToken cancellationToken = default);
     Task NotifyCourtSyncFailedAsync(ClientCase clientCase, string providerName, string summary, string actorName, int actorUserId, IReadOnlyCollection<int> recipientUserIds, CancellationToken cancellationToken = default);
