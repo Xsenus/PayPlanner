@@ -74,6 +74,7 @@ import { getDocumentStatusLabels } from '../../utils/documentStatusSettings';
 import {
   filterRepresentativeInvoiceWhenInstallmentsExist,
   getStatusSourcePaymentsForInvoice,
+  isAnnulledInvoice,
   isGeneratedInstallmentPayment,
   isInvoiceManagedPayment,
 } from '../../utils/invoicePayments';
@@ -322,6 +323,10 @@ interface InvoiceModalProps {
   paymentsLoading?: boolean;
   paymentsError?: string | null;
   onRetryPayments?: () => Promise<void> | void;
+  invoicePairStale?: boolean;
+  onInvoicePairStale?: () => void;
+  onInvoiceReturn?: (request: AbortController, onConfirmed: () => void) => Promise<void>;
+  onStatusConfirmed?: (changes: Partial<Pick<Invoice, 'status' | 'workflowStatus'>>) => void;
   onRefreshRequested?: () => Promise<void> | void;
   onAddRelatedPayment?: () => void;
   onEditRelatedPayment?: (payment: Payment) => void;
@@ -985,6 +990,10 @@ export function InvoiceModal({
   paymentsLoading = false,
   paymentsError = null,
   onRetryPayments,
+  invoicePairStale = false,
+  onInvoicePairStale,
+  onInvoiceReturn,
+  onStatusConfirmed,
   onRefreshRequested,
   onAddRelatedPayment,
   onEditRelatedPayment,
@@ -1036,7 +1045,10 @@ export function InvoiceModal({
   const [caseDropdownOpen, setCaseDropdownOpen] = useState(false);
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
   const [createActOpen, setCreateActOpen] = useState(false);
-  const [pageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
+  const [requestedPageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
+  const annulledInvoicePage = presentation === 'page' && mode === 'edit'
+    && (invoice?.status === 'Cancelled' || invoice?.workflowStatus === 'Cancelled');
+  const pageViewMode = annulledInvoicePage || requestedPageViewMode;
   const [createActError, setCreateActError] = useState<string | null>(null);
   const [draftAct, setDraftAct] = useState<DraftActForm>({
     number: '',
@@ -1126,6 +1138,7 @@ export function InvoiceModal({
   useEffect(() => { setImagePrintRequest(null); setPrintMenuOpen(false); setDownloadMenuOpen(false); }, [printScope]);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [resumeCancelReason, setResumeCancelReason] = useState(false);
   const [cancelScope, setCancelScope] = useState<InvoiceCancellationScope>('All');
   const [cancelMoneyAction, setCancelMoneyAction] = useState<InvoiceCancellationMoneyAction>('LeaveAsAdvance');
   const [cancelTargetPaymentId, setCancelTargetPaymentId] = useState('');
@@ -1692,7 +1705,7 @@ export function InvoiceModal({
     [form, lineItems, selectedActs, selectedClientCaseIds, sellerSelection]);
   const serverPlanKey = useMemo(() => invoiceEditorPlanKey(relatedInstallmentPlan), [relatedInstallmentPlan]);
   const localPlanKey = useMemo(() => invoiceEditorPlanKey(installmentPlan), [installmentPlan]);
-  const planConfirmed = canViewPayments && !paymentsLoading && !paymentsError;
+  const planConfirmed = canViewPayments && !paymentsLoading && !paymentsError && !invoicePairStale;
   const installmentReadBlocked = mode === 'edit' && !planConfirmed;
   const expectedInstallmentPayments = useMemo(() => relatedPayments
     .filter(row => invoice?.invoiceEntityId && row.invoiceId === invoice.invoiceEntityId && row.id !== invoice.id)
@@ -1715,7 +1728,8 @@ export function InvoiceModal({
     && hydratedEditor.current!.plan !== serverPlanKey && localPlanKey !== serverPlanKey;
   const editorConflict = Boolean(metadataConflict || planConflict);
   const editorReadsReady = !canViewPayments || planConfirmed;
-  const draftState = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady,
+  const invoiceAnnulled = mode === 'edit' && ((!!invoice && isAnnulledInvoice(invoice)) || isAnnulledInvoice(form));
+  const draftState = { source: editorSourceKey, plan: serverPlanKey, conflict: editorConflict, ready: editorReadsReady, invoiceAnnulled,
     installmentReadKey: installmentReadBlocked ? null : installmentReadKey };
   const latestEditorDraft = useRef(draftState);
   latestEditorDraft.current = draftState;
@@ -1725,7 +1739,7 @@ export function InvoiceModal({
   const numberPreviewScope = JSON.stringify([editorDraftOwner.scope, form.date, numberPreviewEnabled, numberPreviewReload]);
   const { capture: captureNumberPreview, isCurrent: isNumberPreviewCurrent } = useAsyncOperationOwner(numberPreviewScope);
   const numberPreviewError = numberPreviewFailure?.scope === numberPreviewScope ? numberPreviewFailure.message : null;
-  const canEditInvoice = isAdmin || permissions.accounts.canEdit;
+  const canEditInvoice = (isAdmin || permissions.accounts.canEdit) && !invoiceAnnulled;
   const canDeleteInvoice = isAdmin || permissions.accounts.canDelete;
   const invoiceWriteOwner = useDocumentDeliveryOwner(JSON.stringify([editorDraftOwner.scope, invoice?.id, invoice?.invoiceEntityId,
     currentUser?.requiresFinancialActionReason]));
@@ -1749,8 +1763,80 @@ export function InvoiceModal({
   };
   useLayoutEffect(() => {
     setCancelDialogOpen(false); setCancelError(null); setCancelSubmitting(false);
+    setCancelReason(''); setResumeCancelReason(false);
     setInstallmentModalOpen(false);
   }, [invoiceWriteOwner.scope]);
+  const canRefreshOnReturn = open && mode === 'edit' && isPageMode && pageViewMode && canReadPrint
+    && planConfirmed && !invoiceWriteBusy && !submitting && !cancelDialogOpen && !installmentModalOpen && !paymentPreviewOpen
+    && !editorConflict && !installmentPlanTouched && editorContentKey === editorSourceKey;
+  const returnRequest = useRef<AbortController | null>(null);
+  const [returnPending, setReturnPending] = useState(false);
+  const stopReturnRead = useCallback(() => {
+    if (!returnRequest.current) return;
+    returnRequest.current.abort();
+    returnRequest.current = null;
+    setReturnPending(false);
+  }, []);
+  const readReturnedInvoice = useCallback(async () => {
+    if (!onInvoiceReturn || returnRequest.current) return;
+    const request = new AbortController();
+    returnRequest.current = request;
+    setReturnPending(true);
+    try {
+      await onInvoiceReturn(request, () => {
+        if (request.signal.aborted || returnRequest.current !== request) return;
+        // Только принятая пара чтений позволяет заново открыть отмену.
+        // Варианты заново определяет штатное открытие, переносим только причину.
+        if (cancelDialogOpen) {
+          setCancelDialogOpen(false);
+          setResumeCancelReason(true);
+        }
+      });
+    } finally {
+      if (returnRequest.current === request) {
+        returnRequest.current = null;
+        setReturnPending(false);
+      }
+    }
+  }, [onInvoiceReturn, cancelDialogOpen]);
+  // Ручной повтор пары после ошибки тоже не должен догонять другой экран или черновик.
+  useLayoutEffect(() => stopReturnRead, [stopReturnRead, onInvoiceReturn, invoiceWriteOwner.scope, pageViewMode,
+    editorContentKey, localPlanKey, invoiceWriteBusy, submitting, cancelDialogOpen, installmentModalOpen, paymentPreviewOpen]);
+  useLayoutEffect(() => {
+    const watchCancellation = cancelDialogOpen && !cancelSubmitting && !invoiceWriteBusy && !submitting;
+    if ((!canRefreshOnReturn && !watchCancellation) || !onInvoiceReturn) return;
+    let away = document.visibilityState === 'hidden';
+    const leave = () => {
+      away = true;
+      if (watchCancellation) {
+        stopReturnRead();
+        onInvoicePairStale?.();
+      }
+    };
+    const resume = () => {
+      if (!away || document.visibilityState !== 'visible') return;
+      away = false;
+      if (!watchCancellation) void readReturnedInvoice();
+    };
+    const changed = () => document.visibilityState === 'hidden' ? leave() : resume();
+    if (watchCancellation && away) leave();
+    window.addEventListener('blur', leave);
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', changed);
+    return () => {
+      window.removeEventListener('blur', leave);
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', changed);
+    };
+  }, [canRefreshOnReturn, onInvoiceReturn, readReturnedInvoice, invoiceWriteOwner.scope, cancelDialogOpen,
+    cancelSubmitting, invoiceWriteBusy, submitting, stopReturnRead, onInvoicePairStale]);
+  // Подтверждённое действие в просмотре не является несохранённой правкой.
+  // Синхронизируем только подтверждённые поля, которые меняет само действие.
+  const syncConfirmedStatus = (updated: Invoice, changes: Partial<Pick<Invoice, 'status' | 'workflowStatus'>>) => {
+    if (!pageViewMode || !invoice || updated?.id !== invoice.id || updated.invoiceEntityId !== invoice.invoiceEntityId
+      || editorConflict || installmentPlanTouched || editorContentKey !== editorSourceKey) return;
+    onStatusConfirmed?.(changes);
+  };
   const refreshAfterInvoiceWrite = async (operation: { isCurrent: () => boolean }) => {
     if (!operation.isCurrent()) throw new StaleUiOperationError();
     await awaitOwnedUiResult(async () => {
@@ -2182,7 +2268,8 @@ export function InvoiceModal({
     setInstallmentPlan(cloneInstallmentPlan(relatedInstallmentPlan));
   }, [open, planConfirmed, editorDraftOwner.scope, relatedInstallmentPlan, installmentPlanTouched, localPlanKey, serverPlanKey]);
 
-  useEffect(() => {
+  // Не показываем старые строки или ложную пустую группу рядом с уже обновлёнными суммами.
+  useLayoutEffect(() => {
     setDisplayPayments((prev) => (
       prev.length === visibleRelatedPayments.length
         && prev.every((payment, index) => payment === visibleRelatedPayments[index])
@@ -3242,12 +3329,16 @@ export function InvoiceModal({
     });
   }, [buildInvoiceEditorDraft, currentUser?.id, invoice?.id, onOpenActPage]);
 
-  const paymentsReadError = paymentsError || (mode === 'edit' && !canViewPayments ? 'Недостаточно прав для просмотра платежей.' : null);
-  const paymentsReadBlocked = mode === 'edit' && canViewPayments && (paymentsLoading || Boolean(paymentsError));
-  const renderPaymentsError = () => <div role="alert" className="space-y-2 text-sm text-red-700">
+  const paymentsReadError = paymentsError || (mode === 'edit' && !canViewPayments ? 'Недостаточно прав для просмотра платежей.'
+    : invoicePairStale ? 'После возвращения к счёту нужно заново проверить оплату.' : null);
+  const paymentsReadBlocked = mode === 'edit' && canViewPayments && !planConfirmed;
+  const paymentSummaryBlocked = invoicePairStale || paymentsReadBlocked;
+  const paymentActionsBlocked = paymentSummaryBlocked || cancelDialogOpen;
+  const retryPayments = onRetryPayments ?? (onInvoiceReturn ? readReturnedInvoice : undefined);
+  const renderPaymentsError = () => cancelDialogOpen ? null : <div role="alert" className="space-y-2 text-sm text-red-700">
     <p>{paymentsReadError}</p>
-    {onRetryPayments ? <button type="button" disabled={paymentsLoading}
-      onClick={() => { void Promise.resolve(onRetryPayments()).catch(() => undefined); }}
+    {retryPayments ? <button type="button" disabled={paymentsLoading || returnPending}
+      onClick={() => { void Promise.resolve(retryPayments()).catch(() => undefined); }}
       className="rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold disabled:opacity-60">Повторить загрузку платежей</button> : null}
   </div>;
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -3631,7 +3722,9 @@ export function InvoiceModal({
       return;
     }
 
-    setCancelReason('');
+    if (!resumeCancelReason) setCancelReason('');
+    setResumeCancelReason(false);
+    if (returnRequest.current) onInvoicePairStale?.();
     setCancelScope(cancellationInstallmentStats.canPreservePaidInstallments ? 'UnpaidInstallmentsOnly' : 'All');
     setCancelMoneyAction(cancelDialogHasReceivedMoney ? 'LeaveAsAdvance' : 'Reject');
     setCancelTargetPaymentId('');
@@ -3642,7 +3735,7 @@ export function InvoiceModal({
   };
 
   const handleCancelInvoiceSubmit = async () => {
-    if (!open || !canReadPrint || !canEditInvoice || submitting || invoiceWriteBusy || !invoiceWriteOwner.capture()) return;
+    if (paymentSummaryBlocked || !open || !canReadPrint || !canEditInvoice || submitting || invoiceWriteBusy || !invoiceWriteOwner.capture()) return;
     if (!invoice?.id) {
       setCancelError('Сначала сохраните счёт, затем можно аннулировать его.');
       return;
@@ -3696,6 +3789,9 @@ export function InvoiceModal({
         status: updated.status,
         workflowStatus: updated.workflowStatus ?? prev.workflowStatus,
       }));
+      syncConfirmedStatus(updated, {
+        status: updated.status, ...(updated.workflowStatus ? { workflowStatus: updated.workflowStatus } : {}),
+      });
       await refreshAfterInvoiceWrite(operation);
       setCancelDialogOpen(false);
       toast.success(
@@ -3730,8 +3826,9 @@ export function InvoiceModal({
       } finally { operation.finish(); }
       return;
     }
+    if ((action === 'paid' || action === 'copy') && (paymentActionsBlocked || returnPending)) return;
     if (action === 'cancel') {
-      if (!open || !canReadPrint || !canEditInvoice || submitting || invoiceWriteBusy || !invoiceWriteOwner.capture()) return;
+      if (paymentActionsBlocked || !open || !canReadPrint || !canEditInvoice || submitting || invoiceWriteBusy || !invoiceWriteOwner.capture()) return;
       openCancelInvoiceDialog();
       return;
     }
@@ -3774,7 +3871,7 @@ export function InvoiceModal({
               ? 'SignedByClient'
               : 'NotSigned';
         const reason = await requestFinancialActionReason('смены статуса документа');
-        if (reason === undefined || !operation.isCurrent()) return;
+        if (reason === undefined || !operation.isCurrent() || latestEditorDraft.current.invoiceAnnulled) return;
 
         const updated = await awaitOwnedUiResult(() => apiService.updateInvoiceWorkflowStatus(
           invoice.id,
@@ -3786,6 +3883,7 @@ export function InvoiceModal({
           ...prev,
           workflowStatus: updated.workflowStatus ?? prev.workflowStatus,
         }));
+        if (updated.workflowStatus) syncConfirmedStatus(updated, { workflowStatus: updated.workflowStatus });
         await refreshAfterInvoiceWrite(operation);
         toast.success(
           action === 'sendToSigning'
@@ -3820,8 +3918,9 @@ export function InvoiceModal({
           return;
         }
         payload.actionReason = reason;
-        await awaitOwnedUiResult(() => apiService.updateInvoice(invoice.id, payload), operation.isCurrent);
+        const updated = await awaitOwnedUiResult(() => apiService.updateInvoice(invoice.id, payload), operation.isCurrent);
         setForm((prev) => ({ ...prev, status: nextStatus }));
+        if (updated?.status === nextStatus) syncConfirmedStatus(updated, { status: nextStatus });
         setDisplayPayments((prev) => prev.map((payment) => (
           payment.documentKind === 'Invoice'
             ? {
@@ -3890,9 +3989,12 @@ export function InvoiceModal({
     Cancelled: t('cancelledStatus') ?? 'Отменён',
     Overdue: t('overdue') ?? 'Просрочен',
   };
-  const currentStatusMeta = invoice?.accrualReversal && statusSnapshot.outstandingAmount === 0
-    ? { ...invoiceStatusMeta.Completed, label: 'Закрыт сторно' }
-    : invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
+  const showOutstandingDebt = !paymentSummaryBlocked && statusSnapshot.outstandingAmount > 0;
+  const currentStatusMeta = paymentSummaryBlocked
+    ? { ...invoiceStatusMeta.Pending, label: paymentsLoading ? 'Проверяем оплату' : 'Статус оплаты неизвестен' }
+    : invoice?.accrualReversal && statusSnapshot.outstandingAmount === 0
+      ? { ...invoiceStatusMeta.Completed, label: 'Закрыт сторно' }
+      : invoiceStatusMeta[effectiveInvoiceStatus] ?? invoiceStatusMeta.Pending;
   const currentWorkflowStatus = form.workflowStatus;
   const currentWorkflowStatusMeta = {
     label: invoiceWorkflowStatusLabels[currentWorkflowStatus] ?? DEFAULT_INVOICE_WORKFLOW_STATUS_LABELS[currentWorkflowStatus],
@@ -4370,7 +4472,8 @@ export function InvoiceModal({
               <button
                 type="button"
                 onClick={() => setPageViewMode(false)}
-                className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50"
+                disabled={annulledInvoicePage}
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label="Редактировать счёт"
                 title="Редактировать счёт"
               >
@@ -4381,7 +4484,7 @@ export function InvoiceModal({
                 <button
                   type="submit"
                   form="invoice-edit-form"
-                  disabled={submitting || paymentsReadBlocked || editorConflict}
+                  disabled={submitting || paymentsReadBlocked || editorConflict || invoiceAnnulled}
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
                 >
                   {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -4409,6 +4512,12 @@ export function InvoiceModal({
           </button>
         )}
       </div>
+
+      {annulledInvoicePage && (
+        <p className="mx-3 my-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          Аннулированный счёт нельзя вернуть в работу сменой статуса. Если счёт нужно выставить снова, сначала сверьте связанные оплаты и акты.
+        </p>
+      )}
 
       {editorConflict && <div role="alert" className="mx-3 my-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         <p>{INVOICE_DRAFT_CONFLICT}</p>
@@ -4485,19 +4594,28 @@ export function InvoiceModal({
                   </div>
                 </div>
                 <div data-testid="invoice-page-payment-summary" className="mt-3 grid grid-cols-2 gap-2">
-                  <div className={`rounded-lg border px-3 py-2 text-center ${statusSnapshot.outstandingAmount > 0 ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
+                  <div className={`rounded-lg border px-3 py-2 text-center ${showOutstandingDebt ? 'border-rose-200 bg-rose-50' : 'border-slate-200 bg-slate-50'}`}>
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Долг</div>
-                    <div data-testid="invoice-page-debt-amount" className={`mt-1 text-sm font-semibold tabular-nums ${statusSnapshot.outstandingAmount > 0 ? 'text-rose-700' : 'text-slate-700'}`}>
-                      {formatCurrencySmart(statusSnapshot.outstandingAmount).short}
+                    <div data-testid="invoice-page-debt-amount" className={`mt-1 text-sm font-semibold tabular-nums ${showOutstandingDebt ? 'text-rose-700' : 'text-slate-700'}`}>
+                      {paymentSummaryBlocked ? '—' : formatCurrencySmart(statusSnapshot.outstandingAmount).short}
                     </div>
                   </div>
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-center">
+                  <div className={`rounded-lg border px-3 py-2 text-center ${paymentSummaryBlocked ? 'border-slate-200 bg-slate-50' : 'border-emerald-200 bg-emerald-50'}`}>
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Выплачено</div>
-                    <div data-testid="invoice-page-paid-amount" className="mt-1 text-sm font-semibold tabular-nums text-emerald-700">
-                      {formatCurrencySmart(statusSnapshot.paidAmount).short}
+                    <div data-testid="invoice-page-paid-amount" className={`mt-1 text-sm font-semibold tabular-nums ${paymentSummaryBlocked ? 'text-slate-700' : 'text-emerald-700'}`}>
+                      {paymentSummaryBlocked ? '—' : formatCurrencySmart(statusSnapshot.paidAmount).short}
                     </div>
                   </div>
                 </div>
+                {returnPending && !paymentSummaryBlocked && !cancelDialogOpen && (
+                  <p role="status" className="mt-2 text-sm text-slate-600">Обновляем данные об оплате…</p>
+                )}
+                {resumeCancelReason && !paymentSummaryBlocked && !returnPending && !invoice?.hasTerminationReplacementSchedule && (
+                  <p role="status" className="mt-2 text-sm text-slate-700">
+                    Проверьте оплату и заново откройте отмену кнопкой «Отменен».
+                    {cancelReason.trim() && ' Введённая причина осталась в форме.'}
+                  </p>
+                )}
                 {invoice?.hasTerminationReplacementSchedule ? (
                   <p className="mt-2 text-sm text-slate-600">
                     График обновлён при расторжении. Оплату можно отметить по новому платежу или связать с банковским поступлением.
@@ -4843,9 +4961,9 @@ export function InvoiceModal({
               <button type="button" onClick={() => void handlePageAction('markSigned')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Подписан</button>
             </div>
             <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
-              <button type="button" onClick={() => void handlePageAction('copy')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Copy className="h-4 w-4" />Копировать</button>
-              <button type="button" onClick={() => void handlePageAction('paid')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Оплачен</button>
-              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Ban className="h-4 w-4" />Отменен</button>
+              <button type="button" onClick={() => void handlePageAction('copy')} disabled={paymentActionsBlocked || returnPending || submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Copy className="h-4 w-4" />Копировать</button>
+              <button type="button" onClick={() => void handlePageAction('paid')} disabled={paymentActionsBlocked || returnPending || submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Check className="h-4 w-4" />Оплачен</button>
+              <button type="button" onClick={() => void handlePageAction('cancel')} disabled={paymentActionsBlocked || submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
             </div>
             {canReadPrint && !canExport ? (
@@ -4857,6 +4975,11 @@ export function InvoiceModal({
         </div>
       ) : (
       <form id="invoice-edit-form" onSubmit={handleSubmit} className={`${isPageMode ? 'px-6 py-5' : 'max-h-[75vh] overflow-y-auto px-6 py-5'} space-y-6`}>
+        {invoiceAnnulled && (
+          <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Счёт аннулирован. Сохранение недоступно. Скопируйте нужные правки перед закрытием.
+          </p>
+        )}
         {pendingCredit && (
           <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             <p role="status">Сохранение счёта №{pendingCredit.number} с зачётом {formatCurrencySmart(pendingCredit.creationCredit!.amount).full} пока не подтверждено.</p>
@@ -5272,7 +5395,8 @@ export function InvoiceModal({
                     <button
                       type="button"
                       onClick={onAddRelatedPayment}
-                      className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100"
+                      disabled={paymentSummaryBlocked}
+                      className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-60"
                     >
                       <Plus className="h-4 w-4" />
                       Добавить платеж
@@ -5716,7 +5840,7 @@ export function InvoiceModal({
                             </label>
                           </div>
                           {auditInfoSection}
-                          {statusHistorySection}
+                          {!paymentSummaryBlocked && statusHistorySection}
                         </section>
 
             </div>
@@ -5726,7 +5850,7 @@ export function InvoiceModal({
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="submit"
-                disabled={submitting || paymentsReadBlocked || editorConflict}
+                disabled={submitting || paymentsReadBlocked || editorConflict || invoiceAnnulled}
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-70"
               >
                 {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -6136,7 +6260,9 @@ export function InvoiceModal({
             <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
               <div>
                 <h3 id="invoice-cancel-dialog-title" className="text-lg font-semibold text-slate-900">Отмена счёта</h3>
-                <p className="mt-1 text-sm text-slate-500">Выберите, что сделать с платежами и уже полученными деньгами.</p>
+                {!paymentSummaryBlocked && (
+                  <p className="mt-1 text-sm text-slate-500">Выберите, что сделать с платежами и уже полученными деньгами.</p>
+                )}
               </div>
               <button
                 type="button"
@@ -6152,7 +6278,19 @@ export function InvoiceModal({
             </div>
 
             <div className="space-y-5 px-5 py-4">
-              <div className="grid gap-3 sm:grid-cols-3">
+              {paymentSummaryBlocked ? (
+                <div role="alert" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+                  <p>Оплата могла измениться. Обновите платежи и заново проверьте условия отмены. Введённая причина сохранится.</p>
+                  {paymentsError && <p>{paymentsError}</p>}
+                  {onInvoiceReturn && (
+                    <button type="button" onClick={() => void readReturnedInvoice()}
+                      disabled={returnPending || paymentsLoading || cancelSubmitting}
+                      className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-medium disabled:opacity-60">
+                      Обновить платежи
+                    </button>
+                  )}
+                </div>
+              ) : <div className="grid gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Оплачено</div>
                   <div className="mt-1 text-sm font-semibold text-slate-900">{formatCurrencySmart(statusSnapshot.paidAmount).short}</div>
@@ -6169,7 +6307,7 @@ export function InvoiceModal({
                       : 'Нет рассрочки'}
                   </div>
                 </div>
-              </div>
+              </div>}
 
               <label className="block text-sm">
                 <span className="mb-1 block font-medium text-slate-700">Причина отмены</span>
@@ -6183,7 +6321,7 @@ export function InvoiceModal({
                 />
               </label>
 
-              <fieldset className="space-y-3">
+              {!paymentSummaryBlocked && <fieldset className="space-y-3">
                 <legend className="text-sm font-semibold text-slate-900">Что отменить</legend>
                 {cancellationInstallmentStats.canPreservePaidInstallments ? (
                   <>
@@ -6225,9 +6363,9 @@ export function InvoiceModal({
                     Будет аннулирован весь счёт. Вариант с сохранением оплаченных платежей появляется, когда в графике есть и оплаченные, и неоплаченные платежи.
                   </div>
                 )}
-              </fieldset>
+              </fieldset>}
 
-              {cancelScope === 'All' && cancelDialogHasReceivedMoney && (
+              {!paymentSummaryBlocked && cancelScope === 'All' && cancelDialogHasReceivedMoney && (
                 <fieldset className="space-y-3">
                   <legend className="text-sm font-semibold text-slate-900">Что сделать с полученной оплатой</legend>
                   <label className={`flex cursor-pointer gap-3 rounded-lg border px-3 py-3 text-sm transition ${cancelMoneyAction === 'LeaveAsAdvance' ? 'border-blue-300 bg-blue-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
@@ -6325,7 +6463,7 @@ export function InvoiceModal({
               <button
                 type="button"
                 onClick={() => void handleCancelInvoiceSubmit()}
-                disabled={cancelSubmitting || invoiceWriteBusy || submitting || !canReadPrint || !canEditInvoice}
+                disabled={paymentSummaryBlocked || cancelSubmitting || invoiceWriteBusy || submitting || !canReadPrint || !canEditInvoice}
                 data-testid="invoice-cancel-submit"
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
               >

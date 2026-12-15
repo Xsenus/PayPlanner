@@ -878,6 +878,54 @@ describe('ClientDetail integration', () => {
     expect(emptyInvoicesResult.createInvoice).toHaveBeenCalledOnce();
   });
 
+  it.each(['status', 'workflowStatus'] as const)('annulled invoice: opens the page instead of editing when %s is cancelled', async field => {
+    Object.assign(permissionsResult.accounts, { canView: true, canEdit: true });
+    const onOpenInvoicePage = vi.fn();
+    const invoices = [{ ...clientInvoiceRecord(), [field]: 'Cancelled' }, clientInvoiceRecord(92)];
+    useInvoicesMock.mockReturnValue({ ...emptyInvoicesResult, invoices, pagination: { total: 2, page: 1, pageSize: 10 } });
+    render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="accounts" onOpenInvoicePage={onOpenInvoicePage} />);
+
+    const number = await screen.findByRole('link', { name: '№СЧ-91' });
+    const row = within(number.closest('tr')!);
+    expect(row.queryByRole('button', { name: 'Редактировать' })).toBeNull();
+    const view = row.getByRole('link', { name: 'Просмотреть аннулированный счёт' });
+    expect(view.getAttribute('href')).toBe('/invoices/91');
+    fireEvent.click(view);
+    fireEvent.click(number);
+    expect(onOpenInvoicePage.mock.calls).toEqual([[91], [91]]);
+    expect(invoiceLookupPropsSpy).not.toHaveBeenCalled();
+    const activeRow = screen.getByRole('link', { name: '№СЧ-92' }).closest('tr')!;
+    fireEvent.click(within(activeRow).getByRole('button', { name: 'Редактировать' }));
+    expect(currentClientInvoiceModal().invoice?.id).toBe(92);
+  });
+
+  it('annulled invoice: a refreshed list blocks a retained save callback without discarding the editor', async () => {
+    const { view, props, modal } = await setupInvoiceCaller('edit');
+    useInvoicesMock.mockReturnValue({ ...emptyInvoicesResult,
+      invoices: [{ ...clientInvoiceRecord(), status: 'Cancelled' }], pagination: { total: 1, page: 1, pageSize: 10 },
+    });
+    view.rerender(<ClientDetail {...props} />);
+    await act(async () => {
+      await expect(modal.onSubmit(clientInvoicePayload())).rejects.toThrow('Аннулированный счёт');
+    });
+    expect(emptyInvoicesResult.updateInvoice).not.toHaveBeenCalled();
+    expect(currentClientInvoiceModal().open).toBe(true);
+  });
+
+  it('annulled invoice: a refresh in an open editor blocks the write and leaves the form open', async () => {
+    const { modal } = await setupInvoiceCaller('edit');
+    vi.mocked(refreshClientInvoiceModalData).mockResolvedValueOnce({
+      invoice: { ...clientInvoiceRecord(), workflowStatus: 'Cancelled' }, relatedPayments: [],
+    });
+    await act(async () => modal.onRefreshRequested?.());
+    await act(async () => {
+      await expect(currentClientInvoiceModal().onSubmit(clientInvoicePayload())).rejects.toThrow('Аннулированный счёт');
+    });
+    expect(emptyInvoicesResult.updateInvoice).not.toHaveBeenCalled();
+    expect(currentClientInvoiceModal().errorMessage).toContain('Аннулированный счёт');
+    expect(currentClientInvoiceModal().open).toBe(true);
+  });
+
   it.each(['create', 'edit'] as const)('invoice caller matrix: current %s preserves payload and uses Accounts independently', async mode => {
     const { modal } = await setupInvoiceCaller(mode); permissionsResult.clients.canCreate = false; permissionsResult.clients.canEdit = false;
     const body = clientInvoicePayload(); await act(async () => modal.onSubmit(body));

@@ -19,6 +19,7 @@ import {
   Loader2,
   Plus,
   Edit,
+  Eye,
   GripVertical,
   Trash2,
   RotateCcw,
@@ -116,7 +117,7 @@ import { TableColumnSettings } from "../ui/TableColumnSettings";
 import { TablePagination } from "../ui/TablePagination";
 import { ObjectAuditModal } from "../ui/ObjectAuditModal";
 import { TaskJournal } from "../Tasks/TaskJournal";
-import { getInvoiceEntityId, isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferredRemainderPayment } from "../../utils/invoicePayments";
+import { getInvoiceEntityId, isAnnulledInvoice, isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferredRemainderPayment } from "../../utils/invoicePayments";
 import { useClientStatuses } from "../../hooks/useClientStatuses";
 import { assertDictionaryRows, useDictionarySnapshot } from "../../hooks/useDictionarySnapshot";
 import { ClientStatusBadge } from "./ClientStatusBadge";
@@ -3073,6 +3074,16 @@ function ClientDetailScreen({
     }
   };
 
+  // A refresh can arrive while the editor still holds an earlier submit callback.
+  const annulledEditorId = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!selectedInvoice) annulledEditorId.current = null;
+    else if (isAnnulledInvoice(selectedInvoice)
+      || clientInvoices.some(row => row.id === selectedInvoice.id && isAnnulledInvoice(row))) {
+      annulledEditorId.current = selectedInvoice.id;
+    }
+  }, [selectedInvoice, clientInvoices]);
+
   const openInvoiceCreate = () => {
     if (!captureScreen() || pendingInvoiceAction.current?.isCurrent() || invoiceModalOpen) return;
     if (!user?.id || !accountPermissions.canView || !accountPermissions.canCreate) {
@@ -3092,6 +3103,7 @@ function ClientDetailScreen({
       showPermissionWarning("Недостаточно прав для редактирования счетов.");
       return;
     }
+    if (isAnnulledInvoice(invoice)) return;
     setInvoiceModalMode("edit");
     setSelectedInvoice(invoice);
     setInvoiceModalError(null);
@@ -3152,6 +3164,7 @@ function ClientDetailScreen({
     setInvoiceModalError(null);
     try {
       const id = selectedInvoice?.id;
+      if (isEdit && id && annulledEditorId.current === id) throw new Error('Аннулированный счёт нельзя изменить. Скопируйте нужные правки перед закрытием.');
       if (isEdit && paymentPermissions.canView && !latestInvoiceReadReady.current()) throw new Error('Сначала дождитесь загрузки платежей по счёту или повторите её после ошибки.');
       if (isEdit && (!Number.isSafeInteger(id) || !id || id <= 0)) throw new Error('Откройте счёт заново перед сохранением.');
       const saved = await awaitOwnedUiResult(() => {
@@ -9723,7 +9736,17 @@ function ClientDetailScreen({
                               ))}
                               <td className="px-4 py-3">
                                 <div className="flex items-center justify-end gap-2">
-                                  {accountPermissions.canEdit && (
+                                  {accountPermissions.canView && accountPermissions.canEdit && (isAnnulledInvoice(invoice) ? (
+                                    <a
+                                      href={`/invoices/${invoice.id}`}
+                                      onClick={(event) => handleInvoicePageLinkClick(event, invoice.id)}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50"
+                                      title="Просмотреть аннулированный счёт"
+                                      aria-label="Просмотреть аннулированный счёт"
+                                    >
+                                      <Eye className="h-4 w-4" />
+                                    </a>
+                                  ) : (
                                     <button
                                       type="button"
                                       onClick={() => openInvoiceEdit(invoice)}
@@ -9734,7 +9757,7 @@ function ClientDetailScreen({
                                     >
                                       <Edit className="h-4 w-4" />
                                     </button>
-                                  )}
+                                  ))}
                                   {accountPermissions.canDelete && (
                                     <button
                                       type="button"

@@ -1186,6 +1186,30 @@ describe('Accounts integration', () => {
     expect(getInvoiceRegistryMock).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps an explicit group retry ahead of a delayed tab-return read', async () => {
+    render(<Accounts routeInvoiceId={528} />);
+    await screen.findByText('Sibling payment for invoice 24');
+    const props = invoiceModalPropsSpy.mock.lastCall?.[0] as {
+      onInvoiceReturn: (request: AbortController, onConfirmed: () => void) => Promise<void>;
+      onRetryPayments: () => Promise<void>;
+    };
+    let release!: (invoice: Invoice) => void;
+    getInvoiceMock.mockReturnValueOnce(new Promise<Invoice>(resolve => { release = resolve; }));
+    const request = new AbortController();
+    const accepted = vi.fn();
+    const pending = props.onInvoiceReturn(request, accepted);
+    const fresh = createSiblingPayment({ description: 'Оплата после ручного повтора' });
+    getInvoiceRegistryMock.mockResolvedValueOnce({ items: [createAccountRow({ payments: [fresh] })], total: 1 });
+    await act(async () => { await props.onRetryPayments(); });
+    expect(request.signal.aborted).toBe(true);
+    await act(async () => { release(createInvoice({ amount: 88888 })); await pending; });
+    expect(accepted).not.toHaveBeenCalled();
+    expect(screen.getByText('Оплата после ручного повтора')).toBeTruthy();
+    expect(invoiceModalPropsSpy.mock.lastCall?.[0].invoice.amount).not.toBe(88888);
+    expect(refreshAccountsMock).not.toHaveBeenCalled();
+    expect(getInvoiceRegistryMock).toHaveBeenCalledTimes(3);
+  });
+
   it('cancels payment reads on access loss and ignores late results', async () => {
     let resolve!: (value: unknown) => void;
     getInvoiceRegistryMock.mockReturnValueOnce(new Promise(done => { resolve = done; }));

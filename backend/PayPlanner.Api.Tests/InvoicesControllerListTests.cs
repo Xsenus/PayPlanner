@@ -110,6 +110,39 @@ public partial class InvoicesControllerListTests
     }
 
     [Fact]
+    public async Task Get_SearchesBeforePageLimit_WhenClientHasMoreThanTwoHundredInvoices()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db, "Owner with many invoices");
+        var other = await CreateClientAsync(db, "Other owner");
+        var date = new DateTime(2026, 1, 1);
+        var target = await CreateInvoiceDocumentAsync(db, "LATE-201", date.AddDays(201), 100m);
+        target.ClientId = client.Id;
+        var foreign = await CreateInvoiceDocumentAsync(db, "LATE-201", date.AddDays(201), 200m);
+        foreign.ClientId = other.Id;
+        for (var i = 1; i <= 200; i++)
+        {
+            var invoice = new Invoice { Number = $"NEW-{i}", Date = date.AddDays(i) };
+            var document = CreatePayment(invoice.Date, 10m, $"Счет {invoice.Number}");
+            document.DocumentKind = DocumentKind.Invoice;
+            document.Invoice = invoice;
+            document.Account = invoice.Number;
+            document.AccountDate = invoice.Date;
+            document.ClientId = client.Id;
+            db.Payments.Add(document);
+        }
+        await db.SaveChangesAsync();
+        var controller = CreateController(db);
+        var first = ExtractInvoiceItems(Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
+            client.Id, null, null, null, null, null, null, null, null, page: 1, pageSize: 200)));
+        Assert.Equal(200, first.Count);
+        Assert.DoesNotContain(first, row => row.Id == target.Id);
+        var matches = ExtractInvoiceItems(Assert.IsType<OkObjectResult>(await controller.Get(null, null, null,
+            client.Id, null, null, null, null, "LATE-201", null, null, null, page: 1, pageSize: 200)));
+        Assert.Equal(target.Id, Assert.Single(matches).Id);
+    }
+
+    [Fact]
     public async Task Get_ReturnsSingleInvoiceRow_WhenInvoiceHasInstallmentPayments()
     {
         await using var db = await CreateContextAsync();

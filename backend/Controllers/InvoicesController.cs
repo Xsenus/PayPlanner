@@ -2519,7 +2519,17 @@ public partial class InvoicesController : ControllerBase
             return BadRequest("Лимиты счёта должны быть больше 0.");
         }
 
+        if (request.InstallmentCaseMode is not null && !InvoiceManagedPaymentRules.IsKnownCaseMode(request.InstallmentCaseMode))
+        {
+            return BadRequest("Выберите допустимое правило привязки дела для платежей рассрочки.");
+        }
+
         var now = DateTime.UtcNow;
+        // Older clients only submit the two limits. Never reset payment settings on their behalf.
+        if (request.InstallmentCaseMode is not null)
+            await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.InstallmentCaseModeKey, request.InstallmentCaseMode, now, ct);
+        if (request.ClosePaymentAfterSave is bool close)
+            await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey, close ? "true" : "false", now, ct);
         await UpsertSystemSettingAsync(InvoiceMaxClientCasesSettingKey, request.MaxClientCasesPerInvoice.ToString(), now, ct);
         await UpsertSystemSettingAsync(InvoiceMaxActsSettingKey, request.MaxActsPerInvoice.ToString(), now, ct);
         await _db.SaveChangesAsync(ct);
@@ -5441,9 +5451,25 @@ public partial class InvoicesController : ControllerBase
             .ThenBy(payment => payment.Id)
             .ToList();
 
+        var keepPaymentCases = existingInstallmentPayments.Count > 0
+            && InvoiceManagedPaymentRules.AllowsPaymentCase((await GetInvoiceRulesSettingsAsync(ct)).InstallmentCaseMode, invoicePayment);
+        // A case inherited from the old invoice follows its edits. Only a distinct selection belongs to the installment.
+        var originalCaseId = _db.Entry(invoicePayment).Property(item => item.ClientCaseId).OriginalValue;
+        int? SeparateCaseFor(Payment payment)
+            => keepPaymentCases && payment.ClientCaseId is > 0
+                && payment.ClientCaseId != originalCaseId && payment.ClientCaseId != invoicePayment.ClientCaseId
+                && InvoiceManagedPaymentRules.SameCaseOwner(payment, invoicePayment) ? payment.ClientCaseId : null;
+
         if (!replacePlan)
         {
-            SyncGeneratedInstallmentBindings(invoicePayment, existingInstallmentPayments.Select(item => item.Payment).ToList(), responsibleIds);
+            foreach (var item in existingInstallmentPayments)
+            {
+                var installment = item.Payment;
+                var ownCase = SeparateCaseFor(installment);
+                SyncPaymentBindingsFromInvoice(installment, invoicePayment);
+                SyncInvoiceClientCasesFromInvoice(installment, invoicePayment, ownCase);
+                SyncPaymentResponsibles(installment, responsibleIds);
+            }
             return null;
         }
 
@@ -5532,8 +5558,9 @@ public partial class InvoicesController : ControllerBase
             {
                 retainedPaymentIds.Add(existing.Payment.Id);
 
+                var ownCase = SeparateCaseFor(existing.Payment);
                 if (HasProtectedInstallmentActivity(existing.Payment)
-                    && !InstallmentPaymentMatches(existing.Payment, item, request, invoicePayment))
+                    && !InstallmentPaymentMatches(existing.Payment, item, request, invoicePayment, ownCase))
                 {
                     return BadRequest($"Нельзя изменить платеж рассрочки №{item.Sequence}: по нему уже есть движение.");
                 }
@@ -5545,7 +5572,8 @@ public partial class InvoicesController : ControllerBase
                     request.InstallmentPlan,
                     item,
                     responsibleIds,
-                    invoiceTimeZone);
+                    invoiceTimeZone,
+                    ownCase);
                 continue;
             }
 
@@ -5727,19 +5755,6 @@ public partial class InvoicesController : ControllerBase
         payment.IncomeTypeId = invoicePayment.IncomeTypeId;
         payment.DealTypeId = invoicePayment.DealTypeId;
         payment.PaymentStatusId = invoicePayment.PaymentStatusId;
-    }
-
-    private void SyncGeneratedInstallmentBindings(
-        Payment invoicePayment,
-        IReadOnlyCollection<Payment> generatedInstallments,
-        IReadOnlyCollection<int> responsibleIds)
-    {
-        foreach (var installment in generatedInstallments)
-        {
-            SyncPaymentBindingsFromInvoice(installment, invoicePayment);
-            SyncInvoiceClientCasesFromInvoice(installment, invoicePayment);
-            SyncPaymentResponsibles(installment, responsibleIds);
-        }
     }
 
     private Task<List<Payment>> LoadInvoiceCancellationPaymentsAsync(
@@ -6046,7 +6061,8 @@ public partial class InvoicesController : ControllerBase
         InvoiceInstallmentPlanRequest plan,
         InvoiceInstallmentPlanItemRequest item,
         IReadOnlyCollection<int> responsibleIds,
-        TimeZoneInfo invoiceTimeZone)
+        TimeZoneInfo invoiceTimeZone,
+        int? ownCase = null)
     {
         if (HasProtectedInstallmentActivity(payment))
         {
@@ -6055,7 +6071,7 @@ public partial class InvoicesController : ControllerBase
             var original = ExtractInstallmentPaymentMetadata(payment.SystemNotes);
             payment.DocumentKind = DocumentKind.Payment;
             payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item, original);
-            SyncInvoiceClientCasesFromInvoice(payment, invoicePayment);
+            SyncInvoiceClientCasesFromInvoice(payment, invoicePayment, ownCase);
             SyncPaymentResponsibles(payment, responsibleIds);
             return;
         }
@@ -6087,7 +6103,7 @@ public partial class InvoicesController : ControllerBase
         payment.PaymentStatusId = request.PaymentStatusEntityId;
         payment.CounterpartyName = null;
         payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item);
-        SyncInvoiceClientCasesFromInvoice(payment, invoicePayment);
+        SyncInvoiceClientCasesFromInvoice(payment, invoicePayment, ownCase);
 
         payment.PaidAmount = 0m;
         payment.PaidDate = null;
@@ -6099,9 +6115,10 @@ public partial class InvoicesController : ControllerBase
         PaymentDomainService.ApplyStatusRules(payment, DateTime.UtcNow, invoiceTimeZone);
     }
 
-    private static void SyncInvoiceClientCasesFromInvoice(Payment payment, Payment invoicePayment)
+    private static void SyncInvoiceClientCasesFromInvoice(Payment payment, Payment invoicePayment, int? ownCase = null)
     {
-        var targetIds = invoicePayment.InvoiceClientCases
+        if (ownCase.HasValue) payment.ClientCaseReference = null;
+        var targetIds = ownCase.HasValue ? new HashSet<int> { ownCase.Value } : invoicePayment.InvoiceClientCases
             .Select(link => link.ClientCaseId)
             .Where(id => id > 0)
             .Distinct()
@@ -6174,7 +6191,8 @@ public partial class InvoicesController : ControllerBase
         Payment payment,
         InvoiceInstallmentPlanItemRequest item,
         UpsertInvoiceRequest request,
-        Payment invoicePayment)
+        Payment invoicePayment,
+        int? ownCase = null)
     {
         var scheduledDate = payment.PlannedDate == default ? payment.Date : payment.PlannedDate;
         if (scheduledDate.Date != item.Date.Date || payment.Amount != item.Payment) return false;
@@ -6191,7 +6209,7 @@ public partial class InvoicesController : ControllerBase
         var sameLegalEntity = payment.LegalEntityId == request.LegalEntityId;
         var sameExpenseClient = payment.ExpenseClientId == invoicePayment.ExpenseClientId;
         var sameExpenseLegalEntity = payment.ExpenseLegalEntityId == invoicePayment.ExpenseLegalEntityId;
-        var sameCase = payment.ClientCaseId == invoicePayment.ClientCaseId;
+        var sameCase = payment.ClientCaseId == (ownCase ?? invoicePayment.ClientCaseId);
         var sameContract = payment.ContractId == request.ContractId;
         return sameClient && sameLegalEntity && sameExpenseClient && sameExpenseLegalEntity && sameCase && sameContract;
     }
@@ -6896,11 +6914,15 @@ public partial class InvoicesController : ControllerBase
     {
         var settings = await _db.SystemSettings
             .AsNoTracking()
-            .Where(x => x.Key == InvoiceMaxClientCasesSettingKey || x.Key == InvoiceMaxActsSettingKey)
+            .Where(x => x.Key == InvoiceMaxClientCasesSettingKey || x.Key == InvoiceMaxActsSettingKey
+                || x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey || x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey)
             .ToListAsync(ct);
 
+        var caseMode = settings.FirstOrDefault(x => x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey)?.Value;
         return new InvoiceRulesSettingsDto
         {
+            InstallmentCaseMode = InvoiceManagedPaymentRules.IsKnownCaseMode(caseMode) ? caseMode! : InvoiceManagedPaymentRules.FromInvoice,
+            ClosePaymentAfterSave = settings.Any(x => x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey && x.Value == "true"),
             MaxClientCasesPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxClientCasesSettingKey)?.Value, 1),
             MaxActsPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxActsSettingKey)?.Value, 1),
         };

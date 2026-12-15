@@ -62,11 +62,13 @@ class DatabaseProofTests(unittest.TestCase):
                         title='New', summary='Available', isActive=True, source='agent',
                         items=[dict(type='fixed', text='Visible fix')])
         self.plan['expectedReleaseSeeds'] = [seed]
-        self.after['releaseRows'].append(dict(Id=2, ReleaseId=seed['releaseId'], Version=seed['version'],
+        release_id = 1 + max(row['Id'] for row in self.after['releaseRows'])
+        first_item_id = 1 + max(row['Id'] for row in self.after['releaseItems'])
+        self.after['releaseRows'].append(dict(Id=release_id, ReleaseId=seed['releaseId'], Version=seed['version'],
             ReleasedAt=seed['releasedAt'], Title=seed['title'], Summary=seed['summary'], IsActive=True,
             Source='agent', CreatedAt='2026-10-26T00:00:30Z', UpdatedAt='2026-10-26T00:00:30Z',
             CreatedByUserId=None, CreatedByUserName=None, UpdatedByUserId=None, UpdatedByUserName=None))
-        self.after['releaseItems'].extend(dict(Id=n+2, AppReleaseId=2, Type=item['type'], Text=item['text'], SortOrder=n)
+        self.after['releaseItems'].extend(dict(Id=n+first_item_id, AppReleaseId=release_id, Type=item['type'], Text=item['text'], SortOrder=n)
                                           for n,item in enumerate(seed['items']))
 
     def test_control_failure_reports_only_known_nonzero_counts(self):
@@ -1260,6 +1262,48 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                     item['name'] = trigger
                 self.after['schemaObjects'][name].append(item)
         self.add_seed(self.plan['expectedReleaseSeeds'][0])
+
+    def test_installed_security_center_preserves_all_rows_and_admits_only_the_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        self.before = copy.deepcopy(self.after)
+        self.before['baselineSha256'] = None
+        self.before['serverVersionNum'] = 180007
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.979-installed.json'))
+        self.assertEqual(proof.validate_candidate_plan(self.plan), [])
+        self.assertEqual(self.plan['expectedBaselineMigrationRows'], self.before['migrationRows'])
+        self.assertEqual(self.plan['previousRevision'], proof.SECURITY_INSTALLED_REVISION)
+        self.assertEqual(self.plan['expectedMigration'], None)
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.980'])
+        for invalid in [dict(self.plan, expectedMigration=proof.SECURITY_CENTER_MIGRATION),
+                        dict(self.plan, expectedBaselineMigrationRows=self.before['migrationRows'][:-1]),
+                        dict(self.plan, expectedReleaseSeeds=[])]:
+            with self.assertRaises(AssertionError):
+                proof.validate_candidate_plan(invalid)
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        self.enterContext(patch.object(proof, 'SECURITY_INSTALLED_SCHEMA_SHA256', self.sha(schema)))
+        tables = proof.installed_unified_tables(self.delta)
+        self.assertTrue(set(proof.SECURITY_CENTER_TABLES) | {'Users', 'ObjectAuditEvents'} <= set(tables))
+        self.before['unifiedProjectionColumns'] = {table: [c['name'] for c in schema[0] if c['table'] == table] for table in tables}
+        self.assertIn('SessionId', self.before['unifiedProjectionColumns']['ObjectAuditEvents'])
+        self.before['unifiedFingerprints'] = [dict(table=table, count=3, hash='c'*32) for table in tables]
+        self.before['unifiedNewColumnCounts'] = {}
+        self.before['unifiedNewTableCounts'] = {}
+        self.refresh_proof_pair()
+        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 274)
+        self.after['utc'] = '2026-10-26T00:02:00+00:00'
+        self.add_seed(self.plan['expectedReleaseSeeds'][0])
+        self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
+        for table in (*proof.SECURITY_CENTER_TABLES, 'Users', 'ObjectAuditEvents'):
+            row = next(item for item in self.after['unifiedFingerprints'] if item['table'] == table)
+            row['hash'] = 'd'*32
+            with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                self.compare('startup')
+            row['hash'] = 'c'*32
+        self.after['migrationRows'][-1]['ProductVersion'] = 'incorrect'
+        with self.assertRaisesRegex(AssertionError, 'ProductVersion'):
+            self.compare('startup')
 
     def test_security_center_upgrade_requires_exact_baseline_schema_delta_and_owners(self):
         self.qualified_fixture()

@@ -7,6 +7,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -22,6 +23,59 @@ public partial class SpreadsheetImportServiceTests : IClassFixture<PostgreSqlMod
 
     public SpreadsheetImportServiceTests(PostgreSqlModelTemplate bankModelTemplate)
         => this.bankModelTemplate = bankModelTemplate;
+
+    [Fact]
+    public async Task ApplyAsync_SerializationConflictDuringClientSaveRollsBackBatchWithoutWritingRowError()
+    {
+        await using var connection = await CreateOpenConnectionAsync();
+        var previewService = await CreateServiceAsync(connection);
+        var files = new[] { CreateInvoiceFile(
+            new[] { "Дата счета", "№ счета", "Сумма", "Контрагент", "Статус" },
+            new[] { "01.06.2026", "RACE-42", "100", "Concurrent owner", "Ожидает" }) };
+        var preview = await previewService.PreviewAsync(files);
+        var request = new SpreadsheetImportApplyRequest
+        {
+            SelectedPreviewIds = preview.Sections.SelectMany(s => s.Rows).Where(r => r.IsSelectable).Select(r => r.PreviewId).ToList(),
+        };
+        var failure = new ClientSerializationConflict();
+        var options = new DbContextOptionsBuilder<PaymentContext>(CreateOptions(connection)).AddInterceptors(failure).Options;
+        var accessor = CreateHttpContextAccessor();
+        var service = new SpreadsheetImportService(new TestPaymentContextFactory(options, accessor), accessor,
+            NullLogger<SpreadsheetImportService>.Instance);
+
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => service.ApplyAsync(files, request));
+
+        Assert.Same(failure.Error, error);
+        Assert.Equal(0, failure.WritesAfterConflict);
+        await using var verify = CreateContext(connection);
+        Assert.False(await verify.Clients.AnyAsync());
+        Assert.False(await verify.Payments.AnyAsync());
+        Assert.False(await verify.Invoices.AnyAsync());
+        Assert.False(await verify.SpreadsheetImportBatches.AnyAsync());
+        Assert.False(await verify.SpreadsheetImportBatchOperations.AnyAsync());
+    }
+
+    private sealed class ClientSerializationConflict : SaveChangesInterceptor
+    {
+        public DbUpdateException Error { get; } = new("Concurrent import",
+            new Npgsql.PostgresException("Serialization failure", "ERROR", "ERROR", Npgsql.PostgresErrorCodes.SerializationFailure));
+        private bool _failed;
+        public int WritesAfterConflict { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+                WritesAfterConflict++;
+            else if (eventData.Context!.ChangeTracker.Entries<Client>().Any(entry => entry.State == EntityState.Added))
+            {
+                _failed = true;
+                throw Error;
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     [Fact]
     public async Task PreviewAsync_DetectsRussianSpreadsheetSections()

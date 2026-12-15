@@ -201,8 +201,8 @@ describe('ActModal integration', () => {
       page: 1,
       pageSize: 25,
     });
-    getInvoiceMock.mockResolvedValue(null);
-    getInvoicesMock.mockResolvedValue({ items: [] });
+    getInvoiceMock.mockReset().mockResolvedValue(null);
+    getInvoicesMock.mockReset().mockResolvedValue({ items: [] });
     const legalEntityLookups = [
       {
         id: 301,
@@ -388,6 +388,144 @@ describe('ActModal integration', () => {
     expect(payload.lineItems).toEqual([{ sourceKey: 'db:101', quantity: 2 }]);
   });
 
+  it.each([
+    { owner: 'client', selected: { clientId: 7 }, invoiceOwner: { clientId: 7 }, type: 'Income' },
+    { owner: 'supplier', selected: { clientId: 7 }, invoiceOwner: { clientId: 99, expenseClientId: 7 }, type: 'Expense' },
+    { owner: 'legal entity', selected: { legalEntityId: 301 }, invoiceOwner: { legalEntityId: 301 }, type: 'Income' },
+  ] as const)('finds the selected $owner invoice beyond the first 200 unrelated invoices', async ({ selected, invoiceOwner, type }) => {
+    const invoice = { id: 201, number: 'INV-201', date: '2026-04-20', amount: 100, type, ...invoiceOwner, lineItems: [], acts: [] };
+    const firstPage = Array.from({ length: 200 }, (_, i) => ({
+      id: i + 1, number: 'OTHER-' + i, date: '2026-04-21', type: 'Income', clientId: 99, amount: 100, lineItems: [], acts: [],
+    }));
+    getInvoicesMock.mockImplementation(async (query: { clientId?: number; legalEntityId?: number }) => {
+      const scoped = 'clientId' in selected ? query.clientId === selected.clientId : query.legalEntityId === selected.legalEntityId;
+      return { items: scoped ? [invoice] : firstPage, total: scoped ? 1 : 201, page: 1, pageSize: 200 };
+    });
+    getInvoiceMock.mockResolvedValue(invoice);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(7, 'Тестовый клиент')]} responsibles={[]} lookupsLoading={false}
+      initialValues={selected} presentation="page" />);
+    const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
+    const option = screen.getByText(/Счет №INV-201 от/).closest('button')!;
+    expect(screen.queryByText(/OTHER-/)).toBeNull();
+    fireEvent.click(option);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(201));
+    expect(getInvoicesMock).toHaveBeenCalledTimes(1);
+    expect(getInvoicesMock).toHaveBeenCalledWith({ page: 1, pageSize: 200, ...selected });
+  });
+
+  it('selects the older supplier invoice by number when the supplier has over 200 invoices', async () => {
+    const owner = { clientId: 9, expenseClientId: 7, type: 'Expense' };
+    const target = { ...owner, id: 801, number: 'OLD-201', date: '2026-01-01', amount: 100, lineItems: [], acts: [] };
+    const firstPage = Array.from({ length: 200 }, (_, i) => ({ ...target, id: i + 1, number: 'NEW-' + i }));
+    getInvoicesMock.mockImplementation(async (query: { clientId?: number; search?: string }) => {
+      if (query.clientId !== 7) return { items: [], total: 0 };
+      if (query.search === target.number) {
+        return { items: [target, { ...target, id: 802, clientId: 7, expenseClientId: 65 }], total: 2 };
+      }
+      return { items: firstPage, total: 201, page: 1, pageSize: 200 };
+    });
+    getInvoiceMock.mockResolvedValue(target);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(7, 'Поставщик')]} responsibles={[]} lookupsLoading={false}
+      defaultClientId={7} presentation="page" />);
+    const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(picker.disabled).toBe(false));
+    fireEvent.click(picker);
+    fireEvent.change(screen.getByPlaceholderText(/Поиск по номеру счета/), { target: { value: 'OLD-201' } });
+    const option = await screen.findByText(/Счет №OLD-201 от/);
+    expect(screen.getAllByText(/Счет №OLD-201 от/)).toHaveLength(1);
+    fireEvent.click(option);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(target.id));
+    expect(getInvoiceMock).not.toHaveBeenCalledWith(802);
+  });
+
+  describe('invoice lookup past the first page', () => {
+    const older = { id: 701, number: 'OLD-701', type: 'Income', clientId: 7, amount: 100, date: '2026-01-01' };
+    const page = { items: [{ ...older, id: 1, number: 'FIRST' }], total: 201 };
+    const form = (canViewInvoices = true) => (
+      <ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+        submitting={false} clients={[createClient(7, 'Клиент')]} responsibles={[]} lookupsLoading={false}
+        defaultClientId={7} canViewInvoices={canViewInvoices} presentation="page" />
+    );
+    const openLookup = async () => {
+      const view = render(form());
+      const picker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+      await waitFor(() => expect(picker.disabled).toBe(false));
+      fireEvent.click(picker);
+      const input = screen.getByPlaceholderText(/Поиск по номеру счета/);
+      return { ...view, search: (value: string) => fireEvent.change(input, { target: { value } }) };
+    };
+
+    it('ignores a late response even when its number matches the newer shorter query', async () => {
+      let finish!: (value: object) => void;
+      const pending = new Promise<object>(resolve => { finish = resolve; });
+      getInvoicesMock.mockResolvedValueOnce(page).mockReturnValueOnce(pending)
+        .mockResolvedValueOnce({ items: [{ ...older, id: 702, number: 'OLD-702' }], total: 1 });
+      const { search } = await openLookup();
+      search('OLD-701');
+      await waitFor(() => expect(getInvoicesMock).toHaveBeenCalledTimes(2));
+      search('OLD-7');
+      await screen.findByText(/Счет №OLD-702 от/);
+      await act(async () => { finish({ items: [older], total: 1 }); });
+      expect(screen.queryByText(/Счет №OLD-701 от/)).toBeNull();
+      expect(screen.getByText(/Счет №OLD-702 от/)).toBeTruthy();
+      search('');
+      expect(screen.queryByText(/Счет №OLD-702 от/)).toBeNull();
+      expect(screen.getByText(/Счет №FIRST от/)).toBeTruthy();
+    });
+
+    it('clears results and cancels a pending lookup when invoice access is withdrawn', async () => {
+      let finish!: (value: object) => void;
+      const pending = new Promise<object>(resolve => { finish = resolve; });
+      getInvoicesMock.mockResolvedValueOnce(page).mockReturnValueOnce(pending);
+      const { search, rerender } = await openLookup();
+      search('OLD-701');
+      await waitFor(() => expect(getInvoicesMock).toHaveBeenCalledTimes(2));
+      const signal: AbortSignal = getInvoicesMock.mock.calls[1][1].signal;
+      rerender(form(false));
+      expect(signal.aborted).toBe(true);
+      await act(async () => { finish({ items: [older], total: 1 }); });
+      expect(screen.queryByText(/Счет №OLD-701 от/)).toBeNull();
+      expect(screen.queryByPlaceholderText(/Поиск по номеру счета/)).toBeNull();
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+    });
+
+    it('reports an incomplete search and allows retry without losing the original list', async () => {
+      getInvoicesMock.mockResolvedValueOnce(page).mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ items: [older], total: 1 });
+      const { search } = await openLookup();
+      search('OLD');
+      await screen.findByText(/Не удалось проверить остальные счета/);
+      expect(screen.queryByText('У выбранного контрагента нет счетов')).toBeNull();
+      search('OLD-701');
+      await screen.findByText(/Счет №OLD-701 от/);
+      expect(screen.queryByText(/Не удалось проверить остальные счета/)).toBeNull();
+      search('');
+      expect(screen.getByText(/Счет №FIRST от/)).toBeTruthy();
+    });
+  });
+
+  it('ignores a previous client page that arrives after the counterparty changes', async () => {
+    let finishFirst!: (value: object) => void;
+    const first = new Promise<object>((resolve) => { finishFirst = resolve; });
+    const invoice = { id: 201, number: 'INV-201', date: '2026-04-20', type: 'Income', clientId: 7, amount: 100 };
+    getInvoicesMock.mockReturnValueOnce(first).mockResolvedValueOnce({ items: [invoice] });
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={vi.fn()}
+      submitting={false} clients={[createClient(1, 'Базовый клиент'), createClient(7, 'Иван Иванов')]}
+      responsibles={[]} lookupsLoading={false} defaultClientId={1} presentation="page" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
+    await selectPickerOption('Иван Иванов');
+    await waitFor(() => expect(getInvoicesMock).toHaveBeenLastCalledWith({ page: 1, pageSize: 200, clientId: 7 }));
+    await act(async () => { finishFirst({ items: [{ ...invoice, id: 999, number: 'OLD-999', clientId: 1 }] }); });
+    fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
+    expect(screen.getByText(/Счет №INV-201 от/)).toBeTruthy();
+    expect(screen.queryByText(/OLD-999/)).toBeNull();
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+  });
+
   it('filters invoices by selected counterparty and recalculates the amount by selected positions', async () => {
     const invoice = {
       id: 618,
@@ -447,8 +585,10 @@ describe('ActModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выбрать' }));
     await selectPickerOption('ООО Поставщик');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Справочник' }));
+    await waitFor(() => expect(getInvoicesMock).toHaveBeenLastCalledWith({ page: 1, pageSize: 200, clientId: 2 }));
+    const invoicePicker = screen.getByRole('button', { name: 'Справочник' }) as HTMLButtonElement;
+    await waitFor(() => expect(invoicePicker.disabled).toBe(false));
+    fireEvent.click(invoicePicker);
     expect(await screen.findByText(/Счет №INV-618 от 2026-04-10/i)).toBeTruthy();
     expect(screen.queryByText(/Счет №INV-999 от 2026-04-11/i)).toBeNull();
     fireEvent.click((await screen.findByText(/Счет №INV-618 от 2026-04-10/i)).closest('button') as HTMLButtonElement);
@@ -878,6 +1018,108 @@ describe('ActModal integration', () => {
       expect(unavailable).toHaveBeenCalledTimes(1);
       expect(unavailable).toHaveBeenCalledWith(61, 404);
       expect(submit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { invoiceId: null, invoiceNumber: null },
+      { invoiceId: 617, invoiceNumber: 'INV-617' },
+      { invoiceId: 618, invoiceNumber: 'PREVIOUS-618' },
+      { invoiceId: null, invoiceNumber: 'INV-618' },
+    ])('uses the current invoice when signing from stale list data ($invoiceId/$invoiceNumber)', async (cachedLink) => {
+      const current = sourceAct({ workflowStatus: 'RequiresClientSignature' });
+      getActMock.mockResolvedValue(current);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element({ ...current, ...cachedLink }, submit));
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({
+        workflowStatus: 'Signed', status: 'Signed', clientId: 901, invoiceId: 618, invoiceNumber: 'INV-618', amount: 12345.67,
+      });
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+      expect(getInvoicesMock).not.toHaveBeenCalled();
+    });
+
+    it('does not restore a removed invoice when signing from a stale linked act', async () => {
+      getActMock.mockResolvedValue(sourceAct({ invoiceId: null, invoiceNumber: null }));
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element(sourceAct(), submit));
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', invoiceId: undefined, invoiceNumber: undefined, amount: 12345.67 });
+    });
+
+    it('keeps an unsaved draft but blocks a stale link until the user reloads the changed act', async () => {
+      const stale = sourceAct({ invoiceId: null, invoiceNumber: null });
+      const current = sourceAct({ amount: 85.75, workflowStatus: 'RequiresClientSignature' });
+      getActMock.mockRejectedValueOnce(new Error('HTTP 503')).mockResolvedValue(current);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(element(stale, submit));
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку акта' });
+      fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: 'Не потерять' } });
+      fireEvent.click(retry);
+      const reload = await screen.findByRole('button', { name: 'Отменить правки и загрузить акт' });
+      expect(screen.getByDisplayValue('Не потерять')).toBeTruthy();
+      expect(saveButton().disabled).toBe(true);
+      fireEvent.submit(screen.getByLabelText('Номер акта').closest('form')!);
+      expect(submit).not.toHaveBeenCalled();
+
+      fireEvent.click(reload);
+      await ready();
+      expect(getActMock).toHaveBeenCalledTimes(3);
+      expect(screen.queryByDisplayValue('Не потерять')).toBeNull();
+      expect(screen.getByDisplayValue('85.75')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', invoiceId: 618, invoiceNumber: 'INV-618', amount: 85.75 });
+    });
+
+    it('does not reapply the new invoice if the required reload denies access', async () => {
+      const pending = deferred<Act>();
+      getActMock.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      const unavailable = vi.fn();
+      render(element(sourceAct({ invoiceId: null, invoiceNumber: null }), submit, unavailable));
+      fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: 'Мой черновик' } });
+      await act(async () => { pending.resolve(sourceAct()); });
+      fireEvent.click(await screen.findByRole('button', { name: 'Отменить правки и загрузить акт' }));
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(screen.queryByDisplayValue('Мой черновик')).toBeNull();
+      expect(screen.queryByText(/INV-618/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+      expect(unavailable).toHaveBeenCalledWith(61, 403);
+      expect(getInvoiceMock).not.toHaveBeenCalled();
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('discards old invoice details after the act gains a different linked invoice', async () => {
+      const pending = deferred<Act>();
+      const old = sourceAct({ invoiceId: 617, invoiceNumber: 'INV-617' });
+      getActMock.mockReturnValueOnce(pending.promise);
+      const freshInvoice = deferred<object>();
+      getInvoiceMock.mockResolvedValueOnce({
+        id: 617, number: 'INV-617', date: '2026-04-20', amount: 12345.67, type: 'Income', clientId: 901, lineItems: [], acts: [],
+      }).mockReturnValueOnce(freshInvoice.promise);
+      const submit = vi.fn<(payload: ActInput) => Promise<void>>().mockResolvedValue(undefined);
+      render(<ActModal open mode="edit" act={old} onClose={vi.fn()} onSubmit={submit}
+        submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} presentation="page" />);
+      await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(617));
+      await act(async () => { pending.resolve(sourceAct({ amount: 95.25, clientId: 902 })); });
+      await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(618));
+      expect(screen.queryByText(/INV-617/)).toBeNull();
+      expect(saveButton().disabled).toBe(true);
+      await act(async () => { freshInvoice.resolve({
+        id: 618, number: 'INV-618', date: '2026-04-20', amount: 15000, type: 'Income', clientId: 902, lineItems: [], acts: [],
+      }); });
+      await ready();
+      fireEvent.change(screen.getByLabelText('Статус документа'), { target: { value: 'Signed' } });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({ workflowStatus: 'Signed', clientId: 902, invoiceId: 618, invoiceNumber: 'INV-618', amount: 95.25 });
     });
 
     it('keeps a same-session draft after network failure and retries GET before allowing one save', async () => {

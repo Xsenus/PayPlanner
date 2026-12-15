@@ -239,7 +239,8 @@ public sealed partial class SpreadsheetImportService
                 }, JsonOptions)));
             await db.SaveChangesAsync(cancellationToken);
         }
-        catch (Exception ex)
+        // A transaction conflict aborts the whole import. Saving a row error here could mask it with 25P02.
+        catch (Exception ex) when (!Companies.DocumentSellerLease.IsConflict(ex))
         {
             _logger.LogError(ex, "Spreadsheet counterparty import failed for {FileName}:{RowNumber}", draft.FileName, draft.RowNumber);
             db.ChangeTracker.Clear();
@@ -460,7 +461,7 @@ public sealed partial class SpreadsheetImportService
         // In on-create mode a failed row may already own immutable image rows.
         // Let the existing outer transaction roll back the entire batch; never
         // commit an error operation alongside a partially captured document.
-        catch (Exception ex) when (!atomicSellerCreation)
+        catch (Exception ex) when (!atomicSellerCreation && !Companies.DocumentSellerLease.IsConflict(ex))
         {
             _logger.LogError(ex, "Spreadsheet invoice import failed for {FileName}:{RowNumber}", draft.FileName, draft.RowNumber);
             db.ChangeTracker.Clear();

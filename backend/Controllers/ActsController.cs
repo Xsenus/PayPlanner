@@ -1326,13 +1326,33 @@ public partial class ActsController : ControllerBase
             var resolvedLineItems = request.InvoiceId.HasValue
                 ? await ResolveActLineItemsAsync(invoice, request, act, ct)
                 : preparedManualLineItems;
+            var preserveContractLinks = act.InvoiceId == request.InvoiceId
+                && act.ClientId == owner.ClientId && act.LegalEntityId == owner.LegalEntityId;
+            // Между открытием акта и PUT счёт могли изменить. Сверяем снимок под блокировкой
+            // до первой записи: равенство итогов не гарантирует совпадения услуг и ставок.
+            var signingInvoiceAct = workflowStatus == ActWorkflowStatus.Signed
+                && ActCreationMode.Normalize(act.CreationMode) is ActCreationMode.Full or ActCreationMode.Partial;
+            if (signingInvoiceAct)
+            {
+                var savedLines = act.LineItems.Select(line => new ActLineItemDraft(
+                    line.InvoiceLineItemId, line.SourceKey, line.SourceSortOrder, line.Name,
+                    line.Quantity, line.Unit, line.Price, line.VatRate));
+                if (resolvedLineItems.Error is not null || !act.InvoiceId.HasValue || !preserveContractLinks
+                    || act.Amount != resolvedLineItems.Amount || act.CreationMode != resolvedLineItems.CreationMode
+                    || !savedLines.OrderBy(line => line.SourceKey, StringComparer.Ordinal)
+                        .SequenceEqual(resolvedLineItems.LineItems.OrderBy(line => line.SourceKey, StringComparer.Ordinal)))
+                {
+                    return Conflict(new
+                    {
+                        message = "Счёт или состав акта изменился. Чтобы подписать исходный акт, закройте редактор и измените только статус в карточке акта.",
+                    });
+                }
+            }
+
             if (resolvedLineItems.Error is not null)
             {
                 return resolvedLineItems.Error;
             }
-
-            var preserveContractLinks = act.InvoiceId == request.InvoiceId
-                && act.ClientId == owner.ClientId && act.LegalEntityId == owner.LegalEntityId;
             if (act.Date.Year != request.Date.Year || act.Number != request.Number!.Trim())
                 await new ActAnnualNumberingService(_db).RaiseFloorAsync(act.Date, act.Number, ct);
             act.Number = request.Number!.Trim();
@@ -1350,7 +1370,7 @@ public partial class ActsController : ControllerBase
             act.ResponsibleId = request.ResponsibleId;
             act.Comment = Normalize(request.Comment);
             act.UpdatedAt = DateTime.UtcNow;
-            SyncActLineItems(act, resolvedLineItems.LineItems);
+            if (!signingInvoiceAct) SyncActLineItems(act, resolvedLineItems.LineItems);
             SyncActContractLink(act, request.ContractId, preserveContractLinks);
 
             await new ActAnnualNumberingService(_db).RaiseFloorAsync(act.Date, act.Number, ct);
