@@ -127,7 +127,7 @@ public sealed partial class SpreadsheetImportService
                 JsonSerializer.Serialize(new { draft.ParseWarnings }, JsonOptions)));
             await db.SaveChangesAsync(cancellationToken);
         }
-        catch (Exception ex) when (!atomicSellerCreation)
+        catch (Exception ex) when (!atomicSellerCreation && !Companies.DocumentSellerLease.IsConflict(ex))
         {
             _logger.LogError(ex, "Spreadsheet act import failed for {FileName}:{RowNumber}", draft.FileName, draft.RowNumber);
             db.ChangeTracker.Clear();

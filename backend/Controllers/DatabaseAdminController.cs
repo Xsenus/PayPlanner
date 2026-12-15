@@ -423,7 +423,7 @@ public class DatabaseAdminController : ControllerBase, IAsyncActionFilter
         {
             return Conflict(new { message = ex.Message });
         }
-        catch (Npgsql.PostgresException ex) when (ex.SqlState is "55P03" or "40001" or "40P01")
+        catch (Exception ex) when (PayPlanner.Api.Services.Companies.DocumentSellerLease.IsConflict(ex))
         {
             return Conflict(new { message = "Данные импорта или реквизиты компании изменились либо сейчас заняты. Импорт отменён целиком; обновите данные перед повторным запуском." });
         }

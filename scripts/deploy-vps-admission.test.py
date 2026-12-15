@@ -322,7 +322,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
     def test_installed_979_admits_only_the_reviewed_980_catalog_and_seed(self):
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
-        self.check_installed_admits_reviewed_catalog('1.14.979', '1.14.980', 6, migration_count=274)
+        self.check_installed_admits_reviewed_catalog('1.14.979', '1.14.980', 7, migration_count=274)
 
     def test_security_center_requires_one_migration_from_exact_978_not_an_installed_only_plan(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-security-center.json')

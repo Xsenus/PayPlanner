@@ -1406,7 +1406,7 @@
     }
   ],
   "expectedBaselineMigrationIdsSha256": "33540dc8b98cbfe85341cee522245755f2c5f42063280dcf5cc0f170106133ca",
-  "expectedReleaseCatalogSha256": "78a6c6290c5856a45a7e02f175ce0641ab73f9343120af64a7cdfc98bacb46ea",
+  "expectedReleaseCatalogSha256": "ec6f21700bb3ea7c40d4d53521438d2f8957a6e407f824e4e18d7c3e4d1d63a3",
   "expectedReleaseSeeds": [
     {
       "releaseId": "2026-12-15-payplanner-acts-invoices-payments",
@@ -1440,6 +1440,10 @@
         {
           "type": "new",
           "text": "В том же разделе можно включить закрытие карточки платежа после подтверждённой полной оплаты. При ошибке, частичной оплате или переносе остатка карточка останется открытой."
+        },
+        {
+          "type": "fixed",
+          "text": "Если при одновременном импорте таблиц возникнет конфликт, весь пакет будет отменён. Обновите данные перед повторной загрузкой."
         }
       ]
     }
