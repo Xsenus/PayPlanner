@@ -345,6 +345,9 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
     def test_installed_983_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.983', '57bb12270800d22ac0d320d35a80355ffe747a39', '1.14.982-881005871')
 
+    def test_backend_speed_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
+        self.check_unchanged_release('1.14.983-fe10d3ced', 'fe10d3cedd3218a11d83266ac74e9a9d7965b13a', '1.14.982-881005871')
+
     def check_unchanged_release(self, version, revision, source):
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
             (self.root/name).write_bytes((self.scripts/name).read_bytes())

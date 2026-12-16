@@ -226,11 +226,15 @@ public sealed class LegalFeatureFlagCiGateTests
             "writeFileSync(join(directory, 'identity')",
             "bash prune-deploy-backups.test.sh",
             "bash preserve-data-protection-keys.test.sh",
+            "python3 -B deploy-stopped-delta.test.py",
             "{ input: checks, timeout: 300000 }",
+            "transfer('index', reference.sha256, reference.path)",
             "execute('scp', [...scpArgs, config.archive",
             "phase('backup')",
+            "transfer('rebuild', indexSha, reference.path",
             "join(config.root, 'scripts/deploy-stopped-archive.py')",
             "assert.equal(verified.offsitePgRestoreListExitCode, 0)",
+            "assert.equal(verified.archive.sha256, reconstructed.sha256",
             "phase('install', { serverRelativePath: 'offsite-verified.json', sha256: hash(receiptRaw) })",
         ]);
     }

@@ -157,6 +157,10 @@ public sealed class BoundedTestExecutionTests
     public void ReviewedFinancialTheorySplitsWithoutSeparatingCaseInsensitiveNames()
         => AssertReviewedSplit(ExecutionScheduling.SplitFinancialTheory, ExecutionProfile.FinancialRowsVersion);
 
+    [Fact]
+    public void ReviewedGeneratedTheorySplitsWithoutSeparatingCaseInsensitiveNames()
+        => AssertReviewedSplit(ExecutionScheduling.SplitGeneratedTheory, ExecutionProfile.GeneratedRowsVersion);
+
     private static void AssertReviewedSplit(string method, int version)
     {
         using var fixture = new Fixture();
@@ -187,10 +191,27 @@ public sealed class BoundedTestExecutionTests
     [InlineData(4)]
     public void FinancialRowsStayInOneShardWithExactDisjointFiltersAndLegacyReplay(int workers)
     {
-        using var fixture = new Fixture();
         const string method = ExecutionScheduling.SplitFinancialTheory;
         var cases = Enumerable.Range(0, 39).Select(i => new DiscoveredCase(Guid.NewGuid(), method,
             $"{method}(kind: \"act\", failure: \"failure-{i}\", postgres: {i < 12})")).ToArray();
+        AssertRowSchedule(workers, cases, method, ExecutionProfile.FinancialRowsVersion);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void GeneratedRowsStayInOneShardWithExactDisjointFiltersAndLegacyReplay(int workers)
+    {
+        const string method = ExecutionScheduling.SplitGeneratedTheory;
+        var cases = Enumerable.Range(0, 24).Select(i => new DiscoveredCase(Guid.NewGuid(), method,
+            $"{method}(workOrder: {i % 2 == 0}, failure: \"failure-{i / 2:D2}\", postgres: {i % 3 == 0})")).ToArray();
+        AssertRowSchedule(workers, cases, method, ExecutionProfile.GeneratedRowsVersion);
+    }
+
+    private static void AssertRowSchedule(int workers, DiscoveredCase[] cases, string method, int firstVersion)
+    {
+        using var fixture = new Fixture();
         var extra = Enumerable.Range(0, 3).Select(i => new DiscoveredCase(Guid.NewGuid(), $"Tests.Other.Check{i}", $"other {i}"));
         var discovery = cases.Concat(extra).ToArray();
         var profile = ExecutionProfile.Bounded();
@@ -210,6 +231,8 @@ public sealed class BoundedTestExecutionTests
         {
             Assert.Equal("heavy", batch.Lane);
             Assert.InRange(batch.Cases.Length, cases.Length / workers, (cases.Length + workers - 1) / workers);
+            if (method == ExecutionScheduling.SplitGeneratedTheory)
+                Assert.Equal(8 / workers, batch.Cases.Count(c => c.DisplayName.EndsWith(", postgres: True)", StringComparison.Ordinal)));
             var path = Path.Combine(fixture.Root, batch.Id + ".runsettings");
             ShardPlan.WriteRunSettings(path, batch.Cases, profile);
             var filter = XDocument.Load(path).Root!.Element("RunConfiguration")!.Element("TestCaseFilter")!.Value;
@@ -218,17 +241,14 @@ public sealed class BoundedTestExecutionTests
             Assert.Equal(expected, filter.Split('|'));
         }
 
-        foreach (var policy in new[]
-        {
-            profile with { SchemaVersion = 1 }, profile with { SchemaVersion = 2 }, profile with { SchemaVersion = 3 },
-            profile with { ExclusiveMethods = [method] }, profile with { ReviewedMethods = [] }
-        })
+        foreach (var policy in Enumerable.Range(1, firstVersion - 1).Select(version => profile with { SchemaVersion = version })
+            .Append(profile with { ExclusiveMethods = [method] }).Append(profile with { ReviewedMethods = [] }))
         {
             var replay = Create(policy);
             ShardPlan.Validate(replay);
             var single = Assert.Single(ExecutionScheduling.Batches(replay, shard, batchCount: workers));
             Assert.Equal(cases.Length, single.Cases.Length);
-            Assert.Equal(policy.SchemaVersion < ExecutionProfile.FinancialRowsVersion ? "heavy" : "exclusive", single.Lane);
+            Assert.Equal(policy.SchemaVersion < firstVersion ? "heavy" : "exclusive", single.Lane);
         }
     }
 

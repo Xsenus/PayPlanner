@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -174,11 +175,13 @@ public partial class SpreadsheetImportServiceTests
             OwnCompanies = await db.SystemSettings.AsNoTracking().Where(item => item.Key == "legalEntities.mainCompanyIds" || item.Key == "legalEntities.mainCompanyId").OrderBy(item => item.Key).Select(item => new { item.Key, item.Value }).ToArrayAsync(),
         });
 
-    private sealed class CompanyHistoryContextFactory(PaymentContext db, bool postgres, IHttpContextAccessor accessor) : IDbContextFactory<PaymentContext>
+    private sealed class CompanyHistoryContextFactory(PaymentContext db, bool postgres, IHttpContextAccessor accessor,
+        params IInterceptor[] postgresInterceptors) : IDbContextFactory<PaymentContext>
     {
         public PaymentContext CreateDbContext()
             => postgres
-                ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(db.Database.GetConnectionString()).Options, accessor)
+                ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                    .UseNpgsql(db.Database.GetConnectionString()).AddInterceptors(postgresInterceptors).Options, accessor)
                 : new PaymentContext(new DbContextOptionsBuilder<PaymentContext>().UseSqlite(db.Database.GetDbConnection()).Options, accessor);
 
         public Task<PaymentContext> CreateDbContextAsync(CancellationToken cancellationToken = default)

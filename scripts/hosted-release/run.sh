@@ -61,6 +61,7 @@ case "${1:?Expected a CI phase}" in
     python3 -B deploy-history-archive.test.py
     python3 -B deploy-db-proof.test.py
     python3 -B deploy-stopped-archive.test.py
+    python3 -B deploy-stopped-delta.test.py
     bash -n deploy-vps.sh
     python3 -B deploy-vps-admission.test.py
     ;;

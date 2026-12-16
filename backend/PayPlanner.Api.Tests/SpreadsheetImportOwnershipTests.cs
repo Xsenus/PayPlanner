@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Services;
@@ -35,7 +37,8 @@ public partial class SpreadsheetImportServiceTests
     {
         await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres: true, modelTemplate: bankModelTemplate);
         var accessor = new Microsoft.AspNetCore.Http.HttpContextAccessor { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
-        var factory = new CompanyHistoryContextFactory(fixture.Db, postgres: true, accessor);
+        var rendezvous = new ConcurrentImportBarrier();
+        var factory = new CompanyHistoryContextFactory(fixture.Db, postgres: true, accessor, rendezvous);
         var service = new SpreadsheetImportService(factory, accessor, Microsoft.Extensions.Logging.Abstractions.NullLogger<SpreadsheetImportService>.Instance);
         var files = new[] { CreateInvoiceFile(
             new[] { "Дата счета", "№ счета", "Сумма", "Контрагент", "Статус" },
@@ -45,12 +48,13 @@ public partial class SpreadsheetImportServiceTests
         async Task<bool> Apply()
         {
             try { return (await service.ApplyAsync(files, selection, deadline.Token)).Status == SpreadsheetImportBatchStatus.Applied; }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("пригодных", StringComparison.Ordinal)) { return false; }
             catch (Exception ex) when (IsSerializationFailure(ex)) { return false; }
         }
         var outcomes = await Task.WhenAll(Apply(), Apply());
-        Assert.Contains(true, outcomes);
+        Assert.Equal(2, rendezvous.Arrivals);
+        Assert.Single(outcomes, applied => applied);
         await using var verify = factory.CreateDbContext();
+        Assert.Equal(1, await verify.SpreadsheetImportBatches.CountAsync());
         Assert.Equal(1, await verify.Payments.CountAsync());
         Assert.Equal(1, await verify.Invoices.CountAsync());
         Assert.Equal(1, await verify.Clients.CountAsync());
@@ -59,6 +63,28 @@ public partial class SpreadsheetImportServiceTests
         static bool IsSerializationFailure(Exception error)
             => error is Npgsql.PostgresException { SqlState: "40001" }
                 || (error.InnerException is not null && IsSerializationFailure(error.InnerException));
+    }
+
+    // Both imports must finish reading their own serializable snapshot before either
+    // can write. Task.WhenAll alone also permits a sequential stale-preview rejection.
+    private sealed class ConcurrentImportBarrier : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrivals;
+        public int Arrivals => Volatile.Read(ref _arrivals);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context is { } db && db.ChangeTracker.Entries<SpreadsheetImportBatch>().Any(e => e.State == EntityState.Added))
+            {
+                Assert.Equal(System.Data.IsolationLevel.Serializable, db.Database.CurrentTransaction!.GetDbTransaction().IsolationLevel);
+                if (Interlocked.Increment(ref _arrivals) == 2)
+                    _ready.TrySetResult();
+                await _ready.Task.WaitAsync(cancellationToken);
+            }
+            return result;
+        }
     }
 
     [Theory]

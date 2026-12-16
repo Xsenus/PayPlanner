@@ -1292,12 +1292,18 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.check_installed_security_release('1.14.982-881005871', proof.TEST_SPEED_INSTALLED_REVISION, '1.14.983')
 
     def test_installed_983_preserves_all_rows_without_replaying_the_invoice_view_release(self):
+        self.check_installed_983('1.14.983', proof.INVOICE_VIEW_INSTALLED_REVISION)
+
+    def test_backend_speed_preserves_installed_983_without_seeds(self):
+        self.check_installed_983('1.14.983-fe10d3ced', proof.BACKEND_SPEED_INSTALLED_REVISION)
+
+    def check_installed_983(self, version, revision):
         self.qualified_fixture()
         self.apply_fixture()
         for source in ('1.14.979', '1.14.980', '1.14.981', '1.14.982-881005871'):
             previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{source}-installed.json'))
             self.add_seed(previous['expectedReleaseSeeds'][0])
-        self.check_installed_security_release('1.14.983', proof.INVOICE_VIEW_INSTALLED_REVISION, None)
+        self.check_installed_security_release(version, revision, None)
 
     def test_installed_982_preserves_all_rows_and_rejects_replaying_the_postal_pause_release(self):
         self.qualified_fixture()
