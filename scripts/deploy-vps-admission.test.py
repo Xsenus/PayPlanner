@@ -334,6 +334,11 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         self.check_installed_admits_reviewed_catalog('1.14.981', '1.14.982', 2, migration_count=274)
 
+    def test_installed_speed_release_admits_only_the_983_catalog_and_seed(self):
+        for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
+            (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        self.check_installed_admits_reviewed_catalog('1.14.982-881005871', '1.14.983', 1, migration_count=274)
+
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
             (self.root/name).write_bytes((self.scripts/name).read_bytes())

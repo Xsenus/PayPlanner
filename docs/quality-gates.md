@@ -28,6 +28,8 @@ npx vitest run src/utils/reportPeriod.test.ts --maxWorkers=1
 # One or more exact integration files; omitted files are not a full integration gate.
 npm run test:integration '--' src/components/Accounts/InstallmentPlanner.integration.test.tsx --reporter=verbose
 npm run test:integration '--' --help
+# Diagnose order or resource sensitivity without changing the file selection.
+npm run test:integration '--' --serial
 
 # Synthetic local backend only; isolate copied data before any launch (see README).
 $env:BackgroundServices__Enabled = "false"
@@ -35,7 +37,7 @@ $env:Email__Enabled = "false"
 dotnet test backend\PayPlanner.Api.Tests\PayPlanner.Api.Tests.csproj -c Release --filter "FullyQualifiedName~TaskBillingConcurrencyTests"
 ```
 
-The integration runner accepts exact repository-relative filenames, including root-level Vite integration files, and the documented `--reporter` options. Unknown files, directories, globs and unsupported flags fail before Vitest starts. It keeps one worker; without selectors, `npm run test:integration` discovers the entire integration catalog. `-t`/`--testNamePattern` is deliberately unsupported because a miss can produce an all-skipped run. A selected-file result must not be reported as the full integration gate.
+The integration runner accepts exact repository-relative filenames, including root-level Vite integration files, and the documented `--reporter` options. Unknown files, directories, globs and unsupported flags fail before Vitest starts. Without selectors, `npm run test:integration` discovers the full catalog. With at least four logical CPUs, 6 GiB free RAM and two selected files under `src/`, reviewed components use up to two isolated workers. The serial project runs separately after them. It includes the root Vite/Chromium tests and new suites until their shared resources have been reviewed in `vitest.integration.config.ts`. Other runs and `--serial` use one worker. Both modes retain the same setup, timeouts and reporters. `-t`/`--testNamePattern` is deliberately unsupported because a miss can produce an all-skipped run. A selected-file result must not be reported as the full integration gate.
 
 After a successful build, an unchanged backend test repeat may add `--no-build --no-restore` with the same configuration/output. Rebuild when C# sources, generated inputs, configuration or dependencies change. A test filter alone does not prevent compilation; `--no-restore` does not mean `--no-build`. Do not reuse an old API binary for changed product code or publish it as a new revision. Build and scoped formatting can themselves take minutes; targeted testing does not promise a three-minute cycle for every backend change.
 
@@ -63,7 +65,7 @@ cannot multiply. Ordinary testhosts have a 2 GiB managed heap limit; exclusive t
 retain 3 GiB. Admission reserves another 4 GiB for native processes, API children and
 host headroom; this is not a strict memory ceiling for the complete process tree.
 The build requires 8 GiB available memory.
-The results volume must have at least 24 GiB free, including the 20 GiB safety reserve.
+The results volume must have at least 26 GiB free, including the 20 GiB safety reserve.
 Redirect `TEMP` and `TMP` to a suitable SSD fixture directory before starting.
 If the user explicitly chooses to continue under the current memory pressure, use
 `--workers auto --allow-memory-pressure` on that invocation. This records available RAM

@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Eye,
   FilePlus2,
   GripVertical,
   Loader2,
@@ -21,7 +22,7 @@ import {
   WalletCards,
   X,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
@@ -575,8 +576,10 @@ export function Accounts({
   const documentStatusSettings = useDocumentStatusSettings({ enabled: permissions.accounts.canView, ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions.accounts]) });
 
   const canCreate = permissions.accounts.canCreate;
-  const canEdit = permissions.accounts.canEdit;
+  const canViewInvoice = permissions.accounts.canView;
+  const canEdit = canViewInvoice && permissions.accounts.canEdit;
   const canDelete = permissions.accounts.canDelete;
+  const invoiceActionsWidth = canEdit || canDelete ? 148 : canViewInvoice ? 80 : 0;
   const canViewPayments = permissions.payments.canView;
   const canCreatePayment = canViewPayments && permissions.payments.canCreate;
   const canEditPayment = canViewPayments && permissions.payments.canEdit;
@@ -1418,7 +1421,8 @@ export function Accounts({
   }, [canCreate, initialCreateDraft, onInitialCreateDraftHandled, openCreateModal]);
 
   const openEditPage = useCallback((invoiceId: number, draft: InvoiceEditorDraftState | null = null) => {
-    if (!pinInvoice?.baseline(draft)) clearInvoiceEditorDraft(user?.id);
+    if (!canViewInvoice) return;
+    if (canEdit && !pinInvoice?.baseline(draft)) clearInvoiceEditorDraft(user?.id);
     if (pageEditingInvoiceId === invoiceId) {
       setResumeInvoiceDraft(draft);
       setModalError(null);
@@ -1431,10 +1435,24 @@ export function Accounts({
     setResumeInvoiceDraft(draft);
     setModalError(null);
     onRouteInvoiceChange?.(invoiceId);
-  }, [onRouteInvoiceChange, pageEditingInvoiceId, pinInvoice, user?.id]);
+  }, [canViewInvoice, canEdit, onRouteInvoiceChange, pageEditingInvoiceId, pinInvoice, user?.id]);
+
+  // Editing rights affect draft cleanup, not the current invoice/payment snapshot.
+  const canClearInvoiceDraft = useRef(canEdit);
+  useLayoutEffect(() => {
+    canClearInvoiceDraft.current = canEdit;
+  }, [canEdit]);
 
   useEffect(() => {
     if (!pageEditingInvoiceId) return;
+    if (!canViewInvoice) {
+      setPageEditingInvoiceId(null);
+      setPageEditingInvoice(null);
+      setPageInvoiceLoading(false);
+      setResumeInvoiceDraft(null);
+      setModalError(null);
+      return;
+    }
 
     let active = true;
     const requestedInvoiceId = pageEditingInvoiceId;
@@ -1448,7 +1466,7 @@ export function Accounts({
       } catch (err) {
         if (!active) return;
         const persistedDraft = peekInvoiceEditorDraft(user?.id);
-        if (!pinDraftState.current && persistedDraft?.mode === 'edit' && persistedDraft.invoiceId === requestedInvoiceId) {
+        if (canClearInvoiceDraft.current && !pinDraftState.current && persistedDraft?.mode === 'edit' && persistedDraft.invoiceId === requestedInvoiceId) {
           clearInvoiceEditorDraft(user?.id);
         }
         toast.error(extractDisplayErrorMessage(err, 'Не удалось загрузить счет.'));
@@ -1470,7 +1488,7 @@ export function Accounts({
     return () => {
       active = false;
     };
-  }, [onRouteInvoiceChange, pageEditingInvoiceId, toast, user?.id]);
+  }, [canViewInvoice, onRouteInvoiceChange, pageEditingInvoiceId, toast, user?.id]);
 
   useEffect(() => {
     if (modalOpen || pageEditingInvoiceId) {
@@ -1532,7 +1550,7 @@ export function Accounts({
   };
 
   const closeEditPage = (options?: { restoreClientContext?: boolean }) => {
-    if (!pinInvoice?.baseline(resumeInvoiceDraft)) clearInvoiceEditorDraft(user?.id);
+    if (canEdit && !pinInvoice?.baseline(resumeInvoiceDraft)) clearInvoiceEditorDraft(user?.id);
     setPageEditingInvoiceId(null);
     setPageEditingInvoice(null);
     setPageInvoiceLoading(false);
@@ -2583,7 +2601,7 @@ export function Accounts({
     }
   };
 
-  const currentPageInvoice = pageEditingInvoice;
+  const currentPageInvoice = canViewInvoice ? pageEditingInvoice : null;
 
   const responsibleOptions = useMemo(() => {
     const dictionaryItems = [...actResponsibles];
@@ -2625,13 +2643,13 @@ export function Accounts({
     },
     {
       key: 'edit',
-      label: 'Редактировать',
+      label: canEdit ? 'Редактировать' : 'Просмотреть счёт',
       onSelect: () => {
         if (singleSelectedInvoice) {
           openEditPage(singleSelectedInvoice.id);
         }
       },
-      disabled: !canEdit || selectedInvoiceCount !== 1 || !singleSelectedInvoice,
+      disabled: !canViewInvoice || selectedInvoiceCount !== 1 || !singleSelectedInvoice,
     },
     {
       key: 'refresh',
@@ -3262,7 +3280,7 @@ export function Accounts({
           <div className="overflow-x-auto">
             <table
               className="min-w-full table-fixed divide-y divide-gray-200"
-              style={{ width: getTableWidth(52 + (canEdit || canDelete ? 148 : 0)), minWidth: '100%' }}
+              style={{ width: getTableWidth(52 + invoiceActionsWidth), minWidth: '100%' }}
             >
               <colgroup>
                 <col style={{ width: 52 }} />
@@ -3270,7 +3288,7 @@ export function Accounts({
                   .map((column) => (
                     <col key={column.key} style={{ width: getColumnWidth(column.key) }} />
                   ))}
-                {(canEdit || canDelete) && <col style={{ width: 148 }} />}
+                {invoiceActionsWidth > 0 && <col style={{ width: invoiceActionsWidth }} />}
               </colgroup>
               <thead className="bg-gray-50">
                 <tr className="text-xs font-semibold uppercase tracking-wide text-gray-500">
@@ -3333,7 +3351,7 @@ export function Accounts({
                         </th>
                       );
                     })}
-                  {(canEdit || canDelete) && (
+                  {invoiceActionsWidth > 0 && (
                     <th className="px-4 py-3 text-center align-middle text-xs font-semibold uppercase tracking-wide text-gray-500">
                       {t('actions') ?? 'Действия'}
                     </th>
@@ -3343,7 +3361,7 @@ export function Accounts({
               <tbody className="divide-y divide-gray-200 text-sm text-gray-700">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={orderedVisibleColumns.length + 1 + (canEdit || canDelete ? 1 : 0)} className="py-10 text-center text-gray-500">
+                    <td colSpan={orderedVisibleColumns.length + 1 + (invoiceActionsWidth > 0 ? 1 : 0)} className="py-10 text-center text-gray-500">
                       <div className="inline-flex items-center gap-2">
                         <Loader2 className="h-4 w-4 animate-spin" />
                         {t('loading') ?? 'Загрузка...'}
@@ -3352,7 +3370,7 @@ export function Accounts({
                   </tr>
                 ) : pagedAccounts.length === 0 ? (
                   <tr>
-                    <td colSpan={orderedVisibleColumns.length + 1 + (canEdit || canDelete ? 1 : 0)} className="py-10 text-center text-gray-500">
+                    <td colSpan={orderedVisibleColumns.length + 1 + (invoiceActionsWidth > 0 ? 1 : 0)} className="py-10 text-center text-gray-500">
                       {t('invoiceNoData') ?? 'Счета не найдены'}
                     </td>
                   </tr>
@@ -3390,7 +3408,7 @@ export function Accounts({
                     const caseLines = counterpartySummary.caseLines;
                     const clientId = typeof counterpartySummary.clientId === 'number' ? counterpartySummary.clientId : null;
                     const isExpanded = expandedAccounts[row.groupKey] ?? false;
-                    const colSpan = orderedVisibleColumns.length + 1 + (canEdit || canDelete ? 1 : 0);
+                    const colSpan = orderedVisibleColumns.length + 1 + (invoiceActionsWidth > 0 ? 1 : 0);
                     const responsibleLabel = invoice?.responsibles?.length
                       ? invoice.responsibles.map((item) => item.fullName).join(', ')
                       : invoice?.responsibleName
@@ -3405,9 +3423,9 @@ export function Accounts({
                             invoiceId && isInvoiceSelected(invoiceId)
                               ? 'bg-blue-50/70 hover:bg-blue-50'
                               : 'hover:bg-gray-50/70'
-                          } ${canEdit && invoice ? 'cursor-pointer' : ''}`}
+                          } ${canViewInvoice && invoice ? 'cursor-pointer' : ''}`}
                           onClick={() => {
-                            if (canEdit && invoice) {
+                            if (canViewInvoice && invoice) {
                               openEditPage(invoice.id);
                             }
                           }}
@@ -3692,7 +3710,7 @@ export function Accounts({
                                 return null;
                             }
                           })}
-                          {(canEdit || canDelete) && (
+                          {invoiceActionsWidth > 0 && (
                             <td className="px-4 py-3">
                               <div className="flex items-center justify-end gap-2">
                                 {canEdit && invoice && (
@@ -3709,15 +3727,15 @@ export function Accounts({
                                     <UserRound className="h-4 w-4" />
                                   </button>
                                 )}
-                                {canEdit && invoice && (
+                                {canViewInvoice && invoice && (
                                   <button
                                     type="button"
                                     onClick={(event) => { event.stopPropagation(); openEditPage(invoice.id); }}
                                     className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50"
-                                    title={t('edit') ?? 'Редактировать'}
-                                    aria-label={t('edit') ?? 'Редактировать'}
+                                    title={canEdit ? t('edit') ?? 'Редактировать' : 'Просмотреть счёт'}
+                                    aria-label={canEdit ? t('edit') ?? 'Редактировать' : `Просмотреть счёт №${invoice.number}`}
                                   >
-                                    <Pencil className="h-4 w-4" />
+                                    {canEdit ? <Pencil className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                                   </button>
                                 )}
                                 {canDelete && invoice && (

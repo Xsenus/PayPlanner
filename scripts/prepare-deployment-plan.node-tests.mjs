@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -630,6 +630,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.979', release979InstalledRevision, '1.14.980', '2026-12-15-payplanner-acts-invoices-payments', 7, 274],
   ['1.14.980', release980InstalledRevision, '1.14.981', '2026-12-15-payplanner-postal-tracking', 4, 274],
   ['1.14.981', release981InstalledRevision, '1.14.982', '2026-12-16-payplanner-postal-pause', 2, 274],
+  ['1.14.982-881005871', testSpeedInstalledRevision, '1.14.983', '2026-12-16-payplanner-invoice-view', 1, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -785,12 +786,12 @@ test('1.14.981 preserves all 274 installed migration rows and appends only the p
 });
 
 test('1.14.982 preserves all 274 installed migration rows and appends only the tracking pause release', () => {
-  checkReleaseWithoutMigration('1.14.981', '1.14.980', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.981', '1.14.980', catalogStartingAt('2026-12-16-payplanner-postal-pause'),
     catalogStartingAt('2026-12-15-payplanner-postal-tracking'));
 });
 
 test('redeploys 1.14.982 only with the installed schema and byte-identical catalog and without release seeds', t => {
-  const catalog = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const catalog = catalogStartingAt('2026-12-16-payplanner-postal-pause');
   const file = 'scripts/deployment-baseline-1.14.982-installed.json';
   const baseline = JSON.parse(readFileSync(resolve(file)));
   const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.981-installed.json')));
@@ -821,6 +822,11 @@ test('redeploys 1.14.982 only with the installed schema and byte-identical catal
   copyFileSync(resolve(file), join(changed.root, file));
   changed.operator.expectedPreviousRevision = release982InstalledRevision;
   assert.throws(() => createPlan(changed), /Review all release catalog changes/u);
+});
+
+test('1.14.983 preserves the installed migration rows and appends only the invoice view release', () => {
+  checkReleaseWithoutMigration('1.14.982-881005871', '1.14.982', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-16-payplanner-postal-pause'));
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {

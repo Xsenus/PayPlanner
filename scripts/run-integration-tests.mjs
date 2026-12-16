@@ -1,15 +1,18 @@
 import { readdirSync } from 'node:fs';
+import { availableParallelism, freemem } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 const integrationTestPattern = /\.integration\.test\.[cm]?[jt]sx?$/;
 const reporters = new Set(['default', 'verbose', 'dot', 'json', 'tap', 'tap-flat', 'junit', 'tree']);
-const help = `Usage: npm run test:integration -- [exact integration file ...] [--reporter NAME]
+const help = `Usage: npm run test:integration -- [exact integration file ...] [--serial] [--reporter NAME]
 
 Without files, runs every integration test under src/ and at the repository root.
 Files must be exact repository-relative paths, not directories or glob/substring filters.
-Runs once with maxWorkers=1. --reporter can be repeated (default, verbose, dot, json,
+Reviewed UI files use at most two isolated workers with 4 CPUs and 6 GiB free.
+Other files run separately, one at a time. --serial forces one worker for all files.
+--reporter can be repeated (default, verbose, dot, json,
 tap, tap-flat, junit, tree). --help prints this message without running tests.
 Test-name filters (-t/--testNamePattern), coverage overrides, exclusions and other
 Vitest options are not accepted here. Selected files are a development check;
@@ -46,9 +49,15 @@ export function discoverIntegrationTests(rootDir) {
 export function selectIntegrationTests(args, availableFiles) {
   const selected = new Set();
   const options = [];
+  let serial = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === '--serial') {
+      if (serial) throw new Error('Duplicate --serial option.');
+      serial = true;
+      continue;
+    }
     if (arg === '--reporter' || arg.startsWith('--reporter=')) {
       const value = arg === '--reporter' ? args[++index] : arg.slice('--reporter='.length);
       if (!reporters.has(value)) {
@@ -79,7 +88,14 @@ export function selectIntegrationTests(args, availableFiles) {
       throw new Error(`Ambiguous Vitest file filter: ${file} also matches ${unexpected}. Select both files explicitly.`);
     }
   }
-  return { files, options };
+  return { files, options, serial };
+}
+
+export function integrationScheduling({ files, serial }, cores = availableParallelism(), free = freemem()) {
+  if (!serial && cores >= 4 && free >= 6 * 1024 ** 3 && files.filter(file => file.startsWith('src/')).length >= 2) {
+    return ['--config', 'vitest.integration.config.ts'];
+  }
+  return ['--maxWorkers=1'];
 }
 
 export function runIntegrationTests(rootDir, args) {
@@ -88,9 +104,10 @@ export function runIntegrationTests(rootDir, args) {
     return 0;
   }
 
-  const { files, options } = selectIntegrationTests(args, discoverIntegrationTests(rootDir));
+  const selected = selectIntegrationTests(args, discoverIntegrationTests(rootDir));
   const vitestBin = join(rootDir, 'node_modules', 'vitest', 'vitest.mjs');
-  const result = spawnSync(process.execPath, [vitestBin, 'run', ...files, '--maxWorkers=1', ...options], {
+  const vitestArgs = [vitestBin, 'run', ...selected.files, ...integrationScheduling(selected), ...selected.options];
+  const result = spawnSync(process.execPath, vitestArgs, {
     cwd: rootDir,
     stdio: 'inherit',
     shell: false,

@@ -466,7 +466,7 @@ describe('InvoiceModal integration', () => {
     it('does not dispatch any direct action without its permission', async () => {
       permissionState.value = { ...defaultRolePermissions, accounts: { ...defaultRolePermissions.accounts, canCreate: false, canEdit: false, canDelete: false } };
       render(<InvoiceModal {...pageProps()} />);
-      for (const name of ['Копировать', 'Оплачен', 'Удалить', 'Подписан', 'Отменен']) {
+      for (const name of ['Редактировать счёт', 'Копировать', 'Оплачен', 'Удалить', 'Подписан', 'Отменен']) {
         const button = await screen.findByRole('button', { name }); expect(button).toHaveProperty('disabled', true); fireEvent.click(button);
       }
       expect(confirmMock).not.toHaveBeenCalled(); expect(apiService.cancelInvoice).not.toHaveBeenCalled(); expect(apiService.updateInvoice).not.toHaveBeenCalled();
@@ -3866,7 +3866,9 @@ describe('InvoiceModal integration', () => {
     expect(onOpenContract).toHaveBeenCalledWith(77);
   });
 
-  it('opens the linked act from the page sidebar', async () => {
+  it.each([true, false])('opens the linked act from the page sidebar and stores a draft only for editors (canEdit=%s)', async (canEdit) => {
+    permissionState.value = { ...defaultRolePermissions, accounts: { ...defaultRolePermissions.accounts, canEdit } };
+    const onOpenClient = vi.fn();
     const onOpenActPage = vi.fn();
     const invoice = {
       id: 562,
@@ -3901,6 +3903,7 @@ describe('InvoiceModal integration', () => {
         invoice={invoice}
         onClose={vi.fn()}
         onOpenActPage={onOpenActPage}
+        onOpenClient={onOpenClient}
         onSubmit={vi.fn().mockResolvedValue(undefined)}
         submitting={false}
         clients={[createTestClient(1, 'Тестовый клиент')]}
@@ -3913,6 +3916,10 @@ describe('InvoiceModal integration', () => {
     fireEvent.click(await screen.findByTestId('invoice-related-act-link-34'));
 
     expect(onOpenActPage).toHaveBeenCalledWith(34, { invoiceId: 562 });
+    expect(storeInvoiceEditorDraftMock).toHaveBeenCalledTimes(canEdit ? 1 : 0);
+    fireEvent.click(screen.getByRole('button', { name: 'Тестовый клиент' }));
+    expect(onOpenClient).toHaveBeenCalledWith(1);
+    expect(storeInvoiceEditorDraftMock).toHaveBeenCalledTimes(canEdit ? 2 : 0);
   });
 
   it('creates an invoice copy without reusing linked acts from the source invoice', async () => {
