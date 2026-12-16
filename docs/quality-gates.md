@@ -82,7 +82,7 @@ run alone and are included in the user-facing heavy suite. A checked-in timing b
 provides scheduling estimates on a fresh checkout; `--timings <prior-run>/timings.json`
 can supply newer qualified measurements. Estimates never authorize skipping tests.
 Unreviewed new methods use the conservative serial lane until their resource use has
-been reviewed. The bounded planner (profile 6) groups measured methods from a single
+been reviewed. The bounded planner (profile 7) groups measured methods from a single
 class and lane in the same shard and testhost to amortize class fixture setup.
 Packs have at most 48 methods, 192 cases and an estimated 15 seconds of fast
 or 120 seconds of other work. An oversized method stays intact. Small catalogs
@@ -95,8 +95,10 @@ all IDs and outcomes in the native results before comparing elapsed time.
 Profiles 1–3 keep the financial method together. Profiles 1–4 keep generated
 documents together. Profile 5 queues equal-weight PostgreSQL variants of the
 generated-document method first so both workers share the slower restarts.
-Profile 6 also distributes large correlated fixtures ahead of ordinary packs.
-It keeps whole methods, exclusive execution and all earlier profile definitions.
+Profiles 6 and 7 distribute large correlated fixtures ahead of ordinary packs.
+Profile 7 adds 25% of the exclusive work already assigned to the same class
+on a shard when comparing placements. This temporary allowance preserves the
+original time estimates, method boundaries, exclusive execution and older plans.
 Compare the slowest shard and total runner time against real runs. Replaying
 historical durations estimates placement only.
 

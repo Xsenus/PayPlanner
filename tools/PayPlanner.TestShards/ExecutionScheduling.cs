@@ -11,8 +11,9 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
     public const int FinancialRowsVersion = 4;
     public const int GeneratedRowsVersion = 5;
     public const int SpreadFixturesVersion = 6;
+    public const int FixtureHeadroomVersion = 7;
 
-    public static ExecutionProfile Bounded() => new(SpreadFixturesVersion, TimeSpan.TicksPerSecond, 4,
+    public static ExecutionProfile Bounded() => new(FixtureHeadroomVersion, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
             // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
@@ -92,7 +93,7 @@ public static class ExecutionScheduling
     {
         ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion
                 or ExecutionProfile.FixtureBalancedVersion or ExecutionProfile.FinancialRowsVersion or ExecutionProfile.GeneratedRowsVersion
-                or ExecutionProfile.SpreadFixturesVersion
+                or ExecutionProfile.SpreadFixturesVersion or ExecutionProfile.FixtureHeadroomVersion
             && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })

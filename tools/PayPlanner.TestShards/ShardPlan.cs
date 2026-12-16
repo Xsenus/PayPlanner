@@ -85,9 +85,9 @@ public static partial class ShardPlan
         // Spread large serial fixtures first, then fill the remaining gaps by weight.
         // Only schedule complete packs, never change method filters or admission.
         var orderedPacks = packs.OrderByDescending(items => items.Sum(Weight));
-        if (execution is { SchemaVersion: ExecutionProfile.SpreadFixturesVersion } && weightExclusiveLoad)
+        static string ClassOf(string name) => name[..name.LastIndexOf('.')];
+        if (execution is { SchemaVersion: >= ExecutionProfile.SpreadFixturesVersion } && weightExclusiveLoad)
         {
-            static string ClassOf(string name) => name[..name.LastIndexOf('.')];
             var fixtureWeights = packs.Where(items => isExclusive!(items[0].Key) && estimates.ContainsKey(items[0].Key))
                 .GroupBy(items => ClassOf(items[0].Key), StringComparer.Ordinal)
                 .Where(g => g.Count() >= shardCount)
@@ -103,16 +103,29 @@ public static partial class ShardPlan
             }
             orderedPacks = orderedPacks.OrderByDescending(Priority);
         }
+        var serialByFixture = new Dictionary<string, decimal[]>(StringComparer.Ordinal);
         foreach (var pack in orderedPacks)
         {
             // Lanes run one after another. Balance each phase and use total load
             // to spread new lanes across runners, even with a small catalogue.
             var lane = selectLane is null ? loads : laneLoads[selectLane(pack[0].Key)];
+            // Serial methods sharing a fixture tend to drift together on a slow
+            // host. Allow 25% headroom on that fixture only for this placement.
+            // The actual lane totals, timings and admission rules stay unchanged.
+            decimal[]? related = null;
+            if (execution is { SchemaVersion: ExecutionProfile.FixtureHeadroomVersion }
+                && hostedLane?.Invoke(pack[0].Key) == "exclusive")
+            {
+                var fixture = ClassOf(pack[0].Key);
+                if (!serialByFixture.TryGetValue(fixture, out related))
+                    serialByFixture.Add(fixture, related = new decimal[shardCount]);
+            }
             var shard = Enumerable.Range(0, shardCount)
-                .OrderBy(index => lane[index]).ThenBy(index => loads[index]).First();
+                .OrderBy(index => lane[index] + (related?[index] ?? 0) / 4).ThenBy(index => loads[index]).First();
             foreach (var group in pack)
                 foreach (var row in group) planned.Add(new(row.Id, row.FullyQualifiedName, row.DisplayName, shard));
             var duration = pack.Sum(Weight);
+            if (related is not null) related[shard] += duration;
             if (hostedLane is null)
             {
                 if (selectLane is not null) lane[shard] += duration;
