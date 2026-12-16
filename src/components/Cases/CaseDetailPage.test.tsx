@@ -7476,6 +7476,10 @@ describe('CaseDetailPage', () => {
         instanceLabel: 'Апелляция',
         title: 'Хабаровский краевой суд',
         summary: 'Хабаровский краевой суд; № 33а-3390/2026; Судья: Казарикова О.В.',
+        previewMilestones: [
+          { date: '2026-12-12', title: 'Суд выдал исполнительный лист' },
+          { date: '2026-12-04', title: 'Направлено в вышестоящую инстанцию' },
+        ],
         canFetch: true,
         requiresReview: true,
         differences: [
@@ -7545,6 +7549,9 @@ describe('CaseDetailPage', () => {
 
     expect((await screen.findAllByText('Хабаровский краевой суд')).length).toBeGreaterThan(0);
     expect(screen.getByText(/UID 27RS0005-01-2025-002659-56/u)).toBeTruthy();
+    expect(screen.getByText('Суд выдал исполнительный лист').closest('li')?.querySelector('time')?.textContent).toBe('12.12.2026');
+    expect(screen.getByText('Направлено в вышестоящую инстанцию').closest('li')?.querySelector('time')?.textContent).toBe('04.12.2026');
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
     expect(screen.getByText('Требуется проверка изменений')).toBeTruthy();
     expect(screen.getByText('Арбитражный суд Самарской области')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));

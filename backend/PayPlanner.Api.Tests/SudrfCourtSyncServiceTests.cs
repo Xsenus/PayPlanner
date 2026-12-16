@@ -12,6 +12,40 @@ namespace PayPlanner.Api.Tests;
 public class SudrfCourtSyncServiceTests
 {
     [Fact]
+    public void ParseCaseHtml_PreviewsOnlyExplicitDatesWithoutTreatingIssuanceAsReceiptOrHearing()
+    {
+        const string html = """
+            <table class="cont1"><tr><td>Номер дела</td><td>2-100/2026</td></tr></table>
+            <table class="cont5">
+            <tr><th>Событие</th><th>Дата размещения</th><th>Дата</th></tr>
+            <tr><td>Регистрация жалобы (представления) в суде</td><td>02.12.2026</td><td>01.12.2026</td></tr>
+            <tr><td>Направлено в вышестоящую инстанцию</td><td>05.12.2026</td><td>04.12.2026</td></tr>
+            <tr><td>Возвращено из вышестоящей инстанции</td><td>07.12.2026</td><td></td></tr>
+            <tr><td>Не направлено в вышестоящую инстанцию</td><td>08.12.2026</td><td>07.12.2026</td></tr>
+            </table>
+            <table class="cont6">
+            <tr><th>Дата выдачи</th><th>Статус</th><th>Номер электронного ИД</th><th>Кому выдан / направлен</th></tr>
+            <tr><td>12.12.2026</td><td>Выдан</td><td>test-1</td><td>Получатель</td></tr>
+            <tr><td>12.12.2026</td><td>Выдан</td><td>test-1</td><td>Получатель</td></tr>
+            <tr><td>13.12.2026</td><td>Аннулирован</td><td>test-2</td><td></td></tr>
+            <tr><td></td><td>Выдан</td><td>test-3</td><td>14.12.2026</td></tr>
+            </table><table class="cont7">
+            <tr><th>Дата выдачи</th><th>Статус</th></tr>
+            <tr><td>15.12.2026</td><td>Выдан</td></tr></table>
+            """;
+        var data = SudrfCourtSyncService.ParseCaseHtml(html, new Uri("https://test--sam.sudrf.ru/"));
+        Assert.Equal("first", data.Instance);
+        Assert.Null(data.DecisionAt);
+        Assert.Null(data.NextHearingAt);
+        Assert.Empty(data.CourtActs);
+        Assert.DoesNotContain(data.MovementEvents, item => item.Title.Contains("лист", StringComparison.Ordinal));
+        Assert.Equal(new[] { 12, 4, 1 }, data.PreviewMilestones.Select(item => item.Date.Day));
+        Assert.Equal("Суд выдал исполнительный лист", data.PreviewMilestones[0].Title);
+        Assert.Equal("Направлено в вышестоящую инстанцию", data.PreviewMilestones[1].Title);
+        Assert.Equal("Зарегистрирована жалоба или представление", data.PreviewMilestones[2].Title);
+    }
+
+    [Fact]
     public void ParseCaseHtml_ExtractsCaseCardFieldsAndHearing()
     {
         var data = SudrfCourtSyncService.ParseCaseHtml(

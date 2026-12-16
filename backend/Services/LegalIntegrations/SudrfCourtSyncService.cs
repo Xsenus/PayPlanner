@@ -306,9 +306,10 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
 
     public static SudrfCourtCaseData ParseCaseHtml(string html, Uri sourceUri, DateTime? nowUtc = null)
     {
-        var labelValues = ExtractCaseLabelValues(html);
-        var movements = ExtractMovementEvents(html);
-        var participants = ExtractParticipants(html);
+        var blocks = ExtractAllContentBlocks(html);
+        var labelValues = ExtractCaseLabelValues(blocks);
+        var movements = ExtractMovementEvents(blocks);
+        var participants = ExtractParticipants(blocks);
         var caseOutcome = GetValue(labelValues, "результат рассмотрения");
         var decisionAt = ResolveDecisionAt(
             movements,
@@ -356,6 +357,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             NextHearingAt = nextHearing?.ScheduledAt,
             NextHearingPlace = nextHearing?.Place ?? string.Empty,
             MovementEvents = movements,
+            PreviewMilestones = ExtractPreviewMilestones(blocks, movements),
             Participants = participants,
             CourtActs = courtActs,
         };
@@ -525,10 +527,10 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
         return Encoding.UTF8;
     }
 
-    private static Dictionary<string, string> ExtractCaseLabelValues(string html)
+    private static Dictionary<string, string> ExtractCaseLabelValues(IReadOnlyList<string> blocks)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var blockHtml in ExtractAllContentBlocks(html))
+        foreach (var blockHtml in blocks)
         {
             foreach (var row in ExtractRows(blockHtml))
             {
@@ -551,11 +553,11 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
         return values;
     }
 
-    private static IReadOnlyList<SudrfCourtMovementEvent> ExtractMovementEvents(string html)
+    private static IReadOnlyList<SudrfCourtMovementEvent> ExtractMovementEvents(IReadOnlyList<string> blocks)
     {
         var events = new List<SudrfCourtMovementEvent>();
         foreach (var blockHtml in ExtractSemanticContentBlocks(
-                     html,
+                     blocks,
                      static text => (text.Contains("наименование события", StringComparison.OrdinalIgnoreCase)
                                      || text.Contains("событие", StringComparison.OrdinalIgnoreCase))
                          && text.Contains("дата", StringComparison.OrdinalIgnoreCase)))
@@ -625,6 +627,53 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
         }
 
         return events;
+    }
+
+    // Preview only. Issue by the court is not receipt by the client. Do not feed writs or
+    // inferred transfers into hearing reconciliation, complaint ownership or task completion.
+    private static IReadOnlyList<CourtSourceMilestone> ExtractPreviewMilestones(
+        IReadOnlyList<string> blocks, IReadOnlyList<SudrfCourtMovementEvent> movements)
+    {
+        var days = new HashSet<CourtSourceMilestone>();
+        foreach (var movement in movements)
+        {
+            if (movement.ScheduledAt is not { } date) continue;
+            var title = NormalizeLabel(movement.Title) switch
+            {
+                "регистрация жалобы (представления) в суде" or "регистрация жалобы в суде"
+                    => "Зарегистрирована жалоба или представление",
+                "поступила апелляционная жалоба" => "Поступила апелляционная жалоба",
+                "направлено в вышестоящую инстанцию" => "Направлено в вышестоящую инстанцию",
+                "возвращено из вышестоящей инстанции" => "Возвращено из вышестоящей инстанции",
+                _ => null,
+            };
+            if (title is not null) days.Add(new(DateOnly.FromDateTime(date), title));
+        }
+
+        foreach (var block in blocks)
+        {
+            if (!block.Contains("выдачи", StringComparison.OrdinalIgnoreCase)) continue;
+            string[] headers = [];
+            foreach (var row in ExtractRows(block))
+            {
+                if (row.Any(cell => cell.Contains("выдачи", StringComparison.OrdinalIgnoreCase)) || IsHeaderRow(row))
+                {
+                    var columns = row.Select(NormalizeLabel).ToArray();
+                    headers = columns.Contains("дата выдачи") && columns.Contains("статус")
+                        && (columns.Contains("серия, номер бланка") || columns.Contains("номер электронного ид"))
+                        ? columns : [];
+                    continue;
+                }
+
+                if (headers.Length == 0 || row.Count != headers.Length
+                    || !string.Equals(row[Array.IndexOf(headers, "статус")], "Выдан", StringComparison.OrdinalIgnoreCase)
+                    || ParseDate(row[Array.IndexOf(headers, "дата выдачи")]) is not { } issued) continue;
+                days.Add(new(DateOnly.FromDateTime(issued), "Суд выдал исполнительный лист"));
+            }
+        }
+
+        // Repeated sections and multiple documents on one day produce one marker per event type.
+        return days.OrderByDescending(item => item.Date).ThenBy(item => item.Title, StringComparer.Ordinal).Take(20).ToList();
     }
 
     private static IReadOnlyList<SudrfCourtAct> ExtractCourtActs(
@@ -837,11 +886,11 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     private static string BuildCourtActKey(string title, DateTime? actDate, string result)
         => $"{NormalizeText(title)}|{actDate:yyyy-MM-dd}|{NormalizeText(result)}";
 
-    private static IReadOnlyList<SudrfCourtParticipant> ExtractParticipants(string html)
+    private static IReadOnlyList<SudrfCourtParticipant> ExtractParticipants(IReadOnlyList<string> blocks)
     {
         var participants = new List<SudrfCourtParticipant>();
         foreach (var blockHtml in ExtractSemanticContentBlocks(
-                     html,
+                     blocks,
                      static text => (text.Contains("вид лица", StringComparison.OrdinalIgnoreCase)
                              || text.Contains("лицо", StringComparison.OrdinalIgnoreCase))
                          && (text.Contains("фамилия / наименование", StringComparison.OrdinalIgnoreCase)
@@ -874,9 +923,9 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     }
 
     private static IReadOnlyList<string> ExtractSemanticContentBlocks(
-        string html,
+        IReadOnlyList<string> blocks,
         Func<string, bool> matchesSection)
-        => ExtractAllContentBlocks(html)
+        => blocks
             .Where(block => matchesSection(StripTags(block)))
             .Distinct(StringComparer.Ordinal)
             .ToList();

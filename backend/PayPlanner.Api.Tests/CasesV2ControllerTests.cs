@@ -12878,6 +12878,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             CaseNumber = "33а-3390/2026",
             JudicialUid = "27RS0005-01-2025-002659-56",
             Instance = "appeal",
+            PreviewMilestones = [new(new DateOnly(2026, 12, 1), "Направлено в вышестоящую инстанцию")],
             JudgeName = "Казарикова Оксана Витальевна",
         };
         var controller = CreateController(db, owner, sudrfCourtSyncService: new FixedSudrfCourtSyncService(courtData));
@@ -12901,6 +12902,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("27RS0005-01-2025-002659-56", item.JudicialUid);
         Assert.Equal("appeal", item.Instance);
         Assert.True(item.CanFetch);
+        Assert.Equal(courtData.PreviewMilestones, item.PreviewMilestones);
         Assert.False(item.RequiresReview);
         Assert.Collection(
             item.Differences.OrderBy(difference => difference.Field),

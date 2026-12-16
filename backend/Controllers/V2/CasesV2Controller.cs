@@ -15128,6 +15128,7 @@ public partial class CasesV2Controller : ControllerBase
             Title = item.Title,
             Summary = item.Summary,
             CanFetch = item.CanFetch,
+            PreviewMilestones = item.PreviewMilestones,
             Differences = differences,
             RequiresReview = differences.Any(static difference => difference.Kind == "replace"),
         };
@@ -16257,6 +16258,7 @@ public partial class CasesV2Controller : ControllerBase
         public string Title { get; set; } = string.Empty;
         public string Summary { get; set; } = string.Empty;
         public bool CanFetch { get; set; }
+        public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; set; } = [];
         public bool RequiresReview { get; set; }
         public IReadOnlyList<ClientCaseCourtSyncDifferenceDto> Differences { get; set; } = [];
     }

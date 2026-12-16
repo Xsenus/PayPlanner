@@ -9106,6 +9106,22 @@ function CourtPanel({
                       {result.judicialUid ? <span>UID {result.judicialUid}</span> : null}
                       {result.sourceUrl ? <span className="max-w-full truncate">{result.sourceUrl}</span> : null}
                     </div>
+                    {result.previewMilestones?.length ? (
+                      <div className="mt-3 rounded-lg border border-blue-100 bg-white p-3 text-xs">
+                        <h4 className="font-semibold text-slate-800">Жалобы и исполнительные листы по данным суда</h4>
+                        <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-slate-700">
+                          {result.previewMilestones.map((event) => (
+                            <li key={`${event.date}-${event.title}`} className="flex gap-2">
+                              <time dateTime={event.date} className="shrink-0 tabular-nums">{toRuDate(event.date)}</time>
+                              <span>{event.title}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="mt-2 text-slate-500">
+                          До 20 последних событий. Стадию дела и получение листа нужно подтвердить отдельно.
+                        </p>
+                      </div>
+                    ) : null}
                     {result.differences.length > 0 ? (
                       <div className={`mt-3 rounded-lg border p-3 ${result.requiresReview ? 'border-amber-200 bg-amber-50' : 'border-emerald-200 bg-emerald-50'}`}>
                         <div className={`text-xs font-semibold uppercase tracking-[0.08em] ${result.requiresReview ? 'text-amber-800' : 'text-emerald-800'}`}>
