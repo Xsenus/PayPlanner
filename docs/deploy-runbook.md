@@ -1,5 +1,29 @@
 # PayPlanner deploy runbook
 
+## Prepare the full build while CRM is online
+
+Every release installs the qualified API and web files, including tool-only
+changes. The backup phase expands the checked archive in a new private
+`/opt/payplanner-deploy-staging/<revision>-<backupUtc>` directory. The service
+account must have no write access to the directory or its parents. Reserve
+space for the full backup before stopping and recalculate after stopping. Failure
+to qualify, extract or verify the tree leaves the running service untouched.
+After the stopped backup and offsite receipt, the installer checks the archive
+again and compares the exact staged tree with the qualified manifest immediately
+before switching. A guarded restart checks the old revision, both assemblies,
+the data, configuration, service and local HTTP readiness. After success only
+the verified temporary tree for this attempt is removed. Keep failed stages
+for investigation. Never reuse them.
+
+The two-process handover is a rehearsal on disposable SQLite and PostgreSQL
+databases. Run the API tests filtered to `DeploymentHandoverTests|TrafficSwitchTests`
+with the normal isolated test profile. Only the test harness routes traffic.
+Production retains the stopped backup and single service. The startup marker
+alone cannot prevent migrations, seeding or backfills. Before live handover,
+prove migration compatibility, one writer for jobs and key rotation, SignalR
+reconnection, compatibility with already open tabs and a recoverable database
+and files snapshot. Routing rollback must preserve all acknowledged writes.
+
 ## CI artifact storage on XSENUS
 
 See [qualification and deployment](quality-gates.md#ci-gate-before-deploy) for the hosted checks. The [main workflow](../.github/workflows/deploy.yml) transfers the exact GitHub artifact IDs from the hosted producer into the trusted Windows runner's private store. Verify both transport stages. The local store uses `PAYPLANNER_CI_ARTIFACT_ROOT` at `D:\PayPlannerCIArtifacts\store`, outside the checkout and `RUNNER_TEMP`. Local package writers and the local consumer must use the same trusted XSENUS host.

@@ -170,6 +170,23 @@ public sealed class LegalFeatureFlagCiGateTests
         Assert.Equal(1, installation.Split("\nsystemctl start \"$SERVICE\"\n", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("systemctl restart", installation, StringComparison.Ordinal);
         Assert.DoesNotContain("sudo systemctl enable --now payplanner.service", workflow, StringComparison.Ordinal);
+        AssertInOrder(workflow[..switchIndex],
+        [
+            "wait_for_local_api() {",
+            "curl -fsS --max-time 5 http://127.0.0.1:5080/api/health",
+            "if validate_response; then return 0; fi",
+            "old_restart_if_safe() {",
+            "systemctl start \"$SERVICE\" &&",
+            "wait_for_local_api normal &&",
+            "systemctl is-active --quiet \"$SERVICE\" &&",
+            "revision_is \"$OLD\"\n  else",
+            "CHECKPOINT=active-disk-reserve\n  measure_backup_size\n  space_at_least \"$need\"",
+            "CHECKPOINT=stop-service",
+            "CHECKPOINT=measure-backup-size\n  measure_backup_size\n  CHECKPOINT=full-disk-reserve\n  space_at_least \"$need\"",
+            "CHECKPOINT=offsite-receipt",
+            "CHECKPOINT=stage-before-switch",
+            "\nverify_stage\n",
+        ]);
         AssertInOrder(
             installation,
             [
@@ -178,9 +195,14 @@ public sealed class LegalFeatureFlagCiGateTests
                 "rsync -a --checksum --delete \"$STAGE/fe/\" \"$PUBLIC/\"",
                 "db_proof \"$BACKUP/database-installed-stopped.json\"",
                 "systemctl start \"$SERVICE\"",
-                "curl -fsS --max-time 5 http://127.0.0.1:5080/api/health",
+                "\nwait_for_local_api validation\n",
                 "revision_is \"$REV\"",
                 "\npublic_check\n",
+                "\ndeployment_validation_marker clear\n",
+                "\nwait_for_local_api normal\n",
+                "\npublic_check normal-health\n",
+                "CHECKPOINT=final-install-disk-reserve",
+                "verify_stage discard",
             ]);
     }
 

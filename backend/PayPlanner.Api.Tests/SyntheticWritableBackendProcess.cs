@@ -17,7 +17,7 @@ using Xunit;
 namespace PayPlanner.Api.Tests;
 
 /// <summary>Ordinary writable runtime, exclusively on an owned synthetic database. Not a restored clone.</summary>
-internal sealed class SyntheticWritableBackendProcess : IAsyncDisposable
+internal sealed partial class SyntheticWritableBackendProcess : IAsyncDisposable
 {
     internal const string RootPrefix = "pp_task_upload_browser_";
     internal const string PostgreSqlPrefix = "pp_writable_runtime_";
