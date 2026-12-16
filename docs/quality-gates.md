@@ -82,13 +82,17 @@ run alone and are included in the user-facing heavy suite. A checked-in timing b
 provides scheduling estimates on a fresh checkout; `--timings <prior-run>/timings.json`
 can supply newer qualified measurements. Estimates never authorize skipping tests.
 Unreviewed new methods use the conservative serial lane until their resource use has
-been reviewed. The bounded planner (profile 3) groups measured methods from a single
+been reviewed. The bounded planner (profile 4) groups measured methods from a single
 class and lane in the same shard and testhost to amortize class fixture setup.
 Packs have at most 48 methods, 192 cases and an estimated 15 seconds of fast
 or 120 seconds of other work. An oversized method stays intact. Small catalogs
-fall back to separate methods to fill all partitions. The one reviewed bank-scope
-theory retains its existing display-name partitions within its shard. Database
-leases remain separate. Historical profiles 1 and 2 remain readable.
+fall back to separate methods to fill all partitions. Only the reviewed bank-scope
+and financial restart theories can split inside a shard. Each financial row
+owns a loopback endpoint, process directory and SQLite or PostgreSQL clone.
+Separate testhosts use exact method and escaped display-name filters. Names
+equal ignoring case stay together. Exclusive work stays serial. Reconcile
+all IDs and outcomes in the native results before comparing elapsed time.
+Historical profiles 1–3 keep the financial method together.
 
 For a slow hosted run, compare the first attempt and retries separately. Inspect
 `Report bounded execution diagnostics` in each backend shard (or run

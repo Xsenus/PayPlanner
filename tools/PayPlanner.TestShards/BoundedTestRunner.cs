@@ -43,7 +43,7 @@ internal static class BoundedTestRunner
             var root = Path.Combine(directory, "batches", batch.Id);
             Directory.CreateDirectory(root);
             var settings = Path.Combine(root, "batch.runsettings");
-            ShardPlan.WriteRunSettings(settings, batch.Cases);
+            ShardPlan.WriteRunSettings(settings, batch.Cases, plan.Execution!);
             var start = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false,

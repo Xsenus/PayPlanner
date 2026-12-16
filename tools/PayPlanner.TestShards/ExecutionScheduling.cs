@@ -8,8 +8,9 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
 {
     public const int LaneBalancedVersion = 2;
     public const int FixtureBalancedVersion = 3;
+    public const int FinancialRowsVersion = 4;
 
-    public static ExecutionProfile Bounded() => new(FixtureBalancedVersion, TimeSpan.TicksPerSecond, 4,
+    public static ExecutionProfile Bounded() => new(FinancialRowsVersion, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
             // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
@@ -58,6 +59,14 @@ public static class ExecutionScheduling
     // This theory uses independent databases per row. Its four 50-case groups
     // were checked against the exact catalog and exercised with two workers.
     public const string SplitBankScopeTheory = "PayPlanner.Api.Tests.MoneyOperationsControllerTests.BankPackageScope_RejectsWholeForbiddenPackageBeforeReadOrMutation";
+
+    // Each row owns a loopback endpoint, process root and SQLite or PostgreSQL clone.
+    public const string SplitFinancialTheory = "PayPlanner.Api.Tests.ManagedCaseDocumentWireTests.RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart";
+
+    internal static bool UsesRowFilters(string method, ExecutionProfile profile) =>
+        method == SplitBankScopeTheory ||
+        (method == SplitFinancialTheory && profile.SchemaVersion == ExecutionProfile.FinancialRowsVersion);
+
     private const ulong Gib = 1024UL * 1024 * 1024;
     private const ulong OrdinaryHeapBytes = 2 * Gib;
     private const ulong ExclusiveHeapBytes = 3 * Gib;
@@ -76,7 +85,8 @@ public static class ExecutionScheduling
 
     public static void Validate(ExecutionProfile profile)
     {
-        ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion or ExecutionProfile.FixtureBalancedVersion
+        ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion
+                or ExecutionProfile.FixtureBalancedVersion or ExecutionProfile.FinancialRowsVersion
             && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })
@@ -112,13 +122,13 @@ public static class ExecutionScheduling
 
     // xUnit creates a fresh class fixture in each testhost. Pack small methods of
     // the same class together at BOTH scheduling levels. Keep the input in the
-    // original longest-first order, including the tie break for bank cases.
+    // original longest-first order, including the tie break for reviewed row groups.
     internal static T[][] PackFixtures<T>(T[] ordered, ExecutionProfile? profile, int minimumGroups,
         Func<T, string> method, Func<T, int> rows, Func<T, decimal> cost,
         IReadOnlyDictionary<string, long> estimates)
     {
         T[][] Separate() => ordered.Select(item => new[] { item }).ToArray();
-        if (profile is not { SchemaVersion: ExecutionProfile.FixtureBalancedVersion }) return Separate();
+        if (profile is not { SchemaVersion: >= ExecutionProfile.FixtureBalancedVersion }) return Separate();
 
         var laneOf = CreateLaneSelector(profile, estimates);
         var packs = new List<List<T>>();
@@ -127,8 +137,8 @@ public static class ExecutionScheduling
         {
             var name = method(item);
             // Unmeasured methods have no reliable upper estimate. Preserve the
-            // existing, individually addressable display groups of the bank theory.
-            if (name == SplitBankScopeTheory || !estimates.ContainsKey(name))
+            // individually addressable groups of reviewed theories.
+            if (UsesRowFilters(name, profile) || !estimates.ContainsKey(name))
             {
                 packs.Add([item]);
                 continue;
@@ -163,7 +173,7 @@ public static class ExecutionScheduling
         var fallback = estimates.Count == 0 ? TimeSpan.TicksPerSecond : estimates.Values.Order().ElementAt(estimates.Count / 2);
         var groupLane = CreateLaneSelector(profile, estimates);
         var groups = plan.Cases.Where(row => row.Shard == shard).GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal)
-            .SelectMany(group => group.Key == SplitBankScopeTheory && groupLane(group.Key) != "exclusive"
+            .SelectMany(group => UsesRowFilters(group.Key, profile) && groupLane(group.Key) != "exclusive"
                 ? group.GroupBy(row => row.DisplayName, StringComparer.OrdinalIgnoreCase)
                     .Select(part => (Method: group.Key, Identity: part.Key, Cases: part.ToArray()))
                 : new[] { (Method: group.Key, Identity: "", Cases: group.ToArray()) }).ToArray();

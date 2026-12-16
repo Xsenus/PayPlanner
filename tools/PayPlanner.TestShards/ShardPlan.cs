@@ -74,7 +74,7 @@ public static partial class ShardPlan
             ["exclusive"] = new decimal[shardCount],
         };
         var loads = new decimal[shardCount];
-        var hostedLane = execution is { SchemaVersion: ExecutionProfile.FixtureBalancedVersion } && weightExclusiveLoad
+        var hostedLane = execution is { SchemaVersion: >= ExecutionProfile.FixtureBalancedVersion } && weightExclusiveLoad
             ? ExecutionScheduling.CreateLaneSelector(execution, estimates) : null;
         var longestFast = new decimal[shardCount];
         var longestHeavy = new decimal[shardCount];
@@ -104,8 +104,15 @@ public static partial class ShardPlan
             laneLoads[phase][shard] += duration;
             if (pack[0].Key != ExecutionScheduling.SplitBankScopeTheory)
             {
-                if (phase == "fast") longestFast[shard] = Math.Max(longestFast[shard], duration);
-                if (phase == "heavy") longestHeavy[shard] = Math.Max(longestHeavy[shard], duration);
+                // VSTest cannot separate rows with case-insensitively equal names.
+                var longest = duration;
+                if (phase != "exclusive" && ExecutionScheduling.UsesRowFilters(pack[0].Key, execution!))
+                {
+                    var largestGroup = pack[0].GroupBy(row => row.DisplayName, StringComparer.OrdinalIgnoreCase).Max(g => g.Count());
+                    longest = largestGroup * (decimal)estimates.GetValueOrDefault(pack[0].Key, fallback);
+                }
+                if (phase == "fast") longestFast[shard] = Math.Max(longestFast[shard], longest);
+                if (phase == "heavy") longestHeavy[shard] = Math.Max(longestHeavy[shard], longest);
             }
             loads[shard] = laneLoads["exclusive"][shard]
                 + Math.Max(laneLoads["fast"][shard], 2 * longestFast[shard])
@@ -162,12 +169,12 @@ public static partial class ShardPlan
     public static void WriteRunSettings(string path, TestPlan plan, int shard)
         => WriteRunSettings(path, Filter(plan, shard));
 
-    public static void WriteRunSettings(string path, IEnumerable<PlannedCase> cases)
+    public static void WriteRunSettings(string path, IEnumerable<PlannedCase> cases, ExecutionProfile profile)
     {
         var groups = cases.GroupBy(row => row.FullyQualifiedName, StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal).ToArray();
         Require(groups.Length > 0, "An execution batch must not be empty.");
         static string Escape(string value) => Regex.Replace(value, @"[\\()&|=!~]", match => "\\" + match.Value);
-        var filters = groups.SelectMany(group => group.Key == ExecutionScheduling.SplitBankScopeTheory
+        var filters = groups.SelectMany(group => ExecutionScheduling.UsesRowFilters(group.Key, profile)
             ? group.Select(row => row.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.Ordinal)
                 .Select(name => $"(FullyQualifiedName={group.Key}&DisplayName={Escape(name)})")
             : new[] { $"FullyQualifiedName={group.Key}" });
