@@ -40,8 +40,11 @@ internal sealed partial class SyntheticWritableBackendProcess
             await f.WriteAsync(ticket);
         var start = new ProcessStartInfo(source.FileName)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, WorkingDirectory = Root
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Root
         };
         start.Environment.Clear();
         foreach (var (name, value) in source.Environment) start.Environment[name] = value;
@@ -140,8 +143,11 @@ public sealed class DeploymentHandoverTests : IClassFixture<PostgreSqlMigratedTe
 
     private static HttpClient LocalClient() => new(new SocketsHttpHandler
     {
-        UseCookies = false, UseProxy = false, AllowAutoRedirect = false
-    }) { Timeout = TimeSpan.FromSeconds(30) };
+        UseCookies = false,
+        UseProxy = false,
+        AllowAutoRedirect = false
+    })
+    { Timeout = TimeSpan.FromSeconds(30) };
 
     private static async Task Ready(HttpClient client, Uri origin, bool pending, CancellationToken ct)
     {
