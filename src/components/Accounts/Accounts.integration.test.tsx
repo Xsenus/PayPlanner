@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Accounts } from './Accounts';
@@ -304,21 +305,6 @@ vi.mock('../../hooks/usePayablesDashboard', () => ({
   usePayablesDashboard: (params: unknown) => getPayablesDashboardResultMock(params),
 }));
 
-vi.mock('../../hooks/useTableSelection', () => ({
-  useTableSelection: () => ({
-    selectedIds: [],
-    selectedIdSet: new Set<number>(),
-    selectedCount: 0,
-    allVisibleSelected: false,
-    someVisibleSelected: false,
-    isSelected: () => false,
-    clearSelection: vi.fn(),
-    selectOnly: vi.fn(),
-    toggleSelection: vi.fn(),
-    toggleAllVisible: vi.fn(),
-  }),
-}));
-
 vi.mock('../../services/api', () => ({
   apiService: {
     createInvoice: createInvoiceMock,
@@ -575,10 +561,6 @@ vi.mock('../ui/CounterpartyPickerModal', () => ({
       </div>
     ) : null
   ),
-}));
-
-vi.mock('../ui/TableContextMenu', () => ({
-  TableContextMenu: () => null,
 }));
 
 vi.mock('../ui/TableColumnSettings', () => ({
@@ -1222,6 +1204,67 @@ describe('Accounts integration', () => {
     await act(async () => resolve({ items: [createAccountRow()], total: 1 }));
     expect(screen.queryByText('Sibling payment for invoice 24')).toBeNull();
     expect(getInvoiceRegistryMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['row', 'button', 'Enter', 'Space', 'menu'])('opens a read-only invoice from the %s without clearing a saved draft', async (target) => {
+    Object.assign(rolePermissionsResult.accounts, { canCreate: false, canEdit: false, canDelete: false });
+    peekInvoiceEditorDraftMock.mockReturnValue({ mode: 'edit', invoiceId: 999 } as InvoiceEditorDraftState);
+    const route = vi.fn();
+    render(<Accounts onRouteInvoiceChange={route} />);
+    const number = await screen.findByRole('button', { name: '24' });
+    const row = number.closest('tr')!;
+    fireEvent.click(number);
+    expect(route).not.toHaveBeenCalled();
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+    expect(within(row).queryByRole('button', { name: /Сменить ответственного/ })).toBeNull();
+    const open = within(row).getByRole('button', { name: 'Просмотреть счёт №24' });
+    if (target === 'menu') {
+      fireEvent.contextMenu(row);
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Просмотреть счёт' }));
+    } else if (target === 'Enter' || target === 'Space') {
+      const keyboard = userEvent.setup();
+      open.focus();
+      expect(document.activeElement).toBe(open);
+      await keyboard.keyboard(target === 'Enter' ? '{Enter}' : '[Space]');
+    } else {
+      fireEvent.click(target === 'row' ? row : open);
+    }
+    await screen.findByTestId('invoice-modal');
+    expect(getInvoiceMock).toHaveBeenCalledExactlyOnceWith(528);
+    expect(route).toHaveBeenCalledExactlyOnceWith(528);
+    expect(invoiceModalPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      presentation: 'page', invoice: expect.objectContaining({ id: 528 }), resumeDraft: null,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'invoice-back' }));
+    expect(clearInvoiceEditorDraftMock).not.toHaveBeenCalled();
+    expect(route).toHaveBeenLastCalledWith(null);
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+  });
+
+  it('does not open an invoice without read permission even from its route or a stale registry row', async () => {
+    Object.assign(rolePermissionsResult.accounts, { canCreate: false, canEdit: false, canDelete: false });
+    const view = render(<Accounts />);
+    await screen.findByRole('button', { name: 'Просмотреть счёт №24' });
+    rolePermissionsResult.accounts.canView = false;
+    view.rerender(<Accounts routeInvoiceId={528} />);
+    fireEvent.click(screen.getByRole('button', { name: '24' }).closest('tr')!);
+    expect(screen.queryByRole('button', { name: 'Просмотреть счёт №24' })).toBeNull();
+    expect(getInvoiceMock).not.toHaveBeenCalled();
+    expect(clearInvoiceEditorDraftMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+  });
+
+  it('discards an in-flight read when the account loses invoice access', async () => {
+    Object.assign(rolePermissionsResult.accounts, { canEdit: false, canCreate: false });
+    let complete!: (invoice: Invoice) => void;
+    getInvoiceMock.mockReturnValueOnce(new Promise<Invoice>(resolve => { complete = resolve; }));
+    const view = render(<Accounts routeInvoiceId={528} />);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(528));
+    rolePermissionsResult.accounts.canView = false;
+    view.rerender(<Accounts routeInvoiceId={528} />);
+    await act(async () => complete(createInvoice()));
+    expect(screen.queryByTestId('invoice-modal')).toBeNull();
+    expect(clearInvoiceEditorDraftMock).not.toHaveBeenCalled();
   });
 
   it.each([0, 1])('keeps equal invoice numbers independent when expanding and opening row %s', async (index) => {

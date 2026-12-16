@@ -1048,7 +1048,9 @@ export function InvoiceModal({
   const [requestedPageViewMode, setPageViewMode] = useState<boolean>(presentation === 'page' && mode === 'edit');
   const annulledInvoicePage = presentation === 'page' && mode === 'edit'
     && (invoice?.status === 'Cancelled' || invoice?.workflowStatus === 'Cancelled');
-  const pageViewMode = annulledInvoicePage || requestedPageViewMode;
+  const readOnlyInvoicePage = presentation === 'page' && mode === 'edit'
+    && !isAdmin && (!permissions.accounts.canView || !permissions.accounts.canEdit);
+  const pageViewMode = annulledInvoicePage || readOnlyInvoicePage || requestedPageViewMode;
   const [createActError, setCreateActError] = useState<string | null>(null);
   const [draftAct, setDraftAct] = useState<DraftActForm>({
     number: '',
@@ -3249,6 +3251,10 @@ export function InvoiceModal({
     }));
   }, [open, pinInvoice, currentUser?.id, submitting, pageViewMode, editorDraftOwner.scope, buildInvoiceEditorDraft, installmentPlanTouched]);
 
+  const saveNavigationDraft = useCallback(() => {
+    if (!readOnlyInvoicePage) storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
+  }, [readOnlyInvoicePage, buildInvoiceEditorDraft, currentUser?.id]);
+
   const openActCreatePage = useCallback(() => {
     if (!onCreateActPage) {
       return false;
@@ -3265,7 +3271,7 @@ export function InvoiceModal({
         : (form.legalEntityId ? Number(form.legalEntityId) : form.expenseLegalEntityId ? Number(form.expenseLegalEntityId) : null);
 
     if (isPageMode) {
-      storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
+      saveNavigationDraft();
     }
     onCreateActPage(
       {
@@ -3290,8 +3296,7 @@ export function InvoiceModal({
 
     return true;
   }, [
-    buildInvoiceEditorDraft,
-    currentUser?.id,
+    saveNavigationDraft,
     draftAct.amount,
     draftAct.comment,
     draftAct.date,
@@ -3314,7 +3319,7 @@ export function InvoiceModal({
   ]);
 
   const handleOpenClientCard = (clientId: number) => {
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
+    saveNavigationDraft();
     onOpenClient?.(clientId);
   };
 
@@ -3323,11 +3328,11 @@ export function InvoiceModal({
       return;
     }
 
-    storeInvoiceEditorDraft(buildInvoiceEditorDraft(), currentUser?.id);
+    saveNavigationDraft();
     onOpenActPage(act.id, {
       invoiceId: invoice?.id ?? null,
     });
-  }, [buildInvoiceEditorDraft, currentUser?.id, invoice?.id, onOpenActPage]);
+  }, [saveNavigationDraft, invoice?.id, onOpenActPage]);
 
   const paymentsReadError = paymentsError || (mode === 'edit' && !canViewPayments ? 'Недостаточно прав для просмотра платежей.'
     : invoicePairStale ? 'После возвращения к счёту нужно заново проверить оплату.' : null);
@@ -4472,7 +4477,7 @@ export function InvoiceModal({
               <button
                 type="button"
                 onClick={() => setPageViewMode(false)}
-                disabled={annulledInvoicePage}
+                disabled={annulledInvoicePage || readOnlyInvoicePage}
                 className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-2 text-slate-700 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label="Редактировать счёт"
                 title="Редактировать счёт"
