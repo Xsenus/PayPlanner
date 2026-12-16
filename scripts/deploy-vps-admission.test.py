@@ -102,6 +102,8 @@ class DeliveryAdmissionTests(unittest.TestCase):
 
     def exercise_backup_checkpoint(self, failure, phase='backup'):
         source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        start = source.index('measure_backup_size() {')
+        measure = source[start:source.index('old_restart_if_safe() {', start)]
         start = source.index('on_failure() {')
         end = source.index('CHECKPOINT=stopped-baseline', start)
         fixture = self.root/f'checkpoint-{failure}'
@@ -128,6 +130,10 @@ DB_PROOF="$TEST_ROOT/deploy-db-proof.py"
 HISTORY_PROOF="$TEST_ROOT/deploy-history-source-proof.py"
 STOPPED_PROOF="$TEST_ROOT/deploy-stopped-source-proof.py"
 BE="$TEST_ROOT/app"
+FE="$TEST_ROOT/web"
+PUBLIC="$TEST_ROOT/public"
+SHARED="$TEST_ROOT/shared"
+HISTORY="$SHARED/backups"
 OLD='synthetic-only'
 OLD_API_SHA='test-hash'
 OLD_MIGRATIONS_SHA='test-hash'
@@ -150,6 +156,7 @@ service_inactive() {
 }
 package_check() {
   if [[ "$SYNTHETIC_FAILURE" == bad-package ]]; then return 43; fi
+  printf '%s\n' 'digest sums 356'
 }
 prepare_stage() {
   if [[ "$SYNTHETIC_FAILURE" == bad-stage ]]; then return 44; fi
@@ -165,20 +172,28 @@ history_check() {
 }
 preserved_tree() { :; }
 db_proof() { :; }
-space_at_least() { :; }
+space_at_least() {
+  if [[ "$CHECKPOINT" == active-disk-reserve ]]; then
+    [[ "$1" == "$((3 + 1420 + (200 - 100) * 1024 + 2 * 356))" ]] || return 105
+    if [[ "$SYNTHETIC_FAILURE" == low-disk ]]; then return 49; fi
+  fi
+}
 cp() { :; }
 python3() { "$TEST_PYTHON" "$@"; }
 mkdir() {
   [[ "$#" -eq 3 && "$1" == -m && "$2" == 700 && "$3" == "$BACKUP" ]] || return 104
   python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).mkdir(mode=0o700)' "$3"
 }
-sudo() { return 104; }
+sudo() { [[ "$*" == *pg_database_size* ]] && printf '1420\n'; }
+du() {
+  if [[ "$#" == 2 && "$2" == "$HISTORY" ]]; then printf '100\n'; else printf '200\n'; fi
+}
 rsync() { return 104; }
 tar() { return 104; }
 old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
 '''
         script = fixture/'exercise.sh'
-        script.write_text(harness+source[start:end], encoding='utf-8', newline='\n')
+        script.write_text(harness+measure+source[start:end], encoding='utf-8', newline='\n')
         bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
         return subprocess.run([bash, script.as_posix()], env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=15)
 
@@ -186,6 +201,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         for failure, checkpoint, code in [('bad-package', 'archive-integrity', 43),
                                           ('bad-stage', 'prepare-stage', 44),
                                           ('changed-stage', 'stage-before-stop', 48),
+                                          ('low-disk', 'active-disk-reserve', 49),
                                           ('active-history', 'active-history-proof', 45)]:
             with self.subTest(failure=failure):
                 result = self.exercise_backup_checkpoint(failure)
@@ -199,7 +215,9 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         src = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
         phase = src[src.index('CHECKPOINT=archive-integrity'):]
         self.assertEqual(phase.count('prepare_stage'), 1)
-        self.assertEqual(phase.count('verify_stage'), 2)
+        self.assertEqual(phase.count('verify_stage\n'), 2)
+        self.assertEqual(phase.count('measure_backup_size\n'), 2)
+        self.assertLess(phase.index('CHECKPOINT=final-install-disk-reserve'), phase.index('verify_stage discard'))
         self.assertEqual(phase.count('STAGE_PINS="$(trap - ERR; package_check)"'), 2)
         points = [phase.index(s) for s in ('prepare_stage', 'verify_stage', 'CHECKPOINT=stop-service',
                   'CHECKPOINT=offsite-receipt', 'CHECKPOINT=archive-recheck',
@@ -238,6 +256,7 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                 'STAGE': str(stage), 'ARCHIVE_SHA': plan['archive']['sha256'], 'RESERVE': '1'},
                 capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode == 0, ok, result.stderr)
+            return result
         run('prepare_stage; verify_stage; (cd "$STAGE" && sha256sum --check --strict --quiet SHA256SUMS)', True)
         run('prepare_stage', False)
         for name in ('deployment-manifest.json', 'SHA256SUMS', 'be/PayPlanner.Api.dll'):
@@ -258,6 +277,69 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         run('verify_stage', False)
         stage.chmod(0o700)
         run('verify_stage', True)
+
+        # Exercise the actual receipt check, last recheck and failure handler.
+        # No live switch or system service can be invoked in this fixture.
+        backup = self.root/'backup'
+        backup.mkdir()
+        for name in ('BACKUP-SHA256SUMS', 'database-before.json', 'preserved-before.private.json'):
+            (backup/name).write_bytes(b'original')
+        history_hash = self.write('history-fixture.json', {'currentManifestSha256': '1'*64})
+        receipt = dict(rootAccepted=True, verifiedOutsideVps=True, releaseSha=self.revision,
+                       backupServerPath=str(backup), backupManifestSha256=sha(b'original'),
+                       allListedFilesCopied=True, allCopiedHashesMatched=True, offsitePgRestoreListExitCode=0,
+                       offsitePgRestoreListSha256='2'*64, retainedForRecovery=True, localEvidenceIsCI=False,
+                       historyVerifiedOutsideVps=True, historyManifestSha256='1'*64,
+                       historyReceiptSchemaVersion=2, offsiteHistoryReceiptSha256=history_hash)
+        plan.update(releaseSha=self.revision, historyManifest={'sha256': '1'*64},
+                    offsiteReceipt=dict(serverRelativePath='receipt.json', sha256=self.write('receipt.json', receipt)),
+                    offsiteHistoryReceipt=dict(serverRelativePath='history-fixture.json', sha256=history_hash))
+        self.write('fixture-plan.json', plan)
+        rollback = source[source.index('wait_for_local_api() {'):source.index('if [[ "$PHASE" == backup ]]; then\n  CHECKPOINT=installed-revision')]
+        install = source[source.index('CHECKPOINT=offsite-receipt'):source.index('chown -R payplanner:payplanner "$BE"')]
+        stubs = r'''
+set -E
+PHASE=install
+STOPPED=true
+SWITCHED=false
+STARTUP_ATTEMPTED=false
+NORMAL_RUNTIME_ATTEMPTED=false
+VALIDATION_MARKER_CREATED=false
+BACKUP="$HERE/backup"
+SERVICE=test-only
+OLD=old
+BE="$HERE/old"
+FE="$HERE/web"
+PUBLIC="$HERE/public"
+OLD_API_SHA=api
+OLD_MIGRATIONS_SHA=migrations
+history_check() { :; }
+space_at_least() { :; }
+service_inactive() { :; }
+revision_is() { [[ "$1" == old ]]; }
+file_sha() { if [[ "$1" == *Migrations* ]]; then echo migrations; else echo api; fi; }
+db_proof() { :; }
+same_db() { [[ "$DRIFT" != database ]]; }
+preserved_tree() { printf '%s' "$DRIFT" > "$1"; }
+rsync() { echo 'UNSAFE SWITCH'; return 105; }
+systemctl() { echo "mock $1"; }
+curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers"; }
+'''
+        api = stage/'be/PayPlanner.Api.dll'
+        api.write_bytes(b'changed after receipt')
+        for drift in ('original', 'database', 'configuration'):
+            result = run(rollback+stubs+f'\nDRIFT={drift}\n'+install, False)
+            self.assertIn('check=stage-before-switch', result.stderr)
+            self.assertIn('switch_attempted=false', result.stderr)
+            self.assertNotIn('UNSAFE SWITCH', result.stdout)
+            self.assertEqual(result.stdout.splitlines(), ['mock start', 'mock health', 'mock is-active']
+                             if drift == 'original' else [])
+        run('verify_stage discard', False)
+        self.assertTrue(api.exists())
+        api.write_bytes(files['be/PayPlanner.Api.dll'])
+        run('verify_stage discard', True)
+        self.assertFalse(stage.exists())
+        self.assertEqual((backup/'database-before.json').read_bytes(), b'original')
 
     def test_reports_failed_stopped_proof_and_preserves_guarded_restart(self):
         result = self.exercise_backup_checkpoint('stopped-history')

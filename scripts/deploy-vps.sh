@@ -254,7 +254,7 @@ with tarfile.open(archive,'r:gz') as t:
     assert checks['be/PayPlanner.Api.dll']==c['expectedApiSha256']
     assert checks['be/PayPlanner.Api.Migrations.dll']==c['expectedMigrationsSha256']
     assert checks['be/AppReleases/releases.json']==q['activeReleaseJsonSha256']
-    print(checks['deployment-manifest.json'],hashlib.sha256(sums).hexdigest())
+    print(checks['deployment-manifest.json'],hashlib.sha256(sums).hexdigest(),sum(m.size for m in members))
 PY
 }
 # Keep the candidate private across the two locked invocations. Never unpack
@@ -290,7 +290,7 @@ with os.fdopen(os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb'
 PY
 }
 verify_stage() {
-  python3 -IB - "$STAGE" "$STAGE_PINS" <<'PY'
+  python3 -IB - "$STAGE" "$STAGE_PINS" "${1:-retain}" <<'PY'
 import hashlib,json,os,pathlib,stat,sys
 stage=pathlib.Path(sys.argv[1])
 assert stage.resolve()==stage
@@ -300,7 +300,9 @@ owned(stage.parent.parent.lstat())
 owned(stage.parent.lstat())
 owned(stage.lstat())
 assert stat.S_IMODE(stage.lstat().st_mode)==0o700
-manifest,sums=sys.argv[2].split()
+manifest,sums,size=sys.argv[2].split()
+assert size.isdecimal() and sys.argv[3] in ('retain','discard')
+checked=[]
 def read(path,keep=False):
     info=path.lstat()
     owned(info)
@@ -328,8 +330,18 @@ def walk(directory):
             walk(path)
         else:
             assert read(path)[0]==expected.pop(name)
+        checked.append(path)
 walk(stage)
 assert not expected and not directories
+# Only remove the exact ephemeral tree just verified. No globbing, no old
+# stages, no recursive deletion of anything that appeared after the check.
+if sys.argv[3]=='discard':
+    for path in checked:
+        if stat.S_ISDIR(path.lstat().st_mode):
+            path.rmdir()
+        else:
+            path.unlink()
+    stage.rmdir()
 PY
 }
 installed_check() {
@@ -426,17 +438,63 @@ service_inactive() {
   [[ "$(systemctl show "$SERVICE" -p ActiveState --value)" == inactive ]] &&
   [[ "$(systemctl show "$SERVICE" -p MainPID --value)" == 0 ]]
 }
+wait_for_local_api() {
+  local mode="$1"
+  local body="$BACKUP/health-local.$mode.private.json"
+  local headers="$BACKUP/health-local.$mode.headers.private.txt"
+  local attempt
+  validate_response() {
+    python3 - "$body" "$headers" "$mode" <<'PY'
+import json,pathlib,sys
+body,headers,mode=sys.argv[1:]
+assert mode in ('validation','normal')
+assert json.loads(pathlib.Path(body).read_bytes())['status']=='ok'
+lines=[line.partition(':') for line in pathlib.Path(headers).read_text(encoding='iso-8859-1').splitlines()]
+values=[value.strip() for name,separator,value in lines if separator and name.lower()=='x-payplanner-startup-validation']
+assert values==(['pending'] if mode=='validation' else []),'Unexpected startup validation mode'
+PY
+  }
+  for attempt in $(seq 1 60); do
+    if curl -fsS --max-time 5 http://127.0.0.1:5080/api/health -D "$headers" -o "$body"; then
+      if [[ "$mode" == validation ]]; then
+        validate_response
+        return $?
+      fi
+      if validate_response; then return 0; fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+measure_backup_size() {
+  local db_bytes tree_kib history_kib unpacked_bytes
+  db_bytes="$(sudo -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 -d payplanner -c "BEGIN READ ONLY; SELECT pg_database_size(current_database()); COMMIT;")"
+  [[ "$db_bytes" =~ ^[0-9]+$ ]]
+  tree_kib="$(du -sk "$BE" "$FE" "$PUBLIC" "$SHARED" | awk '{n += $1} END {printf "%.0f", n}')"
+  [[ "$tree_kib" =~ ^[0-9]+$ ]]
+  # Only the fully verified, separately retained off-VPS history is excluded.
+  history_kib="$(du -sk "$HISTORY" | awk '{print $1}')"
+  [[ "$history_kib" =~ ^[0-9]+$ && "$tree_kib" -ge "$history_kib" ]]
+  tree_kib="$((tree_kib - history_kib))"
+  unpacked_bytes="${STAGE_PINS##* }"
+  [[ "$unpacked_bytes" =~ ^[0-9]+$ ]]
+  need="$((RESERVE + db_bytes + tree_kib * 1024 + unpacked_bytes * 2))"
+}
 old_restart_if_safe() {
   local label="$1"
   [[ -f "$BACKUP/database-before.json" && -f "$BACKUP/preserved-before.private.json" ]] || return 1
   if service_inactive &&
      revision_is "$OLD" &&
      [[ "$(file_sha "$BE/PayPlanner.Api.dll")" == "$OLD_API_SHA" ]] &&
+     [[ "$(file_sha "$BE/PayPlanner.Api.Migrations.dll")" == "$OLD_MIGRATIONS_SHA" ]] &&
      db_proof "$BACKUP/database-$label-stopped.json" &&
      same_db "$BACKUP/database-before.json" "$BACKUP/database-$label-stopped.json" &&
      preserved_tree "$BACKUP/preserved-$label.private.json" &&
      cmp -s "$BACKUP/preserved-before.private.json" "$BACKUP/preserved-$label.private.json"; then
-    systemctl start "$SERVICE"
+    systemctl start "$SERVICE" &&
+      wait_for_local_api normal &&
+      systemctl is-active --quiet "$SERVICE" &&
+      revision_is "$OLD"
   else
     printf '%s\n' 'Old service not restarted: inactive state, baseline or preserved configuration could not be confirmed.' >&2
     return 1
@@ -540,6 +598,11 @@ PY
   history_check "$BACKUP/history-active.private.json"
   CHECKPOINT=active-database-proof
   db_proof "$BACKUP/database-active.json"
+  # Refuse insufficient space while the current API still serves requests.
+  # Recalculate after the write fence in case DB or file usage has grown.
+  CHECKPOINT=active-disk-reserve
+  measure_backup_size
+  space_at_least "$need"
   CHECKPOINT=stop-service
   systemctl stop "$SERVICE"
   STOPPED=true
@@ -551,21 +614,7 @@ PY
   CHECKPOINT=stopped-history-proof
   history_check "$BACKUP/history-stopped.private.json"
   CHECKPOINT=measure-backup-size
-  db_bytes="$(sudo -n -u postgres psql -X -q -At -v ON_ERROR_STOP=1 -d payplanner -c "BEGIN READ ONLY; SELECT pg_database_size(current_database()); COMMIT;")"
-  [[ "$db_bytes" =~ ^[0-9]+$ ]]
-  tree_kib="$(du -sk "$BE" "$FE" "$PUBLIC" "$SHARED" | awk '{n += $1} END {printf "%.0f", n}')"
-  [[ "$tree_kib" =~ ^[0-9]+$ ]]
-  # Only the fully verified, separately retained off-VPS history is excluded.
-  history_kib="$(du -sk "$HISTORY" | awk '{print $1}')"
-  [[ "$history_kib" =~ ^[0-9]+$ && "$tree_kib" -ge "$history_kib" ]]
-  tree_kib="$((tree_kib - history_kib))"
-  unpacked_bytes="$(python3 - "$ARCHIVE" <<'PY'
-import sys,tarfile
-with tarfile.open(sys.argv[1],'r:gz') as t:print(sum(m.size for m in t.getmembers()))
-PY
-)"
-  [[ "$unpacked_bytes" =~ ^[0-9]+$ ]]
-  need="$((RESERVE + db_bytes + tree_kib * 1024 + unpacked_bytes * 2))"
+  measure_backup_size
   CHECKPOINT=full-disk-reserve
   space_at_least "$need"
   CHECKPOINT=copy-application
@@ -693,34 +742,6 @@ STARTUP_ATTEMPTED=true
 systemctl start "$SERVICE"
 STOPPED=false
 CHECKPOINT=local-api-health-validation
-wait_for_local_api() {
-  local mode="$1"
-  local body="$BACKUP/health-local.$mode.private.json"
-  local headers="$BACKUP/health-local.$mode.headers.private.txt"
-  local attempt
-  validate_response() {
-    python3 - "$body" "$headers" "$mode" <<'PY'
-import json,pathlib,sys
-body,headers,mode=sys.argv[1:]
-assert mode in ('validation','normal')
-assert json.loads(pathlib.Path(body).read_bytes())['status']=='ok'
-lines=[line.partition(':') for line in pathlib.Path(headers).read_text(encoding='iso-8859-1').splitlines()]
-values=[value.strip() for name,separator,value in lines if separator and name.lower()=='x-payplanner-startup-validation']
-assert values==(['pending'] if mode=='validation' else []),'Unexpected startup validation mode'
-PY
-  }
-  for attempt in $(seq 1 60); do
-    if curl -fsS --max-time 5 http://127.0.0.1:5080/api/health -D "$headers" -o "$body"; then
-      if [[ "$mode" == validation ]]; then
-        validate_response
-        return $?
-      fi
-      if validate_response; then return 0; fi
-    fi
-    sleep 2
-  done
-  return 1
-}
 wait_for_local_api validation
 CHECKPOINT=startup-database-proof
 db_proof "$BACKUP/database-started.json"
@@ -762,5 +783,10 @@ fi
 CHECKPOINT=final-install-disk-reserve
 space_at_least "$RESERVE"
 trap - ERR INT TERM HUP
+# Recovery evidence and the old application live separately in BACKUP.
+# Cleanup failure must never take a successfully validated service down.
+if ! verify_stage discard; then
+  printf '%s\n' 'Staging cleanup incomplete. Inspect the private stage before manual cleanup.' >&2
+fi
 printf '%s\n' 'INSTALLED_LOCAL_CHECKS_PASSED: existing public/assets/readiness and private startup review still required.'
 printf '%s\n' 'Do not claim complete production delivery until those checks and offsite evidence are qualified.'

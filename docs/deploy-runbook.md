@@ -5,11 +5,15 @@
 Every release installs the qualified API and web files, including tool-only
 changes. The backup phase expands the checked archive in a new private
 `/opt/payplanner-deploy-staging/<revision>-<backupUtc>` directory. The service
-account must have no write access to the directory or its parents. Failure
+account must have no write access to the directory or its parents. Reserve
+space for the full backup before stopping and recalculate after stopping. Failure
 to qualify, extract or verify the tree leaves the running service untouched.
 After the stopped backup and offsite receipt, the installer checks the archive
 again and compares the exact staged tree with the qualified manifest immediately
-before switching. Keep failed stages for investigation. Never reuse them.
+before switching. A guarded restart checks the old revision, both assemblies,
+the data, configuration, service and local HTTP readiness. After success only
+the verified temporary tree for this attempt is removed. Keep failed stages
+for investigation. Never reuse them.
 
 The two-process handover is a rehearsal on disposable SQLite and PostgreSQL
 databases. Run the API tests filtered to `DeploymentHandoverTests|TrafficSwitchTests`
