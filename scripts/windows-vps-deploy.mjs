@@ -134,17 +134,17 @@ export function archiveReference(operator, adapter) {
   const receipt = join(root, directory, 'offsite-verified.json');
   const paths = [...new Set([path, receipt].flatMap(ancestors))];
   validatePrivateRecovery(adapter.inspect(paths), paths, root);
-  const verified = JSON.parse(readFileSync(receipt, 'utf8'));
-  assert.equal(verified.schemaVersion, 1);
-  assert.equal(verified.releaseSha, operator.expectedPreviousRevision);
+  const previous = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(previous.schemaVersion, 1);
+  assert.equal(previous.releaseSha, operator.expectedPreviousRevision);
   for (const field of ['rootAccepted', 'verifiedOutsideVps', 'historyVerifiedOutsideVps', 'retainedForRecovery',
     'allListedFilesCopied', 'allCopiedHashesMatched', 'allEntryMetadataMatched', 'sourceBeforeAfterExact']) {
-    assert.equal(verified[field], true, 'Previous offsite proof incomplete');
+    assert.equal(previous[field], true, 'Previous offsite proof incomplete');
   }
-  assert.equal(verified.localEvidenceIsCI, false);
-  assert.equal(verified.offsitePgRestoreListExitCode, 0);
-  assert.equal(verified.archive.sha256, sha256);
-  assert.equal(verified.archive.bytes, lstatSync(path).size);
+  assert.equal(previous.localEvidenceIsCI, false);
+  assert.equal(previous.offsitePgRestoreListExitCode, 0);
+  assert.equal(previous.archive.sha256, sha256);
+  assert.equal(previous.archive.bytes, lstatSync(path).size);
   return { path, sha256 };
 }
 
