@@ -1297,6 +1297,9 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_backend_speed_preserves_installed_983_without_seeds(self):
         self.check_installed_983('1.14.983-fe10d3ced', proof.BACKEND_SPEED_INSTALLED_REVISION)
 
+    def test_deploy_speed_preserves_installed_983_without_seeds(self):
+        self.check_installed_983('1.14.983-046ee33af', proof.DEPLOY_SPEED_INSTALLED_REVISION)
+
     def check_installed_983(self, version, revision):
         self.qualified_fixture()
         self.apply_fixture()

@@ -44,6 +44,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../tools/PayPlanner.Deployment/TrafficSwitch.cs" Link="Deployment/TrafficSwitch.cs" />
     <Compile Include="../../tools/PayPlanner.TestShards/ShardPlan.cs" Link="TestShards/ShardPlan.cs" />
     <Compile Include="../../tools/PayPlanner.TestShards/TestTimings.cs" Link="TestShards/TestTimings.cs" />
     <Compile Include="../../tools/PayPlanner.TestShards/TrxVerifier.cs" Link="TestShards/TrxVerifier.cs" />

@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -797,6 +797,8 @@ for (const [version, source, releaseId, revision, api, migrations] of [
     '5202ed5c2fba40b0f4be7cbc2b1d5e024480f4bf0aca26c2d7da005c9c924dbf', 'f7c19806a1b21c21168ea6a578a599a400fc275a41e8a07f3f7d83afca40bc88'],
   ['1.14.983-fe10d3ced', '1.14.982-881005871', '2026-12-16-payplanner-invoice-view', backendSpeedInstalledRevision,
     '7993df85569bafc470f8b5a0a90a04eff8899147979bbd887d4239809664fa16', '51883d093fd77751dcf410be3c6df6dead4b1aef99f0247bf2ce720977698c30'],
+  ['1.14.983-046ee33af', '1.14.982-881005871', '2026-12-16-payplanner-invoice-view', deploySpeedInstalledRevision,
+    '86acc1f8d7ee29bb666e1511fdad358db60389fd938c0bb208ed5e52c112cd39', '8e8d7fa46427d61e9c2cef97bee00e41921841f5c230afd519d397042be015c6'],
 ]) {
   test(`redeploys ${version} only with the installed schema and byte-identical catalog and without release seeds`, t => {
     const catalog = catalogStartingAt(releaseId);

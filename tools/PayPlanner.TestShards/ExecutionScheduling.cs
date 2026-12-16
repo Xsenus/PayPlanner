@@ -10,8 +10,9 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
     public const int FixtureBalancedVersion = 3;
     public const int FinancialRowsVersion = 4;
     public const int GeneratedRowsVersion = 5;
+    public const int SpreadFixturesVersion = 6;
 
-    public static ExecutionProfile Bounded() => new(GeneratedRowsVersion, TimeSpan.TicksPerSecond, 4,
+    public static ExecutionProfile Bounded() => new(SpreadFixturesVersion, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
             // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
@@ -71,6 +72,7 @@ public static class ExecutionScheduling
         (method == SplitGeneratedTheory && profile.SchemaVersion >= ExecutionProfile.GeneratedRowsVersion);
 
     private const ulong Gib = 1024UL * 1024 * 1024;
+    internal const long FixtureBudgetTicks = 120 * TimeSpan.TicksPerSecond;
     private const ulong OrdinaryHeapBytes = 2 * Gib;
     private const ulong ExclusiveHeapBytes = 3 * Gib;
     private const ulong ReservedBytes = 4 * Gib;
@@ -90,6 +92,7 @@ public static class ExecutionScheduling
     {
         ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion
                 or ExecutionProfile.FixtureBalancedVersion or ExecutionProfile.FinancialRowsVersion or ExecutionProfile.GeneratedRowsVersion
+                or ExecutionProfile.SpreadFixturesVersion
             && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })
@@ -150,7 +153,7 @@ public static class ExecutionScheduling
             var key = (name[..name.LastIndexOf('.')], lane);
             var count = rows(item);
             var ticks = cost(item);
-            var limit = (lane == "fast" ? 15 : 120) * TimeSpan.TicksPerSecond;
+            var limit = lane == "fast" ? 15 * TimeSpan.TicksPerSecond : FixtureBudgetTicks;
             if (!open.TryGetValue(key, out var pack) || pack.Items.Count >= 48 ||
                 pack.Cases + count > 192 || pack.Cost + ticks > limit)
             {

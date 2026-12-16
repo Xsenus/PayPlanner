@@ -80,6 +80,7 @@ if current_baseline:
         '88100587115ffd2363fab2105cb5df2a3912475f':'8896da61615a97ac89e90bc7ca9333a4f85b0b6587b741718a5aa87eb8f1690f',
         '57bb12270800d22ac0d320d35a80355ffe747a39':'a5043f0206913f11c880dae97670fb1a2610b31118f212e291daa2d275279359',
         'fe10d3cedd3218a11d83266ac74e9a9d7965b13a':'801e638be1d5330f7742983c85061925d46d10f9f8bfee26c2ef88c79b1b7cab',
+        '046ee33af6f8dd8747dd92be09eb78f5b8296f63':'6e194ec7bbde8a70de378a8cb833500cf370287d95a9389c4d475080f3d27398',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -151,7 +152,7 @@ ENV_FILE=/opt/payplanner/shared/payplanner.env
 KEYS=/opt/payplanner/shared/data-protection-keys
 FILES=/opt/payplanner/shared/files
 ARCHIVE="/tmp/payplanner_${REV}.tar.gz"
-STAGE="/opt/payplanner/manual-deploy-staging/$REV-ci-01"
+STAGE="/opt/payplanner-deploy-staging/$REV-$BACKUP_UTC"
 BACKUP="/opt/payplanner/deploy-backups/manual-$REV-$BACKUP_UTC"
 VALIDATION_MARKER="$APP/.deploy-validation-pending"
 [[ ! -e "$VALIDATION_MARKER" && ! -L "$VALIDATION_MARKER" ]] || { printf '%s\n' 'Previous startup validation marker requires recovery review.' >&2; exit 67; }
@@ -219,7 +220,7 @@ print(json.dumps(out,sort_keys=True,indent=2))
 PY
 }
 package_check() {
-  python3 - "$PLAN" "$HERE" "$ARCHIVE" "$REV" <<'PY'
+  python3 -IB - "$PLAN" "$HERE" "$ARCHIVE" "$REV" <<'PY'
 import hashlib,json,pathlib,re,sys,tarfile
 plan,here,archive,rev=sys.argv[1:];c=json.load(open(plan,encoding='utf-8'))
 with open(archive,'rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==c['archive']['sha256']
@@ -240,7 +241,8 @@ with tarfile.open(archive,'r:gz') as t:
         with t.extractfile(r['path']) as f:assert hashlib.file_digest(f,'sha256').hexdigest()==r['sha256']
         assert t.getmember(r['path']).size==r['bytes'];checks[r['path']]=r['sha256']
     checks['deployment-manifest.json']=hashlib.sha256(manifest_bytes).hexdigest()
-    lines=t.extractfile('SHA256SUMS').read().decode('utf-8').splitlines();parsed={}
+    sums=t.extractfile('SHA256SUMS').read()
+    lines=sums.decode('utf-8').splitlines();parsed={}
     for line in lines:
         h,sep,n=line.partition('  ');assert sep and re.fullmatch('[a-f0-9]{64}',h) and n not in parsed;parsed[n]=h
     assert parsed==checks
@@ -252,6 +254,82 @@ with tarfile.open(archive,'r:gz') as t:
     assert checks['be/PayPlanner.Api.dll']==c['expectedApiSha256']
     assert checks['be/PayPlanner.Api.Migrations.dll']==c['expectedMigrationsSha256']
     assert checks['be/AppReleases/releases.json']==q['activeReleaseJsonSha256']
+    print(checks['deployment-manifest.json'],hashlib.sha256(sums).hexdigest())
+PY
+}
+# Keep the candidate private across the two locked invocations. Never unpack
+# from a reopened /tmp pathname using privileges or follow archive links.
+prepare_stage() {
+  python3 -IB - "$STAGE" "$ARCHIVE" "$ARCHIVE_SHA" "$RESERVE" <<'PY'
+import hashlib,os,pathlib,shutil,stat,sys,tarfile
+stage=pathlib.Path(sys.argv[1])
+assert stage.resolve()==stage
+anchor=stage.parent.parent.lstat()
+assert stat.S_ISDIR(anchor.st_mode) and anchor.st_uid==os.geteuid() and not anchor.st_mode&0o022
+stage.parent.mkdir(mode=0o700,exist_ok=True)
+parent=stage.parent.lstat()
+assert stat.S_ISDIR(parent.st_mode) and parent.st_uid==os.geteuid() and not parent.st_mode&0o022
+stage.mkdir(mode=0o700)
+with os.fdopen(os.open(sys.argv[2],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as raw:
+    assert stat.S_ISREG(os.fstat(raw.fileno()).st_mode)
+    assert hashlib.file_digest(raw,'sha256').hexdigest()==sys.argv[3]
+    raw.seek(0)
+    with tarfile.open(fileobj=raw,mode='r:gz') as package:
+        members=package.getmembers()
+        assert shutil.disk_usage(stage).free>=int(sys.argv[4])+sum(m.size+4096 for m in members)
+        for m in members:
+            p=pathlib.PurePosixPath(m.name)
+            assert m.isfile() and not p.is_absolute() and p.as_posix()==m.name and '..' not in p.parts and '\\' not in m.name
+            assert m.name in ('deployment-manifest.json','SHA256SUMS') or m.name.startswith(('be/','fe/'))
+            target=stage/p
+            target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            with package.extractfile(m) as src,target.open('xb') as out:
+                shutil.copyfileobj(src,out)
+    raw.seek(0)
+    assert hashlib.file_digest(raw,'sha256').hexdigest()==sys.argv[3]
+PY
+}
+verify_stage() {
+  python3 -IB - "$STAGE" "$STAGE_PINS" <<'PY'
+import hashlib,json,os,pathlib,stat,sys
+stage=pathlib.Path(sys.argv[1])
+assert stage.resolve()==stage
+def owned(info):
+    assert info.st_uid==os.geteuid() and not info.st_mode&0o022
+owned(stage.parent.parent.lstat())
+owned(stage.parent.lstat())
+owned(stage.lstat())
+assert stat.S_IMODE(stage.lstat().st_mode)==0o700
+manifest,sums=sys.argv[2].split()
+def read(path,keep=False):
+    info=path.lstat()
+    owned(info)
+    assert stat.S_ISREG(info.st_mode) and info.st_nlink==1
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        assert os.fstat(f.fileno())==info
+        data=f.read() if keep else None
+        digest=hashlib.sha256(data).hexdigest() if keep else hashlib.file_digest(f,'sha256').hexdigest()
+        after=os.fstat(f.fileno())
+        assert os.path.samestat(after,info) and after.st_size==info.st_size and after.st_ctime_ns==info.st_ctime_ns
+    return digest,data
+digest,raw=read(stage/'deployment-manifest.json',True)
+assert digest==manifest
+expected={row['path']:row['sha256'] for row in json.loads(raw)['files']}
+expected['SHA256SUMS']=sums
+expected['deployment-manifest.json']=manifest
+directories={p.as_posix() for name in expected for p in pathlib.PurePosixPath(name).parents if p.parts}
+def walk(directory):
+    for path in directory.iterdir():
+        name=path.relative_to(stage).as_posix()
+        info=path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            owned(info)
+            directories.remove(name)
+            walk(path)
+        else:
+            assert read(path)[0]==expected.pop(name)
+walk(stage)
+assert not expected and not directories
 PY
 }
 installed_check() {
@@ -422,10 +500,16 @@ if [[ "$PHASE" == backup ]]; then
   CHECKPOINT=service-active
   systemctl is-active --quiet "$SERVICE"
   CHECKPOINT=backup-and-archive-paths
-  [[ ! -e "$BACKUP" && ! -e "$STAGE" && -f "$ARCHIVE" && ! -L "$ARCHIVE" ]]
+  [[ ! -e "$BACKUP" && ! -e "$STAGE" && ! -L "$STAGE" && -f "$ARCHIVE" && ! -L "$ARCHIVE" ]]
   CHECKPOINT=archive-integrity
-  package_check
+  STAGE_PINS="$(trap - ERR; package_check)"
   CHECKPOINT=initial-disk-reserve
+  space_at_least "$RESERVE"
+  CHECKPOINT=prepare-stage
+  prepare_stage
+  CHECKPOINT=stage-before-stop
+  verify_stage
+  (cd "$STAGE" && sha256sum --check --strict --quiet SHA256SUMS)
   space_at_least "$RESERVE"
   CHECKPOINT=backup-evidence-directory
   mkdir -m 700 "$BACKUP"
@@ -567,17 +651,13 @@ assert r['historyReceiptSchemaVersion']==2
 assert r['offsiteHistoryReceiptSha256']==c['offsiteHistoryReceipt']['sha256']
 PY
 CHECKPOINT=archive-recheck
-package_check
+STAGE_PINS="$(trap - ERR; package_check)"
 CHECKPOINT=install-disk-reserve
 space_at_least "$RESERVE"
-CHECKPOINT=staged-archive
-[[ ! -e "$STAGE" ]]
-mkdir -m 700 -p "$(dirname "$STAGE")"
-mkdir -m 700 "$STAGE"
-tar --extract --gzip --file "$ARCHIVE" --directory "$STAGE" --no-same-owner --no-same-permissions
-(cd "$STAGE" && sha256sum --check --strict --quiet SHA256SUMS)
 CHECKPOINT=pre-switch-history-proof
 history_check "$BACKUP/history-before-live-switch.private.json"
+CHECKPOINT=stage-before-switch
+verify_stage
 CHECKPOINT=application-switch
 SWITCHED=true
 rsync -a --checksum --delete "$STAGE/be/" "$BE/"

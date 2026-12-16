@@ -10,6 +10,36 @@ public sealed class TestShardCoverageTests
     [Theory]
     [InlineData(4)]
     [InlineData(16)]
+    public void LargeSerialFixturesSpreadWithoutChangingLanesOrSplittingMethods(int shards)
+    {
+        using var f = new Fixture();
+        var names = Enumerable.Range(0, shards).Select(i => $"Tests.Clones.Check{i}")
+            .Concat(Enumerable.Range(0, shards / 2).Select(i => $"Tests.Other{i}.Check")).ToArray();
+        var cases = names.SelectMany(name => new[] { "A", "B" }.Select(row =>
+            new DiscoveredCase(Guid.NewGuid(), name, $"{name}({row})"))).ToArray();
+        var estimates = names.Select(name => new MethodTiming(name,
+            TimeSpan.FromSeconds(name.StartsWith("Tests.Clones.", StringComparison.Ordinal) ? 35 : 50).Ticks, 2)).ToArray();
+        var profile = ExecutionProfile.Bounded() with { ReviewedMethods = [] };
+        TestPlan Create(int version, bool reverse = false) => ShardPlan.Create(f.Plan.Revision, "tests.dll", f.Plan.Artifacts,
+            reverse ? cases.Reverse() : cases, shards, reverse ? estimates.Reverse().ToArray() : estimates,
+            profile with { SchemaVersion = version }, weightExclusiveLoad: true);
+        var legacy = Create(ExecutionProfile.GeneratedRowsVersion);
+        var current = Create(ExecutionProfile.SpreadFixturesVersion);
+        ShardPlan.Validate(legacy);
+        ShardPlan.Validate(current);
+        Assert.Equal(JsonSerializer.Serialize(current), JsonSerializer.Serialize(Create(profile.SchemaVersion, true)));
+        Assert.Equal(legacy.Cases.Select(c => c with { Shard = 0 }), current.Cases.Select(c => c with { Shard = 0 }));
+        static int[] CloneCounts(TestPlan plan) => plan.Cases.GroupBy(c => c.Shard)
+            .Select(g => g.Count(c => c.FullyQualifiedName.StartsWith("Tests.Clones.", StringComparison.Ordinal))).ToArray();
+        Assert.Contains(0, CloneCounts(legacy));
+        Assert.Equal(Enumerable.Repeat(2, shards), CloneCounts(current));
+        Assert.All(current.Cases.GroupBy(c => c.FullyQualifiedName), g => Assert.Single(g.Select(c => c.Shard).Distinct()));
+        Assert.All(current.Cases, c => Assert.Equal("exclusive", ExecutionScheduling.Lane(current, c.FullyQualifiedName)));
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(16)]
     public void BoundedPlanKeepsSmallFixturesInOneHostPerLaneWithoutChangingIsolation(int shards)
     {
         using var f = new Fixture();

@@ -1,12 +1,14 @@
 """Exercise the installer's exact admission body without invoking its shell phases."""
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -149,6 +151,14 @@ service_inactive() {
 package_check() {
   if [[ "$SYNTHETIC_FAILURE" == bad-package ]]; then return 43; fi
 }
+prepare_stage() {
+  if [[ "$SYNTHETIC_FAILURE" == bad-stage ]]; then return 44; fi
+  python3 -c 'from pathlib import Path; import sys; Path(sys.argv[1]).mkdir(mode=0o700)' "$STAGE"
+}
+verify_stage() {
+  if [[ "$SYNTHETIC_FAILURE" == changed-stage ]]; then return 48; fi
+}
+sha256sum() { [[ "$1" == --check && "$4" == SHA256SUMS ]]; }
 history_check() {
   if [[ "$SYNTHETIC_FAILURE" == active-history && "$1" == */history-active.private.json ]]; then return 45; fi
   if [[ "$SYNTHETIC_FAILURE" == stopped-history && "$1" == */history-stopped.private.json ]]; then return 46; fi
@@ -173,7 +183,10 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         return subprocess.run([bash, script.as_posix()], env=env, capture_output=True, encoding='utf-8', errors='replace', timeout=15)
 
     def test_reports_failed_check_before_stopping_without_exposing_the_command(self):
-        for failure, checkpoint, code in [('bad-package', 'archive-integrity', 43), ('active-history', 'active-history-proof', 45)]:
+        for failure, checkpoint, code in [('bad-package', 'archive-integrity', 43),
+                                          ('bad-stage', 'prepare-stage', 44),
+                                          ('changed-stage', 'stage-before-stop', 48),
+                                          ('active-history', 'active-history-proof', 45)]:
             with self.subTest(failure=failure):
                 result = self.exercise_backup_checkpoint(failure)
                 self.assertEqual(result.returncode, code, result.stderr)
@@ -181,6 +194,70 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                 self.assertNotIn('SYNTHETIC:', result.stdout)
                 self.assertNotIn(str(self.root), result.stderr)
                 self.assertNotIn('private.json', result.stderr)
+
+    def test_stage_precedes_stop_and_is_pinned_again_immediately_before_switch(self):
+        src = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        phase = src[src.index('CHECKPOINT=archive-integrity'):]
+        self.assertEqual(phase.count('prepare_stage'), 1)
+        self.assertEqual(phase.count('verify_stage'), 2)
+        self.assertEqual(phase.count('STAGE_PINS="$(trap - ERR; package_check)"'), 2)
+        points = [phase.index(s) for s in ('prepare_stage', 'verify_stage', 'CHECKPOINT=stop-service',
+                  'CHECKPOINT=offsite-receipt', 'CHECKPOINT=archive-recheck',
+                  'CHECKPOINT=stage-before-switch\nverify_stage\nCHECKPOINT=application-switch', 'rsync -a --checksum --delete "$STAGE/be/')]
+        self.assertEqual(points, sorted(points))
+
+    @unittest.skipUnless(os.name == 'posix', 'Native POSIX file permissions in the mandatory Linux delivery gate')
+    def test_real_staging_refuses_changed_inventory_metadata_or_hashes(self):
+        source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        stage = self.root/'staging'/'candidate'
+        archive = self.root/'candidate.tar.gz'
+        files = {'be/PayPlanner.Api.dll': b'next', 'be/PayPlanner.Api.Migrations.dll': b'schema',
+                 'be/AppReleases/releases.json': b'[]', 'fe/index.html': b'html',
+                 'fe/deploy-revision.txt': (self.revision+'\n').encode()}
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        manifest = dict(revision=self.revision, files=[dict(path=n, bytes=len(v), sha256=sha(v)) for n,v in files.items()])
+        qualification = dict(backendPackageFiles={n[3:]: sha(v) for n,v in files.items() if n.startswith('be/')},
+                             frontendRawFiles={'index.html': sha(b'html')}, activeReleaseJsonSha256=sha(b'[]'))
+        self.write('fixture-qualification.json', qualification)
+        files['deployment-manifest.json'] = json.dumps(manifest).encode()
+        files['SHA256SUMS'] = ''.join(f'{sha(v)}  {n}\n' for n,v in files.items()).encode()
+        with tarfile.open(archive, 'w:gz') as tar:
+            for name,data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        plan = dict(archive=dict(sha256=sha(archive.read_bytes()), bytes=archive.stat().st_size),
+                    qualificationReceipt=dict(serverRelativePath='fixture-qualification.json'),
+                    expectedFrontendRawFileCount=1, expectedApiSha256=sha(b'next'), expectedMigrationsSha256=sha(b'schema'))
+        self.write('fixture-plan.json', plan)
+        functions = source[source.index('package_check() {'):source.index('installed_check() {')]
+        def run(command, ok):
+            result = subprocess.run(['bash', '-ec', 'set -uo pipefail\numask 077\n'+functions+
+                '\nSTAGE_PINS="$(package_check)"\n'+command], env={**os.environ, 'HERE': str(self.root),
+                'ARCHIVE': str(archive), 'PLAN': str(self.root/'fixture-plan.json'), 'REV': self.revision,
+                'STAGE': str(stage), 'ARCHIVE_SHA': plan['archive']['sha256'], 'RESERVE': '1'},
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+        run('prepare_stage; verify_stage; (cd "$STAGE" && sha256sum --check --strict --quiet SHA256SUMS)', True)
+        run('prepare_stage', False)
+        for name in ('deployment-manifest.json', 'SHA256SUMS', 'be/PayPlanner.Api.dll'):
+            path = stage/name
+            path.write_bytes(b'xxxx')
+            run('verify_stage', False)
+            path.write_bytes(files[name])
+        extra = stage/'fe/extra'
+        for create in (lambda: extra.write_bytes(b'extra'), lambda: extra.symlink_to(stage/'fe/index.html'),
+                       lambda: os.link(stage/'fe/index.html', extra), lambda: os.mkfifo(extra)):
+            create()
+            run('verify_stage', False)
+            extra.unlink()
+        extra.mkdir()
+        run('verify_stage', False)
+        extra.rmdir()
+        stage.chmod(0o770)
+        run('verify_stage', False)
+        stage.chmod(0o700)
+        run('verify_stage', True)
 
     def test_reports_failed_stopped_proof_and_preserves_guarded_restart(self):
         result = self.exercise_backup_checkpoint('stopped-history')
@@ -347,6 +424,9 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
 
     def test_backend_speed_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.983-fe10d3ced', 'fe10d3cedd3218a11d83266ac74e9a9d7965b13a', '1.14.982-881005871')
+
+    def test_deploy_speed_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
+        self.check_unchanged_release('1.14.983-046ee33af', '046ee33af6f8dd8747dd92be09eb78f5b8296f63', '1.14.982-881005871')
 
     def check_unchanged_release(self, version, revision, source):
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):

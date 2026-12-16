@@ -81,7 +81,29 @@ public static partial class ShardPlan
         var planned = new List<PlannedCase>(cases.Length);
         var packs = ExecutionScheduling.PackFixtures(groups, execution, shardCount, group => group.Key,
             group => group.Count(), Duration, estimates);
-        foreach (var pack in packs.OrderByDescending(items => items.Sum(Weight)))
+        // Correlated fixture costs (notably database clones) can drift together.
+        // Spread large serial fixtures first, then fill the remaining gaps by weight.
+        // Only schedule complete packs, never change method filters or admission.
+        var orderedPacks = packs.OrderByDescending(items => items.Sum(Weight));
+        if (execution is { SchemaVersion: ExecutionProfile.SpreadFixturesVersion } && weightExclusiveLoad)
+        {
+            static string ClassOf(string name) => name[..name.LastIndexOf('.')];
+            var fixtureWeights = packs.Where(items => isExclusive!(items[0].Key) && estimates.ContainsKey(items[0].Key))
+                .GroupBy(items => ClassOf(items[0].Key), StringComparer.Ordinal)
+                .Where(g => g.Count() >= shardCount)
+                .ToDictionary(g => g.Key, g => g.Sum(items => items.Sum(Duration)), StringComparer.Ordinal);
+            decimal Priority(IGrouping<string, DiscoveredCase>[] items)
+            {
+                // Never strand an indivisible, over-budget method at the tail.
+                if (items.Sum(Duration) > ExecutionScheduling.FixtureBudgetTicks) return decimal.MaxValue;
+                var name = items[0].Key;
+                if (!isExclusive!(name) || !estimates.ContainsKey(name)) return 0;
+                var estimate = fixtureWeights.GetValueOrDefault(ClassOf(name));
+                return estimate >= TimeSpan.TicksPerMinute * shardCount ? estimate : 0;
+            }
+            orderedPacks = orderedPacks.OrderByDescending(Priority);
+        }
+        foreach (var pack in orderedPacks)
         {
             // Lanes run one after another. Balance each phase and use total load
             // to spread new lanes across runners, even with a small catalogue.

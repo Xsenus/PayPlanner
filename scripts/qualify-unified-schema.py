@@ -83,7 +83,7 @@ protected = proof.installed_unified_tables(proof.reviewed_unified_delta(proof.re
 assert set(proof.SECURITY_CENTER_TABLES) <= set(protected)
 assert "SessionId" in current["unifiedProjectionColumns"]["ObjectAuditEvents"]
 # Releases without a migration must still cover every installed row and column.
-for release in ("980", "981", "982", "982-881005871", "983", "983-fe10d3ced"):
+for release in ("980", "981", "982", "982-881005871", "983", "983-fe10d3ced", "983-046ee33af"):
     source = proof.read_json(scripts / f"deployment-baseline-1.14.{release}-installed.json")
     assert proof.validate_candidate_plan(source) == []
     assert source["expectedBaselineMigrationRows"] == installed["expectedBaselineMigrationRows"]
