@@ -611,6 +611,7 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = "Выберите допустимый режим учёта договорных задач." });
         }
         if (!TaskBillingDefaults.IsValidSetting(request.CourtHearingBillingClassification)
+            || !TaskBillingDefaults.IsValidSetting(request.CourtAttendanceBillingClassification)
             || !TaskBillingDefaults.IsValidSetting(request.CancelledTaskBillingClassification))
         {
             return BadRequest(new { message = "Для заседаний и отменённых задач укажите платный или внутренний учёт." });
@@ -781,6 +782,8 @@ public class TasksController : ControllerBase
             await UpsertSystemSettingAsync(ContractTaskBillingModeSettingKey, request.ContractTaskBillingMode, now, ct);
         if (request.CourtHearingBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
+        if (request.CourtAttendanceBillingClassification is not null)
+            await UpsertSystemSettingAsync(TaskBillingDefaults.CourtAttendanceKey, request.CourtAttendanceBillingClassification, now, ct);
         if (request.CancelledTaskBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CancelledKey, request.CancelledTaskBillingClassification, now, ct);
         await UpsertSystemSettingAsync(RestrictExecutorEditingSettingKey, request.RestrictExecutorEditing ? "true" : "false", now, ct);
@@ -7474,6 +7477,7 @@ public class TasksController : ControllerBase
                 item.Key == TaskCardWindowModeSettingKey ||
                 item.Key == ContractTaskBillingModeSettingKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
+                item.Key == TaskBillingDefaults.CourtAttendanceKey ||
                 item.Key == TaskBillingDefaults.CancelledKey ||
                 item.Key == ApprovalQuickActionModeSettingKey ||
                 item.Key == TaskStickerStylesSettingKey ||
@@ -7559,6 +7563,7 @@ public class TasksController : ControllerBase
             ContractTaskBillingMode = settings.GetValueOrDefault(ContractTaskBillingModeSettingKey) == AllowFutureContractClassification
                 ? AllowFutureContractClassification : RetainContractTasks,
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
+            CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
             CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),
             ApprovalQuickActionMode = NormalizeApprovalQuickActionMode(settings.GetValueOrDefault(ApprovalQuickActionModeSettingKey)),
             CaseInactivityAutomationEnabled = ParseBoolSetting(settings.GetValueOrDefault(CaseInactivityAutomationEnabledSettingKey), true),

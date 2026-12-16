@@ -194,6 +194,21 @@ describe('CourtCasesRegistry', () => {
     ));
   });
 
+  it('uses the same normalized pasted UID for the register and summary', async () => {
+    render(<CourtCasesRegistry onOpenCaseCourt={vi.fn()} />);
+    await screen.findByText('ИВАНОВ — РАЗДЕЛ ИМУЩЕСТВА');
+    fireEvent.change(screen.getByPlaceholderText('Название, клиент, суд, номер или UID'), {
+      target: { value: ' УИД № 63rs0001 – 01 – 2026 – 000123 – 45 ' },
+    });
+    const search = '63RS0001-01-2026-000123-45';
+    await waitFor(() => expect(apiService.getCasesV2).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search, courtOnly: true }), expect.any(Object),
+    ));
+    expect(apiService.getCourtCasesRegistrySummary).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search }), expect.any(Object),
+    );
+  });
+
   it('passes the selected court registry filters to the full-period hearing calendar', async () => {
     render(<CourtCasesRegistry onOpenCaseCourt={vi.fn()} />);
     await screen.findByText('ИВАНОВ — РАЗДЕЛ ИМУЩЕСТВА');

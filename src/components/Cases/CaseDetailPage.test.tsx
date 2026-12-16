@@ -7684,6 +7684,31 @@ describe('CaseDetailPage', () => {
     expect(courtTabs.queryByRole('note')).toBeNull();
   });
 
+  it('normalizes pasted judicial identifiers and requires the source of the selected court', async () => {
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    const section = screen.getByText('Инстанции судов').closest('section')!;
+    fireEvent.click(within(section).getByRole('button', { name: /Апелляция/u }));
+    fireEvent.change(screen.getByPlaceholderText('63RS0018-01-2025-003508-91'), {
+      target: { value: 'УИД: 63rs0018 – 01 – 2025 – 003508 – 91' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    expect(apiService.searchCaseCourtSyncCases).not.toHaveBeenCalled();
+    expect(screen.getByText(/Для поиска по УИД укажите ссылку/u)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('https://...sudrf.ru/...'), {
+      target: { value: 'https://test--sam.sudrf.ru/' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await waitFor(() => expect(apiService.searchCaseCourtSyncCases).toHaveBeenCalledWith(15, {
+      sourceUrl: 'https://test--sam.sudrf.ru/',
+      courtCaseNumber: null,
+      judicialUid: '63RS0018-01-2025-003508-91',
+      courtName: null,
+      instance: 'appeal',
+    }));
+  });
+
   it('does not include another instance details when searching an appeal court card', async () => {
     vi.mocked(apiService.getCaseV2).mockResolvedValueOnce(createCase({ judicialUid: 'UID-FIRST-ONLY' }));
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);

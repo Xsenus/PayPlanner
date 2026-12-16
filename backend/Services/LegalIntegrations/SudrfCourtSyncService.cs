@@ -432,28 +432,44 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
 
     private static Uri? ExtractCaseCardUri(string html, Uri sourceUri, string? courtCaseNumber)
     {
-        var matches = CaseCardLinkRegex().Matches(html);
-        if (matches.Count == 0)
+        var expected = courtCaseNumber?.Trim();
+        var byUid = !string.IsNullOrEmpty(expected) && IsJudicialUid(expected);
+        var numbers = !string.IsNullOrEmpty(expected) && !byUid ? BuildCaseNumberSearchValues(expected) : [];
+        Uri? fallback = null;
+        foreach (Match row in RowRegex().Matches(html))
         {
-            return null;
-        }
-
-        if (string.IsNullOrWhiteSpace(courtCaseNumber))
-        {
-            return new Uri(sourceUri, WebUtility.HtmlDecode(matches[0].Groups["href"].Value));
-        }
-
-        var expectedNumbers = BuildCaseNumberSearchValues(courtCaseNumber);
-        foreach (Match match in matches)
-        {
-            var rowText = NormalizeText(match.Groups["row"].Value);
-            if (expectedNumbers.Any(number => rowText.Contains(number, StringComparison.OrdinalIgnoreCase)))
+            var rowHtml = row.Groups["row"].Value;
+            foreach (Match link in CaseCardLinkRegex().Matches(rowHtml))
             {
-                return new Uri(sourceUri, WebUtility.HtmlDecode(match.Groups["href"].Value));
+                var href = WebUtility.HtmlDecode(link.Groups["href"].Value);
+                if (!Uri.TryCreate(sourceUri, href, out var card)
+                    || !string.Equals(card.IdnHost, sourceUri.IdnHost, StringComparison.OrdinalIgnoreCase)
+                    || card.Scheme is not ("http" or "https") || !card.IsDefaultPort || card.UserInfo.Length != 0
+                    || !string.Equals(ExtractQueryValue(card, "name_op"), "case", StringComparison.OrdinalIgnoreCase)
+                    || (string.IsNullOrWhiteSpace(ExtractQueryValue(card, "case_id"))
+                        && string.IsNullOrWhiteSpace(ExtractQueryValue(card, "_id"))))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(expected)) return card;
+                var text = NormalizeText(rowHtml);
+                if (byUid)
+                {
+                    // Different courts can share the numeric tail. Never follow the first unrelated case.
+                    if (text.Contains(expected, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(ExtractQueryValue(card, "judicial_uid"), expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return card;
+                    }
+                    continue;
+                }
+
+                if (numbers.Any(number => text.Contains(number, StringComparison.OrdinalIgnoreCase))) return card;
+                fallback ??= card;
             }
         }
-
-        return new Uri(sourceUri, WebUtility.HtmlDecode(matches[0].Groups["href"].Value));
+        return fallback;
     }
 
     private static bool TryCreateSudrfUri(string? sourceUrl, out Uri uri)
@@ -1169,7 +1185,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     [GeneratedRegex(@"<tr\b[^>]*>(?<row>.*?)</tr>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex RowRegex();
 
-    [GeneratedRegex(@"<tr\b[^>]*>(?<row>.*?<a\b[^>]*href\s*=\s*[""'](?<href>[^""']*name_op=case[^""']*case_id=[^""']*)[""'][^>]*>.*?</tr>)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<a\b[^>]*?\shref\s*=\s*[""'](?<href>[^""']*name_op=case[^""']*)[""']", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CaseCardLinkRegex();
 
     [GeneratedRegex(@"<t[dh]\b[^>]*>(?<cell>.*?)</t[dh]>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]

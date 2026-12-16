@@ -304,7 +304,7 @@ public static class InvoiceDocumentTemplateEngine
         var chiefAccountantPosition = !string.IsNullOrWhiteSpace(chiefAccountant?.Position)
             ? chiefAccountant!.Position!
             : "Главный (старший) бухгалтер";
-        var qrCodeHtml = BuildInvoiceQrCodeHtml(payment, seller, total, invoiceDate, number);
+        var qrCodeHtml = BuildInvoiceQrCodeHtml(seller, total, invoiceDate, number, vatTotals);
         var hasInstallmentSchedule = !string.IsNullOrWhiteSpace(installmentScheduleHtml);
         var vatText = ResolveVatText(seller);
         var lineItemVat = ResolveLineItemVat(seller);
@@ -1235,12 +1235,21 @@ public static class InvoiceDocumentTemplateEngine
         return $"<img src=\"{dataUrl}\" alt=\"{Encode(alt)}\" class=\"{cssClass}\" />";
     }
 
+    internal static string BuildInvoiceQrPurpose(decimal total, DateTime invoiceDate, string invoiceNumber, VatTotals vatTotals)
+    {
+        // Preserve existing payment instructions for invoices without explicit line rates.
+        var vat = vatTotals.HasRates && !vatTotals.AllWithoutVat
+            ? $"в том числе НДС {FormatMoney(vatTotals.Vat)} руб."
+            : "без НДС";
+        return $"Оплата счета №{invoiceNumber} от {FormatDate(invoiceDate)} на сумму {FormatMoney(total)} руб. ({vat})";
+    }
+
     private static string BuildInvoiceQrCodeHtml(
-        Payment payment,
         SellerInfo seller,
         decimal total,
         DateTime invoiceDate,
-        string invoiceNumber)
+        string invoiceNumber,
+        VatTotals vatTotals)
     {
         if (string.IsNullOrWhiteSpace(seller.AccountNumber)
             || string.IsNullOrWhiteSpace(seller.BankName)
@@ -1250,7 +1259,7 @@ public static class InvoiceDocumentTemplateEngine
             return string.Empty;
         }
 
-        var purpose = $"Оплата счета №{invoiceNumber} от {FormatDate(invoiceDate)} на сумму {FormatMoney(total)} руб. (без НДС)";
+        var purpose = BuildInvoiceQrPurpose(total, invoiceDate, invoiceNumber, vatTotals);
         var qrPayload =
             "ST00012"
             + $"|Name={seller.FullName}"

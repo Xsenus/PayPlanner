@@ -1,3 +1,4 @@
+import { normalizeCourtSearch } from '../../utils/courtSearch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Archive, ArrowRight, BarChart3, CalendarDays, CalendarClock, CheckCircle2, ExternalLink, Folder, FolderOpen, Gavel, Grid2X2, Layers3, Loader2, Plus, RefreshCw, Scale, Search, ShieldCheck, UserRound, UsersRound, X } from 'lucide-react';
 
@@ -95,7 +96,7 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
   const [providers, setProviders] = useState<ClientCaseCourtSyncProvider[]>([]);
   const [search, setSearch] = useState('');
-  const debouncedSearch = useDebouncedValue(search.trim(), 300);
+  const debouncedSearch = useDebouncedValue(normalizeCourtSearch(search), 300);
   const [scope, setScope] = useState<CaseScope>('active');
   const [category, setCategory] = useState('');
   const [instance, setInstance] = useState<CourtInstanceFilter>('');

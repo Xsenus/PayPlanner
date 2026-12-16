@@ -1,3 +1,4 @@
+import { normalizeCourtSearch } from '../../utils/courtSearch';
 import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
 import { buildCaseUpdatePayload } from '../../utils/caseEditPayload';
@@ -3653,7 +3654,7 @@ function CaseDetailScreen({
       const results = await awaitOwnedUiResult(() => apiService.searchCaseCourtSyncCases(caseItem.id, {
         sourceUrl: sourceUrl.trim(),
         courtCaseNumber: courtInstanceDraft.courtCaseNumber.trim() || (caseSourceIsSelected ? caseItem.courtCaseNumber : null) || null,
-        judicialUid: courtInstanceDraft.judicialUid.trim() || (caseSourceIsSelected ? caseItem.judicialUid : null) || null,
+        judicialUid: normalizeCourtSearch(courtInstanceDraft.judicialUid.trim() || (caseSourceIsSelected ? caseItem.judicialUid : '') || '') || null,
         courtName: courtInstanceDraft.courtName.trim() || (caseSourceIsSelected ? caseItem.courtName : null) || null,
         instance: activeCourtInstance,
       }), operation.isCurrent);
@@ -9057,6 +9058,9 @@ function CourtPanel({
             {searchingCourtSync ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Найти
           </button>
         </div>
+        <p className="mt-2 text-xs text-slate-600">
+          Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции. Поиск выполняется только на этом сайте.
+        </p>
         <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(200px,0.5fr)_minmax(240px,0.6fr)]">
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Ссылка на источник</span>

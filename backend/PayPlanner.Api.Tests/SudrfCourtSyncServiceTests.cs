@@ -596,6 +596,33 @@ public class SudrfCourtSyncServiceTests
         Assert.Equal(new Uri("https://kraevoy--hbr.sudrf.ru/modules.php?name=sud_delo&srv_num=1&name_op=case&case_id=43326936&case_uid=30d46dc6-6d6c-4514-8aa6-591c3bc63a1a&delo_id=42"), handler.Requests.Last().RequestUri);
     }
 
+    [Theory]
+    [InlineData("case_id=102&amp;name_op=case")]
+    [InlineData("_id=102&amp;_deloId=1540005&amp;name_op=case")]
+    [InlineData("name_op=case&amp;case_id=102")]
+    public async Task FetchCaseAsync_FollowsOnlyTheMatchingFullUidOnTheSelectedCourt(string query)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var handler = new RecordingResponseHandler(request =>
+            request.RequestUri?.Query.Contains("name_op=case", StringComparison.OrdinalIgnoreCase) == true
+                ? BuildCourtHtml()
+                : $"""
+                  <table>
+                    <tr><td>99RS1234-01-2025-002659-56</td><td><a href="/modules.php?name_op=case&amp;case_id=101">Другое дело</a></td></tr>
+                    <tr><td>27RS0005-01-2025-002659-56</td><td><a href="https://foreign.example.test/modules.php?name_op=case&amp;case_id=999">Копия</a></td></tr>
+                    <tr><td>27RS0005-01-2025-002659-56</td><td><a href="/modules.php?{query}">Нужное дело</a></td></tr>
+                  </table>
+                  """);
+        using var client = new HttpClient(handler);
+        var service = new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance);
+        var data = await service.FetchCaseAsync("https://test--sam.sudrf.ru/modules.php?name=sud_delo",
+            CancellationToken.None, "27RS0005-01-2025-002659-56");
+
+        Assert.Equal("33а-3390/2026", data.CaseNumber);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(new Uri("https://test--sam.sudrf.ru/modules.php?" + WebUtility.HtmlDecode(query)), handler.Requests.Last().RequestUri);
+    }
+
     [Fact]
     public async Task FetchCaseAsync_SearchesByJudicialUidWhenCourtNumberContainsUid()
     {

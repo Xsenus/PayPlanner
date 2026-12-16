@@ -27,7 +27,8 @@ import {
 const DEFAULT_ESCALATION: TaskOverdueEscalationSettings = { enabled: false, recipientMode: 'employee' };
 
 const CASE_BILLING_RULES = [
-  { key: 'courtHearingBillingClassification', label: 'При создании задачи «Судебное заседание»' },
+  { key: 'courtHearingBillingClassification', label: 'При подготовке и ручном создании задачи «Судебное заседание»' },
+  { key: 'courtAttendanceBillingClassification', label: 'При создании задачи на участие в заседании' },
   { key: 'cancelledTaskBillingClassification', label: 'При отмене задачи' },
 ] as const;
 

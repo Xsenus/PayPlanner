@@ -465,6 +465,7 @@ namespace PayPlanner.Api.Extensions
                     (c.CourtName != null && CaseSearchText.Lower(c.CourtName)!.Contains(search)) ||
                     (c.CourtCaseNumber != null && CaseSearchText.Lower(c.CourtCaseNumber)!.Contains(search)) ||
                     (c.JudicialUid != null && CaseSearchText.Lower(c.JudicialUid)!.Contains(search)) ||
+                    c.CourtInstances.Any(instance => CaseSearchText.Lower(instance.JudicialUid)!.Contains(search)) ||
                     (c.Claimant != null && CaseSearchText.Lower(c.Claimant)!.Contains(search)) ||
                     (c.Defendant != null && CaseSearchText.Lower(c.Defendant)!.Contains(search)) ||
                     (c.ThirdParties != null && CaseSearchText.Lower(c.ThirdParties)!.Contains(search)) ||

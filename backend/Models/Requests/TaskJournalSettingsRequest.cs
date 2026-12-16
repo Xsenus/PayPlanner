@@ -31,6 +31,7 @@ public class TaskJournalSettingsRequest
     public string? TaskCardWindowMode { get; set; } = "legacy";
     public string? ContractTaskBillingMode { get; set; }
     public string? CourtHearingBillingClassification { get; set; }
+    public string? CourtAttendanceBillingClassification { get; set; }
     public string? CancelledTaskBillingClassification { get; set; }
     public string? ApprovalQuickActionMode { get; set; } = "completionButton";
     public bool CaseInactivityAutomationEnabled { get; set; } = true;

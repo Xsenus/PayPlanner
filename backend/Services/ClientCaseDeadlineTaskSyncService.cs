@@ -10,6 +10,8 @@ namespace PayPlanner.Api.Services;
 public static class ClientCaseDeadlineTaskSyncService
 {
     private const string DeadlineTag = "case-deadline";
+    private const string AttendanceKeyPrefix = "attendance-";
+    private const string AttendanceTitle = "Участвовать в судебном заседании";
     private const string AppealReviewTaskTitle = "Изучить решение, оценить обжалование";
     private const string CassationReviewTaskTitle = "Оценить кассацию, подготовить жалобу";
     private const string AppealObjectionTaskTitle = "Подготовить возражения на апелляцию";
@@ -74,6 +76,7 @@ public static class ClientCaseDeadlineTaskSyncService
 
         var taskJournalChanged = false;
         List<TaskJournalItem> billingEvents = [];
+        HashSet<TaskJournalItem> newAttendance = [];
         var assignee = await ResolveAssigneeAsync(db, clientCase, actorUserId, ct);
         var assigneeUserId = assignee?.Id ?? actorUserId;
         var assigneeName = assignee is null ? normalizedActorName : DisplayName(assignee);
@@ -85,13 +88,18 @@ public static class ClientCaseDeadlineTaskSyncService
                 .Where(complaint => complaint.ClientCaseId == clientCaseId && complaint.CourtInstance.ClientCaseId == clientCaseId)
                 .Select(complaint => complaint.Id).ToHashSetAsync(ct);
         }
-        foreach (var deadline in BuildDeadlines(clientCase, ownComplaintIds))
+        // Read each task's tags once, even when a case has years of hearings and deadlines.
+        var taggedTasks = existingTasks.Select(task => (Task: task, Tags: DeserializeList(task.TagsJson))).ToArray();
+        var tasksByTag = taggedTasks.SelectMany(row => row.Tags.Select(tag => (tag, row.Task)))
+            .ToLookup(row => row.tag, row => row.Task, StringComparer.OrdinalIgnoreCase);
+        var deadlines = BuildDeadlines(clientCase, ownComplaintIds);
+        foreach (var deadline in WithHearingAttendance(deadlines, taggedTasks))
         {
             var tag = BuildDeadlineTag(deadline.Key);
-            var activeTask = existingTasks
-                .Where(item => HasTag(item, tag))
+            var activeTask = tasksByTag[tag]
                 .OrderBy(item => ClosedTaskStatuses.Contains(item.Status))
                 .ThenByDescending(item => item.UpdatedAt ?? item.CreatedAt)
+                .ThenByDescending(item => item.Id)
                 .FirstOrDefault();
 
             if (!deadline.DueAt.HasValue)
@@ -162,7 +170,13 @@ public static class ClientCaseDeadlineTaskSyncService
             }
 
             var dueAt = NormalizeDueAt(deadline.DueAt.Value, deadline.DateOnly);
-            if (deadline.TaskType == "courtHearing"
+            // Do not backfill attendance for past sittings or reopen a closed task for the same date.
+            if (deadline.IsAttendance && (activeTask is null || ClosedTaskStatuses.Contains(activeTask.Status))
+                && (activeTask?.DueAt == dueAt || (deadline.DateOnly ? dueAt.Date < now.Date : dueAt < now)))
+            {
+                continue;
+            }
+            if (deadline.TaskType == "courtHearing" && !deadline.IsAttendance
                 && activeTask?.Status == "done"
                 && (activeTask.DueAt == dueAt
                     || (deadline.HearingAt.HasValue
@@ -207,7 +221,7 @@ public static class ClientCaseDeadlineTaskSyncService
             {
                 continue;
             }
-            var taskDeadline = deadline.TaskType == "courtHearing"
+            var taskDeadline = deadline.TaskType == "courtHearing" && !deadline.IsAttendance
                 && activeTask is not null
                 && (activeTask.DueAt != dueAt || activeTask.Title == RescheduledHearingTaskTitle)
                     ? deadline with { Title = RescheduledHearingTaskTitle }
@@ -227,7 +241,7 @@ public static class ClientCaseDeadlineTaskSyncService
                     now);
                 db.TaskJournalItems.Add(task);
                 if (task.Type == "courtHearing") billingEvents.Add(task);
-                existingTasks.Add(task);
+                if (deadline.IsAttendance) newAttendance.Add(task);
                 taskJournalChanged = true;
                 continue;
             }
@@ -274,7 +288,7 @@ public static class ClientCaseDeadlineTaskSyncService
             }
         }
 
-        await TaskBillingDefaults.ApplyAsync(db, billingEvents, now, ct);
+        await TaskBillingDefaults.ApplyAsync(db, billingEvents, now, ct, newAttendance);
         await db.SaveChangesAsync(ct);
         return taskJournalChanged;
     }
@@ -471,6 +485,47 @@ public static class ClientCaseDeadlineTaskSyncService
         return result;
     }
 
+    private static IEnumerable<CaseDeadline> WithHearingAttendance(
+        IReadOnlyList<CaseDeadline> deadlines, IReadOnlyList<(TaskJournalItem Task, IReadOnlyList<string> Tags)> existingTasks)
+    {
+        // Retain the original source key for preparation. The calendar uses it to determine document readiness.
+        var currentKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var deadline in deadlines)
+        {
+            if (!currentKeys.Add(deadline.Key)) continue;
+            yield return deadline;
+            if (deadline.TaskType != "courtHearing") continue;
+
+            var key = AttendanceKeyPrefix + deadline.Key;
+            currentKeys.Add(key);
+            yield return deadline with { Key = key, Title = AttendanceTitle, DueAt = deadline.HearingAt };
+        }
+
+        // A detailed event can replace NextHearingAt, or a hearing can become a non-hearing event.
+        // Reconcile only the generated hearing pair whose source is no longer present.
+        foreach (var (task, tags) in existingTasks)
+        {
+            if (task.Type != "courtHearing" || ClosedTaskStatuses.Contains(task.Status)) continue;
+            if (!tags.Contains(DeadlineTag) || !tags.Contains("судебное-заседание")) continue;
+            foreach (var tag in tags)
+            {
+                if (tag is null || !tag.StartsWith(DeadlineTag + ":", StringComparison.Ordinal)) continue;
+                var key = tag[(DeadlineTag.Length + 1)..];
+                var source = key.StartsWith(AttendanceKeyPrefix, StringComparison.Ordinal)
+                    ? key[AttendanceKeyPrefix.Length..] : key;
+                if ((source == "hearing" || IsGeneratedSource(source, "court-event-")
+                    || IsGeneratedSource(source, "entity-")) && currentKeys.Add(key))
+                {
+                    yield return CreateDeadline(key, "", null, false, 90, isHearing: true);
+                }
+            }
+        }
+    }
+
+    private static bool IsGeneratedSource(string source, string prefix)
+        => source.StartsWith(prefix, StringComparison.Ordinal)
+            && int.TryParse(source.AsSpan(prefix.Length), out var id) && id > 0;
+
     private static bool IsAppealReviewDue(DateTime? decisionAt, DateTime? deadlineAt)
         => decisionAt.HasValue && deadlineAt.HasValue && deadlineAt.Value.Date >= decisionAt.Value.Date;
 
@@ -636,7 +691,8 @@ public static class ClientCaseDeadlineTaskSyncService
         if (Uri.TryCreate(courtUrl, UriKind.Absolute, out var source)
             && (source.Scheme is "http" or "https")
             && (source.IdnHost.Equals("sam.sudrf.ru", StringComparison.OrdinalIgnoreCase)
-                || source.IdnHost.EndsWith(".sam.sudrf.ru", StringComparison.OrdinalIgnoreCase))
+                || source.IdnHost.EndsWith(".sam.sudrf.ru", StringComparison.OrdinalIgnoreCase)
+                || source.IdnHost.EndsWith("--sam.sudrf.ru", StringComparison.OrdinalIgnoreCase))
             && TimeZoneInfo.TryFindSystemTimeZoneById("Europe/Samara", out var courtTimeZone))
         {
             return $"{CalendarTimeZoneHelper.FormatUserDateTime(hearingAt, courtTimeZone)} по местному времени суда";
@@ -814,6 +870,9 @@ public static class ClientCaseDeadlineTaskSyncService
         bool CompleteOnHearing = false,
         DateTime? ReferenceDate = null,
         bool ResumeOnInvalidatedHearing = false,
-        string? CompletionResult = null);
+        string? CompletionResult = null)
+    {
+        public bool IsAttendance => Key.StartsWith(AttendanceKeyPrefix, StringComparison.Ordinal);
+    }
     private readonly record struct CaseOwner(int? ClientId, int? LegalEntityId, string Name);
 }

@@ -888,11 +888,12 @@ public partial class TasksControllerTests : IDisposable
         var admin = await CreateAdminUserAsync(db, "billing-defaults@example.test", "Администратор");
         var controller = CreateController(db, new RecordingNotificationService(), admin);
 
-        async Task AssertSettingsAsync(string hearing, string cancelled)
+        async Task AssertSettingsAsync(string hearing, string cancelled, string attendance = "internal")
         {
             var result = await controller.GetSettings(CancellationToken.None);
             var settings = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
             Assert.Equal(hearing, settings.CourtHearingBillingClassification);
+            Assert.Equal(attendance, settings.CourtAttendanceBillingClassification);
             Assert.Equal(cancelled, settings.CancelledTaskBillingClassification);
         }
 
@@ -906,6 +907,7 @@ public partial class TasksControllerTests : IDisposable
 
         var second = await controller.UpdateSettings(new TaskJournalSettingsRequest
         {
+            CourtAttendanceBillingClassification = "billable",
             CancelledTaskBillingClassification = "billable",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(second.Result);
@@ -914,7 +916,7 @@ public partial class TasksControllerTests : IDisposable
             DailyOverdueReminderEnabled = false,
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(legacy.Result);
-        await AssertSettingsAsync("billable", "billable");
+        await AssertSettingsAsync("billable", "billable", "billable");
         var stored = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(item => item.Key, item => item.Value);
         Assert.Equal("billable", stored["tasks.courtHearingBillingClassification"]);
         Assert.Equal("billable", stored["tasks.cancelledTaskBillingClassification"]);
@@ -924,7 +926,7 @@ public partial class TasksControllerTests : IDisposable
             CourtHearingBillingClassification = "internal",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(last.Result);
-        await AssertSettingsAsync("internal", "billable");
+        await AssertSettingsAsync("internal", "billable", "billable");
     }
 
     [Theory]
@@ -943,6 +945,21 @@ public partial class TasksControllerTests : IDisposable
             CancelledTaskBillingClassification = cancelled,
         }, CancellationToken.None);
 
+        Assert.IsType<BadRequestObjectResult>(result.Result);
+        Assert.Empty(await db.SystemSettings.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task TaskBillingDefaults_RejectsUnknownAttendanceRule()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "attendance-rule@example.test", "Администратор");
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+        var result = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CourtHearingBillingClassification = "internal",
+            CourtAttendanceBillingClassification = "unknown",
+        }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(result.Result);
         Assert.Empty(await db.SystemSettings.AsNoTracking().ToListAsync());
     }
@@ -2640,14 +2657,22 @@ public partial class TasksControllerTests : IDisposable
             var settings = await controller.UpdateSettings(new TaskJournalSettingsRequest
             {
                 CourtHearingBillingClassification = rule,
+                CourtAttendanceBillingClassification = rule == "internal" ? "billable" : "internal",
             }, CancellationToken.None);
             Assert.IsType<OkObjectResult>(settings.Result);
             clientCase.NextHearingAt = hearingAt;
             await db.SaveChangesAsync();
             await ClientCaseDeadlineTaskSyncService.SyncAsync(
                 db, clientCase.Id, author.Id, author.FullName, CancellationToken.None);
-            return await db.TaskJournalItems.AsNoTracking()
-                .SingleAsync(item => item.ClientCaseId == clientCase.Id && item.Type == "courtHearing");
+            var tasks = await db.TaskJournalItems.AsNoTracking()
+                .Where(item => item.ClientCaseId == clientCase.Id && item.Type == "courtHearing").ToListAsync();
+            Assert.Equal(2, tasks.Count);
+            var attendance = Assert.Single(tasks, task => task.DueAt == hearingAt);
+            Assert.Equal(changedRule, attendance.ClientBillingClassification);
+            Assert.Null(attendance.BillingInvoiceId);
+            await AssertBillingDefaultHistoryAsync(db, attendance.Id,
+                changedRule == "internal" ? "internal" : "unbilled", "tasks.courtAttendanceBillingClassification");
+            return Assert.Single(tasks, task => task.DueAt == hearingAt.AddDays(-3));
         }
 
         var start = DateTime.UtcNow.Date.AddDays(10).AddHours(10);
