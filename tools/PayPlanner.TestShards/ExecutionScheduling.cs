@@ -9,8 +9,9 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
     public const int LaneBalancedVersion = 2;
     public const int FixtureBalancedVersion = 3;
     public const int FinancialRowsVersion = 4;
+    public const int GeneratedRowsVersion = 5;
 
-    public static ExecutionProfile Bounded() => new(FinancialRowsVersion, TimeSpan.TicksPerSecond, 4,
+    public static ExecutionProfile Bounded() => new(GeneratedRowsVersion, TimeSpan.TicksPerSecond, 4,
         Names("DatabaseBackupPostgreSqlCancellationTests", "DatabaseBackupSnapshotSessionTests",
             "DatabaseRestoreDrillEndToEndPostgreSqlTests", "DatabaseRestoreManagedReplicasTests",
             // Keep the SQLite writer deadline and its nine concurrent callers isolated from other test hosts.
@@ -62,10 +63,12 @@ public static class ExecutionScheduling
 
     // Each row owns a loopback endpoint, process root and SQLite or PostgreSQL clone.
     public const string SplitFinancialTheory = "PayPlanner.Api.Tests.ManagedCaseDocumentWireTests.RealHttpFinancialYandexCopiesPublishOneFrozenFinancialResultAcrossRestart";
+    public const string SplitGeneratedTheory = "PayPlanner.Api.Tests.ManagedCaseDocumentWireTests.RealHttpGeneratedYandexCopiesPublishFrozenDocumentOnceAcrossRestart";
 
     internal static bool UsesRowFilters(string method, ExecutionProfile profile) =>
         method == SplitBankScopeTheory ||
-        (method == SplitFinancialTheory && profile.SchemaVersion == ExecutionProfile.FinancialRowsVersion);
+        (method == SplitFinancialTheory && profile.SchemaVersion >= ExecutionProfile.FinancialRowsVersion) ||
+        (method == SplitGeneratedTheory && profile.SchemaVersion >= ExecutionProfile.GeneratedRowsVersion);
 
     private const ulong Gib = 1024UL * 1024 * 1024;
     private const ulong OrdinaryHeapBytes = 2 * Gib;
@@ -86,7 +89,7 @@ public static class ExecutionScheduling
     public static void Validate(ExecutionProfile profile)
     {
         ShardPlan.Require(profile.SchemaVersion is 1 or ExecutionProfile.LaneBalancedVersion
-                or ExecutionProfile.FixtureBalancedVersion or ExecutionProfile.FinancialRowsVersion
+                or ExecutionProfile.FixtureBalancedVersion or ExecutionProfile.FinancialRowsVersion or ExecutionProfile.GeneratedRowsVersion
             && profile.FastThresholdTicks == TimeSpan.TicksPerSecond
             && profile.BatchCount == 4, "Unsupported bounded execution profile.");
         foreach (var names in new[] { profile.ExclusiveClasses, profile.ExclusiveMethods, profile.ReviewedMethods })
@@ -183,7 +186,11 @@ public static class ExecutionScheduling
             if (suite == "fast" && lane != "fast" || suite == "heavy" && lane == "fast") continue;
             decimal Weight((string Method, string Identity, PlannedCase[] Cases) group) => (decimal)estimates.GetValueOrDefault(group.Method, fallback) * group.Cases.Length;
             var selected = groups.Where(group => groupLane(group.Method) == lane).OrderByDescending(Weight)
-                .ThenBy(group => group.Method, StringComparer.Ordinal).ThenBy(group => group.Identity, StringComparer.Ordinal).ToArray();
+                .ThenBy(group => group.Method, StringComparer.Ordinal)
+                // Keep equal-cost PostgreSQL variants together in the queue so workers alternate them.
+                .ThenByDescending(group => group.Method == SplitGeneratedTheory
+                    && group.Identity.EndsWith(", postgres: True)", StringComparison.Ordinal))
+                .ThenBy(group => group.Identity, StringComparer.Ordinal).ToArray();
             // Partition exclusive work even on a one-worker host. Each part
             // keeps its own native result; the scheduler still admits only one
             // exclusive worker and never splits an unreviewed method's rows.

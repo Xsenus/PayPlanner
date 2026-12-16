@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { andreyInstalledRevision } from './prepare-deployment-plan.mjs';
-import { configuration, connectionArguments, createPrivateDirectory, deploy, haltCommand, haltDeployment, linuxFiles, nativeRun, nativeStream, redact, shellQuote, trustedHostLine, validatePrivateRecovery } from './windows-vps-deploy.mjs';
+import { archiveReference, configuration, connectionArguments, createPrivateDirectory, deploy, haltCommand, haltDeployment, linuxFiles, nativeRun, nativeStream, redact, shellQuote, trustedHostLine, validatePrivateRecovery } from './windows-vps-deploy.mjs';
 
 const sha = 'a'.repeat(40);
 const hostBlob = Buffer.from('synthetic host key for orchestration tests');
@@ -69,7 +69,8 @@ function harness(config, fail) {
             backupServerPath: `/opt/payplanner/deploy-backups/manual-${sha}-20261026T120000Z`, backupManifestSha256: '1'.repeat(64),
             allListedFilesCopied: true, allCopiedHashesMatched: true, allEntryMetadataMatched: true, sourceBeforeAfterExact: true,
             offsitePgRestoreListExitCode: 0, offsitePgRestoreListSha256: createHash('sha256').update(list).digest('hex'),
-            archive: { bytes: Buffer.byteLength('synthetic stopped backup') } })); return '';
+            archive: { bytes: Buffer.byteLength('synthetic stopped backup'),
+              sha256: createHash('sha256').update('synthetic stopped backup').digest('hex') } })); return '';
         }
         if (args.at(-1).startsWith('umask 077;')) return `/tmp/payplanner-${args.at(-1).includes('control-') ? 'control' : 'preflight'}-${sha}-A1b2C3d4\n`;
         if (args.at(-1).startsWith('python3 -B')) return JSON.stringify({ entries: [{ path: 'BACKUP-SHA256SUMS', sha256: '1'.repeat(64) }] }) + '\n';
@@ -141,6 +142,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.980-installed.json', 'deployment-baseline-1.14.981-installed.json', 'deployment-baseline-1.14.982-installed.json',
     'deployment-baseline-1.14.982-881005871-installed.json',
     'deployment-baseline-1.14.983-installed.json',
+    'deployment-baseline-1.14.983-fe10d3ced-installed.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
     assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
@@ -166,7 +168,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
   assert.ok(!existsSync(state.directory()));
 });
 
-const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed'];
+const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed', '1.14.983-fe10d3ced-installed'];
 for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
@@ -242,6 +244,83 @@ test('secrets never enter command arguments, child environment or remote stdin',
     for (const secret of config.secrets.filter(Boolean)) assert.ok(!(call.options.input ?? '').includes(secret));
   }
   assert.equal(shellQuote("value'quoted"), "'value'\\''quoted'");
+});
+
+function referencedDelivery(config) {
+  const state = harness(config);
+  const { prepare, run } = state.options;
+  const body = Buffer.from('synthetic stopped backup');
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const sid = 'S-1-5-21-123-456-789-1001';
+  const adapter = { inspect: paths => ({ sid, items: paths.map(path => ({
+    path, owner: sid, reparse: false, directory: true, fixed: true, format: 'NTFS', streams: [],
+    rules: [{ sid, rights: 2032127, allow: true, inheritOnly: false }]
+  })) }) };
+  const { offsiteRoot, plan } = prepare();
+  const directory = 'payplanner-deploy-X12345';
+  const operator = { offsiteRoot, expectedPreviousRevision: plan.previousRevision, stoppedArchive: { directory, sha256 } };
+  const reference = join(offsiteRoot, directory, 'stopped.tar');
+  mkdirSync(dirname(reference));
+  writeFileSync(reference, body);
+  writeFileSync(join(dirname(reference), 'offsite-verified.json'), JSON.stringify({
+    schemaVersion: 1, releaseSha: plan.previousRevision, archive: { bytes: body.length, sha256 },
+    rootAccepted: true, verifiedOutsideVps: true, historyVerifiedOutsideVps: true, retainedForRecovery: true,
+    allListedFilesCopied: true, allCopiedHashesMatched: true, allEntryMetadataMatched: true, sourceBeforeAfterExact: true,
+    localEvidenceIsCI: false, offsitePgRestoreListExitCode: 0
+  }));
+  state.options.prepare = () => ({ ...prepare(), reference: archiveReference(operator, adapter) });
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  state.options.run = (exe, args, options) => {
+    if (exe !== 'python' || !args.includes('-I')) return run(exe, args, options);
+    state.calls.push({ tool: args[3], args, options });
+    return nativeRun(python, args, options);
+  };
+  state.options.stream = async (exe, args, target, options) => {
+    state.calls.push({ tool: 'delta', args, options });
+    const pin = args.at(-1).match(/([a-f0-9]{64}) \| gzip -1/)[1];
+    const encoded = spawnSync(python, ['-IB', join(state.directory(), 'deploy-stopped-delta.py'), 'send',
+      join(state.directory(), 'stopped.idx'), pin], { input: body });
+    assert.equal(encoded.status, 0);
+    writeFileSync(target, gzipSync(encoded.stdout), { flag: 'wx' });
+  };
+  return { ...state, adapter, operator, reference };
+}
+
+test('verifies the pinned reference before stopping, reconstructs a full TAR and checks it before install', async t => {
+  const { config } = fixture(t);
+  const { options, calls, logs, reference } = referencedDelivery(config);
+  await deploy(config, options);
+  const order = [c => c.tool === 'index', c => c.options.input?.includes('  stopped.idx\n'),
+    c => c.args.at(-1).includes('--execute backup '), c => c.tool === 'delta',
+    c => c.tool === 'rebuild', c => c.tool === 'python', c => c.args.at(-1).includes('--execute install ')]
+    .map(match => calls.findIndex(match));
+  assert.ok(order.every((n, i) => n >= 0 && (!i || n > order[i - 1])));
+  assert.ok(!calls.some(c => c.tool === 'scp.exe' && c.args.includes(reference)));
+  assert.match(calls[order[3]].args.at(-1), /set -o pipefail; tar .* \| python3 -IB .*deploy-stopped-delta\.py.* send /);
+  assert.ok(logs.some(line => line.includes('24 reused of 24 TAR bytes')));
+  const evidence = JSON.parse(readFileSync(join(config.root, 'out/deployment-installed.json'))).evidence;
+  assert.deepEqual(readFileSync(join(evidence, 'stopped.tar')), readFileSync(reference));
+  assert.ok(!existsSync(join(evidence, 'stopped.delta.gz')));
+});
+
+test('refuses escaped paths, unrelated revisions and changed archive contents before stopping', async t => {
+  const { config } = fixture(t);
+  const { adapter, operator, reference, options, calls } = referencedDelivery(config);
+  assert.equal(archiveReference({}, adapter), undefined);
+  assert.throws(() => archiveReference({ ...operator, expectedPreviousRevision: sha }, adapter));
+  assert.throws(() => archiveReference({ ...operator, stoppedArchive: { ...operator.stoppedArchive, directory: '../other' } }, adapter));
+  writeFileSync(reference, Buffer.alloc(24));
+  await assert.rejects(deploy(config, options), /Previous recovery archive differs/);
+  assert.ok(!calls.some(c => c.args.at(-1).includes('--execute ')));
+});
+
+test('rejects damaged delta without retrying as a full copy or installing', async t => {
+  const { config } = fixture(t);
+  const { options, calls } = referencedDelivery(config);
+  options.stream = async (exe, args, target) => writeFileSync(target, gzipSync('broken'));
+  await assert.rejects(deploy(config, options), /Unexpected stopped transfer/);
+  assert.ok(calls.some(c => c.args.at(-1).includes('--execute abort ')));
+  assert.ok(!calls.some(c => c.args.at(-1).includes('--execute install ')));
 });
 
 test('a failed stopped-backup stream aborts before installation and retains the recovery point', async t => {
@@ -427,6 +506,7 @@ test('changed history or security-center evidence after Linux preflight cannot r
     'deployment-baseline-1.14.980-installed.json', 'deployment-baseline-1.14.981-installed.json', 'deployment-baseline-1.14.982-installed.json',
     'deployment-baseline-1.14.982-881005871-installed.json',
     'deployment-baseline-1.14.983-installed.json',
+    'deployment-baseline-1.14.983-fe10d3ced-installed.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {
       const { config } = fixture(child);

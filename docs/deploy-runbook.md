@@ -250,6 +250,23 @@ Recheck the controls, current revision, approved release and recovery evidence b
 
 ## Backup And Rollback
 
+The optional `stoppedArchive` object in the private runner settings selects
+block reuse during transfer. Set `directory` to the exact previous
+`payplanner-deploy-XXXXXX` directory name under the offsite root and `sha256`
+to the verified full `stopped.tar` digest for `expectedPreviousRevision`.
+Update both pins with the operator pointer for each deployment. Omit the object
+for the original full gzip transfer. A stale or invalid pin blocks preparation.
+
+While the service is running, the bridge checks the ACLs, receipt and full
+archive hash, then sends a temporary index containing only hashes, offsets and
+lengths to the private VPS control directory. During the protected stop, the
+VPS streams a fresh native TAR as compressed literals and references. The
+receiver verifies each reference and the complete stream digest, writes a
+self-contained TAR and runs the usual independent source, metadata, content
+and dump checks. The index is disposable. A transfer failure goes through
+the existing abort procedure before installation. Investigate it before
+starting a new attempt. Never use a partial TAR or the wire stream for recovery.
+
 Before stopping the service, retain the previous recovery point and verify the current history outside the VPS. Use `scripts/deploy-history-archive.py plan` with the accepted manifest as the base. Only files with identical bytes and metadata may be reused. Transfer every directory and every changed or new file in a native TAR. Review removals and changes against the exact manifest digest. Compare snapshots before and after the transfer and close the transfer client before reading back the archives.
 
 If the accepted point already consists of a base and one delta, `verify` can reuse both and add one new delta. Supply the original base, the latest delta and the complete set of `--previous-*` arguments shown by `verify --help`. The verifier fully reads all three archives. Coverage indices 0, 1 and 2 refer to the original base, previous delta and new delta respectively. Keep the previous receipt and its hashes pinned. Bind the new receipt to the exact release SHA. To go beyond two deltas, prepare a fresh reviewed base or generate a single delta against the original base. Preserve older recovery points.

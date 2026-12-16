@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
-  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
+  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
 export const linuxFiles = Object.freeze([
@@ -33,8 +33,10 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.980-installed.json', 'deployment-baseline-1.14.981-installed.json', 'deployment-baseline-1.14.982-installed.json',
   'deployment-baseline-1.14.982-881005871-installed.json',
   'deployment-baseline-1.14.983-installed.json',
+  'deployment-baseline-1.14.983-fe10d3ced-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
+  'deploy-stopped-delta.py', 'deploy-stopped-delta.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
   'deploy-vps.sh', 'deploy-vps-admission.test.py',
 ]);
@@ -117,6 +119,35 @@ function ancestors(path) {
   }
 }
 
+const deltaHelper = 'deploy-stopped-delta.py';
+const deltaIndex = 'stopped.idx';
+
+// Optional, private operator input. Never choose a reference by age or directory order.
+export function archiveReference(operator, adapter) {
+  if (operator.stoppedArchive === undefined) return undefined;
+  const { directory, sha256 } = operator.stoppedArchive;
+  assert.match(directory, /^payplanner-deploy-[A-Za-z0-9]{6}$/u);
+  assert.match(sha256, /^[a-f0-9]{64}$/u);
+  assert.match(operator.expectedPreviousRevision, /^[a-f0-9]{40}$/u);
+  const root = resolve(operator.offsiteRoot);
+  const path = join(root, directory, 'stopped.tar');
+  const receipt = join(root, directory, 'offsite-verified.json');
+  const paths = [...new Set([path, receipt].flatMap(ancestors))];
+  validatePrivateRecovery(adapter.inspect(paths), paths, root);
+  const verified = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(verified.schemaVersion, 1);
+  assert.equal(verified.releaseSha, operator.expectedPreviousRevision);
+  for (const field of ['rootAccepted', 'verifiedOutsideVps', 'historyVerifiedOutsideVps', 'retainedForRecovery',
+    'allListedFilesCopied', 'allCopiedHashesMatched', 'allEntryMetadataMatched', 'sourceBeforeAfterExact']) {
+    assert.equal(verified[field], true, 'Previous offsite proof incomplete');
+  }
+  assert.equal(verified.localEvidenceIsCI, false);
+  assert.equal(verified.offsitePgRestoreListExitCode, 0);
+  assert.equal(verified.archive.sha256, sha256);
+  assert.equal(verified.archive.bytes, lstatSync(path).size);
+  return { path, sha256 };
+}
+
 export function prepareDelivery(config) {
   const operatorPath = 'D:/PayPlannerRunner/deployment-history-current.json';
   const adapter = windowsAdapter(config.childEnv);
@@ -134,7 +165,7 @@ export function prepareDelivery(config) {
   }))];
   validatePrivateRecovery(adapter.inspect(paths), paths, resolve(operator.offsiteRoot));
   return { ...createPlan({ root: config.root, archive: config.archive, revision: config.sha, operator, env: config.childEnv }),
-    offsiteRoot: resolve(operator.offsiteRoot) };
+    offsiteRoot: resolve(operator.offsiteRoot), reference: archiveReference(operator, adapter) };
 }
 
 export function validatePrivateRecovery(report, paths, root) {
@@ -288,7 +319,7 @@ export async function deploy(config, options = {}) {
       assert.match(preflight, new RegExp(`^/tmp/payplanner-preflight-${config.sha}-[A-Za-z0-9]{8}$`));
       execute('scp', [...scpArgs, ...linuxFiles.map(name => join(config.root, 'scripts', name)), `${destination}:${preflight}/`]);
       const checksums = linuxFiles.map(name => `${hash(content.get(join(config.root, 'scripts', name)))}  ${name}`).join('\n') + '\n';
-      const checks = `set -euo pipefail\ntest "$(uname -s)" = Linux\ncommand -v gzip >/dev/null\ncd ${shellQuote(preflight)}\nmkdir -m 700 fixtures\nexport TMPDIR="$PWD/fixtures"\nprintf %s ${shellQuote(checksums)} | sha256sum -c -\nbash prune-deploy-backups.test.sh\nbash preserve-data-protection-keys.test.sh\npython3 -B deploy-history-archive.test.py\npython3 -B deploy-db-proof.test.py\npython3 -B deploy-stopped-archive.test.py\nbash -n deploy-vps.sh\npython3 -B deploy-vps-admission.test.py\n`;
+      const checks = `set -euo pipefail\ntest "$(uname -s)" = Linux\ncommand -v gzip >/dev/null\ncd ${shellQuote(preflight)}\nmkdir -m 700 fixtures\nexport TMPDIR="$PWD/fixtures"\nprintf %s ${shellQuote(checksums)} | sha256sum -c -\nbash prune-deploy-backups.test.sh\nbash preserve-data-protection-keys.test.sh\npython3 -B deploy-history-archive.test.py\npython3 -B deploy-db-proof.test.py\npython3 -B deploy-stopped-archive.test.py\npython3 -B deploy-stopped-delta.test.py\nbash -n deploy-vps.sh\npython3 -B deploy-vps-admission.test.py\n`;
       execute('ssh', [...sshArgs, destination, 'bash -s'], { input: checks, timeout: 300000 });
       execute('ssh', [...sshArgs, destination, `rm -rf -- ${shellQuote(preflight)}`]);
       preflight = undefined;
@@ -309,7 +340,7 @@ export async function deploy(config, options = {}) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
       const securityInstalled = [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
-        release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision].includes(prepared.plan.previousRevision);
+        release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
         controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');
@@ -322,14 +353,35 @@ export async function deploy(config, options = {}) {
         assert.equal(prepared.plan.expectedMigration, null);
         controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json');
       }
+      const { reference } = prepared;
+      if (reference) controlFiles.push(deltaHelper);
       for (const name of controlFiles) writeFileSync(join(directory, name), content.get(join(config.root, 'scripts', name)), { flag: 'wx' });
       for (const [name, bytes] of [['ci-qualification.json', prepared.qualificationRaw], ['history-manifest.json', prepared.historyManifestRaw], ['history-offsite-verified.json', prepared.historyRaw]]) {
         writeFileSync(join(directory, name), bytes, { flag: 'wx' });
         writeFileSync(join(evidence, name), bytes, { flag: 'wx' });
         controlFiles.push(name);
       }
+      const helper = join(directory, deltaHelper);
+      const index = join(directory, deltaIndex);
+      const transfer = (mode, pin, ...args) => run('python', ['-I', '-B', helper, mode, index, pin, ...args],
+        { env: config.childEnv, timeout: 300000 });
+      let indexSha;
+      if (reference) {
+        assert.equal(fileHash(helper), hash(content.get(join(config.root, 'scripts', deltaHelper))));
+        transfer('index', reference.sha256, reference.path);
+        indexSha = fileHash(index);
+        controlFiles.push(deltaIndex);
+      }
       execute('scp', [...scpArgs, ...controlFiles.map(name => join(directory, name)), `${destination}:${control}/`]);
       execute('scp', [...scpArgs, config.archive, `${destination}:/tmp/`], { timeout: 900000 });
+      let encoder = '';
+      if (reference) {
+        const pins = `${fileHash(helper)}  ${deltaHelper}\n${indexSha}  ${deltaIndex}\n`;
+        execute('ssh', [...sshArgs, destination, 'bash -s'], {
+          input: `set -euo pipefail\ncd ${shellQuote(control)}\nprintf %s ${shellQuote(pins)} | sha256sum -c -\n`
+        });
+        encoder = ` | python3 -IB ${shellQuote(control + '/' + deltaHelper)} send ${shellQuote(control + '/' + deltaIndex)} ${indexSha}`;
+      }
       stableSources();
       backupAttempted = true;
       phase('backup');
@@ -347,12 +399,21 @@ export async function deploy(config, options = {}) {
       const disk = statfsSync(evidence, { bigint: true });
       assert.ok(disk.bavail * disk.bsize > requiredBytes, 'Insufficient offsite disk reserve; abort before copying');
       const archive = join(evidence, 'stopped.tar');
-      const compressed = join(evidence, 'stopped.tar.gz');
+      const compressed = join(evidence, reference ? 'stopped.delta.gz' : 'stopped.tar.gz');
+      let reconstructed;
       const tar = `tar --format=pax --acls --xattrs --xattrs-include='*' --numeric-owner --hard-dereference -cpf - -C /opt/payplanner/deploy-backups ${shellQuote(basename(backup))}`;
       try {
-        await stream(tools.ssh, [...sshArgs, destination, `bash -c ${shellQuote(`set -o pipefail; ${tar} | gzip -1`)}`],
+        await stream(tools.ssh, [...sshArgs, destination, `bash -c ${shellQuote(`set -o pipefail; ${tar}${encoder} | gzip -1`)}`],
           compressed, { env: config.childEnv, timeout: 1200000 });
-        await pipeline(createReadStream(compressed), createGunzip(), createWriteStream(archive, { flags: 'wx', flush: true }));
+        if (reference) {
+          const limit = archiveBytes + 16n * 1024n ** 2n;
+          reconstructed = JSON.parse(transfer('rebuild', indexSha, reference.path, compressed, archive, String(limit)));
+          assert.match(reconstructed.sha256, /^[a-f0-9]{64}$/u);
+          assert.equal(reconstructed.bytes, lstatSync(archive).size);
+          log(`Stopped transfer: ${lstatSync(compressed).size} compressed bytes, ${reconstructed.reusedBytes} reused of ${reconstructed.bytes} TAR bytes`);
+        } else {
+          await pipeline(createReadStream(compressed), createGunzip(), createWriteStream(archive, { flags: 'wx', flush: true }));
+        }
         rmSync(compressed);
       } catch (error) {
         throw new Error(redact(`Offsite stream failed (native exit ${error.status ?? 'unavailable'}): ${error.stderr ?? error.message}`, config.secrets));
@@ -371,6 +432,7 @@ export async function deploy(config, options = {}) {
       assert.equal(verified.offsitePgRestoreListExitCode, 0);
       assert.equal(verified.offsitePgRestoreListSha256, fileHash(join(evidence, 'database.list')));
       assert.equal(verified.archive.bytes, lstatSync(archive).size);
+      if (reference) assert.equal(verified.archive.sha256, reconstructed.sha256, 'Reconstructed archive changed before verification');
       const receipt = { ...verified, rootAccepted: true, verifiedOutsideVps: true,
         releaseSha: config.sha, historyVerifiedOutsideVps: true, historyReceiptSchemaVersion: 2,
         historyManifestSha256: prepared.plan.historyManifest.sha256,
