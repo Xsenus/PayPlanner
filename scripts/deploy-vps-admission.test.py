@@ -340,15 +340,21 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
         self.check_installed_admits_reviewed_catalog('1.14.982-881005871', '1.14.983', 1, migration_count=274)
 
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
+        self.check_unchanged_release('1.14.982', '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50', '1.14.981')
+
+    def test_installed_983_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
+        self.check_unchanged_release('1.14.983', '57bb12270800d22ac0d320d35a80355ffe747a39', '1.14.982-881005871')
+
+    def check_unchanged_release(self, version, revision, source):
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
-        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.982-installed.json')
-        self.assertEqual(self.plan['previousRevision'], '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50')
+        self.use_payment_reconciliation_baseline(f'deployment-baseline-{version}-installed.json')
+        self.assertEqual(self.plan['previousRevision'], revision)
         self.assertEqual(len(self.plan['expectedBaselineMigrationRows']), 274)
         self.assertEqual(self.plan['expectedReleaseSeeds'], [])
         self.assertIsNone(self.plan['expectedMigration'])
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
-        prior = json.loads((self.scripts/'deployment-baseline-1.14.981-installed.json').read_text(encoding='utf-8'))
+        prior = json.loads((self.scripts/f'deployment-baseline-{source}-installed.json').read_text(encoding='utf-8'))
         self.q['expectedReleaseSeeds'] = prior['expectedReleaseSeeds']
         self.assertIn('Only the reviewed new release entries may be inserted', self.admission(1).stderr)
         self.plan['expectedReleaseSeeds'] = prior['expectedReleaseSeeds']

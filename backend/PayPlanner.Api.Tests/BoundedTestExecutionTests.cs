@@ -151,12 +151,18 @@ public sealed class BoundedTestExecutionTests
 
     [Fact]
     public void ReviewedBankTheorySplitsWithoutSeparatingCaseInsensitiveNames()
+        => AssertReviewedSplit(ExecutionScheduling.SplitBankScopeTheory, 1);
+
+    [Fact]
+    public void ReviewedFinancialTheorySplitsWithoutSeparatingCaseInsensitiveNames()
+        => AssertReviewedSplit(ExecutionScheduling.SplitFinancialTheory, ExecutionProfile.FinancialRowsVersion);
+
+    private static void AssertReviewedSplit(string method, int version)
     {
         using var fixture = new Fixture();
-        var method = ExecutionScheduling.SplitBankScopeTheory;
         var names = new[] { "bank A", "BANK a", "bank B", "bank C", "bank D", "bank E" };
         var cases = names.Select(name => new PlannedCase(Guid.NewGuid(), method, name, 0)).ToArray();
-        var profile = fixture.Plan.Execution! with { ReviewedMethods = [method] };
+        var profile = fixture.Plan.Execution! with { SchemaVersion = version, ReviewedMethods = [method] };
         var plan = fixture.Plan with
         {
             Cases = cases,
@@ -175,6 +181,57 @@ public sealed class BoundedTestExecutionTests
         Assert.Single(ExecutionScheduling.Batches(unreviewed, 0));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void FinancialRowsStayInOneShardWithExactDisjointFiltersAndLegacyReplay(int workers)
+    {
+        using var fixture = new Fixture();
+        const string method = ExecutionScheduling.SplitFinancialTheory;
+        var cases = Enumerable.Range(0, 39).Select(i => new DiscoveredCase(Guid.NewGuid(), method,
+            $"{method}(kind: \"act\", failure: \"failure-{i}\", postgres: {i < 12})")).ToArray();
+        var extra = Enumerable.Range(0, 3).Select(i => new DiscoveredCase(Guid.NewGuid(), $"Tests.Other.Check{i}", $"other {i}"));
+        var discovery = cases.Concat(extra).ToArray();
+        var profile = ExecutionProfile.Bounded();
+        TestPlan Create(ExecutionProfile policy, bool reverse = false) => ShardPlan.Create(fixture.Plan.Revision,
+            fixture.Plan.AssemblyPath, fixture.Plan.Artifacts, reverse ? discovery.Reverse() : discovery, 4,
+            [new MethodTiming(method, 30 * TimeSpan.TicksPerSecond, cases.Length)], policy, weightExclusiveLoad: true);
+        var plan = Create(profile);
+        ShardPlan.Validate(plan);
+        var shard = Assert.Single(plan.Cases.Where(c => c.FullyQualifiedName == method).Select(c => c.Shard).Distinct());
+        Assert.Equal($"FullyQualifiedName={method}", ShardPlan.Filter(plan, shard));
+        var batches = ExecutionScheduling.Batches(plan, shard, batchCount: workers);
+        Assert.Equal(workers, batches.Length);
+        Assert.Equal(cases.Select(c => c.Id).Order(), batches.SelectMany(b => b.Cases).Select(c => c.Id).Order());
+        Assert.Equal(JsonSerializer.Serialize(batches), JsonSerializer.Serialize(
+            ExecutionScheduling.Batches(Create(profile, true), shard, batchCount: workers)));
+        foreach (var batch in batches)
+        {
+            Assert.Equal("heavy", batch.Lane);
+            Assert.InRange(batch.Cases.Length, cases.Length / workers, (cases.Length + workers - 1) / workers);
+            var path = Path.Combine(fixture.Root, batch.Id + ".runsettings");
+            ShardPlan.WriteRunSettings(path, batch.Cases, profile);
+            var filter = XDocument.Load(path).Root!.Element("RunConfiguration")!.Element("TestCaseFilter")!.Value;
+            var expected = batch.Cases.Select(c => c.DisplayName).Order(StringComparer.Ordinal)
+                .Select(name => $"(FullyQualifiedName={method}&DisplayName={name.Replace("(", @"\(").Replace(")", @"\)")})");
+            Assert.Equal(expected, filter.Split('|'));
+        }
+
+        foreach (var policy in new[]
+        {
+            profile with { SchemaVersion = 1 }, profile with { SchemaVersion = 2 }, profile with { SchemaVersion = 3 },
+            profile with { ExclusiveMethods = [method] }, profile with { ReviewedMethods = [] }
+        })
+        {
+            var replay = Create(policy);
+            ShardPlan.Validate(replay);
+            var single = Assert.Single(ExecutionScheduling.Batches(replay, shard, batchCount: workers));
+            Assert.Equal(cases.Length, single.Cases.Length);
+            Assert.Equal(policy.SchemaVersion < ExecutionProfile.FinancialRowsVersion ? "heavy" : "exclusive", single.Lane);
+        }
+    }
+
     [Fact]
     public void BankRowFilterEscapesOperatorsAndKeepsOtherMethodsWhole()
     {
@@ -183,7 +240,7 @@ public sealed class BoundedTestExecutionTests
         var name = @"row (a)&b|c=d!e~f\g";
         var path = Path.Combine(fixture.Root, "bank.runsettings");
         ShardPlan.WriteRunSettings(path, [new(Guid.NewGuid(), method, name, 0),
-            new(Guid.NewGuid(), "Tests.Case.Other", "ignored", 0)]);
+            new(Guid.NewGuid(), "Tests.Case.Other", "ignored", 0)], fixture.Plan.Execution!);
         var filter = XDocument.Load(path).Root!.Element("RunConfiguration")!.Element("TestCaseFilter")!.Value;
         Assert.Contains(@"DisplayName=row \(a\)\&b\|c\=d\!e\~f\\g", filter);
         Assert.Contains("FullyQualifiedName=Tests.Case.Other", filter);

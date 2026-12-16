@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
-  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
+  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
 export const linuxFiles = Object.freeze([
@@ -32,6 +32,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json', 'deployment-baseline-1.14.979-installed.json',
   'deployment-baseline-1.14.980-installed.json', 'deployment-baseline-1.14.981-installed.json', 'deployment-baseline-1.14.982-installed.json',
   'deployment-baseline-1.14.982-881005871-installed.json',
+  'deployment-baseline-1.14.983-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
@@ -308,7 +309,7 @@ export async function deploy(config, options = {}) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
       const securityInstalled = [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
-        release982InstalledRevision, testSpeedInstalledRevision].includes(prepared.plan.previousRevision);
+        release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
         controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');

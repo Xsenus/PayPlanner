@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
 import { basename, join } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { runTaskUploadRoute } from './task-upload-route-lifecycle.mjs';
+import { runTaskUploadRoute, taskUploadNetworkDiagnostics } from './task-upload-route-lifecycle.mjs';
 import { installTaskNotificationRefreshObserver } from './task-notification-refresh-observer.mjs';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
 
@@ -48,6 +48,7 @@ const outside = [];
 const inboxFrames = [];
 const liveFrames = [];
 const pendingRequests = new Map();
+const network = taskUploadNetworkDiagnostics(api);
 const recentResponses = [];
 let separateIconRequests = 0;
 let queueNoticeActions;
@@ -275,7 +276,8 @@ try {
     const url = new URL(request.url());
     const path = url.pathname;
     if (path.includes('/lucide-react/dist/esm/icons/')) separateIconRequests++;
-    pendingRequests.set(request, { path, type: request.resourceType(), started: Date.now() });
+    pendingRequests.set(request, { path, type: request.resourceType(), started: Date.now(),
+      network: network.started(url, request.method(), taskId) });
     if (request.method() === 'GET' && new URL(request.url()).origin === api.origin
       && (automationReadPaths.has(path) || path === `/api/tasks/${taskId}`)) {
       const read = { id: ++automationReadSequence, path: path === `/api/tasks/${taskId}` ? '/api/tasks/:taskId' : path,
@@ -308,6 +310,7 @@ try {
     completionTransfers.delete(request);
   });
   page.on('requestfailed', request => {
+    network.failed(pendingRequests.get(request)?.network, request.failure()?.errorText);
     pendingRequests.delete(request);
     const read = automationReadDiagnostics.get(request);
     if (read) recordAutomationReadEvent('failed', read, request.failure()?.errorText === 'net::ERR_ABORTED', request);
@@ -502,6 +505,7 @@ try {
   });
   await Promise.all([signedIn, signIn()]);
   await page.locator('input[type="email"]').waitFor({ state: 'hidden' });
+  network.authenticated();
   console.log('TASK_UPLOAD_STAGE_AUTHENTICATED');
   const card = page.getByTestId(`task-${mode}-card-window`);
   await expect(card).toBeVisible();
@@ -776,6 +780,7 @@ try {
   console.log('TASK_UPLOAD_BROWSER_OK');
 } catch (error) {
   recordTaskReadBoundary('browser-scenario-failed');
+  if (network.failures.length) console.error(JSON.stringify({ taskUploadNetworkFailures: network.failures }));
   console.error(JSON.stringify({ cardMode: mode, postCount, browserErrors: errors, outsideOrigins: outside,
     cardFlags: page ? await page.evaluate(() => ['legacy', 'modern'].map(cardMode => {
       const element = document.querySelector(`[data-testid="task-${cardMode}-card-window"]`);
