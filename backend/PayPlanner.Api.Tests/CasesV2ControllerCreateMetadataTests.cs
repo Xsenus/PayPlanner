@@ -87,7 +87,7 @@ public partial class CasesV2ControllerTests
         Assert.Equal(saved.CreatedAt, returned.CreatedAt); Assert.Null(returned.PositionReviewedAt); Assert.Null(returned.NextHearingConfirmedAt); Assert.Null(returned.ActivityConfirmedAt); Assert.Null(returned.LastViewedAt); Assert.Null(returned.CourtSyncLastSuccessAt);
         Assert.Equal(input.Title, saved.Title); Assert.Equal(input.Description, saved.Description); Assert.Equal(input.Strategy, saved.Strategy); Assert.Equal(input.EventHistory, saved.EventHistory); Assert.Equal(input.CaseNumber, saved.CaseNumber); Assert.Equal(input.CourtCaseNumber, saved.CourtCaseNumber); Assert.Equal(input.StartDate, saved.StartDate); Assert.Equal(input.NextHearingAt, saved.NextHearingAt); Assert.Equal(123.45m, saved.CourtClaimAmount); Assert.False(saved.CourtSyncMonitoringEnabled); Assert.False(saved.InactivityRemindersEnabled); Assert.Equal(input.InactivityRemindersDisabledReason, saved.InactivityRemindersDisabledReason);
         Assert.False(saved.IsUnderControl); Assert.Null(saved.ControlMarkedAt); Assert.Null(saved.ControlMarkedByUserId); Assert.Equal("", saved.ControlMarkedByUserName); Assert.False(saved.IsHiddenFromExecutor); Assert.Null(saved.HiddenFromExecutorAt); Assert.Null(saved.HiddenFromExecutorByUserId); Assert.Equal("", saved.HiddenFromExecutorByUserName); Assert.Null(saved.AccessRequestedAt); Assert.Null(saved.AccessRequestedByUserId); Assert.Equal("", saved.AccessRequestedByUserName); Assert.Equal("", saved.AccessRequestReason);
-        await AssertCreateMetadataHistoryAsync(db, ids, route == 1 ? 3 : 4);
+        await AssertCreationHearingTasksAsync(db, ids, saved, route);
     }
 
     private static PropertyInfo[] CreationReadOnlyScalars() => typeof(ClientCase).GetProperties().Where(property => property.GetCustomAttribute<NotMappedAttribute>() is not null && property.CanRead && property.CanWrite && (property.PropertyType.IsValueType || property.PropertyType == typeof(string)) && !property.Name.StartsWith("Clear", StringComparison.Ordinal)).ToArray();
@@ -151,7 +151,30 @@ public partial class CasesV2ControllerTests
         await using var db = await CreateContextAsync(); var (actor, ids) = await SeedBulkCasesAsync(db); var input = CreateMetadataInput(await db.Clients.Select(row => row.Id).SingleAsync(), actor.Id, actor.Id);
         var created = Assert.IsType<CreatedResult>(await CreateAtomicCaseAsync(db, actor, input, 2, new BulkPublicationBoundary(db))); var id = Assert.IsType<ClientCase>(created.Value).Id; var saved = await db.ClientCases.AsNoTracking().SingleAsync(row => row.Id == id); Assert.Null(saved.PositionReviewedAt); Assert.Null(saved.NextHearingConfirmedAt);
         var controller = CreateController(db, actor); if (hearing) Assert.IsType<OkObjectResult>((await controller.ConfirmNextHearing(id, new(saved.NextHearingAt), CancellationToken.None)).Result); else Assert.IsType<OkObjectResult>((await controller.ReviewCasePosition(id, new(saved.Strategy), CancellationToken.None)).Result);
-        saved = await db.ClientCases.AsNoTracking().SingleAsync(row => row.Id == id); Assert.Equal(actor.Id, hearing ? saved.NextHearingConfirmedByUserId : saved.PositionReviewedByUserId); Assert.Equal(actor.FullName, hearing ? saved.NextHearingConfirmedByName : saved.PositionReviewedByName); Assert.NotNull(hearing ? saved.NextHearingConfirmedAt : saved.PositionReviewedAt); Assert.Null(hearing ? saved.PositionReviewedAt : saved.NextHearingConfirmedAt); await AssertCreateMetadataHistoryAsync(db, ids, 4);
+        saved = await db.ClientCases.AsNoTracking().SingleAsync(row => row.Id == id); Assert.Equal(actor.Id, hearing ? saved.NextHearingConfirmedByUserId : saved.PositionReviewedByUserId); Assert.Equal(actor.FullName, hearing ? saved.NextHearingConfirmedByName : saved.PositionReviewedByName); Assert.NotNull(hearing ? saved.NextHearingConfirmedAt : saved.PositionReviewedAt); Assert.Null(hearing ? saved.PositionReviewedAt : saved.NextHearingConfirmedAt); await AssertCreationHearingTasksAsync(db, ids, saved, 2);
+    }
+
+    private static async Task AssertCreationHearingTasksAsync(PaymentContext db, int[] ids, ClientCase saved, int route)
+    {
+        // The legacy v1 route never schedules deadline tasks.
+        await AssertCreateMetadataHistoryAsync(db, ids, route == 1 ? 3 : 5);
+        var tasks = await db.TaskJournalItems.AsNoTracking().Where(row => row.ClientCaseId == saved.Id).ToArrayAsync();
+        if (route == 1)
+        {
+            Assert.Empty(tasks);
+            return;
+        }
+
+        var hearing = Assert.IsType<DateTime>(saved.NextHearingAt);
+        Assert.Equal(2, tasks.Length);
+        Assert.All(tasks, task => Assert.Equal("courtHearing", task.Type));
+        var prep = Assert.Single(tasks, task => task.DueAt == hearing.AddDays(-3));
+        var attendance = Assert.Single(tasks, task => task.DueAt == hearing);
+        Assert.Equal("Подготовиться к заседанию", prep.Title);
+        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Contains("case-deadline:attendance-", attendance.TagsJson, StringComparison.Ordinal);
+        Assert.Null(attendance.BillingInvoiceId);
+        Assert.Null(attendance.BillingContractId);
     }
 
     private static async Task AssertCreateMetadataHistoryAsync(PaymentContext db, int[] ids, int taskCount)
