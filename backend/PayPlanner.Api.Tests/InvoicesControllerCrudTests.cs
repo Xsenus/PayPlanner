@@ -444,6 +444,9 @@ public class InvoicesControllerCrudTests
             CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(reopen.Result);
 
+        Assert.IsType<ConflictObjectResult>((await controller.Restore(invoice.Id,
+            new RestoreInvoiceRequest { Reason = "Проверка", CancelledAt = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(cancelled.Result).Value).CancelledAt },
+            CancellationToken.None)).Result);
         var replacement = CreateRequest("INV-TASK-REPLACEMENT", clientId, new DateTime(2026, 7, 16), 0m);
         replacement.ClientCaseIds = [caseId];
         replacement.BillingTaskIds = [task.Id];
@@ -1330,6 +1333,31 @@ public class InvoicesControllerCrudTests
     }
 
     [Fact]
+    public async Task Restore_ReturnsTheSameUnpaidInvoiceToDraftAfterOrdinaryCreation()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Invoice Admin", roleName: "admin");
+        var owner = await CreateClientAsync(db, "Invoice test");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var command = CreateRequest("INV-RESTORE-1", owner, DateTime.UtcNow.Date, 1250m);
+        var created = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(
+            (await controller.Create(command, CancellationToken.None)).Result).Value);
+        var cancelled = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(
+            (await controller.Cancel(created.Id, new CancelInvoiceRequest { Reason = "Ошибка" }, CancellationToken.None)).Result).Value);
+        var restored = await controller.Restore(created.Id,
+            new RestoreInvoiceRequest { CancelledAt = cancelled.CancelledAt, Reason = "Сверено" }, CancellationToken.None);
+        var result = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(restored.Result).Value);
+        Assert.Equal(created.Id, result.Id);
+        Assert.Equal(created.Number, result.Number);
+        Assert.Equal(created.Amount, result.Amount);
+        Assert.Equal(created.InvoiceEntityId, result.InvoiceEntityId);
+        Assert.Equal(InvoiceWorkflowStatus.Draft, result.WorkflowStatus);
+        Assert.Equal(PaymentStatus.Pending, result.Status);
+        Assert.Equal(0m, result.PaidAmount);
+        Assert.Single(await db.Payments.AsNoTracking().Where(p => p.InvoiceId == created.InvoiceEntityId).ToListAsync());
+    }
+
+    [Fact]
     public async Task Cancel_StoresReasonAndCancelsGeneratedInstallments()
     {
         await using var db = await CreateContextAsync();
@@ -1358,6 +1386,9 @@ public class InvoicesControllerCrudTests
         var dto = Assert.IsType<InvoiceDto>(ok.Value);
         Assert.Equal(PaymentStatus.Cancelled, dto.Status);
         Assert.Equal(InvoiceWorkflowStatus.Cancelled, dto.WorkflowStatus);
+        Assert.IsType<ConflictObjectResult>((await controller.Restore(createdDto.Id,
+            new RestoreInvoiceRequest { Reason = "Проверка", CancelledAt = dto.CancelledAt },
+            CancellationToken.None)).Result);
         Assert.NotNull(dto.CancelledAt);
         Assert.Equal(actorUserId, dto.CancelledByUserId);
         Assert.Equal("Клиент отказался от услуги", dto.CancelledReason);
@@ -1441,6 +1472,9 @@ public class InvoicesControllerCrudTests
         Assert.Equal(PaymentStatus.Cancelled, dto.Status);
 
         db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await controller.Restore(createdDto.Id,
+            new RestoreInvoiceRequest { Reason = "Проверка", CancelledAt = dto.CancelledAt },
+            CancellationToken.None)).Result);
         var storedLinkedAct = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == linkedAct.Id);
         Assert.Equal(ActStatus.Terminated, storedLinkedAct.Status);
         Assert.Equal(ActWorkflowStatus.Cancelled, storedLinkedAct.WorkflowStatus);

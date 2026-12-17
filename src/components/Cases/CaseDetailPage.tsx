@@ -2696,7 +2696,10 @@ function CaseDetailScreen({
     setCourtEventsError(null);
     apiService.getCaseCourtEvents(caseId, { signal: readController.signal })
       .then((items) => {
-        if (isReadCurrent()) setCourtEvents(items ?? []);
+        if (isReadCurrent()) {
+          const current = (items ?? []).filter(item => item.clientCaseId === caseId);
+          setCourtEvents([...new Map(current.map(item => [item.id, item])).values()]);
+        }
       })
       .catch((err) => {
         if (isReadCurrent()) {
@@ -8064,6 +8067,7 @@ interface CourtTimelineEntry {
   label: string;
   value?: string | null;
   description?: string | null;
+  allDay?: boolean;
   kind: CourtTimelineKind;
   state: CourtTimelineState;
 }
@@ -8106,8 +8110,37 @@ function getCourtTimelineState(value?: string | null): CourtTimelineState {
   return dayTime < todayTime ? 'done' : 'future';
 }
 
-function buildCourtTimeline(caseItem: ClientCase, logs: ClientCaseCourtSyncLog[]): CourtTimelineEntry[] {
+function buildCourtTimeline(
+  caseItem: ClientCase, logs: ClientCaseCourtSyncLog[],
+  instances: ClientCaseCourtInstance[], events: ClientCaseCourtEvent[],
+): CourtTimelineEntry[] {
+  const registered = new Map<string, CourtTimelineEntry>();
+  for (const instance of instances) {
+    if (instance.clientCaseId !== caseItem.id || !instance.id) continue;
+    for (const complaint of instance.complaints) {
+      if (complaint.clientCaseId !== caseItem.id || complaint.courtInstanceId !== instance.id
+        || complaint.isArchived || !complaint.filedAt || !['filed', 'accepted'].includes(complaint.status)) continue;
+      const id = `complaint-${complaint.id}`;
+      const by = complaint.filedBy === 'ours' ? 'Наша сторона' : complaint.filedBy === 'opponent' ? 'Другая сторона' : 'Сторона не указана';
+      registered.set(id, {
+        id, kind: 'milestone', label: `Подача жалобы · ${complaint.title}`,
+        description: `${instance.instanceLabel} → ${complaint.targetInstanceLabel} · ${by} · ${complaint.statusLabel}`,
+        value: complaint.filedAt, allDay: true, state: getCourtTimelineState(complaint.filedAt),
+      });
+    }
+  }
+  for (const event of events) {
+    if (event.clientCaseId !== caseItem.id || event.eventType !== 'movement'
+      || !event.scheduledAt || ['archived', 'cancelled'].includes(event.movementStatus)) continue;
+    const id = `movement-${event.id}`;
+    registered.set(id, {
+      id, kind: 'milestone', label: `Движение дела · ${event.title}`,
+      description: [event.courtInstanceLabel, event.courtName, event.movementStatusLabel, event.resultSummary].filter(Boolean).join(' · '),
+      value: event.scheduledAt, allDay: event.allDay, state: getCourtTimelineState(event.scheduledAt),
+    });
+  }
   const entries: CourtTimelineEntry[] = [
+    ...registered.values(),
     {
       id: 'claim-filed',
       label: 'Подача заявления',
@@ -8229,7 +8262,7 @@ function CourtTimeline({ entries }: { entries: CourtTimelineEntry[] }) {
                   {COURT_TIMELINE_STATE_LABELS[entry.state]}
                 </span>
                 <span className="font-semibold text-slate-900">{entry.label}</span>
-                {entry.value ? <span className="text-xs text-slate-400">{formatRuDateTime(entry.value)}</span> : null}
+                {entry.value ? <span className="text-xs text-slate-400">{entry.allDay ? toRuDate(entry.value) : formatRuDateTime(entry.value)}</span> : null}
               </div>
               {entry.description ? <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-600">{entry.description}</p> : null}
             </div>
@@ -8559,7 +8592,7 @@ function CourtPanel({
   ].filter(([, value]) => Boolean(value)) as Array<[string, string]>;
   const activeProceduralDeadlines = proceduralDeadlines.filter((item) => item.status !== 'closed' && item.status !== 'cancelled' && item.status !== 'archived');
   const inactiveProceduralDeadlines = proceduralDeadlines.filter((item) => item.status === 'closed' || item.status === 'cancelled' || item.status === 'archived');
-  const courtTimeline = buildCourtTimeline(caseItem, logs);
+  const courtTimeline = buildCourtTimeline(caseItem, logs, courtInstances, courtEvents);
   const selectedCourtInstance = courtInstances.find((item) => item.instance === activeCourtInstance);
   const selectedCourtInstanceMeta = COURT_INSTANCE_TABS.find((item) => item.value === activeCourtInstance) ?? COURT_INSTANCE_TABS[0];
   const selectedCourtEvents = courtEvents.filter((event) => event.courtInstance === activeCourtInstance);

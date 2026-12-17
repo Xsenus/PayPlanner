@@ -33,3 +33,12 @@ public class CancelInvoiceRequest
 
     public DateTime? RefundDate { get; set; }
 }
+
+public sealed class RestoreInvoiceRequest
+{
+    [Required, StringLength(1000, MinimumLength = 1)]
+    public string Reason { get; set; } = string.Empty;
+
+    [Required]
+    public DateTime? CancelledAt { get; set; }
+}

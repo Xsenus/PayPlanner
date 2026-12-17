@@ -31,6 +31,7 @@ public static class InvoiceDocumentTemplateEngine
         "86db923aeb55580e373f983d6c99a48d6734669691ecf3d8004cd8cbaa4c99d3",
         "4edeef248152dfedeaaa14824817cb1915fd9aa376cc5ed14100e21ae1925a4d",
         "eceffbe9a3e13e511a8e6fbb1bd34bad41fa256698a6e18e99a75696cdb111f6",
+        "6d0f00bb4e25381a3285bc63971fadfd1646ca88b170334634e61470d426311b",
     };
 
     private static readonly CultureInfo RuCulture = CultureInfo.GetCultureInfo("ru-RU");
@@ -198,7 +199,8 @@ public static class InvoiceDocumentTemplateEngine
             new() { Key = "invoice.dueDateHtml", Category = "Счет", Description = "HTML-блок срока оплаты", IsRepeating = false },
             new() { Key = "invoice.notForAccountingHtml", Category = "Счет", Description = "HTML-блок пометки, что счет не для бухгалтерии", IsRepeating = false },
             new() { Key = "invoice.total", Category = "Счет", Description = "Итого по позициям", IsRepeating = false },
-            new() { Key = "invoice.subTotal", Category = "Счет", Description = "Итого без НДС", IsRepeating = false },
+            new() { Key = "invoice.subTotal", Category = "Счет", Description = "Итого по позициям с учётом НДС (прежние шаблоны)", IsRepeating = false },
+            new() { Key = "invoice.netTotal", Category = "Счет", Description = "Итого за вычетом НДС, указанного в позициях", IsRepeating = false },
             new() { Key = "invoice.totalWords", Category = "Счет", Description = "Итого прописью", IsRepeating = false },
             new() { Key = "invoice.itemsCount", Category = "Счет", Description = "Количество наименований в счете", IsRepeating = false },
             new() { Key = "invoice.vatText", Category = "Счет", Description = "Строка по НДС", IsRepeating = false },
@@ -346,6 +348,7 @@ public static class InvoiceDocumentTemplateEngine
                 ["invoice.dueDateHtml"] = dueDateHtml,
                 ["invoice.notForAccountingHtml"] = notForAccountingHtml,
                 ["invoice.subTotal"] = Encode(FormatMoney(total)),
+                ["invoice.netTotal"] = Encode(FormatMoney(vatTotals.HasRates ? total - vatTotals.Vat : total)),
                 ["invoice.total"] = Encode(FormatMoney(total)),
                 ["invoice.totalWords"] = Encode(SpellMoney(total)),
                 ["invoice.itemsCount"] = Encode(normalizedLineItems.Count.ToString(CultureInfo.InvariantCulture)),
@@ -2160,8 +2163,8 @@ public static class InvoiceDocumentTemplateEngine
       <table class="totals-table">
         <tbody>
           <tr>
-            <td class="totals-label">Итого:</td>
-            <td class="totals-value">{{invoice.subTotal}}</td>
+            <td class="totals-label">Итого без НДС:</td>
+            <td class="totals-value">{{invoice.netTotal}}</td>
           </tr>
           <tr>
             <td class="totals-label">НДС:</td>

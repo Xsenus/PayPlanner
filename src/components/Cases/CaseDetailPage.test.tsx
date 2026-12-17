@@ -6788,6 +6788,36 @@ describe('CaseDetailPage', () => {
     });
   });
 
+  it('shows filed complaints from both sides and distinct transfers in the court timeline without duplicates', async () => {
+    const rows = await apiService.getCaseCourtInstances(15);
+    const complaint: ClientCaseCourtComplaint = {
+      id: 91, clientCaseId: 15, courtInstanceId: 81, complaintType: 'appealComplaint', complaintTypeLabel: 'Апелляционная жалоба',
+      title: 'Обжалование решения', targetInstance: 'appeal', targetInstanceLabel: 'Апелляция', filedBy: 'opponent',
+      filedAt: '2026-10-09', status: 'filed', statusLabel: 'Подана', isArchived: false, createdAt: '2026-10-09T12:00:00Z',
+    };
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      { ...rows[0], id: 81, complaints: [
+        complaint, { ...complaint, id: 92, filedBy: 'ours', status: 'accepted', statusLabel: 'Принята' },
+        { ...complaint, id: 93, status: 'draft' }, { ...complaint, id: 94, isArchived: true },
+        { ...complaint, id: 95, filedAt: null }, { ...complaint, id: 96, courtInstanceId: 82 },
+      ] }, ...rows.slice(1),
+    ]);
+    const transfer = createJournalEvent({ eventType: 'movement', title: 'Направлено в областной суд', allDay: true,
+      courtInstance: 'appeal', courtInstanceLabel: 'Апелляция', movementStatus: 'completed' });
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue([
+      transfer, transfer, { ...transfer, id: 101, movementStatus: 'archived' },
+      { ...transfer, id: 102, movementStatus: 'cancelled' }, { ...transfer, id: 103, clientCaseId: 16 },
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    const timeline = within((await screen.findByText('Судебная хронология')).closest('section')!);
+    expect(await timeline.findAllByText('Подача жалобы · Обжалование решения')).toHaveLength(2);
+    expect(timeline.getAllByText('09.10.2026')).toHaveLength(2);
+    expect(timeline.getByText(/Наша сторона · Принята/u)).toBeTruthy();
+    expect(timeline.getByText(/Другая сторона · Подана/u)).toBeTruthy();
+    expect(await timeline.findAllByText('Движение дела · Направлено в областной суд')).toHaveLength(1);
+  });
+
   it('shows the court tab with source and procedural deadlines', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 

@@ -1,4 +1,4 @@
-import { hasStorableLineItemPrecision, lineItemPrecisionError, roundedLineTotal } from '../../utils/lineItemMoney';
+import { discountedUnitPrice, hasStorableLineItemPrecision, lineItemPrecisionError, roundedLineTotal } from '../../utils/lineItemMoney';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { DocumentSellerPicker } from '../Documents/DocumentSellerPicker';
@@ -244,6 +244,77 @@ function calculateLineItemAmountValue(
   const parsedQuantity = parseMoneyInput(quantity);
   const parsedPrice = parseMoneyInput(price);
   return formatMoneyDisplayValue(roundLine ? roundedLineTotal(parsedQuantity, parsedPrice) : parsedQuantity * parsedPrice);
+}
+
+function InvoicePriceOptions({ rows, total, apply, pending }: {
+  pending: { current: boolean };
+  rows: LineItem[];
+  total: (items: LineItem[]) => string;
+  apply: (items: LineItem[]) => void;
+}) {
+  const [discount, setDiscount] = useState(false);
+  const [percent, setPercent] = useState('');
+  const [vat, setVat] = useState(false);
+  const [rate, setRate] = useState('');
+  const [undo, setUndo] = useState<{ before: LineItem[]; after: LineItem[] } | null>(null);
+  const editing = vat || discount;
+  useLayoutEffect(() => {
+    pending.current = editing;
+    return () => { pending.current = false; };
+  }, [editing, pending]);
+  let invalidPrice = false;
+  const preview = editing ? rows.map(row => {
+    const next = discount ? discountedUnitPrice(parseMoneyInput(row.price), percent) : null;
+    if (discount && (!row.price.trim() || next === null)) invalidPrice = true;
+    return {
+      ...row,
+      price: next === null ? row.price : formatMoneyValue(next),
+      vatRate: vat ? rate : row.vatRate,
+    };
+  }) : rows;
+  const valid = editing && !invalidPrice && (!vat || !!rate) && rows.length > 0;
+  const reset = () => {
+    setDiscount(false); setPercent(''); setVat(false); setRate('');
+  };
+  return (
+    <div className="mb-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={discount} onChange={event => setDiscount(event.target.checked)} />
+          Скидка
+        </label>
+        {discount && (
+          <label className="flex items-center gap-1">
+            <input type="text" inputMode="decimal" aria-label="Скидка в процентах" placeholder="0,00" value={percent}
+              onChange={event => setPercent(event.target.value)}
+              className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-right tabular-nums" /> %
+          </label>
+        )}
+        <label className="flex items-center gap-2 font-medium">
+          <input type="checkbox" checked={vat} onChange={event => setVat(event.target.checked)} />
+          Общая ставка НДС
+        </label>
+        {vat && <div className="w-40"><VatRateSelect value={rate} onChange={setRate} /></div>}
+        {editing && <button type="button" disabled={!valid} onClick={() => {
+          if (!valid) return;
+          setUndo({ before: rows, after: preview });
+          apply(preview); reset();
+        }} className="rounded-lg bg-blue-600 px-3 py-1.5 font-medium text-white disabled:opacity-50">
+          Применить ко всем позициям
+        </button>}
+        {editing && <button type="button" onClick={reset} className="text-slate-600 underline">Сбросить выбор</button>}
+        {!editing && undo?.after === rows && (
+          <button type="button" onClick={() => { apply(undo.before); setUndo(null); }} className="text-blue-700 underline">
+            Вернуть прежние цены и ставки
+          </button>
+        )}
+      </div>
+      {discount && <p className="text-xs text-slate-600">От 0,01 до 99,99 %. Скидка уменьшит текущую цену каждой единицы с округлением до копейки. Сохраняется итоговая цена.</p>}
+      {invalidPrice && percent && <p role="alert" className="text-xs text-amber-800">Проверьте процент и цены. Положительная цена не должна стать нулевой.</p>}
+      {vat && <p className="text-xs text-slate-600">Ставка заменит ставки всех текущих позиций. НДС уже входит в цену. Для счёта без налога выберите «Без НДС». Нулевая ставка указывается отдельно.</p>}
+      {valid && <p className="font-medium tabular-nums">К оплате после применения {total(preview)} ₽</p>}
+    </div>
+  );
 }
 
 function normalizeLookupName(value: string | null | undefined): string {
@@ -1026,6 +1097,7 @@ export function InvoiceModal({
     normalizeInvoiceToForm(invoice, defaultClientId, defaultLegalEntityId, defaultResponsibleId, defaultType, defaultExpenseClientId, defaultExpenseLegalEntityId, profileTimeZoneId),
   );
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
+  const priceOptionsPending = useRef(false);
   const roundLineAmounts = useMemo(() => lineItems.some((item) => Boolean(item.vatRate)), [lineItems]);
   const [lineItemLookupState, setLineItemLookupState] = useState<LineItemLookupState>(null);
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
@@ -1744,7 +1816,7 @@ export function InvoiceModal({
   const canEditInvoice = (isAdmin || permissions.accounts.canEdit) && !invoiceAnnulled;
   const canDeleteInvoice = isAdmin || permissions.accounts.canDelete;
   const invoiceWriteOwner = useDocumentDeliveryOwner(JSON.stringify([editorDraftOwner.scope, invoice?.id, invoice?.invoiceEntityId,
-    currentUser?.requiresFinancialActionReason]));
+    currentUser?.requiresFinancialActionReason, invoice?.cancelledAt]));
   const invoiceWrites = useRef(new Map<string, { operation: NonNullable<ReturnType<typeof invoiceWriteOwner.begin>> }>());
   const [, renderInvoiceWrites] = useState(0);
   const invoiceWriteMounted = useRef(true);
@@ -3348,6 +3420,10 @@ export function InvoiceModal({
   </div>;
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (priceOptionsPending.current) {
+      toast.error('Примените скидку и ставку НДС к позициям или сбросьте выбор перед сохранением.');
+      return;
+    }
     const write = beginInvoiceWrite('save', mode === 'edit' ? canReadPrint && canEditInvoice : canCreateInvoice);
     if (!write) return;
     try {
@@ -3812,6 +3888,41 @@ export function InvoiceModal({
       toast.error(message);
     } finally {
       if (operation.isCurrent()) setCancelSubmitting(false);
+      operation.finish();
+    }
+  };
+
+  const canRequestRestore = annulledInvoicePage && !readOnlyInvoicePage && !!invoice?.cancelledAt
+    && invoice.status === 'Cancelled' && invoice.workflowStatus === 'Cancelled' && invoice.type === 'Income'
+    && !invoice.isPaid && !invoice.paidAmount && !invoice.acts?.length && !invoice.actId && !invoice.hasTerminationReplacementSchedule;
+  const handleRestoreInvoice = async () => {
+    if (!invoice?.cancelledAt || editorConflict) return;
+    const operation = beginInvoiceWrite('restore', canRequestRestore);
+    if (!operation) return;
+    try {
+      const reason = await prompt({
+        title: `Восстановить счёт №${invoice.number}?`,
+        description: 'Система проверит историю отмены и связи. При успешной проверке тот же счёт вернётся в черновики без проведения оплаты. Причина сохранится в журнале.',
+        label: 'Причина восстановления', multiline: true, confirmLabel: 'Проверить и восстановить', cancelLabel: 'Отмена',
+      });
+      if (!operation.isCurrent() || reason === null || !latestEditorDraft.current.invoiceAnnulled
+        || latestEditorDraft.current.conflict || latestEditorDraft.current.source !== editorSourceKey) return;
+      if (!reason.trim() || reason.trim().length > 1000) {
+        toast.error('Укажите причину восстановления длиной до 1000 символов.');
+        return;
+      }
+      const updated = await awaitOwnedUiResult(
+        () => apiService.restoreInvoice(invoice.id, invoice.cancelledAt!, reason.trim()), operation.isCurrent);
+      if (updated.id !== invoice.id || updated.invoiceEntityId !== invoice.invoiceEntityId
+        || updated.workflowStatus !== 'Draft' || isAnnulledInvoice(updated)) {
+        throw new Error('Не удалось подтвердить восстановление. Обновите карточку.');
+      }
+      toast.success('Счёт восстановлен в черновик.');
+      await refreshAfterInvoiceWrite(operation);
+    } catch (err) {
+      if (!operation.isCurrent() || err instanceof StaleUiOperationError) return;
+      toast.error(extractDisplayErrorMessage(err, 'Не удалось подтвердить восстановление счёта. Обновите карточку.'));
+    } finally {
       operation.finish();
     }
   };
@@ -4519,9 +4630,15 @@ export function InvoiceModal({
       </div>
 
       {annulledInvoicePage && (
-        <p className="mx-3 my-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-          Аннулированный счёт нельзя вернуть в работу сменой статуса. Если счёт нужно выставить снова, сначала сверьте связанные оплаты и акты.
-        </p>
+        <div className="mx-3 my-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          <p>Аннулированный счёт нельзя вернуть в работу сменой статуса. Для восстановления нужны подтверждённая история отмены и отсутствие связанных оплат, актов, рассрочек и платных задач.</p>
+          {canRequestRestore && (
+            <button type="button" disabled={submitting || invoiceWriteBusy || editorConflict} onClick={() => void handleRestoreInvoice()}
+              className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium hover:bg-slate-100 disabled:opacity-50">
+              Восстановить счёт
+            </button>
+          )}
+        </div>
       )}
 
       {editorConflict && <div role="alert" className="mx-3 my-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -5260,6 +5377,9 @@ export function InvoiceModal({
                               + Добавить
                             </button>
                           </header>
+                          {canEditInvoiceItems && !invoiceAnnulled && !editorConflict && (
+                            <InvoicePriceOptions key={referenceScope} pending={priceOptionsPending} rows={lineItems} total={calculateLineItemsTotal} apply={setLineItems} />
+                          )}
                           {referencesLoading ? <p className="mb-2 text-xs text-slate-500">Загрузка справочников позиций...</p> : null}
                           {referencesError ? <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                             {extractDisplayErrorMessage(new Error(referencesError), 'Не удалось загрузить справочники позиций.')}

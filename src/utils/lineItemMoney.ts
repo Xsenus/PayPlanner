@@ -40,3 +40,17 @@ export function roundedLineTotal(quantity: number, price: number): number {
   const cents = absolute / divisor + (absolute % divisor * 2n >= divisor ? 1n : 0n);
   return Number(product < 0n ? -cents : cents) / 100;
 }
+
+/** Reduce one unit price, rounding the resulting price to kopecks once, half up. */
+export function discountedUnitPrice(price: number, percent: string): number | null {
+  const input = percent.trim().replace(',', '.');
+  if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(input)) return null;
+  const basisPoints = exactMoneyCents(Number(input));
+  const cents = exactMoneyCents(price);
+  if (basisPoints === null || basisPoints <= 0n || cents === null || cents < 0n
+    || cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const net = (cents * (10000n - basisPoints) + 5000n) / 10000n;
+  if (cents > 0n && net === 0n) return null;
+  const adjusted = Number(net) / 100;
+  return exactMoneyCents(adjusted) === net ? adjusted : null;
+}

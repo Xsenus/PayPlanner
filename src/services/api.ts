@@ -5590,6 +5590,13 @@ export class ApiService {
     });
   }
 
+  async restoreInvoice(id: number, cancelledAt: string, reason: string) {
+    return this.request<Invoice>(`/invoices/${id}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ cancelledAt, reason }),
+    });
+  }
+
   async cancelInvoice(
     id: number,
     reason: string,
