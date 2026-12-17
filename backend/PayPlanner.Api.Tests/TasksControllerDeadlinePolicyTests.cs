@@ -256,6 +256,151 @@ public partial class TasksControllerTests
         Assert.Equal(batchDate, await db.TaskJournalItems.Where(row => row.Id == own.Id).Select(row => row.DueAt).SingleAsync());
     }
 
+    [Fact]
+    public async Task DirectDeadlinePolicy_OtherAuthorRolesAreOptInIndependentAndHiddenFromMembers()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "other-settings-admin@example.test", "Администратор");
+        var member = await CreateTaskUserAsync(db, "other-settings-user@example.test", "Сотрудник", canEdit: true);
+        await EnableDirectDeadlinePolicyAsync(db, member.Id);
+        var actor = CreateController(db, new RecordingNotificationService(), admin);
+        var employee = CreateController(db, new RecordingNotificationService(), member);
+        static TaskJournalSettingsDto Read(ActionResult<TaskJournalSettingsDto> response) =>
+            Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+
+        var initial = Read(await actor.GetSettings(default));
+        Assert.Empty(initial.DeadlineChangeAdminOtherAuthorRoleIds!);
+        Assert.False(initial.CanDirectlyMoveOtherAuthorDeadline);
+        Assert.IsType<ForbidResult>((await employee.UpdateSettings(new() { DeadlineChangeAdminOtherAuthorRoleIds = [admin.RoleId] }, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await actor.UpdateSettings(new()
+        {
+            DeadlineChangeAdminExceptionRoleIds = [admin.RoleId],
+            DeadlineChangeAdminOtherAuthorRoleIds = [member.RoleId],
+        }, default)).Result);
+        Assert.False(Read(await actor.GetSettings(default)).CanDirectlyMoveSelfAssignedDeadline);
+
+        var selected = Read(await actor.UpdateSettings(new() { DeadlineChangeAdminOtherAuthorRoleIds = [admin.RoleId, admin.RoleId] }, default));
+        Assert.Equal(new[] { admin.RoleId }, selected.DeadlineChangeAdminOtherAuthorRoleIds);
+        Assert.True(selected.CanDirectlyMoveOtherAuthorDeadline);
+        Assert.False(selected.CanDirectlyMoveSelfAssignedDeadline);
+        var hidden = Read(await employee.GetSettings(default));
+        Assert.Null(hidden.DeadlineChangeAdminOtherAuthorRoleIds);
+        Assert.False(hidden.CanDirectlyMoveOtherAuthorDeadline);
+
+        var legacy = Read(await actor.UpdateSettings(new() { DeadlineChangeAdminExceptionRoleIds = [admin.RoleId] }, default));
+        Assert.True(legacy.CanDirectlyMoveOtherAuthorDeadline);
+        Assert.True(legacy.CanDirectlyMoveSelfAssignedDeadline);
+        var cleared = Read(await actor.UpdateSettings(new() { DeadlineChangeAdminOtherAuthorRoleIds = [] }, default));
+        Assert.False(cleared.CanDirectlyMoveOtherAuthorDeadline);
+        Assert.True(cleared.CanDirectlyMoveSelfAssignedDeadline);
+    }
+
+    [Fact]
+    public async Task DirectDeadlinePolicy_OtherAuthorChangeKeepsIndependentRequestUntilReviewerRejectsIt()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "other-request-admin@example.test", "Исполнитель");
+        var author = await CreateTaskUserAsync(db, "other-request-author@example.test", "Автор", canEdit: true);
+        var task = await CreateTaskAsync(db, author.Id, (await CreateClientAsync(db, "Клиент")).Id, admin.Id);
+        await EnableDirectDeadlinePolicyAsync(db, author.Id);
+        var actor = CreateController(db, new RecordingNotificationService(), admin);
+        var original = task.DueAt;
+        var proposed = original.AddHours(3);
+        var transfer = new CreateTaskJournalDeadlineChangeRequest { RequestedDueAt = proposed, Reason = "Ожидаю документы." };
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(task.Id, DeadlineCardUpdate(task, original, proposed), default)).Result);
+        Assert.IsType<CreatedResult>((await actor.CreateDeadlineChangeRequest(task.Id, transfer, default)).Result);
+        var request = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(author.Id, request.ReviewerUserId);
+        Assert.IsType<OkObjectResult>((await actor.UpdateSettings(new() { DeadlineChangeAdminOtherAuthorRoleIds = [admin.RoleId] }, default)).Result);
+
+        var revised = original.AddHours(2);
+        var change = DeadlineCardUpdate(task, original, revised);
+        change.ExpectedDueAt = null;
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(task.Id, change, default)).Result);
+        change.ExpectedDueAt = original.AddMinutes(-1);
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(task.Id, change, default)).Result);
+        change.ExpectedDueAt = original;
+        Assert.IsType<OkObjectResult>((await actor.UpdateTask(task.Id, change, default)).Result);
+        Assert.Contains(await db.TaskJournalComments.AsNoTracking().ToListAsync(), item =>
+            item.TaskJournalItemId == task.Id && item.AuthorUserId == admin.Id && item.Kind == "system" && item.Text.Contains("Срок:"));
+        var pending = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(request.Id, pending.Id);
+        Assert.Equal("pending", pending.Status);
+        Assert.Equal(original, pending.CurrentDueAt);
+        Assert.Null(pending.DecidedByUserId);
+        Assert.IsType<BadRequestObjectResult>((await actor.CreateDeadlineChangeRequest(task.Id, transfer, default)).Result);
+
+        var decision = new ApproveTaskJournalDeadlineChangeRequest { ApprovedDueAt = proposed };
+        var rejection = new RejectTaskJournalDeadlineChangeRequest { Comment = "Срок уже обновлён." };
+        Assert.IsType<ForbidResult>((await actor.ApproveDeadlineChangeRequest(task.Id, request.Id, decision, default)).Result);
+        Assert.IsType<ForbidResult>((await actor.RejectDeadlineChangeRequest(task.Id, request.Id, rejection, default)).Result);
+        var reviewer = CreateController(db, new RecordingNotificationService(), author);
+        Assert.IsType<ConflictObjectResult>((await reviewer.ApproveDeadlineChangeRequest(task.Id, request.Id, decision, default)).Result);
+        Assert.IsType<OkObjectResult>((await reviewer.RejectDeadlineChangeRequest(task.Id, request.Id, rejection, default)).Result);
+        Assert.Equal(revised, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+        Assert.Equal("rejected", (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).Status);
+        Assert.IsType<CreatedResult>((await actor.CreateDeadlineChangeRequest(task.Id, transfer, default)).Result);
+        Assert.Equal(revised, (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync(row => row.Status == "pending")).CurrentDueAt);
+    }
+
+    [Fact]
+    public async Task DirectDeadlinePolicy_OtherAuthorExceptionChecksEveryTaskAndCurrentAssignment()
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "other-move-admin@example.test", "Администратор");
+        var author = await CreateTaskUserAsync(db, "other-move-author@example.test", "Автор", canEdit: true);
+        var other = await CreateTaskUserAsync(db, "other-move-member@example.test", "Сотрудник", canEdit: true);
+        var client = await CreateClientAsync(db, "Клиент");
+        var original = DateTime.UtcNow.AddDays(1);
+        var own = await CreateTaskAsync(db, admin.Id, client.Id, admin.Id, dueAt: original);
+        var assigned = await CreateTaskAsync(db, author.Id, client.Id, admin.Id, dueAt: original);
+        var coassigned = await CreateTaskAsync(db, author.Id, client.Id, other.Id, dueAt: original);
+        var unassigned = await CreateTaskAsync(db, author.Id, client.Id, other.Id, dueAt: original);
+        db.TaskJournalParticipants.Add(new TaskJournalParticipant
+        {
+            TaskJournalItemId = coassigned.Id, UserId = admin.Id, Role = "assignee", DisplayName = "Администратор",
+        });
+        db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminOtherAuthorRoleIds", Value = $"[{admin.RoleId}]" });
+        await EnableDirectDeadlinePolicyAsync(db, author.Id);
+        var actor = CreateController(db, new RecordingNotificationService(), admin);
+        var proposed = original.AddHours(2);
+
+        var replace = DeadlineCardUpdate(assigned, original, proposed);
+        replace.AuthorUserId = other.Id;
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(assigned.Id, replace, default)).Result);
+        var remove = DeadlineCardUpdate(assigned, original, proposed);
+        remove.AssigneeUserId = other.Id;
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(assigned.Id, remove, default)).Result);
+        var add = DeadlineCardUpdate(unassigned, original, proposed);
+        add.AssigneeUserId = admin.Id;
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(unassigned.Id, add, default)).Result);
+        var status = new UpdateTaskJournalStatusRequest { Status = "inProgress", DueAt = proposed, ExpectedDueAt = original };
+        Assert.IsType<ConflictObjectResult>((await CreateController(db, new RecordingNotificationService(), other)
+            .UpdateStatus(unassigned.Id, status, default)).Result);
+        Assert.IsType<OkObjectResult>((await actor.UpdateStatus(assigned.Id, status, default)).Result);
+
+        var batch = proposed.AddHours(1);
+        Assert.IsType<OkObjectResult>((await actor.BulkUpdateTasks(new()
+        {
+            Ids = [own.Id, assigned.Id, coassigned.Id],
+            DueAt = batch,
+            ExpectedDueAtById = new() { [own.Id] = original, [assigned.Id] = original, [coassigned.Id] = original },
+        }, default)).Result);
+        var dates = await db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(row => row.Id, row => row.DueAt);
+        Assert.Equal(original, dates[own.Id]);
+        Assert.Equal(proposed, dates[assigned.Id]);
+        Assert.Equal(batch, dates[coassigned.Id]);
+        Assert.Equal(original, dates[unassigned.Id]);
+
+        var unselectedRole = new Role { Name = "ADMIN", Description = "Другая роль администратора" };
+        db.Roles.Add(unselectedRole);
+        await db.SaveChangesAsync();
+        await db.Users.Where(user => user.Id == admin.Id).ExecuteUpdateAsync(set => set.SetProperty(user => user.RoleId, unselectedRole.Id));
+        status.DueAt = batch;
+        status.ExpectedDueAt = proposed;
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateStatus(assigned.Id, status, default)).Result);
+    }
+
     private static async Task EnableDirectDeadlinePolicyAsync(PaymentContext db, int reviewerId)
     {
         db.SystemSettings.AddRange(

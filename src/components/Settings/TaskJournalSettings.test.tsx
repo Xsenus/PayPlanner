@@ -268,6 +268,27 @@ describe('TaskJournalSettings', () => {
     })));
   });
 
+  it.each([{ previous: [] }, { previous: [14] }])('changes the other-author exception independently, previous $previous', async ({ previous }) => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, deadlineChangeAdminExceptionRoleIds: [14], deadlineChangeAdminOtherAuthorRoleIds: previous,
+    });
+    apiMock.getTaskObserverManagerRoles.mockResolvedValue([{ id: 14, name: 'admin' }, { id: 92, name: 'Руководитель' }]);
+    render(<TaskJournalSettings />);
+    fireEvent.click(await screen.findByText('Исключения для ролей администратора'));
+    const own = within(await screen.findByRole('group', { name: 'Поставил задачу себе' }));
+    const other = within(await screen.findByRole('group', { name: 'Задачу поставил другой сотрудник' }));
+    const admin = await other.findByRole('checkbox', { name: 'Администратор' });
+    await waitFor(() => expect(admin).toHaveProperty('disabled', false));
+    expect(admin).toHaveProperty('checked', previous.length === 1);
+    expect(other.getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(admin);
+    expect(own.getByRole('checkbox', { name: 'Администратор' })).toHaveProperty('checked', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      deadlineChangeAdminOtherAuthorRoleIds: previous.length ? [] : [14], deadlineChangeAdminExceptionRoleIds: [14],
+    })));
+  });
+
   it('preserves the employee selection when changing modes and saves the separate exception switch', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({
       ...settings, completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8],

@@ -108,8 +108,12 @@ describe('TaskJournal', () => {
     expect(dueInput?.value).toMatch(/T09:00$/);
   });
 
-  it('moves a task to another calendar day by drag and drop', async () => {
-    await renderJournal([createTask()], { initialView: 'calendar' });
+  it.each([false, true])('moves a task to another calendar day by drag and drop, using other-author exception: %s', async (restricted) => {
+    const task = createTask({ authorUserId: 8, assigneeUserId: 7 });
+    await renderJournal([task], {
+      initialView: 'calendar',
+      settings: { restrictExecutorDeadlineChanges: restricted, canDirectlyMoveOtherAuthorDeadline: restricted },
+    });
 
     fireEvent.click(screen.getByRole('button', { name: 'Неделя' }));
     const currentKey = dateKey(new Date());
@@ -125,6 +129,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
       clientId: 10,
+      expectedDueAt: task.dueAt,
       title: 'Тестовая задача',
       dueAt: expect.any(String),
     }));

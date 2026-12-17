@@ -2388,7 +2388,9 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorDeadlineChanges?: boolean;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
+  deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;
   canDirectlyMoveSelfAssignedDeadline?: boolean;
+  canDirectlyMoveOtherAuthorDeadline?: boolean;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
   completionApprovalMode?: 'all' | 'selected' | 'off';
@@ -2571,6 +2573,7 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   restrictExecutorDeadlineChanges?: boolean;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
+  deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;
   executorCompletionAllowedUserIds: number[];
   requireCompletionApproval?: boolean;
   completionApprovalMode?: 'all' | 'selected' | 'off';

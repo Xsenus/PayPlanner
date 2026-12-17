@@ -126,6 +126,23 @@ describe('TaskJournal', () => {
       expect(screen.queryByTestId('returned-to-case')).toBeNull();
       return prompt;
     }
+    it('only allows declining an independent request after the deadline was moved directly', async () => {
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{ ...deadlineRequest(), requiresIndependentReviewer: true }]);
+      await renderJournal([createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: todayAt(15) })],
+        { settings: { taskCardWindowMode: mode, restrictExecutorDeadlineChanges: true } });
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = within(await screen.findByTestId(`task-${mode}-card-window`));
+      expect(await card.findByText(/Согласующий должен отклонить прежний запрос/)).toBeTruthy();
+      fireEvent.click(card.getByRole('button', { name: 'Рассмотреть запрос: согласовать или отказать' }));
+      const prompt = within(await screen.findByTestId('deadline-change-decision-prompt'));
+      expect(prompt.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', true);
+      expect(prompt.getByLabelText('Новый срок задачи')).toHaveProperty('disabled', true);
+      fireEvent.change(prompt.getByLabelText('Комментарий к решению'), { target: { value: 'Уже перенесено' } });
+      fireEvent.click(prompt.getByRole('button', { name: 'Отказать' }));
+      await waitFor(() => expect(apiMock.rejectTaskJournalDeadlineChangeRequest).toHaveBeenCalledWith(101, 902, { comment: 'Уже перенесено' }));
+      expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    });
+
     it.each(['approve', 'reject'] as const)('keeps the card until a successful deadline %s and then returns to the case', async (decision) => {
       const prompt = await openDeadline();
       fireEvent.change(within(prompt).getByLabelText('Комментарий к решению'), { target: { value: 'Синтетическое решение' } });

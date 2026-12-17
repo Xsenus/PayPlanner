@@ -9,12 +9,13 @@ using PayPlanner.Api.Models;
 namespace PayPlanner.Api.Services.Tasks;
 
 internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int? FallbackReviewerId,
-    IReadOnlyCollection<int>? AdminExceptionRoleIds = null)
+    IReadOnlyCollection<int>? AdminExceptionRoleIds = null, IReadOnlyCollection<int>? AdminOtherAuthorRoleIds = null)
 {
     public const string RestrictKey = "tasks.restrictExecutorDeadlineChanges";
     public const string AllowRequestsKey = "tasks.allowExecutorDeadlineChangeRequests";
     public const string ReviewerKey = "tasks.deadlineChangeReviewerUserId";
     public const string AdminExceptionRolesKey = "tasks.deadlineChangeAdminExceptionRoleIds";
+    public const string AdminOtherAuthorRolesKey = "tasks.deadlineChangeAdminOtherAuthorRoleIds";
     public const string DirectChangeMessage = "Исполнитель может изменить срок только через запрос переноса.";
     public const string StaleMessage = "Срок задачи уже изменился. Обновите карточку и повторите действие.";
     public const string ReviewerUnavailableMessage = "Нет доступного согласующего, который не выполняет эту задачу. Попросите администратора проверить руководителя по переносам.";
@@ -51,23 +52,42 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     internal static IQueryable<Role> AdministratorRoles(PaymentContext db) =>
         db.Roles.AsNoTracking().Where(role => role.Name.ToLower() == "admin");
 
-    internal Task<bool> HasAdminExceptionAsync(PaymentContext db, int userId, CancellationToken ct)
+    internal readonly record struct AdminExceptions(bool SelfAssigned, bool OtherAuthor);
+
+    internal async Task<AdminExceptions> GetJournalExceptionsAsync(PaymentContext db, int userId, CancellationToken ct)
     {
-        if (!Restrict || AdminExceptionRoleIds is not { Count: > 0 } roles) return Task.FromResult(false);
-        var allowedRoles = AdministratorRoles(db).Where(role => roles.Contains(role.Id)).Select(role => role.Id);
-        return db.Users.AsNoTracking().AnyAsync(user => user.Id == userId && user.IsActive && user.IsApproved
-            && allowedRoles.Contains(user.RoleId), ct);
+        if (!Restrict || (AdminExceptionRoleIds is not { Count: > 0 } && AdminOtherAuthorRoleIds is not { Count: > 0 }))
+            return default;
+
+        // Одна проверка актуальной роли на операцию, в том числе при массовом переносе.
+        var adminRoles = AdministratorRoles(db).Select(role => role.Id);
+        var roleId = await db.Users.AsNoTracking()
+            .Where(user => user.Id == userId && user.IsActive && user.IsApproved && adminRoles.Contains(user.RoleId))
+            .Select(user => (int?)user.RoleId).SingleOrDefaultAsync(ct);
+        return roleId is int id
+            ? new(AdminExceptionRoleIds?.Contains(id) == true, AdminOtherAuthorRoleIds?.Contains(id) == true)
+            : default;
     }
 
-    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException) =>
-        RestrictsDirectMove(task, userId, hasAdminException, task.AuthorUserId, IsExecutor(task, userId));
+    // Входящая синхронизация календарей не получает право переноса задач другого постановщика.
+    internal async Task<bool> HasAdminExceptionAsync(PaymentContext db, int userId, CancellationToken ct) =>
+        (await GetJournalExceptionsAsync(db, userId, ct)).SelfAssigned;
 
-    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException, int? nextAuthorId, bool willExecute)
+    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException) =>
+        RestrictsDirectMove(task, userId, new AdminExceptions(hasAdminException, false));
+
+    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, AdminExceptions exceptions) =>
+        RestrictsDirectMove(task, userId, exceptions, task.AuthorUserId, IsExecutor(task, userId));
+
+    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, AdminExceptions exceptions, int? nextAuthorId, bool willExecute)
     {
         if (!Restrict) return false;
         var wasExecutor = IsExecutor(task, userId);
-        return (wasExecutor || willExecute) && !(hasAdminException && task.AuthorUserId == userId && nextAuthorId == userId
-            && wasExecutor && willExecute);
+        if (!wasExecutor && !willExecute) return false;
+        // Нельзя получить исключение, одновременно меняя постановщика или назначая/снимая себя.
+        if (!wasExecutor || !willExecute || task.AuthorUserId is not > 0 || nextAuthorId != task.AuthorUserId)
+            return true;
+        return task.AuthorUserId == userId ? !exceptions.SelfAssigned : !exceptions.OtherAuthor;
     }
 
     internal static async Task<SectionAccessContext?> ResolveTaskAccessAsync(PaymentContext db, int userId, CancellationToken ct)
