@@ -122,6 +122,39 @@ public class AccountsControllerTests
     }
 
     [Fact]
+    public async Task GetRegistry_FiltersInternalMarkBeforeTotalsAndPagingWithoutChangingPayments()
+    {
+        await using var db = await CreateContextAsync();
+        await CreateInvoiceWithDirectPartialPaymentAsync(db);
+        await CreateSignedInvoiceDocumentAsync(db);
+        var internalDocument = await db.Payments.SingleAsync(item => item.Account == "INV-100");
+        internalDocument.IsNotForAccounting = true;
+        await db.SaveChangesAsync();
+        var controller = new AccountsController(db);
+        async Task<AccountsPageResponse> Read(bool? mark, string? search = null)
+        {
+            var result = await controller.GetRegistry(null, null, null, search, null, "date", "desc",
+                page: 2, pageSize: 1, notForAccounting: mark);
+            return Assert.IsType<AccountsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
+
+        var marked = await Read(true);
+        Assert.Equal(1, marked.Total);
+        Assert.Equal(1, marked.Page);
+        Assert.True(Assert.Single(marked.Items).Invoice!.IsNotForAccounting);
+        Assert.Equal(86_000m, marked.Summary.Total.Amount);
+        Assert.Equal(71_000m, marked.Summary.Pending.Amount);
+        var standard = await Read(false);
+        Assert.False(Assert.Single(standard.Items).Invoice!.IsNotForAccounting);
+        Assert.Equal(24_000m, standard.Summary.Total.Amount);
+        Assert.Empty((await Read(false, "INV-100")).Items);
+        var all = await Read(null);
+        Assert.Equal(2, all.Total);
+        Assert.Equal(110_000m, all.Summary.Total.Amount);
+        Assert.Equal(15_000m, (await db.Payments.AsNoTracking().SingleAsync(item => item.Id == internalDocument.Id)).PaidAmount);
+    }
+
+    [Fact]
     public async Task GetRegistry_ReturnsPartialStatus_WhenInvoiceHasPartialPaidAmount()
     {
         await using var db = await CreateContextAsync();

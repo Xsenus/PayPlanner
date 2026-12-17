@@ -2692,23 +2692,26 @@ public class CashOrdersControllerTests
         Assert.Empty(await db.CashOrders.ToListAsync());
     }
 
-    [Fact]
-    public async Task PrintForPayment_UsesExistingLinkedCashOrder()
+    [Theory]
+    [InlineData(true, false, "НДС 833,33 руб.")]
+    [InlineData(true, null, "НДС 833,33 руб.")]
+    [InlineData(false, null, "НДС 833,33 руб.")]
+    [InlineData(true, true, "Без налога (НДС) 0,00 руб.")]
+    public async Task PrintForPayment_UsesExistingLinkedCashOrder(bool hasCompany, bool? vatWithoutVat, string expectedTax)
     {
         await using var db = await CreateContextAsync();
         var userId = await CreateUserWithPaymentsPermissionAsync(db, canView: true);
-        var mainCompany = new LegalEntity
+        if (hasCompany)
         {
-            ShortName = "ИП Тестовый",
-            VatWithoutVat = false,
-        };
-        db.LegalEntities.Add(mainCompany);
-        await db.SaveChangesAsync();
-        db.SystemSettings.Add(new SystemSetting
-        {
-            Key = "legalEntities.defaultMainCompanyId",
-            Value = mainCompany.Id.ToString(),
-        });
+            var mainCompany = new LegalEntity { ShortName = "ИП Тестовый", VatWithoutVat = vatWithoutVat };
+            db.LegalEntities.Add(mainCompany);
+            await db.SaveChangesAsync();
+            db.SystemSettings.Add(new SystemSetting
+            {
+                Key = "legalEntities.defaultMainCompanyId",
+                Value = mainCompany.Id.ToString(),
+            });
+        }
         var payment = new Payment
         {
             Date = new DateTime(2026, 8, 28),
@@ -2728,7 +2731,7 @@ public class CashOrdersControllerTests
             Direction = MoneyOperationDirection.Income,
             AccountingType = MoneyOperationAccountingType.Fact,
             Amount = 5_000m,
-            VatRate = 20m,
+            VatRate = hasCompany ? 20m : null,
             VatAmount = 833.33m,
             Date = payment.Date,
             CreatedAt = DateTime.UtcNow,
@@ -2755,7 +2758,8 @@ public class CashOrdersControllerTests
         var content = Assert.IsType<ContentResult>(action);
         Assert.Contains("ПКО-2026-0042", content.Content);
         Assert.Contains("Плательщик из ордера", content.Content);
-        Assert.Contains("НДС 833,33 руб.", content.Content);
+        Assert.Contains(expectedTax, content.Content);
+        Assert.Equal(833.33m, (await db.MoneyOperations.SingleAsync()).VatAmount);
     }
 
     [Fact]

@@ -82,6 +82,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import {
   apiService,
+  type TaskCompletionRoute,
   type TaskJournalListParams,
   type TaskJournalListSummary,
   type TaskJournalSettingsDto,
@@ -1762,6 +1763,113 @@ function shouldRouteTaskCompletion(task: TaskJournalItem | undefined, settings: 
   return task?.status !== 'done' && task?.status !== 'approved' && requiresTaskCompletionApproval(task, settings);
 }
 
+type CompletionPreview =
+  | { state: 'loading' | 'failed' | 'draft' }
+  | { state: 'ready' | 'blocked' | 'notRequired'; route: TaskCompletionRoute }
+  | null;
+
+const COMPLETION_REVIEWER_ROLE = {
+  author: 'постановщик',
+  manager: 'руководитель',
+  backup: 'резервный согласующий',
+};
+
+function completionParticipantsChanged(task: TaskJournalItem, form: TaskForm) {
+  if ((task.authorUserId ?? null) !== (form.authorUserId ?? null)
+    || (task.assigneeUserId ?? null) !== (form.assigneeUserId ?? null)
+    || (!task.assigneeUserId && (task.assigneeName ?? '') !== (form.assigneeName ?? ''))) return true;
+  if (task.participants === form.participants) return false;
+  const executorIds = (participants: TaskJournalItem['participants']) => (participants ?? [])
+    .filter((entry) => entry.role === 'assignee').map((entry) => entry.userId ?? getParticipantDisplayName(entry));
+  return JSON.stringify(executorIds(task.participants)) !== JSON.stringify(executorIds(form.participants));
+}
+
+function shouldWaitForReviewer(preview: CompletionPreview) {
+  return preview?.state === 'loading' || preview?.state === 'blocked';
+}
+
+function useCompletionPreview(
+  task: TaskJournalItem | null | undefined,
+  userId: number | null,
+  settings: TaskJournalSettingsDto,
+  participantsChanged = false,
+): CompletionPreview {
+  const id = task && userId && isTaskJournalActive(task.status) && !isTaskAwaitingApproval(task)
+    && shouldRouteTaskCompletion(task, settings) && !participantsChanged ? task.id : null;
+  const scope = id && JSON.stringify([id, userId, task?.updatedAt, settings.completionApprovalOrder,
+    settings.completionApprovalReviewerUserId, settings.completionApprovalBackupUserId, settings.canCompleteWithoutApproval]);
+  const [snapshot, setSnapshot] = useState<{ scope: string; route: TaskCompletionRoute | null } | null>(null);
+
+  useEffect(() => {
+    if (!id || !scope) {
+      setSnapshot(null);
+      return;
+    }
+    const controller = new AbortController();
+    const read = async () => {
+      try {
+        const route = await apiService.getTaskCompletionRoute(id, controller.signal);
+        if (!controller.signal.aborted) setSnapshot({ scope, route });
+      } catch {
+        // Older deployments and read-only users may not have the preview endpoint.
+        if (!controller.signal.aborted) setSnapshot({ scope, route: null });
+      }
+    };
+    void read();
+    return () => controller.abort();
+  }, [id, scope]);
+
+  if (participantsChanged) return { state: 'draft' };
+  if (!scope) return null;
+  if (snapshot?.scope !== scope) return { state: 'loading' };
+  if (!snapshot.route) return { state: 'failed' };
+  if (!snapshot.route.required) return { state: 'notRequired', route: snapshot.route };
+  return { state: snapshot.route.reviewerName ? 'ready' : 'blocked', route: snapshot.route };
+}
+
+function CompletionRouteNotice({ preview, exceptionAction, hasManualSteps }: {
+  preview: CompletionPreview;
+  exceptionAction?: ReactNode;
+  hasManualSteps: boolean;
+}) {
+  if (!preview || preview.state === 'notRequired') return null;
+  const source = preview.state === 'ready' ? preview.route.source : null;
+  return (
+    <div role="status" data-testid="task-completion-route" className={`rounded-xl border p-3 text-sm break-words ${
+      preview.state === 'blocked' ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-violet-200 bg-violet-50 text-violet-950'
+    }`}>
+      <div className="font-semibold">Обязательный согласующий</div>
+      {preview.state === 'loading' ? <p>Проверяем, кто согласует результат…</p> : null}
+      {preview.state === 'failed' ? <p>Не удалось узнать согласующего заранее. Система проверит маршрут при отправке.</p> : null}
+      {preview.state === 'draft' ? <p>Вы изменили участников. Сохраните изменения и откройте задачу снова, чтобы узнать согласующего.</p> : null}
+      {preview.state === 'ready' ? (
+        <>
+          <p>{preview.route.reviewerName}{source ? ` (${COMPLETION_REVIEWER_ROLE[source]})` : ''}</p>
+          {hasManualSteps ? (
+            <p className="mt-1 text-xs">Этапы, добавленные вручную, сохранятся. Исполнители и отправитель не участвуют в согласовании.</p>
+          ) : null}
+        </>
+      ) : null}
+      {preview.state === 'blocked' ? (
+        <>
+          <p>{preview.route.message || 'Нет доступного согласующего. Попросите администратора назначить резервного согласующего.'}</p>
+          {exceptionAction ? <div className="mt-2">{exceptionAction}</div> : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function mayCompleteWithoutApproval(
+  task: TaskJournalItem, userId: number | null, settings: TaskJournalSettingsDto, preview: CompletionPreview,
+) {
+  const allowed = preview && 'route' in preview ? preview.route.canCompleteWithoutApproval : settings.canCompleteWithoutApproval;
+  return Boolean(allowed && userId && preview?.state !== 'draft' && preview?.state !== 'loading'
+    && isTaskJournalActive(task.status) && task.status !== 'approved' && !isTaskExecutorForUser(task, userId)
+    && (task.assigneeUserId || getTaskParticipants(task, 'assignee').some((entry) => entry.userId != null))
+    && (requiresTaskCompletionApproval(task, settings) || hasPendingApprovers(task)));
+}
+
 function taskCompletionLabel(
   task: TaskJournalItem, settings: TaskJournalSettingsDto, completionLabel = 'Завершить',
 ) {
@@ -2002,7 +2110,7 @@ function canCompleteTaskForCurrentUser(
   }
 
   if (canExecutorResubmitReturnedTask(task, currentUserId)
-    || (shouldRouteTaskCompletion(task, settings) && canSubmitTaskForApprovalForCurrentUser(task, currentUserId))) {
+    || (shouldRouteTaskCompletion(task, settings) && canExecutorSubmitTaskForApproval(task, currentUserId))) {
     return true;
   }
 
@@ -2015,22 +2123,14 @@ function canCompleteTaskForCurrentUser(
     && settings.executorCompletionAllowedUserIds.includes(currentUserId);
 }
 
-function canSubmitTaskForApprovalForCurrentUser(
+function canExecutorSubmitTaskForApproval(
   task: TaskJournalItem,
   currentUserId: number | null,
 ) {
-  if (!currentUserId
-    || task.status === 'done'
-    || task.status === 'cancelled'
-    || task.status === 'approved'
-    || isTaskAwaitingApproval(task)
-    || !isTaskExecutorForUser(task, currentUserId)) {
-    return false;
-  }
-
-  const hasPendingApprover = getTaskParticipants(task, 'approver')
-    .some((participant) => participant.approvalStatus !== 'approved');
-  return hasPendingApprover || Boolean(task.authorUserId && task.authorUserId !== currentUserId);
+  return isTaskJournalActive(task.status)
+    && task.status !== 'approved'
+    && !isTaskAwaitingApproval(task)
+    && isTaskExecutorForUser(task, currentUserId);
 }
 
 function canExecutorResubmitReturnedTask(task: TaskJournalItem, currentUserId: number) {
@@ -2869,15 +2969,12 @@ export function TaskJournal({
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateSaving, setQuickCreateSaving] = useState(false);
   const [completionPromptTask, setCompletionPromptTask] = useState<TaskJournalItem | null>(null);
-  const [completionExceptionReason, setCompletionExceptionReason] = useState<string | null>(null);
+  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval'>('done');
+  const listPreview = useCompletionPreview(completionTarget === 'onApproval' ? completionPromptTask : null, currentUserId, taskSettings);
   const [completionPromptResult, setCompletionPromptResult] = useState('');
   const [completionPromptError, setCompletionPromptError] = useState<string | null>(null);
   const [externalUploadStatusRevision, setExternalUploadStatusRevision] = useState(0);
   const [completionPromptSaving, setCompletionPromptSaving] = useState(false);
-  const [quickApprovalPromptTask, setQuickApprovalPromptTask] = useState<TaskJournalItem | null>(null);
-  const [quickApprovalPromptResult, setQuickApprovalPromptResult] = useState('');
-  const [quickApprovalPromptError, setQuickApprovalPromptError] = useState<string | null>(null);
-  const [quickApprovalPromptSaving, setQuickApprovalPromptSaving] = useState(false);
   const [deadlineChangeDecisionPrompt, setDeadlineChangeDecisionPrompt] = useState<DeadlineChangeDecisionPromptState>(null);
   const [deadlineChangeDecisionDueAt, setDeadlineChangeDecisionDueAt] = useState('');
   const [deadlineChangeDecisionComment, setDeadlineChangeDecisionComment] = useState('');
@@ -2974,7 +3071,6 @@ export function TaskJournal({
     setModal((current) => current?.task ? null : current);
     setHighlightedTaskId(null);
     setCompletionPromptTask(null);
-    setQuickApprovalPromptTask(null);
     setDeadlineChangeDecisionPrompt(null);
     setApprovalDecisionPrompt(null);
   }, [isRouteTaskPage, shouldUseCalendarVisibility]);
@@ -2992,7 +3088,6 @@ export function TaskJournal({
     setTasks([]);
     setHighlightedTaskId(null);
     setCompletionPromptTask(null);
-    setQuickApprovalPromptTask(null);
     setDeadlineChangeDecisionPrompt(null);
     setApprovalDecisionPrompt(null);
     offlineSnapshotSourceRef.current = null;
@@ -3020,7 +3115,6 @@ export function TaskJournal({
       setModal((current) => current?.task ? null : current);
       setHighlightedTaskId(null);
       setCompletionPromptTask(null);
-      setQuickApprovalPromptTask(null);
       setDeadlineChangeDecisionPrompt(null);
       setApprovalDecisionPrompt(null);
       setCalendarLoadError(viewMode !== 'list');
@@ -3736,7 +3830,6 @@ export function TaskJournal({
         setModal((current) => current?.task ? null : current);
         setHighlightedTaskId(null);
         setCompletionPromptTask(null);
-        setQuickApprovalPromptTask(null);
         setDeadlineChangeDecisionPrompt(null);
         setApprovalDecisionPrompt(null);
         setTaskListTotal(0);
@@ -3923,7 +4016,6 @@ export function TaskJournal({
           setTasks((current) => current.filter((task) => task.id !== taskId));
           setHighlightedTaskId(null);
           setCompletionPromptTask(null);
-          setQuickApprovalPromptTask(null);
           setDeadlineChangeDecisionPrompt(null);
           setApprovalDecisionPrompt(null);
           toast.error('Задача недоступна или была удалена.', 'Журнал задач');
@@ -3991,7 +4083,6 @@ export function TaskJournal({
           setTasks((current) => current.filter((task) => task.id !== routeTaskId));
           setHighlightedTaskId(null);
           setCompletionPromptTask(null);
-          setQuickApprovalPromptTask(null);
           setDeadlineChangeDecisionPrompt(null);
           setApprovalDecisionPrompt(null);
           routeAccessChangeRef.current?.(null);
@@ -5015,7 +5106,7 @@ export function TaskJournal({
       return;
     }
 
-    if (!pendingDeadlineChangeDecision || modal || completionPromptTask || quickApprovalPromptTask || deadlineChangeDecisionSaving || approvalDecisionPrompt || approvalDecisionSaving) {
+    if (!pendingDeadlineChangeDecision || modal || completionPromptTask || deadlineChangeDecisionSaving || approvalDecisionPrompt || approvalDecisionSaving) {
       return;
     }
 
@@ -5025,7 +5116,6 @@ export function TaskJournal({
     setDeadlineChangeDecisionError(null);
   }, [
     completionPromptTask,
-    quickApprovalPromptTask,
     deadlineChangeDecisionPrompt,
     deadlineChangeDecisionSaving,
     isApprovalsMode,
@@ -5096,7 +5186,6 @@ export function TaskJournal({
       || pendingDeadlineChangeDecision
       || modal
       || completionPromptTask
-      || quickApprovalPromptTask
       || deadlineChangeDecisionPrompt
       || deadlineChangeDecisionSaving
       || approvalDecisionSaving
@@ -5112,7 +5201,6 @@ export function TaskJournal({
     approvalDecisionPrompt,
     approvalDecisionSaving,
     completionPromptTask,
-    quickApprovalPromptTask,
     currentUserId,
     deadlineChangeDecisionPrompt,
     deadlineChangeDecisionSaving,
@@ -5953,97 +6041,56 @@ export function TaskJournal({
     return true;
   };
 
-  const closeCompletionPrompt = () => {
-    if (completionPromptSaving) return;
-    setCompletionPromptTask(null);
-    setCompletionExceptionReason(null);
-    setCompletionPromptResult('');
-    setCompletionPromptError(null);
-  };
-
-  const openCompletionPrompt = (task: TaskJournalItem, withoutApproval = false) => {
+  const openCompletionPrompt = (task: TaskJournalItem, target: 'done' | 'onApproval') => {
     setCompletionPromptTask(task);
-    setCompletionExceptionReason(withoutApproval ? '' : null);
+    setCompletionTarget(target);
     setCompletionPromptResult(task.result.trim());
     setCompletionPromptError(null);
   };
 
-  const closeQuickApprovalPrompt = () => {
-    if (quickApprovalPromptSaving) return;
-    setQuickApprovalPromptTask(null);
-    setQuickApprovalPromptResult('');
-    setQuickApprovalPromptError(null);
+  const completeWithoutApproval = async (task: TaskJournalItem, reason: string, result: string) => {
+    await apiService.completeTaskWithoutApproval(task.id, reason, result || undefined);
+    toast.success('Задача завершена без согласования. Причина сохранена в истории.', 'Журнал задач');
   };
 
-  const openQuickApprovalPrompt = (task: TaskJournalItem) => {
-    setQuickApprovalPromptTask(task);
-    setQuickApprovalPromptResult(task.result.trim());
-    setQuickApprovalPromptError(null);
+  const completeCardWithoutApproval = async (task: TaskJournalItem, reason: string, result: string) => {
+    if (!decisionIsCurrent()) return;
+    await completeWithoutApproval(task, reason, result);
+    if (!decisionIsCurrent()) { emitTaskChange(); return; }
+    closeTaskModal();
+    await refreshTasks();
+    emitTaskChange();
   };
 
-  const submitCompletionPrompt = async (files: File[]) => {
+  const listExceptionAllowed = Boolean(completionPromptTask && listPreview?.state === 'blocked'
+    && mayCompleteWithoutApproval(completionPromptTask, currentUserId, taskSettings, listPreview));
+  const submitCompletionPrompt = async (files: File[], reason?: string) => {
     if (!completionPromptTask || completionPromptSaving) return;
-
+    const forApproval = completionTarget === 'onApproval' && !reason;
+    if (reason && !listExceptionAllowed) return;
+    if (forApproval && shouldWaitForReviewer(listPreview)) return;
     const normalizedResult = completionPromptResult.trim();
-    const exceptionReason = completionExceptionReason?.trim();
-    if (exceptionReason === '') {
-      setCompletionPromptError('Укажите причину завершения без согласования.');
-      return;
-    }
-    if (requireCompletionResult && !normalizedResult) {
-      setCompletionPromptError(TASK_COMPLETION_RESULT_REQUIRED_MESSAGE);
-      return;
-    }
-
     setCompletionPromptSaving(true);
     try {
       await uploadTaskCompletionFiles(completionPromptTask.id, files);
-      if (exceptionReason) {
-        await apiService.completeTaskWithoutApproval(completionPromptTask.id, exceptionReason, normalizedResult || undefined);
-        toast.success('Задача завершена без согласования. Причина сохранена в истории.', 'Журнал задач');
-        closeTaskModal();
+      if (reason) {
+        await completeWithoutApproval(completionPromptTask, reason, normalizedResult);
       } else {
-        await apiService.updateTaskJournalStatus(completionPromptTask.id, 'done', normalizedResult || undefined);
-        toast.success('Задача завершена, результат сохранен.', 'Журнал задач');
+        await apiService.updateTaskJournalStatus(completionPromptTask.id, completionTarget, normalizedResult || undefined);
+        toast.success(forApproval ? 'Задача отправлена на согласование.' : 'Задача завершена, результат сохранен.', 'Журнал задач');
       }
       setCompletionPromptTask(null);
-      setCompletionExceptionReason(null);
       setCompletionPromptResult('');
       setCompletionPromptError(null);
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
-      setCompletionPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или завершить задачу.'));
+      setCompletionPromptError(extractDisplayErrorMessage(error, forApproval
+        ? 'Не удалось прикрепить файл или отправить задачу на согласование.'
+        : 'Не удалось прикрепить файл или завершить задачу.'));
       if (error instanceof TaskFileUploadWaitingError) setExternalUploadStatusRevision((value) => value + 1);
     } finally {
       setCompletionPromptSaving(false);
-    }
-  };
-
-  const submitQuickApprovalPrompt = async (files: File[]) => {
-    if (!quickApprovalPromptTask || quickApprovalPromptSaving) return;
-
-    const normalizedResult = quickApprovalPromptResult.trim();
-    if (requireCompletionResult && !normalizedResult) {
-      setQuickApprovalPromptError(TASK_APPROVAL_RESULT_REQUIRED_MESSAGE);
-      return;
-    }
-
-    setQuickApprovalPromptSaving(true);
-    try {
-      await uploadTaskCompletionFiles(quickApprovalPromptTask.id, files);
-      await apiService.updateTaskJournalStatus(quickApprovalPromptTask.id, 'onApproval', normalizedResult || undefined);
-      toast.success('Задача отправлена на согласование.', 'Журнал задач');
-      setQuickApprovalPromptTask(null);
-      setQuickApprovalPromptResult('');
-      setQuickApprovalPromptError(null);
-      await refreshTasks();
-      emitTaskChange();
-    } catch (error) {
-      setQuickApprovalPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или отправить задачу на согласование.'));
-      if (error instanceof TaskFileUploadWaitingError) setExternalUploadStatusRevision((value) => value + 1);
-    } finally {
-      setQuickApprovalPromptSaving(false);
     }
   };
 
@@ -6231,12 +6278,13 @@ export function TaskJournal({
     const nextStatus = shouldSendToApproval ? 'onApproval' : status;
 
     if (nextStatus === 'done' && requireCompletionResult && !task.result.trim()) {
-      openCompletionPrompt(task);
+      openCompletionPrompt(task, 'done');
       return;
     }
 
-    if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval') && requireCompletionResult && !task.result.trim()) {
-      openQuickApprovalPrompt(task);
+    if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval')
+      && ((requireCompletionResult && !task.result.trim()) || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings)))) {
+      openCompletionPrompt(task, 'onApproval');
       return;
     }
 
@@ -6807,7 +6855,7 @@ export function TaskJournal({
             onSave={handleSave}
             onTaskUpdated={handleTaskUpdated}
             onResultSave={handleResultSave}
-            onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
+            onCompleteWithoutApproval={completeCardWithoutApproval}
             onApprovalDecision={handleApprovalDecision}
             onReviewDeadlineChange={(task, request) => {
               openDeadlineChangeDecisionPrompt(task, request);
@@ -7869,7 +7917,7 @@ export function TaskJournal({
           onSave={handleSave}
           onTaskUpdated={handleTaskUpdated}
           onResultSave={handleResultSave}
-          onCompleteWithoutApproval={(task) => openCompletionPrompt(task, true)}
+          onCompleteWithoutApproval={completeCardWithoutApproval}
           onApprovalDecision={handleApprovalDecision}
           onReviewDeadlineChange={(task, request) => {
             closeTaskModal();
@@ -7914,45 +7962,21 @@ export function TaskJournal({
       ) : null}
       {completionPromptTask ? (
         <TaskCompletionResultPrompt
+          key={completionPromptTask.id}
           task={completionPromptTask}
-          eyebrow={completionExceptionReason === null ? undefined : 'Завершение без согласования'}
-          submitLabel={completionExceptionReason === null ? undefined : 'Подтвердить завершение без согласования'}
-          reason={completionExceptionReason ?? undefined}
-          onReasonChange={(value) => {
-            setCompletionExceptionReason(value);
-            setCompletionPromptError(null);
-          }}
+          forApproval={completionTarget === 'onApproval'}
+          preview={listPreview}
+          canUseException={listExceptionAllowed}
           result={completionPromptResult}
           error={completionPromptError}
           saving={completionPromptSaving}
           onResultChange={(value) => {
             setCompletionPromptResult(value);
-            if (completionPromptError) {
-              setCompletionPromptError(null);
-            }
+            if (completionPromptError) setCompletionPromptError(null);
           }}
           requireCompletionResult={requireCompletionResult}
-          onSubmit={(files) => void submitCompletionPrompt(files)}
-          onClose={closeCompletionPrompt}
-        />
-      ) : null}
-      {quickApprovalPromptTask ? (
-        <TaskCompletionResultPrompt
-          task={quickApprovalPromptTask}
-          eyebrow="Отправка на согласование"
-          submitLabel="Отправить на согласование"
-          result={quickApprovalPromptResult}
-          error={quickApprovalPromptError}
-          saving={quickApprovalPromptSaving}
-          onResultChange={(value) => {
-            setQuickApprovalPromptResult(value);
-            if (quickApprovalPromptError) {
-              setQuickApprovalPromptError(null);
-            }
-          }}
-          requireCompletionResult={requireCompletionResult}
-          onSubmit={(files) => void submitQuickApprovalPrompt(files)}
-          onClose={closeQuickApprovalPrompt}
+          onSubmit={submitCompletionPrompt}
+          onClose={() => { if (!completionPromptSaving) setCompletionPromptTask(null); }}
         />
       ) : null}
       {taskDecisionDialogs}
@@ -7964,37 +7988,61 @@ export function TaskJournal({
 function TaskCompletionResultPrompt({
   task,
   taskTitle,
-  eyebrow = 'Завершение задачи',
-  submitLabel = 'Завершить задачу',
+  forApproval,
+  preview,
+  canUseException = false,
+  withoutApproval = false,
   result,
   error,
   saving,
   requireCompletionResult,
   onResultChange,
-  reason,
-  onReasonChange,
   onSubmit,
   onClose,
 }: {
   task?: TaskJournalItem;
   taskTitle?: string;
-  eyebrow?: string;
-  submitLabel?: string;
+  forApproval: boolean;
+  preview: CompletionPreview;
+  canUseException?: boolean;
+  withoutApproval?: boolean;
   result: string;
   error: string | null;
   saving: boolean;
   requireCompletionResult: boolean;
   onResultChange: (value: string) => void;
-  reason?: string;
-  onReasonChange?: (value: string) => void;
-  onSubmit: (files: File[]) => void;
+  onSubmit: (files: File[], reason?: string) => Promise<void>;
   onClose: () => void;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
-  const keepsInBillingQueue = task?.billingStatus === 'unbilled'
-    && (eyebrow === 'Завершение задачи' || reason !== undefined);
+  const [reason, setReason] = useState<string | null>(withoutApproval ? '' : null);
+  const [reasonError, setReasonError] = useState(false);
+  const [resultError, setResultError] = useState(false);
+  const submitting = useRef(false);
+  const byException = reason !== null;
+  const eyebrow = byException ? 'Завершение без согласования' : forApproval ? 'Отправка на согласование' : 'Завершение задачи';
+  const submitLabel = byException ? 'Подтвердить завершение без согласования' : forApproval ? 'Отправить на согласование' : 'Завершить задачу';
+  const keepsInBillingQueue = task?.billingStatus === 'unbilled' && (!forApproval || byException);
+  const submitDisabled = saving || (byException ? !canUseException : forApproval && shouldWaitForReviewer(preview));
+  const submit = async () => {
+    if (submitDisabled || submitting.current) return;
+    if (byException && !reason.trim()) {
+      setReasonError(true);
+      return;
+    }
+    if (requireCompletionResult && !result.trim()) {
+      setResultError(true);
+      return;
+    }
+    submitting.current = true;
+    try {
+      await onSubmit(selectedFiles, reason?.trim());
+    } finally {
+      submitting.current = false;
+    }
+  };
 
   const selectFiles = (files: FileList | null) => {
     if (!files?.length) return;
@@ -8041,6 +8089,18 @@ function TaskCompletionResultPrompt({
           </button>
         </div>
 
+        {forApproval && !byException && preview ? (
+          <div className="mt-3">
+            <CompletionRouteNotice preview={preview}
+              hasManualSteps={Boolean(task?.participants?.some((entry) => entry.role === 'approver' && entry.userId != null))}
+              exceptionAction={canUseException ? (
+                <button type="button" disabled={saving} onClick={() => setReason('')}
+                  className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-900">
+                  Завершить без согласования
+                </button>
+              ) : null} />
+          </div>
+        ) : null}
         {keepsInBillingQueue ? (
           <div className="mt-4 flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900" data-testid="task-completion-billing-notice">
             <WalletCards className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
@@ -8051,7 +8111,7 @@ function TaskCompletionResultPrompt({
           </div>
         ) : null}
 
-        {reason !== undefined ? (
+        {byException ? (
           <label className="mt-4 block text-sm font-semibold text-slate-700">
             Причина завершения без согласования
             <textarea
@@ -8061,17 +8121,25 @@ function TaskCompletionResultPrompt({
               rows={3}
               required
               disabled={saving}
-              onChange={(event) => onReasonChange?.(event.target.value)}
+              onChange={(event) => {
+                setReason(event.target.value);
+                setReasonError(false);
+              }}
             />
           </label>
         ) : null}
+        {reasonError ? <p role="alert" className="mt-1 text-sm text-rose-700">Укажите причину завершения без согласования.</p> : null}
+        {byException && !canUseException ? <p role="alert" className="mt-1 text-sm text-rose-700">Завершение без согласования недоступно.</p> : null}
         <label className="mt-5 block text-sm font-semibold text-slate-700" htmlFor="task-completion-result">
           Результат
         </label>
         <textarea
           id="task-completion-result"
           value={result}
-          onChange={(event) => onResultChange(event.target.value)}
+          onChange={(event) => {
+            setResultError(false);
+            onResultChange(event.target.value);
+          }}
           className="mt-2 block w-full max-h-[40vh] min-h-[120px] resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50 sm:min-h-[160px]"
           rows={7}
           placeholder={TASK_COMPLETION_RESULT_HINT}
@@ -8133,6 +8201,9 @@ function TaskCompletionResultPrompt({
             {fileError ? <p className="mt-2 text-sm font-semibold text-rose-600">{fileError}</p> : null}
           </div>
         ) : null}
+        {resultError ? <p role="alert" className="mt-2 text-sm font-semibold text-rose-600">
+          {forApproval && !byException ? TASK_APPROVAL_RESULT_REQUIRED_MESSAGE : TASK_COMPLETION_RESULT_REQUIRED_MESSAGE}
+        </p> : null}
         {error ? <p className="mt-2 text-sm font-semibold text-rose-600">{error}</p> : null}
 
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
@@ -8146,9 +8217,9 @@ function TaskCompletionResultPrompt({
           </button>
           <button
             type="button"
-            onClick={() => onSubmit(selectedFiles)}
-            disabled={saving}
-            className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
+            onClick={() => void submit()}
+            disabled={submitDisabled}
+            className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
           >
             {saving ? 'Сохраняем...' : submitLabel}
           </button>
@@ -9852,7 +9923,12 @@ function TaskBillingEditDialog({
                 {context?.contracts.map((contract) => <option key={contract.id} value={contract.id}>№{contract.number} · {contract.billingMode === 'Fixed' ? 'фиксированная оплата' : 'по факту'}</option>)}
               </SystemSelect>
             ) : null}
-            {!task.clientCaseId ? <p className="text-xs text-slate-600">Клиент и дело нужны для платного учёта и выставления счёта.</p> : null}
+            {!task.clientCaseId && !hasContractContext ? (
+              <p className="text-xs text-slate-600">
+                Для платного учёта нужны контрагент и дело.
+                {task.clientBillingClassification !== 'internal' ? ' Без дела можно выбрать «Неоплачиваемая / внутренняя» и нажать «Сохранить тип оплаты».' : ''}
+              </p>
+            ) : null}
             <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
           </section>
         )}
@@ -11987,7 +12063,7 @@ type TaskModalProps = {
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
   onResultSave: (task: TaskJournalItem, status: TaskJournalStatus, result: string) => Promise<boolean>;
-  onCompleteWithoutApproval: (task: TaskJournalItem) => void;
+  onCompleteWithoutApproval: (task: TaskJournalItem, reason: string, result: string) => Promise<void>;
   onApprovalDecision: (
     taskId: number,
     decision: 'approved' | 'revisionRequested',
@@ -12209,7 +12285,7 @@ function TaskModal({
   const [resultError, setResultError] = useState<string | null>(null);
   const [billingWizardForm, setBillingWizardForm] = useState<TaskForm | null>(null);
   const [billingEditOpen, setBillingEditOpen] = useState(false);
-  const [approvalResultPrompt, setApprovalResultPrompt] = useState<{ form: TaskForm; taskId?: number } | null>(null);
+  const [approvalResultPrompt, setApprovalResultPrompt] = useState<{ form: TaskForm; taskId?: number; withoutApproval?: boolean } | null>(null);
   const [approvalResultPromptResult, setApprovalResultPromptResult] = useState('');
   const [approvalResultPromptError, setApprovalResultPromptError] = useState<string | null>(null);
   const [approvalResultPromptSaving, setApprovalResultPromptSaving] = useState(false);
@@ -12402,9 +12478,6 @@ function TaskModal({
   ) : null;
   const canPrepareCreationMaterials = Boolean(!taskId && !isReadOnly);
   const canPostComment = Boolean(taskId && canPostTaskCommentForCurrentUser(state?.task, currentUserId, canSwitchToEdit));
-  const canSubmitForApproval = Boolean(
-    state?.task && canSubmitTaskForApprovalForCurrentUser(state.task, currentUserId),
-  );
   const hasPendingApprover = approverParticipants.some(
     (participant) => participant.approvalStatus !== 'approved',
   );
@@ -12415,6 +12488,9 @@ function TaskModal({
       && (taskSettings.completionApprovalRequiredUserIds?.includes(userId)
         || (userId === currentUserId && taskSettings.completionApprovalRequiredForCurrentUser))));
   const requiresCompletionApproval = draftRequiresApproval && state?.task?.status !== 'done' && state?.task?.status !== 'approved';
+  const canSubmitForApproval = Boolean(state?.task && canExecutorSubmitTaskForApproval(state.task, currentUserId)
+    && (requiresCompletionApproval || hasPendingApprovers(state.task)
+      || (state.task.authorUserId && state.task.authorUserId !== currentUserId)));
   const shouldSubmitForApproval = hasPendingApprover || requiresCompletionApproval
     || (!canCompleteTask && canSubmitForApproval);
   const canUseWorkflowAction = Boolean(
@@ -12422,6 +12498,12 @@ function TaskModal({
       && state?.task
       && (canCompleteTask || canSubmitForApproval),
   );
+  const previewTask = state?.task && (canUseWorkflowAction || !isReadOnly)
+    && requiresCompletionApproval && !isTaskAwaitingApproval(state.task) && isTaskJournalActive(state.task.status)
+    ? state.task : null;
+  const participantsChanged = Boolean(previewTask && completionParticipantsChanged(previewTask, form));
+  const cardPreview = useCompletionPreview(previewTask, currentUserId, taskSettings, participantsChanged);
+  const canUseException = Boolean(state?.task && mayCompleteWithoutApproval(state.task, currentUserId, taskSettings, cardPreview));
   const canUploadFiles = Boolean(canPrepareCreationMaterials || (taskId && canPostComment));
   const canDeleteFiles = Boolean(taskId && !isReadOnly);
   const isCreationBillingBindingLocked = !taskId
@@ -12631,6 +12713,7 @@ function TaskModal({
   };
 
   const saveWithStatus = async (status: TaskJournalStatus) => {
+    if (taskSavingRef.current || approvalResultPrompt) return;
     const task = state?.task;
     let nextForm = withChangeComment({ ...form, status });
     if (blocksClosingWithMovedDeadline(nextForm)) return;
@@ -12658,12 +12741,19 @@ function TaskModal({
     }
 
     setResultError(null);
-    setForm(nextForm);
     if (isReadOnly && task) {
-      await onResultSave(task, status, nextForm.result);
+      taskSavingRef.current = true;
+      setTaskSaving(true);
+      try {
+        await onResultSave(task, status, nextForm.result);
+      } finally {
+        taskSavingRef.current = false;
+        setTaskSaving(false);
+      }
       return;
     }
 
+    setForm(nextForm);
     await saveTask(nextForm, task?.id);
   };
 
@@ -12691,16 +12781,13 @@ function TaskModal({
   });
 
   const isApprovalResultPromptRequired = (nextForm: TaskForm) =>
-    requireCompletionResult
-    && (nextForm.status === 'onApproval' || nextForm.status === 'overdueApproval')
-    && !nextForm.result.trim();
+    isTaskAwaitingApproval(nextForm)
+    && ((requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(cardPreview));
 
-  const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number) => {
-    if (!isReadOnly) {
-      setForm(nextForm);
-    }
+  const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number, withoutApproval = false) => {
+    if (taskSavingRef.current || approvalResultPrompt) return;
     setResultError(null);
-    setApprovalResultPrompt({ form: nextForm, taskId });
+    setApprovalResultPrompt({ form: nextForm, taskId, withoutApproval });
     setApprovalResultPromptResult(nextForm.result.trim());
     setApprovalResultPromptError(null);
   };
@@ -12712,27 +12799,19 @@ function TaskModal({
     setApprovalResultPromptError(null);
   };
 
-  const submitApprovalResultPrompt = async (files: File[]) => {
-    if (!approvalResultPrompt || approvalResultPromptSaving) return;
-
-    const normalizedResult = approvalResultPromptResult.trim();
-    if (requireCompletionResult && !normalizedResult) {
-      setApprovalResultPromptError(
-        approvalResultPrompt.form.status === 'done'
-          ? TASK_COMPLETION_RESULT_REQUIRED_MESSAGE
-          : TASK_APPROVAL_RESULT_REQUIRED_MESSAGE,
-      );
-      return;
-    }
+  const submitApprovalResultPrompt = async (files: File[], reason?: string) => {
+    if (!approvalResultPrompt || approvalResultPromptSaving || taskSavingRef.current) return;
+    if (reason && (!canUseException || !state?.task)) return;
+    if (!reason && isTaskAwaitingApproval(approvalResultPrompt.form) && shouldWaitForReviewer(cardPreview)) return;
 
     const nextForm = {
       ...approvalResultPrompt.form,
-      result: normalizedResult,
+      result: approvalResultPromptResult.trim(),
     };
 
+    taskSavingRef.current = true;
     setApprovalResultPromptSaving(true);
     setResultError(null);
-    setForm(nextForm);
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
       if (files.length > 0) {
@@ -12741,6 +12820,10 @@ function TaskModal({
           return;
         }
         await uploadTaskCompletionFiles(existingTaskId, files);
+      }
+      if (reason && state?.task) {
+        await onCompleteWithoutApproval(state.task, reason, nextForm.result);
+        return;
       }
       const saved = isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
@@ -12756,11 +12839,13 @@ function TaskModal({
       setApprovalResultPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или сохранить результат задачи.'));
       if (error instanceof TaskFileUploadWaitingError) setUploadStatusRevision((value) => value + 1);
     } finally {
+      taskSavingRef.current = false;
       setApprovalResultPromptSaving(false);
     }
   };
 
   const handleSaveForm = async () => {
+    if (taskSavingRef.current || approvalResultPrompt) return;
     let nextForm = withChangeComment();
     if (blocksClosingWithMovedDeadline(nextForm)) return;
     const removedAllApproversFromActiveApproval = Boolean(
@@ -12851,7 +12936,7 @@ function TaskModal({
   const handleCompletionAction = async () => {
     const task = state?.task;
     if (task && isTaskAwaitingApproval(task)) {
-      if (taskSettings.approvalQuickActionMode === 'completionButton' && currentApprovalParticipant) {
+      if (!approvalCompletionDisabled && taskSettings.approvalQuickActionMode === 'completionButton' && currentApprovalParticipant) {
         handleApproveParticipant(currentApprovalParticipant);
       }
       return;
@@ -13008,7 +13093,8 @@ function TaskModal({
   const selfApprovalBlocked = Boolean(state?.task && currentUserId && requiresCompletionApproval
     && isTaskExecutorForUser(state.task, currentUserId));
   const approvalCompletionDisabled = isAwaitingApproval
-    && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant || selfApprovalBlocked);
+    && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant
+      || currentApprovalParticipant.userId !== currentUserId || selfApprovalBlocked);
   const completionButtonLabel = isAwaitingApproval
     ? approvalCompletionDisabled
       ? 'Задача находится на согласовании'
@@ -13019,16 +13105,16 @@ function TaskModal({
   const compactCompletionButtonLabel = isAwaitingApproval ? 'Согласование' : completionButtonLabel;
   const canChooseApprovalSubmission = canSubmitForApproval && !shouldSubmitForApproval;
   const exceptionTask = state?.task;
-  const completionExceptionAction = exceptionTask && currentUserId && taskSettings.canCompleteWithoutApproval
-    && isTaskJournalActive(exceptionTask.status) && exceptionTask.status !== 'approved'
-    && !isTaskExecutorForUser(exceptionTask, currentUserId)
-    && (exceptionTask.assigneeUserId || getTaskParticipants(exceptionTask, 'assignee').some((entry) => entry.userId != null))
-    && (requiresTaskCompletionApproval(exceptionTask, taskSettings) || hasPendingApprovers(exceptionTask)) ? (
-      <button type="button" onClick={() => onCompleteWithoutApproval(exceptionTask)}
+  const completionExceptionAction = exceptionTask && canUseException ? (
+      <button type="button" disabled={taskSaving} onClick={() => openApprovalResultPrompt(form, exceptionTask.id, true)}
         className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700">
         Завершить без согласования
       </button>
     ) : null;
+  const routeNotice = cardPreview ? (
+    <CompletionRouteNotice preview={cardPreview} exceptionAction={completionExceptionAction}
+      hasManualSteps={approverParticipants.some((entry) => entry.userId != null)} />
+  ) : null;
   const executorTaskInProgress = state?.task?.status === 'inProgress';
   const focusExecutorComment = () => {
     setActiveDetailsTab('comments');
@@ -13120,9 +13206,9 @@ function TaskModal({
               Работа выполнена — отправить на согласование
             </button>
           </div>
-          <p className="text-xs leading-5 text-violet-800">
+          {!requiresCompletionApproval ? <p className="text-xs leading-5 text-violet-800">
             Если отдельный согласующий не выбран, результат автоматически получит постановщик задачи. Он завершит задачу или вернёт её с замечанием.
-          </p>
+          </p> : null}
         </div>
       ) : null}
     </section>
@@ -13622,6 +13708,7 @@ function TaskModal({
   };
   const canShowApprovalActions = Boolean(
     state?.task
+    && isTaskAwaitingApproval(state.task)
     && (form.status === 'onApproval' || form.status === 'overdueApproval')
     && currentApprovalParticipant
     && currentApprovalParticipant.userId === currentUserId
@@ -13860,8 +13947,10 @@ function TaskModal({
     <TaskCompletionResultPrompt
       task={state?.task}
       taskTitle={approvalResultPrompt.form.title}
-      eyebrow={approvalResultPrompt.form.status === 'done' ? 'Завершение задачи' : 'Отправка на согласование'}
-      submitLabel={approvalResultPrompt.form.status === 'done' ? 'Завершить задачу' : 'Отправить на согласование'}
+      forApproval={isTaskAwaitingApproval(approvalResultPrompt.form)}
+      preview={cardPreview}
+      canUseException={canUseException}
+      withoutApproval={approvalResultPrompt.withoutApproval}
       result={approvalResultPromptResult}
       error={approvalResultPromptError}
       saving={approvalResultPromptSaving}
@@ -13872,7 +13961,7 @@ function TaskModal({
           setApprovalResultPromptError(null);
         }
       }}
-      onSubmit={(files) => void submitApprovalResultPrompt(files)}
+      onSubmit={submitApprovalResultPrompt}
       onClose={closeApprovalResultPrompt}
     />
   ) : null;
@@ -14583,6 +14672,7 @@ function TaskModal({
                   Отправить на согласование
                 </button>
               ) : null}
+              {routeNotice}
               {executorWorkflowHint}
               <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-2">
                 <ModernTaskQuickField icon={<UsersRound className="h-4 w-4" />} label="Исполнители">
@@ -14990,7 +15080,7 @@ function TaskModal({
                   Отправить на согласование
                 </button>
               ) : null}
-              {completionExceptionAction}
+              {cardPreview?.state !== 'blocked' ? completionExceptionAction : null}
               {canUseWorkflowAction || isAwaitingApproval ? (
                 <button type="button" onClick={() => void handleCompletionAction()} disabled={approvalCompletionDisabled} title={completionButtonLabel} className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
                   {completionButtonLabel}
@@ -15256,6 +15346,7 @@ function TaskModal({
             </Field>
             <Field label="Исполнители">
               {renderAssigneeControl()}
+              {routeNotice ? <div className="mt-2">{routeNotice}</div> : null}
             </Field>
             <Field label="Постановщик">
               {state?.task && isAdminUser ? (
@@ -15599,7 +15690,7 @@ function TaskModal({
                 <div className="mt-3 space-y-2">
                   {orderedApproverParticipants
                     .map((participant, index) => {
-                      const isCurrentApprover = !selfApprovalBlocked && participant === currentApprovalParticipant && participant.userId === currentUserId;
+                      const isCurrentApprover = canShowApprovalActions && participant === currentApprovalParticipant;
                       const statusLabel =
                         participant.approvalStatus === 'approved'
                           ? 'Согласовано'
@@ -16058,7 +16149,7 @@ function TaskModal({
               Отправить на согласование
             </button>
           ) : null}
-          {completionExceptionAction}
+          {cardPreview?.state !== 'blocked' ? completionExceptionAction : null}
           {canUseWorkflowAction || isAwaitingApproval ? (
             <button type="button" onClick={() => void handleCompletionAction()} disabled={approvalCompletionDisabled} title={completionButtonLabel} className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500">
               {completionButtonLabel}

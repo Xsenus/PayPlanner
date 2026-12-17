@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDialog } from '../../hooks/useDialog';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
@@ -41,6 +42,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
+import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent } from '../../services/authService';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -82,6 +84,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed, moneyBalanceComparisonKey, moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
+import { VAT_PERCENT_RATES } from '../../utils/vatRates';
 
 type MoneyTab = MoneyOperationSource | 'Total';
 
@@ -1763,6 +1766,69 @@ function CashOrdersPanel({
 
 type InvoiceCandidatePagePosition = { operation: MoneyOperation | null; cursor: string | null; previousCursors: (string | null)[] };
 
+type InvoiceVatLink = {
+  actorScope: string;
+  invoiceId: number;
+  companyId: number;
+  moneyAccountId: number;
+  direction: 'Income' | 'Expense';
+  source: 'Bank' | 'Cash';
+};
+
+type InvoiceVatCheck = { isCurrent: () => boolean } & (
+  | { state: 'loading' | 'error' | 'mixed' | 'unspecified' }
+  | { state: 'single'; rate: number | null; applied: boolean }
+);
+
+function useInvoiceVatCheck(link: InvoiceVatLink | null) {
+  const scope = JSON.stringify(link);
+  const owner = useAsyncOperationOwner(scope);
+  const request = useRef<AbortController | null>(null);
+  const [result, setResult] = useState<InvoiceVatCheck | null>(null);
+  useEffect(() => () => request.current?.abort(), [scope]);
+
+  const check = async () => {
+    if (!link) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const epoch = owner.capture();
+    const active = () => !controller.signal.aborted && owner.isCurrent(epoch);
+    try {
+      const session = captureAuthSessionIdentity();
+      const isCurrent = () => active() && isAuthSessionIdentityCurrent(session);
+      if (!session.authenticated || !isCurrent()) throw new Error('Session unavailable');
+      setResult({ state: 'loading', isCurrent });
+      const data = await apiService.getMoneyInvoiceVat(link.invoiceId, link.moneyAccountId, link.direction, link.source, controller.signal);
+      if (!isCurrent()) {
+        if (active()) setResult(null);
+        return;
+      }
+      if (data.invoiceId !== link.invoiceId || data.moneyAccountId !== link.moneyAccountId || data.companyId !== link.companyId
+        || data.source !== link.source || data.direction !== link.direction) throw new Error('Invoice link changed');
+      if (data.state === 'mixed' || data.state === 'unspecified') {
+        setResult({ state: data.state, isCurrent });
+        return;
+      }
+      const rate = data.rate === 'none' ? null : VAT_PERCENT_RATES.find(value => String(value) === data.rate);
+      if (data.state !== 'single' || rate === undefined) throw new Error('Unsupported VAT rate');
+      setResult({ state: 'single', rate, applied: false, isCurrent });
+    } catch {
+      if (active()) setResult({ state: 'error', isCurrent: active });
+    }
+  };
+
+  const current = result?.isCurrent() ? result : null;
+  const apply = (applied: boolean) => {
+    if (current?.state === 'single') setResult(current.isCurrent() ? { ...current, applied } : null);
+  };
+  return { current, check, apply };
+}
+
+function moneyVatLabel(rate?: number | null) {
+  return rate == null ? 'Без НДС' : `${String(rate).replace('.', ',')}%`;
+}
+
 function MoneyOperationModal({
   source,
   initialData,
@@ -1775,6 +1841,7 @@ function MoneyOperationModal({
   onSave,
   isSaving,
   preserveBankFact = false,
+  invoiceVatScope,
 }: {
   source: MoneyOperationSource;
   initialData?: MoneyOperation | null;
@@ -1787,6 +1854,7 @@ function MoneyOperationModal({
   onSave: (payload: MoneyOperation) => Promise<void>;
   isSaving: boolean;
   preserveBankFact?: boolean;
+  invoiceVatScope?: string;
 }) {
   const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
   const [error, setError] = useState<string | null>(null);
@@ -1822,8 +1890,28 @@ function MoneyOperationModal({
   const financialFieldsLocked = appliedInvoiceLocked || Boolean(initialData && !matchingAccountAvailable);
   const bankFactFieldsLocked = financialFieldsLocked || preserveBankFact;
   const operationCurrency = form.currency?.trim().toUpperCase() || null;
+  const savedVatRate = initialData?.vatRate;
+  const vatRates = savedVatRate != null && !VAT_PERCENT_RATES.includes(savedVatRate)
+    ? [...VAT_PERCENT_RATES, savedVatRate]
+    : VAT_PERCENT_RATES;
   const invoiceCurrencyConfirmed = operationCurrency === 'RUB';
   const invoiceMatchingLocked = financialFieldsLocked || !invoiceCurrencyConfirmed;
+  const vatAccount = open && invoiceVatScope && !initialData && !preserveBankFact
+    ? sourceMoneyAccounts.find(account => account.id === form.moneyAccountId)
+    : undefined;
+  const vatLink: InvoiceVatLink | null = invoiceVatScope && vatAccount?.companyId && vatAccount.currency?.trim().toUpperCase() === 'RUB'
+    && !invoiceMatchingLocked && form.matchStatus === 'Matched' && form.accountingType === 'Fact'
+    && (source === 'Bank' || source === 'Cash') && source === form.source
+    && (form.direction === 'Income' || form.direction === 'Expense')
+    && form.linkedInvoiceId && Number.isSafeInteger(form.linkedInvoiceId) && form.linkedInvoiceId > 0 && form.linkedInvoiceId <= 2147483647
+    ? { actorScope: invoiceVatScope, companyId: vatAccount.companyId, moneyAccountId: vatAccount.id,
+      source, direction: form.direction, invoiceId: form.linkedInvoiceId }
+    : null;
+  const { current: vatCheck, check: checkInvoiceVat, apply: applyInvoiceVat } = useInvoiceVatCheck(vatLink);
+  // Перенос относится только к проверенной привязке. Ручной выбор остаётся в форме.
+  const appliedVat = vatCheck?.state === 'single' && vatCheck.applied ? vatCheck : null;
+  const selectedVatRate = appliedVat ? appliedVat.rate : form.vatRate;
+  const selectedVatAmount = appliedVat ? calculateVatAmount(form.amount, appliedVat.rate) : form.vatAmount;
   const transferTargetAccounts = useMemo(
     () => activeMoneyAccounts.filter((account) => account.id !== form.moneyAccountId),
     [activeMoneyAccounts, form.moneyAccountId],
@@ -1933,6 +2021,7 @@ function MoneyOperationModal({
     }));
   };
   const setVatRate = (vatRate: number | null) => {
+    applyInvoiceVat(false);
     setForm((prev) => ({
       ...prev,
       vatRate,
@@ -2044,9 +2133,15 @@ function MoneyOperationModal({
       }
     }
 
+    if (appliedVat && !appliedVat.isCurrent()) {
+      setError('Привязка изменилась. Сверьте НДС со счётом ещё раз.');
+      return;
+    }
     try {
       await onSave({
         ...form,
+        vatRate: selectedVatRate,
+        vatAmount: selectedVatAmount,
         date: fromInputToApiDate(form.date) ?? form.date,
         recognitionDate: fromInputToApiDate(form.recognitionDate) ?? '',
       });
@@ -2273,22 +2368,21 @@ function MoneyOperationModal({
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               НДС, %
               <SystemSelect
-                value={form.vatRate ?? ''}
+                aria-label="НДС, %"
+                value={selectedVatRate ?? ''}
                 onChange={(event) => setVatRate(event.target.value === '' ? null : Number(event.target.value))}
                 className="rounded-lg border border-slate-200 px-3 py-2 focus:border-blue-500 focus:outline-none">
                 <option value="">Без НДС</option>
-                <option value="0">0%</option>
-                <option value="5">5%</option>
-                <option value="7">7%</option>
-                <option value="10">10%</option>
-                <option value="20">20%</option>
+                {vatRates.map(rate => (
+                  <option key={rate} value={rate}>{moneyVatLabel(rate)}</option>
+                ))}
               </SystemSelect>
             </label>
             <label className="flex flex-col gap-1 text-sm text-slate-600">
               Сумма НДС
               <input
                 type="number"
-                value={form.vatAmount ?? ''}
+                value={selectedVatAmount ?? ''}
                 readOnly
                 className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-600"
               />
@@ -2412,6 +2506,41 @@ function MoneyOperationModal({
                     Сейчас привязано: счёт {form.linkedInvoiceNumber}
                     {form.linkedInvoiceDate ? ` от ${formatDate(form.linkedInvoiceDate)}` : ''}
                   </p>
+                )}
+                {vatLink && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-blue-950">
+                    {!appliedVat && (
+                      <button type="button" disabled={isSaving || vatCheck?.state === 'loading'} onClick={() => void checkInvoiceVat()}
+                        className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-blue-800 disabled:opacity-50">
+                        {vatCheck?.state === 'loading' ? 'Проверяем НДС…' : 'Сверить НДС со счётом'}
+                      </button>
+                    )}
+                    {vatCheck?.state === 'error' && (
+                      <p role="alert" className="text-amber-900">Не удалось сверить НДС. Проверьте ID счёта и организацию или укажите ставку вручную.</p>
+                    )}
+                    {(vatCheck?.state === 'mixed' || vatCheck?.state === 'unspecified') && (
+                      <p role="status" className="text-amber-900">
+                        {vatCheck.state === 'mixed' ? 'У позиций разные ставки НДС или часть ставок не указана.' : 'В счёте нет указанной ставки НДС.'}
+                        {' '}Единой ставки нет. При частичной оплате сверьте оплачиваемые позиции.
+                      </p>
+                    )}
+                    {vatCheck?.state === 'single' && (
+                      <>
+                        <p role="status">
+                          {appliedVat ? 'Применена ставка из счёта' : 'В счёте'} {moneyVatLabel(vatCheck.rate)}.
+                          {!appliedVat && ` В операции ${moneyVatLabel(form.vatRate)}.`}
+                          {form.amount > 0
+                            ? ` НДС с ${formatMoney(form.amount)} ₽ по ставке счёта составит ${formatMoney(calculateVatAmount(form.amount, vatCheck.rate) ?? 0)} ₽.`
+                            : ' Укажите сумму операции.'}
+                        </p>
+                        <button type="button" disabled={isSaving || (!appliedVat && !(form.amount > 0))}
+                          onClick={() => applyInvoiceVat(!appliedVat)}
+                          className="rounded-lg bg-blue-600 px-3 py-1.5 font-medium text-white disabled:opacity-50">
+                          {appliedVat ? 'Отменить перенос' : `Применить ${moneyVatLabel(vatCheck.rate)}`}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
                 {appliedInvoiceLocked && (
                   <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -6821,6 +6950,9 @@ export function MoneyOperations({
       />
       <MoneyOperationModal
         source={apiSource ?? 'Bank'}
+        invoiceVatScope={modalOpen && !editingOperation && (source === 'Bank' || source === 'Cash') && user?.id
+          && canCreateMoneyOperations && permissions.payments.canView && canOpenLinkedAccounts && permissions.accounts.canEdit
+          ? JSON.stringify([user.id, user.role?.id, user.companyIds, permissions.payments, permissions.accounts]) : undefined}
         initialData={editingOperation}
         moneyAccounts={moneyAccounts}
         preferredMoneyAccountId={moneyAccountId === '' ? undefined : moneyAccountId}

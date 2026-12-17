@@ -18,6 +18,195 @@ namespace PayPlanner.Api.Tests;
 
 public partial class TasksControllerTests
 {
+    [Theory]
+    [InlineData("status", true)]
+    [InlineData("status", false)]
+    [InlineData("edit", false)]
+    [InlineData("bulk", true)]
+    public async Task CompletionApprovalUsesIndependentBackupWhenManagerSubmitsForExecutor(string entry, bool selfAssigned)
+    {
+        await using var db = await CreateContextAsync();
+        var manager = await CreateAdminUserAsync(db, "manager@example.test", "Руководитель");
+        var executor = await CreateTaskUserAsync(db, "executor@example.test", "Исполнитель", canEdit: true);
+        var backup = await CreateTaskUserAsync(db, "backup@example.test", "Заместитель", canEdit: false);
+        var client = await CreateClientAsync(db, "Учебный пример");
+        var task = await CreateTaskAsync(db, selfAssigned ? executor.Id : manager.Id, client.Id, executor.Id);
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, manager);
+        var worker = CreateController(db, notifications, executor);
+        var settings = new TaskJournalSettingsRequest
+        {
+            CompletionApprovalMode = "selected",
+            CompletionApprovalRequiredUserIds = [executor.Id],
+            CompletionApprovalReviewerUserId = manager.Id,
+        };
+        ApprovalOk(await controller.UpdateSettings(settings, default));
+        var unavailable = ApprovalOk(await controller.GetCompletionRoute(task.Id, default));
+        Assert.True(unavailable.Required);
+        Assert.False(unavailable.CanCompleteWithoutApproval);
+        Assert.Null(unavailable.ReviewerName);
+        Assert.Contains("резервного", unavailable.Message);
+        var submit = new UpdateTaskJournalStatusRequest { Status = "onApproval", Result = "Готово" };
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateStatus(task.Id, submit, default)).Result);
+        Assert.Equal("new", task.Status);
+        Assert.Null(task.Result);
+
+        settings.CompletionApprovalBackupUserId = backup.Id;
+        ApprovalOk(await controller.UpdateSettings(settings, default));
+        var preview = ApprovalOk(await controller.GetCompletionRoute(task.Id, default));
+        Assert.Equal("backup", preview.Source);
+        Assert.Equal(backup.FullName, preview.ReviewerName);
+        Assert.Null(preview.Message);
+        Assert.False(preview.CanCompleteWithoutApproval);
+        Assert.Null(ApprovalOk(await worker.GetSettings(default)).CompletionApprovalBackupUserId);
+        var own = ApprovalOk(await worker.GetCompletionRoute(task.Id, default));
+        Assert.Equal(manager.FullName, own.ReviewerName);
+        Assert.False(own.CanCompleteWithoutApproval);
+        Assert.Empty(await db.TaskJournalParticipants.Where(item => item.Role == "approver").ToListAsync());
+
+        if (entry == "edit")
+        {
+            ApprovalOk(await controller.UpdateTask(task.Id, new UpsertTaskJournalItemRequest
+            {
+                ClientId = client.Id,
+                Title = task.Title,
+                DueAt = task.DueAt,
+                AssigneeUserId = executor.Id,
+                Status = submit.Status,
+                Result = submit.Result,
+            }, default));
+        }
+        else if (entry == "bulk")
+        {
+            var response = await controller.BulkUpdateTasks(new() { Ids = [task.Id], Status = submit.Status, Result = submit.Result }, default);
+            Assert.Equal(1, GetAnonymousInt(Assert.IsType<OkObjectResult>(response.Result).Value, "updated"));
+        }
+        else
+        {
+            ApprovalOk(await controller.UpdateStatus(task.Id, submit, default));
+        }
+
+        db.ChangeTracker.Clear();
+        var saved = await db.TaskJournalItems.AsNoTracking().Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("onApproval", saved.Status);
+        Assert.Equal(submit.Result, saved.Result);
+        var reviewer = Assert.Single(saved.Participants, item => item.Role == "approver");
+        Assert.Equal(backup.Id, reviewer.UserId);
+        Assert.Equal("pending", reviewer.ApprovalStatus);
+        Assert.False(ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).Required);
+        var decision = new UpdateTaskJournalApprovalRequest { ParticipantId = reviewer.Id, Decision = "approved", FinalAction = "complete" };
+        Assert.IsType<ForbidResult>((await controller.UpdateApproval(task.Id, decision, default)).Result);
+        Assert.Equal("done", ApprovalOk(await CreateController(db, notifications, backup).UpdateApproval(task.Id, decision, default)).Status);
+    }
+
+    [Fact]
+    public async Task CompletionApprovalOrderSettingsAreValidatedAndCannotGrantAccessToAnIneligibleBackup()
+    {
+        await using var db = await CreateContextAsync();
+        var manager = await CreateAdminUserAsync(db, "manager@example.test", "Руководитель");
+        var executor = await CreateTaskUserAsync(db, "executor@example.test", "Исполнитель", canEdit: true);
+        var author = await CreateTaskUserAsync(db, "author@example.test", "Автор", canEdit: true);
+        var backup = await CreateTaskUserAsync(db, "backup@example.test", "Заместитель", canEdit: false);
+        var task = await CreateTaskAsync(db, author.Id, null, executor.Id);
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, manager);
+        var worker = CreateController(db, notifications, executor);
+        var settings = new TaskJournalSettingsRequest
+        {
+            CompletionApprovalMode = "all",
+            CompletionApprovalReviewerUserId = manager.Id,
+            CompletionApprovalBackupUserId = backup.Id,
+        };
+        Assert.IsType<ForbidResult>((await worker.UpdateSettings(settings, default)).Result);
+        Assert.Equal("authorFirst", ApprovalOk(await controller.UpdateSettings(settings, default)).CompletionApprovalOrder);
+        Assert.Equal("author", ApprovalOk(await worker.GetCompletionRoute(task.Id, default)).Source);
+        settings.CompletionApprovalOrder = "managerFirst";
+        ApprovalOk(await controller.UpdateSettings(settings, default));
+        Assert.Equal("manager", ApprovalOk(await worker.GetCompletionRoute(task.Id, default)).Source);
+        Assert.Equal("author", ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).Source);
+        settings.CompletionApprovalOrder = "managerOnly";
+        ApprovalOk(await controller.UpdateSettings(settings, default));
+        var preserved = ApprovalOk(await controller.UpdateSettings(new TaskJournalSettingsRequest(), default));
+        Assert.Equal("managerOnly", preserved.CompletionApprovalOrder);
+        Assert.Equal(backup.Id, preserved.CompletionApprovalBackupUserId);
+        Assert.Equal("backup", ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).Source);
+        Assert.IsType<NotFoundResult>((await controller.GetCompletionRoute(int.MaxValue, default)).Result);
+        var withoutAccess = CreateController(db, notifications, backup);
+        Assert.IsType<NotFoundResult>((await withoutAccess.GetCompletionRoute(task.Id, default)).Result);
+
+        settings.CompletionApprovalOrder = "unknown";
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateSettings(settings, default)).Result);
+        settings.CompletionApprovalOrder = "managerOnly";
+        foreach (var invalid in new[] { -1, manager.Id, int.MaxValue })
+        {
+            settings.CompletionApprovalBackupUserId = invalid;
+            Assert.IsType<BadRequestObjectResult>((await controller.UpdateSettings(settings, default)).Result);
+        }
+        settings.CompletionApprovalBackupUserId = backup.Id;
+        // A valid preview cannot authorize a later submission after access is lost.
+        backup.IsActive = false;
+        await db.SaveChangesAsync();
+        var submit = new UpdateTaskJournalStatusRequest { Status = "onApproval", Result = "Готово" };
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateStatus(task.Id, submit, default)).Result);
+        Assert.Null(ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).ReviewerName);
+        settings.CompletionApprovalMode = "off";
+        var disabled = ApprovalOk(await controller.UpdateSettings(settings, default));
+        Assert.Equal("off", disabled.CompletionApprovalMode);
+        Assert.Equal(backup.Id, disabled.CompletionApprovalBackupUserId);
+        settings.CompletionApprovalMode = "all";
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateSettings(settings, default)).Result);
+        settings.CompletionApprovalBackupUserId = executor.Id;
+        ApprovalOk(await controller.UpdateSettings(settings, default));
+        Assert.Null(ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).ReviewerName);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateStatus(task.Id, submit, default)).Result);
+        settings.CompletionApprovalBackupUserId = 0;
+        Assert.Null(ApprovalOk(await controller.UpdateSettings(settings, default)).CompletionApprovalBackupUserId);
+        Assert.Null(ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).ReviewerName);
+        Assert.Equal("new", task.Status);
+        Assert.Null(task.Result);
+    }
+
+    [Fact]
+    public async Task CompletionApprovalPreviewRespectsSeparateDirectCompletionPermission()
+    {
+        await using var db = await CreateContextAsync();
+        var manager = await CreateAdminUserAsync(db, "exception-manager@example.test", "Руководитель");
+        var worker = await CreateTaskUserAsync(db, "exception-executor@example.test", "Исполнитель", canEdit: false);
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = manager.RoleId,
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            CanCompleteOthers = true,
+        });
+        await db.SaveChangesAsync();
+        var task = await CreateTaskAsync(db, worker.Id, null, worker.Id);
+        var notifications = new RecordingNotificationService();
+        var managerApi = CreateController(db, notifications, manager);
+        var config = new TaskJournalSettingsRequest
+        {
+            CompletionApprovalMode = "all",
+            CompletionApprovalReviewerUserId = manager.Id,
+            AllowAdminCompleteAnyTask = false,
+        };
+        ApprovalOk(await managerApi.UpdateSettings(config, default));
+        Assert.False(ApprovalOk(await managerApi.GetCompletionRoute(task.Id, default)).CanCompleteWithoutApproval);
+        config.AllowAdminCompleteAnyTask = true;
+        ApprovalOk(await managerApi.UpdateSettings(config, default));
+        var exception = ApprovalOk(await managerApi.GetCompletionRoute(task.Id, default));
+        Assert.True(exception.CanCompleteWithoutApproval);
+        Assert.Null(exception.ReviewerName);
+        var regular = ApprovalOk(await CreateController(db, notifications, worker).GetCompletionRoute(task.Id, default));
+        Assert.Equal("manager", regular.Source);
+        Assert.False(regular.CanCompleteWithoutApproval);
+        Assert.IsType<BadRequestObjectResult>((await managerApi.CompleteWithoutApproval(task.Id,
+            new CompleteTaskWithoutApprovalRequest { Reason = " ", Result = "Проверено" }, default)).Result);
+        var completed = ApprovalOk(await managerApi.CompleteWithoutApproval(task.Id,
+            new CompleteTaskWithoutApprovalRequest { Reason = "Работа принята лично", Result = "Проверено" }, default));
+        Assert.Equal("done", completed.Status);
+        Assert.False(ApprovalOk(await managerApi.GetCompletionRoute(task.Id, default)).CanCompleteWithoutApproval);
+    }
+
     [Fact]
     public async Task CompletionApprovalModesPreserveSelectionAndKeepPolicyPrivate()
     {

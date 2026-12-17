@@ -905,9 +905,10 @@ describe('InvoiceModal integration', () => {
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',
           clientId: '1', legalEntityId: '', expenseClientId: '', expenseLegalEntityId: '', contractId: '', clientCaseReference: '', description: 'Мои правки',
           isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [] },
-        lineItems: [{ id: 'draft-row', name: 'Услуга', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' }], selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [77] };
+        lineItems: [{ id: 'draft-row', name: 'Услуга', quantity: '1', unit: 'шт', price: '1000', vatRate: '0', serviceCategoryId: '', serviceId: '' }], selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [77] };
       const view = render(<InvoiceModal {...current} resumeDraft={resumeDraft} />);
       expect(await screen.findByLabelText('Номер счёта')).toHaveProperty('value', 'ВОССТАНОВЛЕН-91');
+      expect(screen.getByTestId('line-item-vat-rate')).toHaveProperty('value', '0');
       fireEvent.submit(document.getElementById('invoice-edit-form')!);
       await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ billingTaskIds: [77] })));
       current.onSubmit.mockClear();
@@ -5320,6 +5321,91 @@ describe('InvoiceModal integration', () => {
     });
   });
 
+  describe('invoice VAT column', () => {
+    const key = 'pp.accounts.7.invoiceVatColumn.v1';
+    const toggle = () => screen.getByRole('checkbox', { name: 'НДС' });
+    afterEach(() => localStorage.removeItem(key));
+
+    it('remembers the column for this user on invoices without rates, independently of bulk editing', async () => {
+      const props = referenceProps();
+      const view = render(<InvoiceModal {...props} />);
+      expect(toggle()).toHaveProperty('checked', false);
+      expect(screen.queryByTestId('line-item-vat-rate')).toBeNull();
+      fireEvent.click(toggle());
+      expect(screen.getByTestId('line-item-vat-rate')).toHaveProperty('value', '');
+      expect(screen.getByLabelText('Общая ставка НДС')).toHaveProperty('checked', false);
+      expect(screen.queryByText('Применить ко всем позициям')).toBeNull();
+      view.rerender(<InvoiceModal {...props} open={false} />);
+      view.rerender(<InvoiceModal {...props} />);
+      expect(toggle()).toHaveProperty('checked', true);
+      printAuthState.user = { id: 8, role: { id: 1 } };
+      baseAuthSession.replace('actor');
+      view.rerender(<InvoiceModal {...props} />);
+      expect(toggle()).toHaveProperty('checked', false);
+      expect(screen.queryByTestId('line-item-vat-rate')).toBeNull();
+      await act(async () => {});
+    });
+
+    it('reveals existing rates and keeps mixed rates, the invoice amount and the internal flag when saving with the column hidden', async () => {
+      localStorage.setItem(key, 'false');
+      const props = paymentReadProps();
+      const lineItems = ['none', '0', '20', null].map((vatRate, index) => ({
+        name: `Услуга ${index + 1}`, quantity: 1, unit: 'шт', price: 250, vatRate,
+      }));
+      const invoice = { ...props.invoice, lineItems };
+      render(<InvoiceModal {...props} invoice={invoice} presentation="page" />);
+      const preview = await screen.findByRole('region', { name: 'Позиции счета' });
+      expect(within(preview).getByText(/НДС 20%$/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+      expect(toggle()).toHaveProperty('checked', true);
+      expect(localStorage.getItem(key)).toBe('false');
+      const rows = within(screen.getByRole('region', { name: 'Позиции счета' }));
+      fireEvent.change(rows.getAllByTestId('line-item-vat-rate')[2], { target: { value: '22' } });
+      fireEvent.click(toggle());
+      expect(rows.queryByTestId('line-item-vat-rate')).toBeNull();
+      expect(screen.getByText(/Колонка НДС скрыта/)).toBeTruthy();
+      for (const label of ['Без НДС', 'НДС 0%', 'НДС 22%', 'Ставка НДС не задана']) {
+        expect(rows.getByText(label)).toBeTruthy();
+      }
+      fireEvent.click(toggle());
+      expect(rows.getAllByTestId('line-item-vat-rate').map(input => (input as HTMLSelectElement).value))
+        .toEqual(['none', '0', '22', '']);
+      fireEvent.click(toggle());
+      expect(screen.getByText(/Внутренняя отметка для сотрудников/)).toBeTruthy();
+      expect(screen.queryByText(/В печатной форме появится отдельная пометка/)).toBeNull();
+      fireEvent.click(screen.getByRole('checkbox', { name: /Счет не для бухгалтерии/ }));
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
+      const saved = props.onSubmit.mock.lastCall![0] as InvoiceInput;
+      expect(saved).toMatchObject({ amount: 1000, isNotForAccounting: true });
+      expect(saved.lineItems?.map(item => item.vatRate)).toEqual(['none', '0', '22', null]);
+    });
+
+    it('keeps the toggle usable without browser storage', async () => {
+      const { getItem, setItem } = Storage.prototype;
+      const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name) {
+        if (name === key) throw new Error('unavailable');
+        return getItem.call(this, name);
+      });
+      const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name, value) {
+        if (name === key) throw new Error('unavailable');
+        setItem.call(this, name, value);
+      });
+      try {
+        render(<InvoiceModal {...referenceProps()} />);
+        expect(toggle()).toHaveProperty('checked', false);
+        fireEvent.click(toggle());
+        expect(screen.getByTestId('line-item-vat-rate')).toHaveProperty('value', '');
+        expect(read).toHaveBeenCalledWith(key);
+        expect(write).toHaveBeenCalledWith(key, 'true');
+        await act(async () => {});
+      } finally {
+        read.mockRestore();
+        write.mockRestore();
+      }
+    });
+  });
+
   it('previews the unit price discount and common VAT before applying and can undo both', async () => {
     const save = vi.fn();
     render(<InvoiceModal open mode="create" invoice={null} onClose={vi.fn()} onSubmit={save}
@@ -5331,6 +5417,8 @@ describe('InvoiceModal integration', () => {
     fireEvent.click(screen.getByLabelText('Скидка'));
     fireEvent.change(screen.getByLabelText('Скидка в процентах'), { target: { value: '10,5' } });
     fireEvent.click(screen.getByLabelText('Общая ставка НДС'));
+    expect(screen.getByRole('checkbox', { name: 'НДС' })).toHaveProperty('checked', true);
+    expect(localStorage.getItem('pp.accounts.7.invoiceVatColumn.v1')).toBeNull();
     const apply = screen.getByRole('button', { name: 'Применить ко всем позициям' });
     expect(apply).toHaveProperty('disabled', true);
     const [common, line] = screen.getAllByTestId('line-item-vat-rate');

@@ -11,6 +11,7 @@ using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Payments;
+using PayPlanner.Api.Services.Tax;
 using static PayPlanner.Api.Services.Banking.BankStatementImportRules;
 using System.Globalization;
 using System.Net;
@@ -998,6 +999,44 @@ public partial class MoneyOperationsController : ControllerBase
 
         model.ResponsibleUserId = responsibleUserId;
         return null;
+    }
+
+    public sealed record InvoiceVatPreview(int InvoiceId, int MoneyAccountId, int CompanyId,
+        string Direction, string Source, string State, string? Rate);
+
+    [HttpGet("invoice-vat")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<InvoiceVatPreview>> GetInvoiceVat(
+        [FromQuery] int invoiceId, [FromQuery] int moneyAccountId, [FromQuery] string direction,
+        [FromQuery] string source, CancellationToken ct)
+    {
+        if (invoiceId <= 0 || moneyAccountId <= 0 || direction is not ("Income" or "Expense") || source is not ("Cash" or "Bank"))
+            return BadRequest("Выберите счёт, кассу или банк и вид операции.");
+        var money = await ResolveMoneyAccessAsync(ct);
+        if (money?.Permission is not { CanView: true, CanCreate: true }) return Forbid();
+        var accounts = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
+        if (accounts?.Permission is not { CanView: true, CanEdit: true }) return Forbid();
+
+        var accountSource = source == "Cash" ? MoneyOperationSource.Cash : MoneyOperationSource.Bank;
+        var type = direction == "Expense" ? PaymentType.Expense : PaymentType.Income;
+        var available = CompanyMoneyAccounts(money, forNewOperations: true)
+            .Where(account => account.Id == moneyAccountId && account.Source == accountSource && account.Currency == "RUB");
+        // Scope the whole aggregate (including any instalments). The link uses Invoice.Id, never Payment.Id.
+        var headers = InvoicePaymentAccess.ScopeHeaders(_db, accounts)
+            .Where(header => header.InvoiceId == invoiceId && header.Type == type
+                && available.Any(account => account.CompanyId == header.SellerCompanyId));
+        // A preview must reject reversed and fully paid invoices too. Recheck the actual amount at save time.
+        var validation = await ValidateInvoiceBalanceAsync(headers, invoiceId, type, amount: null, ct);
+        if (validation.Error is not null) return NotFound();
+        var rates = await (from header in headers
+                           join line in _db.InvoiceLineItems.AsNoTracking() on header.Id equals line.PaymentId into items
+                           from item in items.DefaultIfEmpty()
+                           select new { header.Id, header.SellerCompanyId, Rate = item == null ? null : item.VatRate })
+            .Distinct().Take(2).ToListAsync(ct);
+        if (rates.Count == 0 || rates[0].SellerCompanyId is not int companyId) return NotFound();
+        var rate = rates.Count == 1 ? VatRates.Normalize(rates[0].Rate) : null;
+        var state = rates.Count > 1 ? "mixed" : rate is null ? "unspecified" : "single";
+        return Ok(new InvoiceVatPreview(invoiceId, moneyAccountId, companyId, direction, source, state, rate));
     }
 
     [HttpGet("{id:int}/invoice-candidates")]
@@ -3158,9 +3197,15 @@ public partial class MoneyOperationsController : ControllerBase
         var access = await ResolveMoneyInvoiceAccessAsync(operation, forWrite: true, ct);
         if (access is null) return new(null, "Счёт недоступен для сверки денежной операции.");
         var paymentType = operation.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income;
-        var eligibleHeaders = await InvoicePaymentAccess.ScopeHeaders(_db, access.Section, access.CompanyId)
-            .Where(payment => payment.InvoiceId == invoiceId && payment.Type == paymentType)
-            .Include(payment => payment.Invoice).ToListAsync(ct);
+        var headers = InvoicePaymentAccess.ScopeHeaders(_db, access.Section, access.CompanyId)
+            .Where(payment => payment.InvoiceId == invoiceId && payment.Type == paymentType);
+        return await ValidateInvoiceBalanceAsync(headers, invoiceId, paymentType, operation.Amount, ct);
+    }
+
+    private async Task<InvoiceLinkValidationResult> ValidateInvoiceBalanceAsync(
+        IQueryable<Payment> headers, int invoiceId, PaymentType paymentType, decimal? amount, CancellationToken ct)
+    {
+        var eligibleHeaders = await headers.Include(payment => payment.Invoice).ToListAsync(ct);
         // Compare exact monetary values for this one invoice on both database providers.
         var invoicePayment = eligibleHeaders.OrderByDescending(payment => payment.Amount).ThenBy(payment => payment.Id).FirstOrDefault();
         if (invoicePayment?.Invoice is not { } invoice)
@@ -3177,7 +3222,7 @@ public partial class MoneyOperationsController : ControllerBase
             : CalculateOutstandingAmount(invoicePayment.Amount, invoicePayment.PaidAmount, invoicePayment.Status);
         if (outstandingAmount <= 0m)
             return new(invoice, "Счёт уже полностью оплачен, привязка денежной операции не выполнена.");
-        if (operation.Amount > outstandingAmount + 0.009m && (paymentType != PaymentType.Income || !invoicePayment.ClientId.HasValue))
+        if (amount.HasValue && amount.Value > outstandingAmount + 0.009m && (paymentType != PaymentType.Income || !invoicePayment.ClientId.HasValue))
         {
             var message = paymentType == PaymentType.Expense
                 ? $"Сумма денежной операции больше остатка по расходному счёту. Остаток: {outstandingAmount:0.00}."

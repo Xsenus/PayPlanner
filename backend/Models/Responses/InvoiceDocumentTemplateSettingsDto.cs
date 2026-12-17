@@ -5,6 +5,7 @@ public class InvoiceDocumentTemplateSettingsDto
     public string ActiveTemplateKey { get; set; } = string.Empty;
     public bool PrintWithSignatureAndSealByDefault { get; set; }
     public bool UseSellerVatWhenUnspecified { get; set; }
+    public bool PrintNotForAccountingMark { get; set; }
     public List<InvoiceDocumentTemplateDto> Templates { get; set; } = new();
     public List<InvoiceDocumentTemplateTokenDto> Tokens { get; set; } = new();
     public string DefaultTemplateHtml { get; set; } = string.Empty;

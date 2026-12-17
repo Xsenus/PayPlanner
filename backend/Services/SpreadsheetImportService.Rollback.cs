@@ -322,16 +322,13 @@ public sealed partial class SpreadsheetImportService
 
     private async Task<bool> RollbackInvoiceAsync(PaymentContext db, SpreadsheetImportBatchOperation operation, CancellationToken cancellationToken)
     {
+        if (operation.RollbackAction is SpreadsheetImportRollbackAction.Deleted or SpreadsheetImportRollbackAction.Restored)
+            return true;
         return await RollbackEntityAsync<Payment, InvoiceSnapshot>(
             db,
             operation,
             cancellationToken,
-            async id => await db.Payments
-                .IgnoreQueryFilters()
-                .Include(item => item.Invoice)
-                .Include(item => item.InvoiceLineItems)
-                .Include(item => item.Responsibles)
-                .FirstOrDefaultAsync(item => item.Id == id, cancellationToken),
+            id => InvoiceSnapshotQuery(db).FirstOrDefaultAsync(item => item.Id == id, cancellationToken),
             entity => SerializeSnapshot(CaptureInvoiceSnapshot(entity)),
             entity => DeleteInvoiceAsync(db, entity, operation.BatchId, cancellationToken),
             (entity, snapshot) => RestoreInvoiceSnapshotAsync(db, entity, snapshot, cancellationToken));

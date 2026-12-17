@@ -41,6 +41,7 @@ const apiMock = vi.hoisted(() => ({
   createTaskJournalItem: vi.fn(),
   updateTaskJournalItem: vi.fn(),
   updateTaskJournalStatus: vi.fn(),
+  getTaskCompletionRoute: vi.fn(),
   completeTaskWithoutApproval: vi.fn(),
   updateTaskJournalControl: vi.fn(),
   bulkUpdateTaskJournalItems: vi.fn(),
@@ -709,6 +710,9 @@ export function setupTaskJournalTests() {
     apiMock.createTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalStatus.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
+    apiMock.getTaskCompletionRoute.mockReset().mockResolvedValue({
+      required: true, reviewerName: 'Руководитель отдела', source: 'manager', canCompleteWithoutApproval: false, message: null,
+    });
     apiMock.completeTaskWithoutApproval.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
     apiMock.updateTaskJournalControl.mockResolvedValue(createTask({ isUnderControl: true }));
     apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });

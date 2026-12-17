@@ -725,7 +725,8 @@ public class TasksController : ControllerBase
             ?? (request.RequireCompletionApproval == true ? "all"
                 : request.RequireCompletionApproval == false && currentCompletionPolicy.Mode != "selected" ? "off" : null);
         var completionReviewerId = request.CompletionApprovalReviewerUserId ?? currentCompletionPolicy.ReviewerUserId;
-        if (requestedCompletionMode is "all" or "selected" || request.CompletionApprovalReviewerUserId.HasValue)
+        var enablingApproval = requestedCompletionMode is "all" or "selected";
+        if (enablingApproval || (request.CompletionApprovalReviewerUserId.HasValue && completionReviewerId != currentCompletionPolicy.ReviewerUserId))
         {
             if (completionReviewerId is not > 0)
                 return BadRequest(new { message = "Выберите руководителя для задач, поставленных себе." });
@@ -733,6 +734,16 @@ public class TasksController : ControllerBase
             if (await FindCompletionReviewerAsync(completionReviewerId.Value, ct) is null)
                 return BadRequest(new { message = "Выбранному руководителю нужен доступ к журналу задач." });
         }
+
+        if (request.CompletionApprovalOrder is not null && !TaskCompletionApprovalPolicy.IsKnownOrder(request.CompletionApprovalOrder))
+            return BadRequest(new { message = "Выберите действующий порядок согласования результата." });
+        // Older clients omit the backup. Only an explicit zero clears it.
+        var backupId = request.CompletionApprovalBackupUserId ?? currentCompletionPolicy.BackupUserId;
+        if (backupId is < 0 || (backupId is > 0 && backupId == completionReviewerId))
+            return BadRequest(new { message = "Резервный согласующий должен отличаться от руководителя." });
+        if (backupId is > 0 && (enablingApproval || backupId != currentCompletionPolicy.BackupUserId)
+            && await FindCompletionReviewerAsync(backupId.Value, ct) is null)
+            return BadRequest(new { message = "Резервному согласующему нужен доступ к журналу задач." });
 
         Dictionary<string, TaskStickerStyle>? normalizedStickerStyles = null;
         if (request.StickerStyles is not null)
@@ -811,6 +822,10 @@ public class TasksController : ControllerBase
         }
         if (request.CompletionApprovalReviewerUserId is > 0)
             await UpsertSystemSettingAsync(CompletionApprovalReviewerSettingKey, request.CompletionApprovalReviewerUserId.Value.ToString(), now, ct);
+        if (request.CompletionApprovalOrder is not null)
+            await UpsertSystemSettingAsync(TaskCompletionApprovalPolicy.OrderKey, request.CompletionApprovalOrder, now, ct);
+        if (request.CompletionApprovalBackupUserId.HasValue)
+            await UpsertSystemSettingAsync(TaskCompletionApprovalPolicy.BackupKey, request.CompletionApprovalBackupUserId.Value.ToString(), now, ct);
         await UpsertSystemSettingAsync(RequireCompletionResultSettingKey, request.RequireCompletionResult ? "true" : "false", now, ct);
         if (request.ObserverManagerRoleIds is not null)
         {
@@ -2714,6 +2729,31 @@ public class TasksController : ControllerBase
         if (task is null) return NotFound();
         var completionPolicy = await GetCompletionApprovalPolicyAsync(ct);
         return Ok(Map(task, completionApprovalRequired: completionPolicy.Requires(CompletionAssigneeIds(task))));
+    }
+
+    [HttpGet("{id:int}/completion-route")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<TaskCompletionRouteDto>> GetCompletionRoute(int id, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!access.IsAdmin && access.Permission?.CanView != true) return Forbid();
+
+        var task = await BuildVisibleTaskBaseQuery(access).AsNoTracking().Include(item => item.Participants)
+            .FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (task is null) return NotFound();
+        var settings = await GetTaskJournalSettingsAsync(ct);
+        if (!CanUpdateTaskStatus(task, access, settings, "onApproval")) return Forbid();
+        if (task.Status is "approved" or "done" or "cancelled" || IsApprovalActiveStatus(task.Status)
+            || !IsCompletionApprovalRequired(settings, CompletionAssigneeIds(task)))
+            return Ok(new TaskCompletionRouteDto(false, null, null, false, null));
+
+        // Advisory only. The mutation resolves the route again under the status lease.
+        var route = await ResolveCompletionApprovalRouteAsync(
+            task.AuthorUserId, CompletionAssigneeIds(task), access, settings, new(), ct);
+        var canComplete = await CanUseCompletionExceptionForTaskAsync(task, access, settings, ct);
+        return Ok(new TaskCompletionRouteDto(true, route?.Reviewer.DisplayName, route?.Source, canComplete,
+            route is null ? CompletionApprovalReviewerUnavailableMessage : null));
     }
 
     [HttpGet("{id:int}/comments")]
@@ -4857,9 +4897,7 @@ public class TasksController : ControllerBase
         string? exceptionReason = null;
         if (completionException is not null)
         {
-            if (!CanUseCompletionException(access, settings) || IsTaskExecutor(entity, access.UserId)
-                || !CompletionAssigneeIds(entity).Any()
-                || !await _db.Users.AsNoTracking().AnyAsync(user => user.Id == access.UserId && user.IsActive && user.IsApproved, ct))
+            if (!await CanUseCompletionExceptionForTaskAsync(entity, access, settings, ct))
                 return Forbid();
             exceptionReason = NormalizeOptional(completionException.Reason);
             if (exceptionReason is null || exceptionReason.Length > 2000)
@@ -7476,6 +7514,7 @@ public class TasksController : ControllerBase
                 item.Key == CompletionApprovalModeSettingKey ||
                 item.Key == CompletionApprovalRequiredUserIdsSettingKey ||
                 item.Key == CompletionApprovalReviewerSettingKey ||
+                item.Key == TaskCompletionApprovalPolicy.BackupKey || item.Key == TaskCompletionApprovalPolicy.OrderKey ||
                 item.Key == RequireCompletionResultSettingKey ||
                 item.Key == DailyOverdueReminderEnabledSettingKey ||
                 item.Key == TaskOverdueEscalation.SettingKey ||
@@ -7543,6 +7582,7 @@ public class TasksController : ControllerBase
         var inactivityDays = Math.Clamp(ParseIntSetting(settings.GetValueOrDefault(CaseInactivityAutomationDaysSettingKey), 14), 1, 365);
         var stickerStyles = ParseTaskStickerStyles(settings.GetValueOrDefault(TaskStickerStylesSettingKey));
         var completionApprovalReviewerUserId = ParseIntSetting(settings.GetValueOrDefault(CompletionApprovalReviewerSettingKey), 0);
+        var completionApprovalOrder = settings.GetValueOrDefault(TaskCompletionApprovalPolicy.OrderKey);
         var completionApprovalMode = ReadCompletionApprovalMode(settings);
         return new TaskJournalSettingsDto
         {
@@ -7555,6 +7595,8 @@ public class TasksController : ControllerBase
             ExecutorCompletionAllowedUserIds = ParseUserIdListSetting(settings.GetValueOrDefault(ExecutorCompletionAllowedUserIdsSettingKey)),
             RequireCompletionApproval = completionApprovalMode == "all",
             CompletionApprovalMode = completionApprovalMode,
+            CompletionApprovalOrder = TaskCompletionApprovalPolicy.IsKnownOrder(completionApprovalOrder) ? completionApprovalOrder! : "authorFirst",
+            CompletionApprovalBackupUserId = ParseIntSetting(settings.GetValueOrDefault(TaskCompletionApprovalPolicy.BackupKey), 0) is > 0 and var backupId ? backupId : null,
             CompletionApprovalRequiredUserIds = ParseUserIdListSetting(settings.GetValueOrDefault(CompletionApprovalRequiredUserIdsSettingKey)),
             CompletionApprovalReviewerUserId = completionApprovalReviewerUserId > 0 ? completionApprovalReviewerUserId : null,
             RequireCompletionResult = ParseBoolSetting(settings.GetValueOrDefault(RequireCompletionResultSettingKey), true),
@@ -10279,7 +10321,7 @@ public class TasksController : ControllerBase
     }
 
     private const string CompletionApprovalRequiredMessage = "Для завершения задачи отправьте результат на согласование.";
-    private const string CompletionApprovalReviewerUnavailableMessage = "Для задачи нужен согласующий, который не является её исполнителем. Попросите администратора проверить руководителя в настройках журнала задач.";
+    private const string CompletionApprovalReviewerUnavailableMessage = "Для задачи нужен согласующий, который не является исполнителем или отправителем результата. Если вы отправляете за исполнителя, попросите его отправить результат самостоятельно. Администратор может назначить резервного согласующего в настройках журнала задач.";
 
     private static string ReadCompletionApprovalMode(IReadOnlyDictionary<string, string> settings)
         => TaskCompletionApprovalPolicy.ReadMode(settings);
@@ -10302,6 +10344,7 @@ public class TasksController : ControllerBase
         if (!access.IsAdmin)
         {
             settings.CompletionApprovalRequiredUserIds = [];
+            settings.CompletionApprovalBackupUserId = null;
             settings.DeadlineChangeReviewerUserId = null;
             settings.DeadlineChangeAdminExceptionRoleIds = null;
             settings.DeadlineChangeAdminOtherAuthorRoleIds = null;
@@ -10338,7 +10381,16 @@ public class TasksController : ControllerBase
         Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct)
     {
         var excluded = assigneeIds.Append(access.UserId).ToHashSet();
-        foreach (var candidate in new[] { authorUserId, settings.CompletionApprovalReviewerUserId }.Distinct())
+        var author = (Id: authorUserId, Source: "author");
+        var manager = (Id: settings.CompletionApprovalReviewerUserId, Source: "manager");
+        var backup = (Id: settings.CompletionApprovalBackupUserId, Source: "backup");
+        (int? Id, string Source)[] candidates = settings.CompletionApprovalOrder switch
+        {
+            "managerFirst" => [manager, author, backup],
+            "managerOnly" => [manager, backup],
+            _ => [author, manager, backup],
+        };
+        foreach (var (candidate, source) in candidates)
         {
             if (!candidate.HasValue || excluded.Contains(candidate.Value)) continue;
             if (!reviewers.TryGetValue(candidate.Value, out var reviewer))
@@ -10346,7 +10398,7 @@ public class TasksController : ControllerBase
                 reviewer = await FindCompletionReviewerAsync(candidate.Value, ct);
                 reviewers[candidate.Value] = reviewer;
             }
-            if (reviewer is not null) return new CompletionApprovalRoute(reviewer, excluded);
+            if (reviewer is not null) return new CompletionApprovalRoute(reviewer, excluded, source);
         }
 
         return null;
@@ -10583,6 +10635,12 @@ public class TasksController : ControllerBase
            && entity.Participants.Any(participant =>
                string.Equals(participant.Role, "approver", StringComparison.OrdinalIgnoreCase)
                && string.Equals(participant.ApprovalStatus, "revisionRequested", StringComparison.OrdinalIgnoreCase));
+
+    private async Task<bool> CanUseCompletionExceptionForTaskAsync(
+        TaskJournalItem task, TaskAccess access, TaskJournalSettingsDto settings, CancellationToken ct)
+        => CanUseCompletionException(access, settings) && !IsTaskExecutor(task, access.UserId)
+           && CompletionAssigneeIds(task).Any()
+           && await _db.Users.AsNoTracking().AnyAsync(user => user.Id == access.UserId && user.IsActive && user.IsApproved, ct);
 
     private static bool CanUseCompletionException(TaskAccess access, TaskJournalSettingsDto settings)
         => access.IsAdmin
@@ -11074,7 +11132,7 @@ public class TasksController : ControllerBase
         RolePermission? Permission,
         DataVisibilityAccess Visibility);
 
-    private sealed record CompletionApprovalRoute(TaskParticipantDraft Reviewer, IReadOnlySet<int> ExcludedUserIds);
+    private sealed record CompletionApprovalRoute(TaskParticipantDraft Reviewer, IReadOnlySet<int> ExcludedUserIds, string Source);
 
     private sealed record TaskParticipantDraft(
         int? UserId,

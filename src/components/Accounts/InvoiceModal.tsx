@@ -170,10 +170,25 @@ type InvoiceCancellationMoneyAction = 'Reject' | 'LeaveAsAdvance' | 'Refund' | '
 type InvoiceCancellationRefundSource = 'Bank' | 'Cash' | 'Card' | 'EMoney';
 type InvoiceAmountReconciliationDecision = 'save' | 'manage' | 'cancel';
 
-const LINE_ITEM_GRID_TEMPLATE =
+const LINE_ITEM_GRID_WITH_VAT =
   'md:grid-cols-[minmax(24rem,2.7fr)_minmax(5.5rem,0.55fr)_minmax(6.5rem,0.7fr)_minmax(8.5rem,0.85fr)_minmax(6.5rem,0.7fr)_minmax(8.5rem,0.85fr)_2.75rem]';
-const LINE_ITEM_GRID_MIN_WIDTH_CLASS = 'md:min-w-[64rem]';
+const LINE_ITEM_GRID_WITHOUT_VAT =
+  'md:grid-cols-[minmax(24rem,2.7fr)_minmax(5.5rem,0.55fr)_minmax(6.5rem,0.7fr)_minmax(8.5rem,0.85fr)_minmax(8.5rem,0.85fr)_2.75rem]';
 const movementAmountFormatter = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function initialVatColumnVisible(rows: LineItem[], storageKey: string | null): boolean {
+  if (rows.some(row => row.vatRate)) return true;
+  try {
+    return storageKey !== null && localStorage.getItem(storageKey) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function lineVatLabel(rate: string | undefined): string {
+  if (!rate) return 'Ставка НДС не задана';
+  return rate === 'none' ? 'Без НДС' : `НДС ${rate}%`;
+}
 
 function formatMoneyValue(value: string | number | null | undefined): string {
   const parsed = parseMoneyInput(value);
@@ -246,8 +261,9 @@ function calculateLineItemAmountValue(
   return formatMoneyDisplayValue(roundLine ? roundedLineTotal(parsedQuantity, parsedPrice) : parsedQuantity * parsedPrice);
 }
 
-function InvoicePriceOptions({ rows, total, apply, pending }: {
+function InvoicePriceOptions({ rows, total, apply, pending, showVatColumn }: {
   pending: { current: boolean };
+  showVatColumn: () => void;
   rows: LineItem[];
   total: (items: LineItem[]) => string;
   apply: (items: LineItem[]) => void;
@@ -291,7 +307,10 @@ function InvoicePriceOptions({ rows, total, apply, pending }: {
           </label>
         )}
         <label className="flex items-center gap-2 font-medium">
-          <input type="checkbox" checked={vat} onChange={event => setVat(event.target.checked)} />
+          <input type="checkbox" checked={vat} onChange={event => {
+            setVat(event.target.checked);
+            if (event.target.checked) showVatColumn();
+          }} />
           Общая ставка НДС
         </label>
         {vat && <div className="w-40"><VatRateSelect value={rate} onChange={setRate} /></div>}
@@ -1097,8 +1116,20 @@ export function InvoiceModal({
     normalizeInvoiceToForm(invoice, defaultClientId, defaultLegalEntityId, defaultResponsibleId, defaultType, defaultExpenseClientId, defaultExpenseLegalEntityId, profileTimeZoneId),
   );
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
+  const vatColumnKey = currentUser?.id ? `pp.accounts.${currentUser.id}.invoiceVatColumn.v1` : null;
+  const [vatColumnVisible, setVatColumnVisible] = useState(false);
+  const lineItemGrid = vatColumnVisible ? LINE_ITEM_GRID_WITH_VAT : LINE_ITEM_GRID_WITHOUT_VAT;
+  const toggleVatColumn = (visible: boolean) => {
+    setVatColumnVisible(visible);
+    try {
+      if (vatColumnKey) localStorage.setItem(vatColumnKey, JSON.stringify(visible));
+    } catch {
+      // Без хранилища выбор действует до закрытия счёта.
+    }
+  };
   const priceOptionsPending = useRef(false);
-  const roundLineAmounts = useMemo(() => lineItems.some((item) => Boolean(item.vatRate)), [lineItems]);
+  const hasVatRates = useMemo(() => lineItems.some((item) => Boolean(item.vatRate)), [lineItems]);
+  const roundLineAmounts = hasVatRates;
   const [lineItemLookupState, setLineItemLookupState] = useState<LineItemLookupState>(null);
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -1924,10 +1955,11 @@ export function InvoiceModal({
     setForm(content.form);
     setSellerSelection(content.sellerSelection ?? { companyId: null, branchId: null });
     setLineItems(content.lineItems);
+    setVatColumnVisible(initialVatColumnVisible(content.lineItems, vatColumnKey));
     setSelectedActs(content.selectedActs);
     setSelectedClientCaseIds(content.selectedClientCaseIds);
     lastAutoContractClientIdRef.current = content.form.contractId ? content.form.clientId : '';
-  }, []);
+  }, [vatColumnKey]);
   const reloadCurrentEditor = async () => {
     if (!open || !canReadPrint || submitting || !latestEditorDraft.current.ready) return;
     const operation = editorDraftOwner.begin('reload-draft');
@@ -4666,6 +4698,7 @@ export function InvoiceModal({
                             <p className="whitespace-pre-wrap font-medium text-slate-800">{item.name}</p>
                             <p className="mt-1 text-xs text-slate-600">
                               {item.quantity} {item.unit} × {item.price} = {calculateLineItemAmountValue(item.quantity, item.price, roundLineAmounts)} ₽
+                              {hasVatRates && ` · ${lineVatLabel(item.vatRate)}`}
                             </p>
                           </div>
                         </li>
@@ -5357,7 +5390,7 @@ export function InvoiceModal({
                               <span>
                                 <span className="block font-medium text-slate-800">Счет не для бухгалтерии</span>
                                 <span className="mt-1 block text-xs text-slate-500">
-                                  В печатной форме появится отдельная пометка для клиента.
+                                  Внутренняя отметка для сотрудников. Она не исключает поступления из расчёта налогов.
                                 </span>
                               </span>
                             </label>
@@ -5367,8 +5400,13 @@ export function InvoiceModal({
               {documentsSection}
 
               <section ref={relatedPaymentsSectionRef} className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
-                          <header className="mb-3 flex items-center justify-between">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Позиции счета</span>
+                          <header className="mb-3 flex flex-wrap items-center gap-3">
+                            <span className="mr-auto text-xs font-semibold uppercase tracking-wide text-slate-500">Позиции счета</span>
+                            <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700"
+                              title="Показать или скрыть колонку ставок НДС. Для счетов без ставок браузер запомнит ваш выбор.">
+                              <SystemCheckbox checked={vatColumnVisible} onChange={event => toggleVatColumn(event.target.checked)} />
+                              НДС
+                            </label>
                             <button
                               type="button"
                               onClick={addLineItem}
@@ -5378,7 +5416,11 @@ export function InvoiceModal({
                             </button>
                           </header>
                           {canEditInvoiceItems && !invoiceAnnulled && !editorConflict && (
-                            <InvoicePriceOptions key={referenceScope} pending={priceOptionsPending} rows={lineItems} total={calculateLineItemsTotal} apply={setLineItems} />
+                            <InvoicePriceOptions key={referenceScope} pending={priceOptionsPending} rows={lineItems} total={calculateLineItemsTotal}
+                              apply={setLineItems} showVatColumn={() => setVatColumnVisible(true)} />
+                          )}
+                          {!vatColumnVisible && hasVatRates && (
+                            <p role="status" className="mb-2 text-xs font-medium text-slate-700">Колонка НДС скрыта. Ставки указаны под суммами позиций.</p>
                           )}
                           {referencesLoading ? <p className="mb-2 text-xs text-slate-500">Загрузка справочников позиций...</p> : null}
                           {referencesError ? <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
@@ -5387,13 +5429,13 @@ export function InvoiceModal({
                           </div> : null}
                           <div ref={lineItemsViewport} role="region" aria-label="Позиции счета" tabIndex={0}
                             className="-mx-1 max-h-[min(32rem,55vh)] overflow-x-auto overflow-y-auto px-1 pb-1 focus-visible:ring-2 focus-visible:ring-blue-400">
-                            <div className={`space-y-3 ${LINE_ITEM_GRID_MIN_WIDTH_CLASS}`}>
-                              <div className={`sticky top-0 z-10 hidden items-center gap-3 bg-white px-1 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${LINE_ITEM_GRID_TEMPLATE}`}>
+                            <div className={`space-y-3 ${vatColumnVisible ? 'md:min-w-[64rem]' : 'md:min-w-[56rem]'}`}>
+                              <div className={`sticky top-0 z-10 hidden items-center gap-3 bg-white px-1 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 md:grid ${lineItemGrid}`}>
                                 <span>Наименование</span>
                                 <span className="text-center">Кол-во</span>
                                 <span>Ед.</span>
                                 <span className="text-right">Цена</span>
-                                <span>НДС</span>
+                                {vatColumnVisible && <span>НДС</span>}
                                 <span className="text-right">Сумма</span>
                                 <span className="sr-only">Действия</span>
                               </div>
@@ -5403,7 +5445,7 @@ export function InvoiceModal({
                                 return (
                                   <div
                                     key={item.id}
-                                    className={`grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 md:items-start md:rounded-none md:border-0 md:bg-transparent md:p-0 ${LINE_ITEM_GRID_TEMPLATE}`}
+                                    className={`grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-3 md:items-start md:rounded-none md:border-0 md:bg-transparent md:p-0 ${lineItemGrid}`}
                                   >
                                     <div className="min-w-0 space-y-1">
                                       <button
@@ -5467,10 +5509,12 @@ export function InvoiceModal({
                                       />
                                     </label>
 
-                                    <label className="space-y-1">
-                                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">НДС</span>
-                                      <VatRateSelect value={item.vatRate ?? ''} onChange={(value) => updateLineItem(item.id, { vatRate: value })} />
-                                    </label>
+                                    {vatColumnVisible && (
+                                      <label className="space-y-1">
+                                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">НДС</span>
+                                        <VatRateSelect value={item.vatRate ?? ''} onChange={(value) => updateLineItem(item.id, { vatRate: value })} />
+                                      </label>
+                                    )}
 
                                     <div className="space-y-1">
                                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:hidden">Сумма</span>
@@ -5480,6 +5524,9 @@ export function InvoiceModal({
                                       >
                                         {lineItemTotal}
                                       </output>
+                                      {!vatColumnVisible && hasVatRates && (
+                                        <p className="text-right text-xs text-slate-600">{lineVatLabel(item.vatRate)}</p>
+                                      )}
                                     </div>
 
                                     <div className="flex items-end justify-end md:justify-start">

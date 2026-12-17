@@ -33,6 +33,38 @@ describe('useAccountsRegistry', () => {
     getAccountsRegistryMock.mockReset();
   });
 
+  it('sends both mark values to the server and keeps total and summary from the latest page together', async () => {
+    type Filters = { notForAccounting?: boolean; page: number };
+    const response = (count: number): RegistryResponse => ({
+      items: [], page: 1, pageSize: 15, total: count,
+      summary: { ...summary, total: { count, amount: 200 * count } },
+    });
+    let resolveOld!: (data: RegistryResponse) => void;
+    getAccountsRegistryMock.mockResolvedValueOnce(response(60))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValueOnce(response(8))
+      .mockResolvedValueOnce(response(60));
+    const { rerender, result } = renderHook(
+      (filters: Filters) => useAccountsRegistry({ ...filters, pageSize: 15, search: 'договор' }),
+      { initialProps: { page: 1 } as Filters },
+    );
+    await waitFor(() => expect(result.current.total).toBe(60));
+    expect(getAccountsRegistryMock.mock.calls[0][0].notForAccounting).toBeUndefined();
+    rerender({ page: 2, notForAccounting: true });
+    expect(getAccountsRegistryMock.mock.calls[1][0]).toMatchObject({ page: 2, notForAccounting: true, search: 'договор' });
+    rerender({ page: 1, notForAccounting: false });
+    expect(getAccountsRegistryMock.mock.calls[1][1].signal.aborted).toBe(true);
+    expect(getAccountsRegistryMock.mock.calls[2][0]).toMatchObject({ page: 1, notForAccounting: false, search: 'договор' });
+    await waitFor(() => expect(result.current.total).toBe(8));
+    await act(async () => resolveOld(response(20)));
+    expect(result.current.total).toBe(8);
+    expect(result.current.summary.total).toEqual({ count: 8, amount: 1600 });
+    rerender({ page: 1 });
+    await waitFor(() => expect(result.current.total).toBe(60));
+    expect(getAccountsRegistryMock.mock.calls[3][0].notForAccounting).toBeUndefined();
+    expect(result.current.summary.total).toEqual({ count: 60, amount: 12000 });
+  });
+
   it('aborts the obsolete registry request and keeps the latest response', async () => {
     const signals: AbortSignal[] = [];
     const resolvers: Array<(value: RegistryResponse) => void> = [];

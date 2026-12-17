@@ -129,6 +129,65 @@ public sealed class TaskBulkBillingTests
     }
 
     [Fact]
+    public async Task OneOffWithoutCaseChangesOnlyItsClientJournalQueuesAfterApply()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var selected = fixture.AddTask();
+        var sibling = fixture.AddTask();
+        selected.ClientCaseId = sibling.ClientCaseId = null;
+        fixture.Db.Payments.Add(new Payment
+        {
+            ClientId = selected.ClientId,
+            Type = PaymentType.Income,
+            DocumentKind = DocumentKind.Invoice,
+            Amount = 500m,
+            Invoice = new Invoice { Number = "SYNTHETIC-UNRELATED", Date = DateTime.UtcNow.Date },
+        });
+        await fixture.SaveAsync();
+        var protectedBefore = await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false);
+        var unchangedBefore = ScalarSnapshot(fixture.Db, await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == sibling.Id));
+
+        // Каждый запрос использует новый контроллер и контекст EF; открытое соединение сохраняет только тестовую базу :memory:.
+        async Task<IReadOnlyList<TaskJournalItemDto>> ReadClientJournalAsync(string? billingStatus)
+        {
+            await using var readDb = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>()
+                .UseSqlite(fixture.Db.Database.GetDbConnection()).Options);
+            var controller = new TasksController(readDb, DispatchProxy.Create<INotificationService, RejectNotifications>())
+            {
+                ControllerContext = fixture.Controller().ControllerContext,
+            };
+            var response = await controller.GetTasks(null, "all", null, null, null, null,
+                clientId: selected.ClientId, billingStatus: billingStatus);
+            var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(response.Result).Value);
+            Assert.Equal(page.Total, page.Items.Count);
+            return page.Items;
+        }
+
+        var expectedBoth = new[] { selected.Id, sibling.Id }.Order().ToArray();
+        var request = await fixture.RequestAsync([selected.Id]);
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal("eligible", Assert.Single(preview.Items).Outcome);
+        Assert.Equal(expectedBoth, (await ReadClientJournalAsync("unbilled")).Select(item => item.Id).Order());
+        Assert.Empty(await ReadClientJournalAsync("internal"));
+
+        var result = await fixture.ApplyAsync(request);
+        Assert.Equal("updated", Assert.Single(result.Items).Outcome);
+        Assert.Equal(sibling.Id, Assert.Single(await ReadClientJournalAsync("unbilled")).Id);
+        var internalTask = Assert.Single(await ReadClientJournalAsync("internal"));
+        Assert.Equal(selected.Id, internalTask.Id);
+        Assert.Equal("internal", internalTask.BillingStatus);
+        Assert.Equal(selected.ClientId, internalTask.ClientId);
+        Assert.Null(internalTask.ClientCaseId);
+        Assert.Null(internalTask.BillingContractId);
+        Assert.Null(internalTask.BillingInvoiceId);
+        Assert.Null(internalTask.ContractorPaymentId);
+        Assert.Equal(expectedBoth, (await ReadClientJournalAsync(null)).Select(item => item.Id).Order());
+        Assert.Equal(unchangedBefore, ScalarSnapshot(fixture.Db, await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == sibling.Id)));
+        Assert.Equal(protectedBefore, await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false));
+    }
+
+    [Fact]
     public async Task PartiallyPaidContractInvoiceRequiresReconciliationAndNeverConvertsUnassignedWork()
     {
         await using var fixture = await Fixture.CreateAsync();

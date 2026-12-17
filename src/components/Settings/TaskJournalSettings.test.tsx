@@ -214,6 +214,47 @@ describe('TaskJournalSettings', () => {
     })));
   });
 
+  it('can turn approval off without resubmitting an unavailable reviewer', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      ...settings, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8, completionApprovalBackupUserId: 99,
+    });
+    render(<TaskJournalSettings />);
+    await screen.findByLabelText('Резервный согласующий');
+    fireEvent.click(screen.getByRole('combobox', { name: /Обязательное согласование результата/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Выключено' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledOnce());
+    const sent = JSON.parse(JSON.stringify(apiMock.updateTaskJournalSettings.mock.calls[0][0]));
+    expect(sent.completionApprovalMode).toBe('off');
+    expect(sent).not.toHaveProperty('completionApprovalReviewerUserId');
+    expect(sent).not.toHaveProperty('completionApprovalBackupUserId');
+  });
+
+  it('keeps approval order independent of the backup and explicitly clears the backup', async () => {
+    const enabled = { ...settings, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8 };
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce(enabled);
+    apiMock.updateTaskJournalSettings.mockImplementation(async (data) => ({ ...enabled, ...data }));
+    render(<TaskJournalSettings />);
+    const order = await screen.findByLabelText('Порядок выбора согласующего');
+    const backup = await screen.findByLabelText('Резервный согласующий');
+    expect(order).toHaveProperty('value', 'authorFirst');
+    await waitFor(() => expect(within(backup).getByText('Иван Петров')).toHaveProperty('disabled', true));
+    fireEvent.change(order, { target: { value: 'managerFirst' } });
+    fireEvent.change(backup, { target: { value: '7' } });
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    fireEvent.click(save);
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      completionApprovalOrder: 'managerFirst', completionApprovalBackupUserId: 7, completionApprovalReviewerUserId: 8,
+    })));
+    await waitFor(() => expect(save).toHaveProperty('disabled', false));
+    fireEvent.change(order, { target: { value: 'managerOnly' } });
+    fireEvent.change(backup, { target: { value: '' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      completionApprovalOrder: 'managerOnly', completionApprovalBackupUserId: 0, completionApprovalReviewerUserId: 8,
+    })));
+  });
+
   it('saves the independent deadline restriction and reviewer with requests available while editing is allowed', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings, restrictExecutorEditing: false });
     render(<TaskJournalSettings />);

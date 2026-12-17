@@ -550,6 +550,7 @@ public sealed partial class SpreadsheetImportService : ISpreadsheetImportService
         public decimal Quantity { get; init; }
         public string Unit { get; init; } = string.Empty;
         public decimal Price { get; init; }
+        public string? VatRate { get; init; }
     }
 
     private sealed class ActSnapshot
@@ -584,5 +585,6 @@ public sealed partial class SpreadsheetImportService : ISpreadsheetImportService
         public decimal Quantity { get; init; }
         public string Unit { get; init; } = string.Empty;
         public decimal Price { get; init; }
+        public string? VatRate { get; init; }
     }
 }

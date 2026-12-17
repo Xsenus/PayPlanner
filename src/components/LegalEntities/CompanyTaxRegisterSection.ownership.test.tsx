@@ -36,6 +36,93 @@ describe('tax register ownership', () => {
     if (oldRevoke) Object.defineProperty(URL, 'revokeObjectURL', oldRevoke); else Reflect.deleteProperty(URL, 'revokeObjectURL');
   });
 
+  const openEstimate = async () => fireEvent.click(await screen.findByRole('button', { name: /Предварительный расчёт УСН/ }));
+  const selectObject = (value: string) => fireEvent.change(screen.getByLabelText('Объект УСН'), { target: { value } });
+  const enterRate = (value: string) => fireEvent.change(screen.getByLabelText('Ставка УСН, %'), { target: { value } });
+  const exportEstimate = () => fireEvent.click(screen.getByRole('button', { name: /Скачать обезличенную справку/ }));
+
+  it('USN: requires an explicit object and rate, uses annual totals only and exports a closed year without writing', async () => {
+    vi.mocked(apiService.getTaxRegisterBook).mockResolvedValue(book(5, year, {
+      isClosed: true, totals: { entries: 450, income: 4000, expense: 3000, taxBase: 1000 },
+      entries: [entry(5, year, { documentRef: 'CLIENT-SECRET', description: 'Private client' })],
+    }));
+    render(<CompanyTaxRegisterSection companyId={5} incomeTaxRate="5,25 %" incomeExpenseTaxRate="15% или 10%" />);
+    await openEstimate();
+    expect(screen.getByLabelText('Объект УСН')).toHaveProperty('value', '');
+    selectObject('income');
+    expect(screen.queryByText('База × ставка')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Применить 5,25% из реквизитов' }));
+    expect(screen.getByText('210,00 ₽')).toBeTruthy();
+    expect(screen.queryByText(/Годовой ориентир/)).toBeNull();
+    selectObject('incomeExpense');
+    expect(screen.getByLabelText('Ставка УСН, %')).toHaveProperty('value', '');
+    expect(screen.queryByText(/Применить .* из реквизитов/)).toBeNull();
+    enterRate('15%%');
+    expect(screen.queryByText(/Скачать обезличенную/)).toBeNull();
+    enterRate('0');
+    expect(screen.getByText(/Нулевая ставка/)).toBeTruthy();
+    enterRate('15%');
+    expect(screen.getByText('150,00 ₽')).toBeTruthy();
+    expect(screen.getByText('40,00 ₽')).toBeTruthy();
+    exportEstimate();
+    await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1));
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
+    const csv = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsText(blob);
+    });
+    expect(csv).toContain(`Год;${year}`);
+    expect(csv).toContain('База × ставка, руб.;150,00');
+    expect(csv).not.toMatch(/CLIENT-SECRET|Private client|INV-1|legalEntityId/);
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:tax-test');
+    expect(apiService.downloadTaxRegisterExport).not.toHaveBeenCalled();
+    expect(apiService.closeTaxRegisterYear).not.toHaveBeenCalled();
+    expect(apiService.createTaxRegisterEntry).not.toHaveBeenCalled();
+    expect(apiService.approveTaxRegisterEntry).not.toHaveBeenCalled();
+  });
+
+  it('USN: drafts do not enable estimates on an empty book', async () => {
+    vi.mocked(apiService.getTaxRegisterBook).mockResolvedValue(book(5, year, {
+      totals: { entries: 0, income: 0, expense: 0, taxBase: 0 }, entries: [],
+    }));
+    render(<CompanyTaxRegisterSection {...props} />);
+    await openEstimate();
+    expect(screen.getByText('За год нет утверждённых записей.')).toBeTruthy();
+    expect(screen.queryByLabelText('Объект УСН')).toBeNull();
+    expect(screen.queryByText(/Скачать обезличенную/)).toBeNull();
+  });
+
+  it.each(['year', 'company', 'session', 'role', 'foreignYear', 'foreignCompany', 'denied', 'changed'] as const)(
+    'USN: rechecks access and suppresses stale export on %s', async change => {
+      const view = render(<CompanyTaxRegisterSection {...props} />);
+      await openEstimate();
+      selectObject('income');
+      enterRate('6');
+      const pending = deferred<TaxRegisterBook>();
+      vi.mocked(apiService.getTaxRegisterBook).mockReturnValueOnce(pending.promise);
+      exportEstimate();
+      expect(apiService.getTaxRegisterBook).toHaveBeenCalledTimes(2);
+      if (change === 'company') view.rerender(<CompanyTaxRegisterSection {...props} companyId={6} />);
+      if (change === 'role') view.rerender(<CompanyTaxRegisterSection {...props} ownerScope="changed" />);
+      if (change === 'year') fireEvent.change(screen.getByLabelText('Год'), { target: { value: year - 1 } });
+      if (change === 'session') session.replace();
+      await act(async () => {
+        if (change === 'denied') pending.reject(new Error('HTTP 403'));
+        else if (change === 'foreignYear') pending.resolve(book(5, year - 1));
+        else if (change === 'foreignCompany') pending.resolve(book(6));
+        else if (change === 'changed') pending.resolve(book(5, year, { totals: { entries: 2, income: 2000, expense: 0, taxBase: 2000 } }));
+        else pending.resolve(book());
+      });
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+      if (change === 'changed') {
+        expect(screen.getByText('120,00 ₽')).toBeTruthy();
+        expect(mocks.error).toHaveBeenCalledOnce();
+      } else if (change !== 'session') expect(screen.queryByLabelText('Ставка УСН, %')).toBeNull();
+    });
+
   for (const operation of ['close', 'correct'] as const) it.each(['company', 'year', 'readonly', 'authority', 'session', 'unmount'] as const)(`tax owner: ${operation} cannot start after %s changes while the dialog waits`, async change => {
     const pending = deferred<boolean | string>(); if (operation === 'close') mocks.confirm.mockReturnValue(pending.promise); else mocks.prompt.mockReturnValue(pending.promise);
     const view = render(<CompanyTaxRegisterSection {...props} />);
