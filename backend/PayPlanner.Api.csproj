@@ -95,6 +95,16 @@
     <MigrationsProjectPath>$(MSBuildProjectDirectory)\PayPlanner.Api.Migrations\PayPlanner.Api.Migrations.csproj</MigrationsProjectPath>
   </PropertyGroup>
 
+  <!-- Keep SkiaSharp's native libraries and licences. The Windows debug symbols
+       stay in the NuGet cache and build output, outside the Release deployment. -->
+  <Target Name="ExcludeSkiaSharpWindowsSymbolsFromPublish" AfterTargets="ComputeFilesToPublish"
+          Condition="'$(Configuration)' == 'Release'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Filename)%(ResolvedFileToPublish.Extension)' == 'libSkiaSharp.pdb'" />
+    </ItemGroup>
+  </Target>
+
   <!-- Путь учитывает раскладку дочернего проекта; элемент публикации нужен до AssignTargetPaths, включая публикацию без сборки. -->
   <Target Name="ResolveMigrationsAssemblyPath" BeforeTargets="AssignTargetPaths;BuildMigrationsAssembly;GetCopyToPublishDirectoryItems">
     <MSBuild Projects="$(MigrationsProjectPath)" Targets="GetTargetPath" Properties="Configuration=$(Configuration);BuildProjectReferences=false">

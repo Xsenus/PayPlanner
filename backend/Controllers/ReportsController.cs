@@ -2853,7 +2853,32 @@ public class ReportsController : ControllerBase
                     day.IncomingCount.ToString(CultureInfo.InvariantCulture),
                     day.OutgoingCount.ToString(CultureInfo.InvariantCulture),
                 ])).ToList()),
+                .. CashBookVatTables(report.VatSummary),
             ]);
+
+    private static IEnumerable<ReportExportTable> CashBookVatTables(CashBookVatSummaryDto? vat)
+    {
+        if (vat is null) yield break;
+        if (vat.Rates.Count > 0)
+        {
+            yield return new(CashBookVatSummaryDto.Title,
+                ["Ставка", "ПКО", "НДС с прихода", "РКО", "НДС с расхода"],
+                vat.Rates.Select(row => new ReportExportRow([
+                    row.Label,
+                    row.IncomingCount.ToString(CultureInfo.InvariantCulture),
+                    row.IncomingCount > 0 ? MoneyCell(row.IncomeVat) : "—",
+                    row.OutgoingCount.ToString(CultureInfo.InvariantCulture),
+                    row.OutgoingCount > 0 ? MoneyCell(row.ExpenseVat) : "—",
+                ])).ToList());
+        }
+        if (vat.WithoutRateCount > 0 || vat.UnconfirmedCount > 0)
+        {
+            yield return new("Ордера вне разбивки НДС (справочно)", ["Причина", "Ордеров"], [
+                new(["Без НДС или ставка не указана", vat.WithoutRateCount.ToString(CultureInfo.InvariantCulture)]),
+                new(["Нет подтверждения данных", vat.UnconfirmedCount.ToString(CultureInfo.InvariantCulture)]),
+            ]);
+        }
+    }
 
     private static ReportExportDocument BuildBankExportDocument(CashFlowReportDto report)
         => new(
@@ -8967,6 +8992,7 @@ public class ReportsController : ControllerBase
             {
                 group.Key.IsOpening,
                 group.Key.Date,
+                HasVatLinks = group.Any(order => order.MoneyOperationId.HasValue && order.MoneyAccountId.HasValue && order.CompanyId.HasValue),
                 Income = group.Where(order => order.Type == CashOrderType.Incoming).Sum(order => order.Amount),
                 Expense = group.Where(order => order.Type == CashOrderType.Outgoing).Sum(order => order.Amount),
                 IncomingCount = group.Count(order => order.Type == CashOrderType.Incoming),
@@ -9023,6 +9049,11 @@ public class ReportsController : ControllerBase
             IncomingCount = periodGroups.Sum(group => group.IncomingCount),
             OutgoingCount = periodGroups.Sum(group => group.OutgoingCount),
             Days = days,
+            VatSummary = await CashOrdersController.BuildCashBookVatAsync(
+                _db, postedOrders.Where(order => order.Date >= from && order.Date <= to),
+                ApplyMoneyOperationVisibility(_db.MoneyOperations.AsNoTracking(), paymentsVisibility),
+                moneyReportAccess, currency, periodGroups.Sum(group => group.IncomingCount + group.OutgoingCount),
+                periodGroups.Any(group => group.HasVatLinks), ct),
         };
     }
 

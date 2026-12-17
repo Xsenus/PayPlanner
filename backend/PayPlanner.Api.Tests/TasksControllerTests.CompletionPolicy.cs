@@ -20,6 +20,195 @@ public partial class TasksControllerTests
 {
     [Theory]
     [InlineData("status", true)]
+    [InlineData("edit", true)]
+    [InlineData("edit", false)]
+    public async Task CompletionApprovalPreviewAndSubmissionUseTheSameFirstPendingStep(string channel, bool afterRevision)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateAdminUserAsync(db, "owner@example.test", "Руководитель");
+        var worker = await CreateTaskUserAsync(db, "worker@example.test", "Исполнитель", canEdit: true, canEditOthers: true);
+        var second = await CreateTaskUserAsync(db, "second@example.test", "Второй", canEdit: false);
+        var client = await CreateClientAsync(db, "Учебный клиент");
+        var task = await CreateTaskAsync(db, owner.Id, client.Id, worker.Id, status: afterRevision ? "revision" : "new");
+        var notifications = new RecordingNotificationService();
+        ApprovalOk(await CreateController(db, notifications, owner).UpdateSettings(new()
+        {
+            CompletionApprovalMode = "all",
+            CompletionApprovalReviewerUserId = owner.Id,
+            RestrictExecutorEditing = false,
+        }, default));
+        var when = DateTime.UtcNow.AddDays(-1);
+        task.Participants.Add(new()
+        {
+            Role = "approver",
+            UserId = owner.Id,
+            DisplayName = "Руководитель",
+            SortOrder = 0,
+            ApprovalStatus = afterRevision ? "approved" : "pending",
+            RespondedAt = afterRevision ? when : null,
+        });
+        task.Participants.Add(new()
+        {
+            Role = "approver",
+            UserId = second.Id,
+            DisplayName = "Второй",
+            SortOrder = 1,
+            ApprovalStatus = afterRevision ? "revisionRequested" : "pending",
+            RespondedAt = afterRevision ? when : null,
+        });
+        await db.SaveChangesAsync();
+        var executor = CreateController(db, notifications, worker);
+        var route = ApprovalOk(await executor.GetCompletionRoute(task.Id, default));
+        Assert.Equal(afterRevision ? "Второй" : "Руководитель", route.ReviewerName);
+        Assert.Equal(afterRevision ? second.Id : owner.Id, route.ReviewerUserId);
+        if (afterRevision) Assert.Equal("manual", route.Source);
+        if (channel == "edit")
+        {
+            ApprovalOk(await executor.UpdateTask(task.Id, new()
+            {
+                ClientId = client.Id,
+                AssigneeUserId = worker.Id,
+                Title = task.Title,
+                DueAt = task.DueAt,
+                Status = "onApproval",
+                Result = "Готово",
+                Participants =
+                [
+                    new() { Role = "approver", UserId = owner.Id, ApprovalStatus = "approved" },
+                    new() { Role = "approver", UserId = second.Id, ApprovalStatus = "approved", Resolution = "Не подтверждено" },
+                ],
+            }, default));
+        }
+        else
+        {
+            ApprovalOk(await executor.UpdateStatus(task.Id, new() { Status = "onApproval", Result = "Готово" }, default));
+        }
+        db.ChangeTracker.Clear();
+        var stages = (await db.TaskJournalItems.Include(row => row.Participants).SingleAsync())
+            .Participants.Where(row => row.Role == "approver").OrderBy(row => row.SortOrder).ToArray();
+        Assert.Equal(2, stages.Length);
+        Assert.Equal(afterRevision ? "approved" : "pending", stages[0].ApprovalStatus);
+        Assert.Equal(afterRevision ? when : (DateTime?)null, stages[0].RespondedAt);
+        Assert.Equal("pending", stages[1].ApprovalStatus);
+        Assert.Null(stages[1].RespondedAt);
+        Assert.Null(stages[1].Resolution);
+        Assert.Equal(route.ReviewerName, ApprovalOk(await executor.GetCompletionRoute(task.Id, default)).ReviewerName);
+    }
+
+    [Theory]
+    [InlineData("status")]
+    [InlineData("edit")]
+    [InlineData("bulk")]
+    public async Task CompletionApprovalRejectsUnavailableLaterReviewerBeforeStartingAnyStep(string channel)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateAdminUserAsync(db, "owner@example.test", "Руководитель");
+        var worker = await CreateTaskUserAsync(db, "worker@example.test", "Исполнитель", canEdit: true, canEditOthers: true);
+        var second = await CreateTaskUserAsync(db, "second@example.test", "Второй", canEdit: false);
+        var client = await CreateClientAsync(db, "Учебный клиент");
+        var task = await CreateTaskAsync(db, owner.Id, client.Id, worker.Id);
+        var notifications = new RecordingNotificationService();
+        ApprovalOk(await CreateController(db, notifications, owner).UpdateSettings(new()
+        {
+            CompletionApprovalMode = "all",
+            CompletionApprovalReviewerUserId = owner.Id,
+            RestrictExecutorEditing = false,
+        }, default));
+        task.Participants.Add(new() { UserId = second.Id, DisplayName = "Второй", Role = "approver", SortOrder = 1 });
+        (await db.RolePermissions.SingleAsync(row => row.RoleId == second.RoleId && row.Section == RolePermissionCatalog.Tasks)).CanView = false;
+        await db.SaveChangesAsync();
+        var executor = CreateController(db, notifications, worker);
+        var route = ApprovalOk(await executor.GetCompletionRoute(task.Id, default));
+        Assert.Null(route.ReviewerName);
+        Assert.Contains("недоступен", route.Message);
+        if (channel == "bulk")
+        {
+            var result = await executor.BulkUpdateTasks(new() { Ids = [task.Id], Status = "onApproval", Result = "Готово" }, default);
+            Assert.Equal(0, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        }
+        else if (channel == "edit")
+        {
+            var result = await executor.UpdateTask(task.Id, new()
+            {
+                ClientId = client.Id,
+                AssigneeUserId = worker.Id,
+                Title = task.Title,
+                DueAt = task.DueAt,
+                Status = "onApproval",
+                Result = "Готово",
+                Participants = [new() { Role = "approver", UserId = second.Id, ApprovalStatus = "approved" }],
+            }, default);
+            Assert.IsType<BadRequestObjectResult>(result.Result);
+        }
+        else
+        {
+            Assert.IsType<BadRequestObjectResult>((await executor.UpdateStatus(task.Id,
+                new() { Status = "onApproval", Result = "Готово" }, default)).Result);
+        }
+        db.ChangeTracker.Clear();
+        var saved = await db.TaskJournalItems.Include(row => row.Participants).SingleAsync();
+        Assert.Equal("new", saved.Status);
+        Assert.Null(saved.Result);
+        Assert.Equal(second.Id, Assert.Single(saved.Participants).UserId);
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("onApproval", false)]
+    [InlineData("overdueApproval", false)]
+    [InlineData("onApproval", true)]
+    public async Task CompletionApprovalRecoveryOnlyReturnsBlockedCurrentVersionAndNeverApproves(string status, bool empty)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateAdminUserAsync(db, "owner@example.test", "Руководитель");
+        var worker = await CreateTaskUserAsync(db, "worker@example.test", "Исполнитель", canEdit: true);
+        var second = await CreateTaskUserAsync(db, "second@example.test", "Второй", canEdit: false);
+        var task = await CreateTaskAsync(db, owner.Id, null, worker.Id, status: status, result: "Сохранённый результат",
+            approvalDueAt: DateTime.UtcNow.AddHours(2), updatedAt: DateTime.UtcNow.AddMinutes(-10));
+        if (!empty)
+            task.Participants.Add(new() { UserId = second.Id, DisplayName = "Второй", Role = "approver", ApprovalStatus = "pending" });
+        await db.SaveChangesAsync();
+        var notifications = new RecordingNotificationService();
+        var manager = CreateController(db, notifications, owner);
+        var executor = CreateController(db, notifications, worker);
+        ApprovalOk(await manager.UpdateSettings(new() { CompletionApprovalMode = "all", CompletionApprovalReviewerUserId = owner.Id }, default));
+        var step = task.Participants.SingleOrDefault();
+        ReturnTaskForApprovalCorrectionRequest Request(string reason = "Переназначить этап", bool stale = false) => new()
+        {
+            ExpectedUpdatedAt = stale ? "2000-01-01T00:00:00.0000000Z" : task.UpdatedAt?.ToString("O"),
+            ExpectedParticipantId = step?.Id,
+            Reason = reason,
+        };
+        if (!empty)
+        {
+            Assert.False(ApprovalOk(await manager.GetCompletionRoute(task.Id, default)).CanReturnForCorrection);
+            Assert.IsType<ConflictObjectResult>((await manager.ReturnForApprovalCorrection(task.Id, Request(), default)).Result);
+            second.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        var route = ApprovalOk(await manager.GetCompletionRoute(task.Id, default));
+        Assert.True(route.Active);
+        Assert.True(route.CanReturnForCorrection);
+        Assert.Equal(step?.Id, route.BlockedParticipantId);
+        Assert.False(ApprovalOk(await executor.GetCompletionRoute(task.Id, default)).CanReturnForCorrection);
+        Assert.IsType<ForbidResult>((await executor.ReturnForApprovalCorrection(task.Id, Request(), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await manager.ReturnForApprovalCorrection(task.Id, Request("  "), default)).Result);
+        Assert.IsType<ConflictObjectResult>((await manager.ReturnForApprovalCorrection(task.Id, Request(stale: true), default)).Result);
+        var payload = Request();
+        var saved = ApprovalOk(await manager.ReturnForApprovalCorrection(task.Id, payload, default));
+        Assert.Equal("inProgress", saved.Status);
+        Assert.Equal("Сохранённый результат", saved.Result);
+        Assert.Null(saved.ApprovalDueAt);
+        Assert.IsType<ConflictObjectResult>((await manager.ReturnForApprovalCorrection(task.Id, payload, default)).Result);
+        Assert.Equal(empty ? 0 : 1, saved.Participants.Count);
+        Assert.DoesNotContain(saved.Participants, row => row.ApprovalStatus == "approved");
+        Assert.Single(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id && row.Text.Contains("Переназначить этап")).ToListAsync());
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.ToListAsync());
+        Assert.IsType<BadRequestObjectResult>((await manager.UpdateStatus(task.Id, new() { Status = "done" }, default)).Result);
+    }
+
+    [Theory]
+    [InlineData("status", true)]
     [InlineData("status", false)]
     [InlineData("edit", false)]
     [InlineData("bulk", true)]
@@ -93,7 +282,11 @@ public partial class TasksControllerTests
         var reviewer = Assert.Single(saved.Participants, item => item.Role == "approver");
         Assert.Equal(backup.Id, reviewer.UserId);
         Assert.Equal("pending", reviewer.ApprovalStatus);
-        Assert.False(ApprovalOk(await controller.GetCompletionRoute(task.Id, default)).Required);
+        var active = ApprovalOk(await controller.GetCompletionRoute(task.Id, default));
+        Assert.False(active.Required);
+        Assert.True(active.Active);
+        Assert.False(active.CanReturnForCorrection);
+        Assert.Equal("Заместитель", active.ReviewerName);
         var decision = new UpdateTaskJournalApprovalRequest { ParticipantId = reviewer.Id, Decision = "approved", FinalAction = "complete" };
         Assert.IsType<ForbidResult>((await controller.UpdateApproval(task.Id, decision, default)).Result);
         Assert.Equal("done", ApprovalOk(await CreateController(db, notifications, backup).UpdateApproval(task.Id, decision, default)).Status);

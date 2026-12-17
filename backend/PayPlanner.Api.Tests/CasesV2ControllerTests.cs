@@ -24,6 +24,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
@@ -14139,12 +14140,13 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Empty(await db.ClientCaseWorkOrders.AsNoTracking().ToListAsync());
     }
 
-    private static async Task AssertWorkOrderDocumentDatesAsync(string root, string path, params string[] dates)
+    private static async Task<string> AssertWorkOrderDocumentDatesAsync(string root, string path, params string[] dates)
     {
         var storage = new LocalCaseDocumentStorage(new TestWebHostEnvironment { ContentRootPath = root });
         var html = await File.ReadAllTextAsync(storage.ResolvePath(path), Encoding.UTF8);
         Assert.DoesNotContain("Сформировано:", html, StringComparison.Ordinal);
         foreach (var date in dates) Assert.Contains(date, html, StringComparison.Ordinal);
+        return html;
     }
 
     [Fact]
@@ -14251,8 +14253,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Contains("создан счет", reloadedCase.EventHistory, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.")]
+    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly(string? comment)
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "work-order-act-owner@example.com", "Владелец акта");
@@ -14313,6 +14317,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         {
             Number = "ACT-OLD",
             Title = "Старый акт",
+            Comment = "Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.",
             Date = new DateTime(2026, 06, 01),
             Amount = 10000,
             ClientId = client.Id,
@@ -14343,6 +14348,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         {
             Number = "WO-ACT-77",
             Date = new DateTime(2026, 06, 03),
+            Comment = comment,
         }, CancellationToken.None);
 
         var created = Assert.IsType<CreatedResult>(result.Result);
@@ -14362,6 +14368,14 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(ActWorkflowStatus.Draft, act.WorkflowStatus);
         Assert.Equal(client.Id, act.ClientId);
         Assert.Equal(executor.Id, act.ResponsibleId);
+        Assert.Equal(comment, act.Comment);
+        Assert.Equal("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.",
+            await db.Acts.AsNoTracking().Where(item => item.Number == "ACT-OLD").Select(item => item.Comment).SingleAsync());
+        var print = ActDocumentTemplateEngine.RenderHtml(act, act.LineItems.ToList(), null, includeSignatureAndSeal: false);
+        if (comment is null)
+            Assert.DoesNotContain("Сформирован из заказ-наряда", print);
+        else
+            Assert.Contains(WebUtility.HtmlEncode(comment), print);
         Assert.Single(act.LineItems);
         Assert.Contains(act.LineItems, item =>
             item.Name == "Новая услуга для акта"
@@ -14373,16 +14387,22 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal($"act-{act.Id}", actDocument.DocumentKey);
         Assert.Equal("Акт", actDocument.DocumentType);
         Assert.Equal("text/html; charset=utf-8", actDocument.ContentType);
-        await AssertWorkOrderDocumentDatesAsync(root, actDocument.StoragePath, "03.06.2026");
+        var actHtml = await AssertWorkOrderDocumentDatesAsync(root, actDocument.StoragePath, "03.06.2026");
+        Assert.Contains("Основание", actHtml);
+        Assert.Contains(workOrder.Title, actHtml);
+        Assert.Contains("Черновик", actHtml);
 
         await db.Entry(workOrder).ReloadAsync();
         await db.Entry(clientCase).ReloadAsync();
         Assert.Equal("invoice_created", workOrder.Status);
         Assert.Contains("создан акт", clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(workOrder.Title, clientCase.EventHistory);
     }
 
-    [Fact]
-    public async Task WorkOrder_CreateContractCreatesDraftContractWithOwnerLinksAndServices()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Договор сформирован из заказ-наряда «Расчет договора» по делу Дело для договора.")]
+    public async Task WorkOrder_CreateContractCreatesDraftContractWithOwnerLinksAndServices(string? description)
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "work-order-contract-owner@example.com", "Владелец договора");
@@ -14441,6 +14461,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             Number = "WO-CONTRACT-77",
             Date = new DateTime(2026, 06, 04),
             StartDate = new DateTime(2026, 06, 05),
+            Description = description,
         }, CancellationToken.None);
 
         var created = Assert.IsType<CreatedResult>(result.Result);
@@ -14463,9 +14484,17 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(ContractBillingMode.Fixed, contract.BillingMode);
         Assert.True(contract.IsOpenEnded);
         Assert.Equal(30000, contract.Amount);
-        Assert.Contains("Подготовка договора", contract.Description);
-        Assert.Contains("Юридическое сопровождение", contract.Description);
-        Assert.Contains(contract.ClientContracts, item => item.ClientId == client.Id);
+        if (description is null)
+        {
+            Assert.DoesNotContain("Договор сформирован из заказ-наряда", contract.Description);
+            Assert.Contains("Номер дела: CONTRACT-77.", contract.Description);
+            Assert.Contains("Подготовка договора", contract.Description);
+            Assert.Contains("Юридическое сопровождение", contract.Description);
+            Assert.Contains("Итого:", contract.Description);
+        }
+        else
+            Assert.Equal(description, contract.Description);
+        Assert.Contains(contract.ClientContracts, item => item.ClientId == client.Id && item.Comment != null && item.Comment.Contains(workOrder.Title));
         Assert.Empty(contract.LegalEntityContracts);
         Assert.Contains(contract.ClientCaseContracts, item => item.ClientCaseId == clientCase.Id);
 
@@ -14473,12 +14502,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal($"contract-{contract.Id}", contractDocument.DocumentKey);
         Assert.Equal("Договор", contractDocument.DocumentType);
         Assert.Equal("text/html; charset=utf-8", contractDocument.ContentType);
-        await AssertWorkOrderDocumentDatesAsync(root, contractDocument.StoragePath, "04.06.2026");
+        var contractHtml = await AssertWorkOrderDocumentDatesAsync(root, contractDocument.StoragePath, "04.06.2026");
+        Assert.Contains("Основание", contractHtml);
+        Assert.Contains(workOrder.Title, contractHtml);
+        if (description is null)
+            Assert.DoesNotContain("Договор сформирован из заказ-наряда", contractHtml);
+        else
+            Assert.Contains(WebUtility.HtmlEncode(description), contractHtml);
 
         await db.Entry(workOrder).ReloadAsync();
         await db.Entry(clientCase).ReloadAsync();
         Assert.Equal("approved", workOrder.Status);
         Assert.Contains("создан договор", clientCase.EventHistory, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(workOrder.Title, clientCase.EventHistory);
 
         db.ChangeTracker.Clear();
         var financeResult = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);

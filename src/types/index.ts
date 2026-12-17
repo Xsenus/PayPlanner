@@ -2216,6 +2216,17 @@ export interface CashBookSummary {
   incomingCount: number;
   outgoingCount: number;
   days: CashBookDay[];
+  vatSummary?: {
+    rates: Array<{
+      rate: number;
+      incomeVat: number;
+      expenseVat: number;
+      incomingCount: number;
+      outgoingCount: number;
+    }>;
+    withoutRateCount: number;
+    unconfirmedCount: number;
+  } | null;
 }
 
 export interface CashOrderRegister {

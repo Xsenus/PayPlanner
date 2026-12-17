@@ -1603,6 +1603,7 @@ public class CashOrdersController : ControllerBase
             {
                 group.Key.IsOpening,
                 group.Key.Date,
+                HasVatLinks = group.Any(order => order.MoneyOperationId.HasValue && order.MoneyAccountId.HasValue && order.CompanyId.HasValue),
                 BalanceChange = group.Sum(order => order.Type == CashOrderType.Incoming ? order.Amount : -order.Amount),
                 Income = group.Where(order => order.Type == CashOrderType.Incoming).Sum(order => order.Amount),
                 Expense = group.Where(order => order.Type == CashOrderType.Outgoing).Sum(order => order.Amount),
@@ -1664,6 +1665,103 @@ public class CashOrdersController : ControllerBase
             IncomingCount = periodGroups.Sum(group => group.IncomingCount),
             OutgoingCount = periodGroups.Sum(group => group.OutgoingCount),
             Days = days,
+            VatSummary = await BuildCashBookVatAsync(
+                _db, postedOrders.Where(order => order.Date >= fromDate),
+                ApplyVisibleMoneyOperationForCashOrders(_db.MoneyOperations.AsNoTracking(), visibility),
+                _companyAccess, currency, periodGroups.Sum(group => group.IncomingCount + group.OutgoingCount),
+                periodGroups.Any(group => group.HasVatLinks), ct),
+        };
+    }
+
+    // The totals above remain authoritative. Only corroborated links may contribute
+    // to this informational breakdown, never a name, an invoice or a derived tax.
+    internal static async Task<CashBookVatSummaryDto?> BuildCashBookVatAsync(
+        PaymentContext db, IQueryable<CashOrder> periodOrders, IQueryable<MoneyOperation> visibleOperations,
+        BankStatementImportAccessContext? access, string? currency, int orderCount, bool hasLinks, CancellationToken ct)
+    {
+        if (orderCount == 0 || currency is null || access?.Section.Permission?.CanView != true) return null;
+        if (!hasLinks) return new CashBookVatSummaryDto { UnconfirmedCount = orderCount };
+
+        if (!access.Visibility.SeesAll)
+        {
+            // Intersect this endpoint's visibility with the money journal's responsible
+            // user, including its fallback for operations with no explicit assignee.
+            var users = access.Visibility.VisibleUserIds.ToArray();
+            visibleOperations = visibleOperations.Where(operation => users.Contains(operation.ResponsibleUserId
+                ?? db.Payments.Where(payment => operation.LinkedInvoiceId.HasValue && payment.InvoiceId == operation.LinkedInvoiceId)
+                    .SelectMany(payment => payment.Responsibles)
+                    .OrderBy(link => link.UserId).Select(link => link.UserId).FirstOrDefault()));
+        }
+
+        var accounts = BankStatementImportAccess.CoherentAccounts(db, BankStatementImportAccess.ScopeAccounts(
+            db.MoneyAccounts.AsNoTracking(), access, ignoreQueryFilters: false));
+        var candidates =
+            from order in periodOrders
+            join operation in visibleOperations on order.MoneyOperationId equals (int?)operation.Id
+            join account in accounts on order.MoneyAccountId equals (int?)account.Id
+            where order.Status == CashOrderStatus.Posted && !order.PaymentId.HasValue
+                && order.CompanyId == account.CompanyId && operation.MoneyAccountId == account.Id
+                && account.Source == MoneyOperationSource.Cash && operation.Source == MoneyOperationSource.Cash
+                && operation.AccountingType == MoneyOperationAccountingType.Fact
+                && (order.Type == CashOrderType.Incoming && operation.Direction == MoneyOperationDirection.Income
+                    || order.Type == CashOrderType.Outgoing && operation.Direction == MoneyOperationDirection.Expense)
+                && !db.CashOrders.Any(other => other.MoneyOperationId == operation.Id
+                    && other.Id != order.Id && other.Status == CashOrderStatus.Posted)
+            select new
+            {
+                order.Type,
+                order.Amount,
+                order.Date,
+                order.Currency,
+                OperationAmount = operation.Amount,
+                OperationDate = operation.Date,
+                OperationCurrency = operation.Currency,
+                AccountCurrency = account.Currency,
+                operation.VatRate,
+                operation.VatAmount,
+            };
+
+        var rates = new Dictionary<decimal, CashBookVatRateDto>();
+        var withoutRate = 0;
+        // Only the total of already visible orders is used for the remainder. There
+        // is no separate count for unavailable, mismatched, duplicate or absent links.
+        var unconfirmed = orderCount;
+        await foreach (var row in candidates.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (row.Amount <= 0 || row.Amount != row.OperationAmount || row.Date.Date != row.OperationDate.Date
+                || !string.Equals(currency, row.Currency?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(currency, row.OperationCurrency?.Trim(), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(currency, row.AccountCurrency?.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (row.VatRate is null && row.VatAmount is null)
+            {
+                withoutRate++;
+                unconfirmed--;
+                continue;
+            }
+            // Match the inclusive rounding used by MoneyOperationsController.ApplyVat
+            // for validation only. Sum strictly the recorded VAT, including explicit 0%.
+            if (row.VatRate is not decimal rate || row.VatAmount is not decimal vat
+                || rate is < 0m or > 100m || rate != Math.Round(rate, 2)
+                || vat != Math.Round(row.Amount * rate / (100m + rate), 2, MidpointRounding.AwayFromZero)) continue;
+            if (!rates.TryGetValue(rate, out var bucket))
+                rates[rate] = bucket = new CashBookVatRateDto { Rate = rate };
+            if (row.Type == CashOrderType.Incoming)
+            {
+                bucket.IncomingCount++;
+                bucket.IncomeVat += vat;
+            }
+            else
+            {
+                bucket.OutgoingCount++;
+                bucket.ExpenseVat += vat;
+            }
+            unconfirmed--;
+        }
+        return unconfirmed < 0 ? null : new CashBookVatSummaryDto
+        {
+            Rates = rates.Values.OrderBy(row => row.Rate).ToList(),
+            WithoutRateCount = withoutRate,
+            UnconfirmedCount = unconfirmed,
         };
     }
 
@@ -2857,10 +2955,41 @@ public class CashOrdersController : ControllerBase
       <div class="signature">Бухгалтер</div>
       <div class="signature">Кассир</div>
     </footer>
+    {{BuildCashBookVatPrintHtml(cashBook)}}
   </main>
 </body>
 </html>
 """;
+    }
+
+    private static string BuildCashBookVatPrintHtml(CashBookResponseDto book)
+    {
+        if (book.VatSummary is not { } vat) return "";
+        string Amount(decimal amount, int count)
+            => FormatRegisterAmount(count > 0 ? amount : null, book.Currency, book.CurrencyStatus);
+        var rows = string.Join(Environment.NewLine, vat.Rates.Select(row => $$"""
+            <tr>
+              <td>{{row.Label}}</td>
+              <td class="num">{{row.IncomingCount}}</td>
+              <td class="num">{{Amount(row.IncomeVat, row.IncomingCount)}}</td>
+              <td class="num">{{row.OutgoingCount}}</td>
+              <td class="num">{{Amount(row.ExpenseVat, row.OutgoingCount)}}</td>
+            </tr>
+            """));
+        var table = vat.Rates.Count == 0 ? "" : $$"""
+            <table>
+              <thead><tr><th>Ставка</th><th class="num">ПКО</th><th class="num">НДС с прихода</th><th class="num">РКО</th><th class="num">НДС с расхода</th></tr></thead>
+              <tbody>{{rows}}</tbody>
+            </table>
+            """;
+        return $$"""
+            <section style="break-inside: avoid">
+              <h2>{{CashBookVatSummaryDto.Title}}</h2>
+              <p>По данным кассовых операций, связанных с проведёнными ордерами. НДС уже входит в суммы прихода и расхода.</p>
+              {{table}}
+              <p>{{vat.Note}}</p>
+            </section>
+            """;
     }
 
     private static string BuildRegisterPrintHtml(CashOrderRegisterResponseDto register, DateTime? from, DateTime? to, string? accountName)

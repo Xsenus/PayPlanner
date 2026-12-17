@@ -84,6 +84,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed, moneyBalanceComparisonKey, moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
+import { CashBookVatSummary } from './CashBookVatSummary';
 import { VAT_PERCENT_RATES } from '../../utils/vatRates';
 
 type MoneyTab = MoneyOperationSource | 'Total';
@@ -1611,6 +1612,7 @@ function CashOrdersPanel({
           {bookScope && canOpenBookBreakdown && bookBreakdown?.owner === bookOwner && (
             <BalanceBreakdownModal scope={bookScope} part={bookBreakdown.part} onClose={() => setBookBreakdown(null)} />
           )}
+          <CashBookVatSummary book={cashBook} />
           {cashBook.days.length > 0 && (
             <div className="min-w-0 md:col-span-4">
               <div

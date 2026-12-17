@@ -59,10 +59,6 @@ public class TasksController : ControllerBase
     {
         "assignee", "observer", "approver"
     };
-    private static readonly HashSet<string> AllowedApprovalStatuses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "pending", "approved", "revisionRequested"
-    };
     private static readonly HashSet<string> AllowedApprovalDecisions = new(StringComparer.OrdinalIgnoreCase)
     {
         "approved", "revisionRequested"
@@ -2743,17 +2739,59 @@ public class TasksController : ControllerBase
             .FirstOrDefaultAsync(item => item.Id == id, ct);
         if (task is null) return NotFound();
         var settings = await GetTaskJournalSettingsAsync(ct);
+        var required = IsCompletionApprovalRequired(settings, CompletionAssigneeIds(task));
+        if (IsApprovalActiveStatus(task.Status))
+            return Ok(await GetActiveApprovalRouteAsync(task, access, ct)
+                with
+            { CanCompleteWithoutApproval = await CanUseCompletionExceptionForTaskAsync(task, access, settings, ct) });
         if (!CanUpdateTaskStatus(task, access, settings, "onApproval")) return Forbid();
-        if (task.Status is "approved" or "done" or "cancelled" || IsApprovalActiveStatus(task.Status)
-            || !IsCompletionApprovalRequired(settings, CompletionAssigneeIds(task)))
+        if (task.Status is "approved" or "done" or "cancelled" || !required)
             return Ok(new TaskCompletionRouteDto(false, null, null, false, null));
 
-        // Advisory only. The mutation resolves the route again under the status lease.
-        var route = await ResolveCompletionApprovalRouteAsync(
-            task.AuthorUserId, CompletionAssigneeIds(task), access, settings, new(), ct);
+        // Show the real first pending stage, not just the mandatory candidate.
+        var route = await ResolveExistingApprovalRouteAsync(task, CompletionAssigneeIds(task), access, settings, new(), ct);
         var canComplete = await CanUseCompletionExceptionForTaskAsync(task, access, settings, ct);
-        return Ok(new TaskCompletionRouteDto(true, route?.Reviewer.DisplayName, route?.Source, canComplete,
-            route is null ? CompletionApprovalReviewerUnavailableMessage : null));
+        return Ok(new TaskCompletionRouteDto(true, route?.Next?.DisplayName,
+            route?.Next is null ? null : route.Source, canComplete,
+            route is null ? CompletionApprovalReviewerUnavailableMessage : route.Error, ReviewerUserId: route?.Next?.UserId));
+    }
+
+    [HttpPost("{id:int}/approval-recovery")]
+    public async Task<ActionResult<TaskJournalItemDto>> ReturnForApprovalCorrection(
+        int id, [FromBody] ReturnTaskForApprovalCorrectionRequest request, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!access.IsAdmin) return Forbid();
+        var reason = NormalizeOptional(request.Reason);
+        if (reason is null || reason.Length > 1000)
+            return BadRequest(new { message = "Укажите причину возврата длиной до 1000 символов." });
+        await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(_db, access.UserId, id, ct);
+        if (lease is null) return StatusCode(423, new { message = "Задача или доступ сейчас изменяются. Повторите действие." });
+        access = await GetTaskAccessAsync(ct);
+        if (access?.IsAdmin != true) return Forbid();
+        var task = await BuildVisibleTasksQuery(access).FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (task is null) return NotFound();
+        if (!IsApprovalActiveStatus(task.Status) || !TryReadTaskBillingVersion(request.ExpectedUpdatedAt, out var expected)
+            || task.UpdatedAt?.Ticks != expected?.Ticks)
+            return Conflict(new { message = "Задача изменилась. Обновите карточку." });
+        var required = (await GetCompletionApprovalPolicyAsync(ct)).Requires(CompletionAssigneeIds(task));
+        var route = await GetActiveApprovalRouteAsync(task, access, ct);
+        if (!route.CanReturnForCorrection || route.BlockedParticipantId != request.ExpectedParticipantId)
+            return Conflict(new { message = "Этап согласования изменился или снова доступен. Обновите карточку." });
+
+        // This is an administrative return, never a decision on someone's behalf.
+        // Keep the result, files, participant identities and prior responses for correction.
+        var previousStatus = task.Status;
+        var previousApprovalDueAt = task.ApprovalDueAt;
+        task.Status = "inProgress";
+        task.ApprovalDueAt = null;
+        task.UpdatedAt = DateTime.UtcNow;
+        AddTaskHistory(task, access, $"Задача возвращена в работу для исправления маршрута согласования. Причина: {reason}",
+            new { kind = "approvalRecovery", previousStatus, previousApprovalDueAt, route.BlockedParticipantId, reason, actorUserId = access.UserId });
+        await _db.SaveChangesAsync(ct);
+        await lease.CommitAsync(ct);
+        return Ok(Map(task, completionApprovalRequired: required));
     }
 
     [HttpGet("{id:int}/comments")]
@@ -4551,6 +4589,11 @@ public class TasksController : ControllerBase
         var originalExecutorIds = CompletionAssigneeIds(entity).ToHashSet();
         var requestedExecutorIds = CompletionAssigneeIds(participants).ToHashSet();
         var requiresApproval = IsCompletionApprovalRequired(settings, originalExecutorIds.Concat(requestedExecutorIds));
+        if (!IsApprovalActiveStatus(previousStatus) && previousStatus is not ("approved" or "done")
+            && (entity.AuthorUserId != nextAuthorUserId || !originalExecutorIds.SetEquals(requestedExecutorIds)
+                || !OrderedApprovalSteps(entity).Select(step => step.UserId).SequenceEqual(
+                    participants.Items.Where(item => item.Role == "approver").OrderBy(item => item.SortOrder).Select(item => item.UserId))))
+            participants = ClearDraftDecisions(participants);
         if (CompletionApprovalPreventsStatusChange(entity, nextStatus, requiresApproval))
             return BadRequest(new { message = CompletionApprovalRequiredMessage });
         if (nextStatus == "done" && previousStatus != "done"
@@ -4569,7 +4612,7 @@ public class TasksController : ControllerBase
         if (!IsApprovalActiveStatus(previousStatus))
         {
             var approvalFallback = await PrepareApprovalParticipantsAsync(
-                participants, nextAuthorUserId, nextStatus, requiresApproval, access, settings, ct, originalExecutorIds);
+                participants, nextAuthorUserId, nextStatus, requiresApproval, access, settings, ct, originalExecutorIds, entity);
             participants = approvalFallback.Participants;
             if (participants.Error is not null) return BadRequest(new { message = participants.Error });
             automaticReviewerAdded = approvalFallback.Added;
@@ -4594,11 +4637,12 @@ public class TasksController : ControllerBase
             {
                 Items = participants.Items.Where(item => item.Role != "approver")
                     .Concat(savedApprovers.Select(item => new TaskParticipantDraft(item.UserId, item.DisplayName, item.Email,
-                        item.Role, item.SortOrder, item.ApprovalStatus, item.Resolution))).ToArray(),
+                        item.Role, item.SortOrder, item.ApprovalStatus, item.Resolution, RespondedAt: item.RespondedAt))).ToArray(),
             };
         }
         var approvalQueueRestarted = ShouldRestartApprovalQueue(previousStatus, nextStatus);
         var approvalEndedBecauseNoApprovers = IsApprovalActiveStatus(previousStatus)
+            && !requiresApproval && entity.Participants.Any(item => item.Role == "approver")
             && !participants.Items.Any(participant =>
                 string.Equals(participant.Role, "approver", StringComparison.OrdinalIgnoreCase))
             && (IsApprovalActiveStatus(nextStatus)
@@ -4974,15 +5018,18 @@ public class TasksController : ControllerBase
         {
             if (ShouldRestartApprovalQueue(entity.Status, nextStatus))
             {
-                var route = await ResolveCompletionApprovalRouteAsync(
-                    entity.AuthorUserId, CompletionAssigneeIds(entity), access, settings, new(), ct);
+                var route = await ResolveExistingApprovalRouteAsync(entity, CompletionAssigneeIds(entity), access, settings, new(), ct);
                 if (route is null) return BadRequest(new { message = CompletionApprovalReviewerUnavailableMessage });
+                if (route.Error is not null) return BadRequest(new { message = route.Error });
                 automaticReviewerAdded = ApplyCompletionApprovalRoute(entity, route);
             }
         }
         else
         {
             automaticReviewerAdded = await AddAuthorAsApproverIfMissingAsync(entity, nextStatus, ct);
+            if (ShouldRestartApprovalQueue(entity.Status, nextStatus) &&
+                !await ManualQueueAvailableAsync(OrderedApprovalSteps(entity).Select(item => item.UserId), new(), ct))
+                return BadRequest(new { message = UnavailableManualReviewerMessage });
         }
 
         var statusValidation = ValidateStatusRules(nextStatus, nextResult, entity.Participants, settings.RequireCompletionResult, exceptionReason is not null);
@@ -5325,6 +5372,10 @@ public class TasksController : ControllerBase
         var deadlineExceptions = hasDueAtChange && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
         var approvalReviewers = new Dictionary<int, TaskParticipantDraft?>();
+        if (nextStatus == "onApproval")
+            await LoadCompletionReviewersAsync(entities.SelectMany(task => task.Participants.Where(step => step.Role == "approver")
+                    .Select(step => step.UserId).Append(task.AuthorUserId))
+                .Append(settings.CompletionApprovalReviewerUserId).Append(settings.CompletionApprovalBackupUserId), approvalReviewers, ct);
         var notifications = new List<(TaskJournalItem Task, IReadOnlyList<string> ChangeLabels, bool BecameCancelled, bool AssigneeChanged, int? PreviousAssigneeUserId, string? PreviousAssigneeName, TaskStatusNotificationOutbox? StatusNotification)>();
         var now = DateTime.UtcNow;
         foreach (var entity in entities)
@@ -5348,6 +5399,7 @@ public class TasksController : ControllerBase
             var executorIds = CompletionAssigneeIds(entity);
             if (assignee is not null) executorIds = executorIds.Append(assignee.Id);
             var requiresApproval = IsCompletionApprovalRequired(settings, executorIds);
+            var changingExecutor = assignee is not null && assignee.Id != entity.AssigneeUserId;
             if (nextStatus is not null && (CompletionApprovalPreventsStatusChange(entity, nextStatus, requiresApproval)
                 || !CanUpdateTaskStatus(entity, access, settings, nextStatus)))
             {
@@ -5377,11 +5429,14 @@ public class TasksController : ControllerBase
 
                 if (nextStatus is not null && ShouldRestartApprovalQueue(entity.Status, nextStatus))
                 {
-                    completionRoute = await ResolveCompletionApprovalRouteAsync(
-                        entity.AuthorUserId, executorIds, access, settings, approvalReviewers, ct);
-                    if (completionRoute is null) continue;
+                    completionRoute = await ResolveExistingApprovalRouteAsync(entity, executorIds, access, settings, approvalReviewers, ct, changingExecutor);
+                    if (completionRoute is null || completionRoute.Error is not null) continue;
                 }
             }
+            else if (nextStatus is not null && ShouldRestartApprovalQueue(entity.Status, nextStatus)
+                && !await ManualQueueAvailableAsync(OrderedApprovalSteps(entity).Select(item => item.UserId), approvalReviewers, ct))
+                continue;
+
             if (nextStatus is not null)
             {
                 var effectiveDueAt = requestDueAt ?? entity.DueAt;
@@ -5401,6 +5456,8 @@ public class TasksController : ControllerBase
             if (assignee is not null && ReplacePrimaryAssignee(entity, assignee, now))
             {
                 assigneeChanged = true;
+                if (changingExecutor && !IsApprovalActiveStatus(entity.Status) && entity.Status is not ("approved" or "done"))
+                    ClearApprovalDecisions(OrderedApprovalSteps(entity), now);
                 changes.Add($"Исполнитель: {FormatChangeValue(previousAssigneeName)} -> {FormatChangeValue(entity.AssigneeName)}");
             }
 
@@ -7861,7 +7918,7 @@ public class TasksController : ControllerBase
                 continue;
             }
             if (participant.UserId.HasValue && user is null)
-                return TaskParticipantsResolution.Invalid("Указанный участник задачи не найден.");
+                return TaskParticipantsResolution.Invalid(role == "approver" ? UnavailableManualReviewerMessage : "Указанный участник задачи не найден.");
 
             if (string.Equals(role, "approver", StringComparison.OrdinalIgnoreCase) && user is null)
             {
@@ -7876,9 +7933,10 @@ public class TasksController : ControllerBase
                 return TaskParticipantsResolution.Invalid("Укажите имя участника задачи.");
             }
 
-            var approvalStatus = string.Equals(role, "approver", StringComparison.OrdinalIgnoreCase)
-                ? NormalizeEnumValue(participant.ApprovalStatus, AllowedApprovalStatuses, "pending")
-                : "pending";
+            // Only the approval action can record a decision. A full card may carry stale
+            // display data, including an old timestamp or an approval from a copied task.
+            var savedStep = role == "approver" ? existingParticipants?.FirstOrDefault(step =>
+                step.Role == "approver" && step.UserId == user!.Id) : null;
 
             drafts.Add(new TaskParticipantDraft(
                 user?.Id,
@@ -7886,10 +7944,11 @@ public class TasksController : ControllerBase
                 user?.Email ?? string.Empty,
                 role,
                 participant.SortOrder ?? index,
-                approvalStatus,
-                NormalizeOptional(participant.Resolution),
+                savedStep?.ApprovalStatus ?? "pending",
+                role == "approver" ? savedStep?.Resolution : NormalizeOptional(participant.Resolution),
                 IsObserverSubscription: role == "observer",
-                ObserverDepartmentId: role == "observer" ? participant.ObserverDepartmentId : null));
+                ObserverDepartmentId: role == "observer" ? participant.ObserverDepartmentId : null,
+                RespondedAt: savedStep?.RespondedAt));
             index++;
         }
 
@@ -9582,9 +9641,7 @@ public class TasksController : ControllerBase
             SortOrder = draft.SortOrder,
             ApprovalStatus = draft.ApprovalStatus,
             Resolution = draft.Resolution,
-            RespondedAt = string.Equals(draft.ApprovalStatus, "pending", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : DateTime.UtcNow,
+            RespondedAt = draft.ApprovalStatus == "pending" ? null : draft.RespondedAt,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
         };
@@ -9622,6 +9679,25 @@ public class TasksController : ControllerBase
             allowPendingApproverCompletion);
     }
 
+    private static TaskParticipantsResolution ClearDraftDecisions(TaskParticipantsResolution participants)
+        => participants with
+        {
+            Items = participants.Items.Select(item => item.Role == "approver"
+                ? item with { ApprovalStatus = "pending", Resolution = null, RespondedAt = null }
+                : item).ToArray(),
+        };
+
+    private static void ClearApprovalDecisions(IEnumerable<TaskJournalParticipant> steps, DateTime now)
+    {
+        foreach (var step in steps)
+        {
+            step.ApprovalStatus = "pending";
+            step.Resolution = null;
+            step.RespondedAt = null;
+            step.UpdatedAt = now;
+        }
+    }
+
     private static TaskParticipantsResolution ResetApprovalQueueIfStartingApproval(
         string? currentStatus,
         string nextStatus,
@@ -9632,10 +9708,13 @@ public class TasksController : ControllerBase
             return participants;
         }
 
+        if (!participants.Items.Any(item => item.Role == "approver" && item.ApprovalStatus != "approved"))
+            return ClearDraftDecisions(participants);
+
         var resetItems = participants.Items
             .Select(participant => string.Equals(participant.Role, "approver", StringComparison.OrdinalIgnoreCase)
                                    && !string.Equals(participant.ApprovalStatus, "approved", StringComparison.OrdinalIgnoreCase)
-                ? participant with { ApprovalStatus = "pending", Resolution = null }
+                ? participant with { ApprovalStatus = "pending", Resolution = null, RespondedAt = null }
                 : participant)
             .ToList();
 
@@ -9657,7 +9736,13 @@ public class TasksController : ControllerBase
 
         var restarted = false;
         var now = DateTime.UtcNow;
-        foreach (var participant in participants.Where(item => string.Equals(item.Role, "approver", StringComparison.OrdinalIgnoreCase)))
+        var steps = participants.Where(item => string.Equals(item.Role, "approver", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (steps.Length > 0 && steps.All(item => item.ApprovalStatus == "approved"))
+        {
+            ClearApprovalDecisions(steps, now);
+            return true;
+        }
+        foreach (var participant in steps)
         {
             if (string.Equals(participant.ApprovalStatus, "approved", StringComparison.OrdinalIgnoreCase))
             {
@@ -10303,21 +10388,63 @@ public class TasksController : ControllerBase
             access.Permission?.CanDeleteOthers == true,
             settings);
 
+    private async Task<TaskCompletionRouteDto> GetActiveApprovalRouteAsync(
+        TaskJournalItem task, TaskAccess access, CancellationToken ct)
+    {
+        // Required describes a new submission. An active queue only exposes its current stage.
+        var pending = GetPendingTaskApprover(task);
+        var reviewer = pending?.UserId is int id && !IsTaskExecutor(task, id)
+            ? await FindCompletionReviewerAsync(id, ct) : null;
+        if (reviewer is not null)
+            return new(false, reviewer.DisplayName, "manual", false, null, Active: true, ReviewerUserId: reviewer.UserId);
+        var canReturn = access.IsAdmin && await _db.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == access.UserId && user.IsApproved && user.IsActive, ct);
+        var issue = pending is null ? "В очереди нет ожидающего согласующего." : "Текущий согласующий не может принять решение.";
+        return new(false, null, null, false,
+            issue + (canReturn
+                ? " Верните задачу в работу, исправьте состав согласующих и повторно отправьте результат. Файлы и результат сохранятся."
+                : " Обратитесь к администратору для исправления маршрута."),
+            Active: true, BlockedParticipantId: pending?.Id, CanReturnForCorrection: canReturn);
+    }
+
+    private async Task<bool> ManualQueueAvailableAsync(IEnumerable<int?> steps,
+        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct)
+    {
+        var ids = steps.ToArray();
+        await LoadCompletionReviewersAsync(ids, reviewers, ct);
+        return ids.All(id => id.HasValue && reviewers[id.Value] is not null);
+    }
+
+    private async Task LoadCompletionReviewersAsync(IEnumerable<int?> ids,
+        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct)
+    {
+        var missing = ids.OfType<int>().Distinct().Where(id => !reviewers.ContainsKey(id)).ToArray();
+        if (missing.Length == 0) return;
+        var rows = await _db.Users.AsNoTracking()
+            .Where(user => missing.Contains(user.Id) && user.IsActive && user.IsApproved)
+            .Select(user => new
+            {
+                user.Id,
+                user.FullName,
+                user.Email,
+                RoleName = user.Role != null ? user.Role.Name : "",
+                CanView = _db.RolePermissions.Any(grant => grant.RoleId == user.RoleId
+                    && grant.Section == RolePermissionCatalog.Tasks && grant.CanView),
+            }).ToListAsync(ct);
+        foreach (var id in missing) reviewers[id] = null;
+        foreach (var row in rows)
+        {
+            if (!row.CanView && !string.Equals(row.RoleName, "admin", StringComparison.OrdinalIgnoreCase)) continue;
+            reviewers[row.Id] = new TaskParticipantDraft(row.Id, BuildUserDisplayName(row.FullName, row.Email),
+                row.Email, "approver", 0, "pending", null);
+        }
+    }
+
     private async Task<TaskParticipantDraft?> FindCompletionReviewerAsync(int userId, CancellationToken ct)
     {
-        var reviewer = await _db.Users.AsNoTracking()
-            .Where(user => user.Id == userId && user.IsActive && user.IsApproved)
-            .Select(user => new { user.Id, user.FullName, user.Email, RoleName = user.Role != null ? user.Role.Name : "" })
-            .SingleOrDefaultAsync(ct);
-        if (reviewer is null) return null;
-        if (!string.Equals(reviewer.RoleName, "admin", StringComparison.OrdinalIgnoreCase))
-        {
-            var permission = await _db.GetUserSectionPermissionAsync(userId, RolePermissionCatalog.Tasks, ct);
-            if (permission?.CanView != true) return null;
-        }
-
-        return new TaskParticipantDraft(reviewer.Id, BuildUserDisplayName(reviewer.FullName, reviewer.Email),
-            reviewer.Email, "approver", 0, "pending", null);
+        var reviewers = new Dictionary<int, TaskParticipantDraft?>();
+        await LoadCompletionReviewersAsync([userId], reviewers, ct);
+        return reviewers[userId];
     }
 
     private const string CompletionApprovalRequiredMessage = "Для завершения задачи отправьте результат на согласование.";
@@ -10358,6 +10485,7 @@ public class TasksController : ControllerBase
         TaskJournalItem? task, string nextStatus, bool requiresApproval)
     {
         if (!requiresApproval || task?.Status == nextStatus) return false;
+        if (task?.Status == "approved" && nextStatus == "onApproval") return true;
         if (nextStatus is "approved" or "overdueApproval") return true;
         if (IsApprovalActiveStatus(task?.Status) && nextStatus is "new" or "waiting" or "inProgress" or "revision")
             return true;
@@ -10376,9 +10504,31 @@ public class TasksController : ControllerBase
         => participants.Items.Where(item => item.Role == "assignee" && item.UserId.HasValue)
             .Select(item => item.UserId!.Value).Concat(participants.PrimaryAssigneeUserId.HasValue ? [participants.PrimaryAssigneeUserId.Value] : []);
 
+    private const string UnavailableManualReviewerMessage =
+        "Один из согласующих в карточке недоступен. Замените его в участниках задачи или обратитесь к администратору.";
+
+    private static TaskJournalParticipant[] OrderedApprovalSteps(TaskJournalItem task)
+        => task.Participants.Where(item => item.Role == "approver").OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToArray();
+
+    private static HashSet<int> CompletedRevisionSteps(IEnumerable<TaskJournalParticipant> steps)
+    {
+        if (!steps.Any(item => item.ApprovalStatus == "revisionRequested")) return [];
+        return steps.Where(item => item.UserId.HasValue && item.ApprovalStatus == "approved" && item.RespondedAt.HasValue)
+            .Select(item => item.UserId!.Value).ToHashSet();
+    }
+
+    private Task<CompletionApprovalRoute?> ResolveExistingApprovalRouteAsync(
+        TaskJournalItem task, IEnumerable<int> assigneeIds, TaskAccess access, TaskJournalSettingsDto settings,
+        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct, bool changingExecutor = false)
+    {
+        var steps = OrderedApprovalSteps(task);
+        return ResolveCompletionApprovalRouteAsync(task.AuthorUserId, assigneeIds, access, settings, reviewers,
+            steps.Select(step => step.UserId), changingExecutor ? [] : CompletedRevisionSteps(steps), ct);
+    }
+
     private async Task<CompletionApprovalRoute?> ResolveCompletionApprovalRouteAsync(
         int? authorUserId, IEnumerable<int> assigneeIds, TaskAccess access, TaskJournalSettingsDto settings,
-        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct)
+        Dictionary<int, TaskParticipantDraft?> reviewers, IEnumerable<int?> manualSteps, HashSet<int> completed, CancellationToken ct)
     {
         var excluded = assigneeIds.Append(access.UserId).ToHashSet();
         var author = (Id: authorUserId, Source: "author");
@@ -10390,15 +10540,23 @@ public class TasksController : ControllerBase
             "managerOnly" => [manager, backup],
             _ => [author, manager, backup],
         };
+        var stages = manualSteps.Where(id => id is null || !excluded.Contains(id.Value)).ToList();
+        await LoadCompletionReviewersAsync(candidates.Select(c => c.Id).Concat(stages), reviewers, ct);
         foreach (var (candidate, source) in candidates)
         {
-            if (!candidate.HasValue || excluded.Contains(candidate.Value)) continue;
-            if (!reviewers.TryGetValue(candidate.Value, out var reviewer))
+            if (candidate is not int id || excluded.Contains(id) || reviewers[id] is not { } reviewer) continue;
+            if (!stages.Contains(id)) stages.Insert(0, id);
+            var pending = stages.Where(step => !step.HasValue || !completed.Contains(step.Value)).ToArray();
+            if (pending.Length == 0)
             {
-                reviewer = await FindCompletionReviewerAsync(candidate.Value, ct);
-                reviewers[candidate.Value] = reviewer;
+                // The returned step may itself have been removed or excluded.
+                completed.Clear();
+                pending = stages.ToArray();
             }
-            if (reviewer is not null) return new CompletionApprovalRoute(reviewer, excluded, source);
+            if (pending.Any(step => step is null || reviewers[step.Value] is null))
+                return new(reviewer, excluded, source, null, completed, UnavailableManualReviewerMessage);
+            var first = pending[0]!.Value;
+            return new(reviewer, excluded, first == id ? source : "manual", reviewers[first], completed, null);
         }
 
         return null;
@@ -10407,14 +10565,27 @@ public class TasksController : ControllerBase
     private async Task<(TaskParticipantsResolution Participants, bool Added)> PrepareApprovalParticipantsAsync(
         TaskParticipantsResolution participants, int? authorUserId, string nextStatus,
         bool requiresApproval, TaskAccess access, TaskJournalSettingsDto settings, CancellationToken ct,
-        IEnumerable<int>? previousAssigneeIds = null)
+        IEnumerable<int>? previousAssigneeIds = null, TaskJournalItem? previous = null)
     {
-        if (nextStatus != "onApproval" || !requiresApproval)
-            return await AddAuthorAsApproverIfMissingAsync(participants, authorUserId, nextStatus, ct);
+        if (nextStatus != "onApproval") return (participants, false);
+        if (!requiresApproval)
+        {
+            var (queue, autoAdded) = await AddAuthorAsApproverIfMissingAsync(participants, authorUserId, nextStatus, ct);
+            if (!await ManualQueueAvailableAsync(queue.Items.Where(item => item.Role == "approver").Select(item => item.UserId), new(), ct))
+                return (TaskParticipantsResolution.Invalid(UnavailableManualReviewerMessage), false);
+            return (queue, autoAdded);
+        }
 
+        var manual = participants.Items.Where(item => item.Role == "approver").OrderBy(item => item.SortOrder).ToArray();
+        var saved = previous is null ? [] : OrderedApprovalSteps(previous);
+        var unchanged = previous is not null && previous.AuthorUserId == authorUserId
+            && CompletionAssigneeIds(previous).ToHashSet().SetEquals(CompletionAssigneeIds(participants))
+            && saved.Select(step => step.UserId).SequenceEqual(manual.Select(step => step.UserId));
         var route = await ResolveCompletionApprovalRouteAsync(
-            authorUserId, CompletionAssigneeIds(participants).Concat(previousAssigneeIds ?? []), access, settings, new(), ct);
+            authorUserId, CompletionAssigneeIds(participants).Concat(previousAssigneeIds ?? []), access, settings, new(),
+            manual.Select(item => item.UserId), unchanged ? CompletedRevisionSteps(saved) : [], ct);
         if (route is null) return (TaskParticipantsResolution.Invalid(CompletionApprovalReviewerUnavailableMessage), false);
+        if (route.Error is not null) return (TaskParticipantsResolution.Invalid(route.Error), false);
 
         var otherParticipants = participants.Items.Where(item => item.Role != "approver");
         var approvers = participants.Items.Where(item => item.Role == "approver" && item.UserId.HasValue
@@ -10424,7 +10595,9 @@ public class TasksController : ControllerBase
         return (participants with
         {
             Items = otherParticipants.Concat(approvers.Select((item, position) =>
-                item with { SortOrder = position, ApprovalStatus = "pending", Resolution = null })).ToArray(),
+                route.Completed.Contains(item.UserId!.Value)
+                    ? item with { SortOrder = position }
+                    : item with { SortOrder = position, ApprovalStatus = "pending", Resolution = null, RespondedAt = null })).ToArray(),
         }, added);
     }
 
@@ -10439,6 +10612,13 @@ public class TasksController : ControllerBase
 
         var approvers = entity.Participants.Where(item => item.Role == "approver")
             .OrderBy(item => item.SortOrder).ThenBy(item => item.Id).ToList();
+        foreach (var stage in approvers.Where(item => item.ApprovalStatus == "approved" && !route.Completed.Contains(item.UserId!.Value)))
+        {
+            stage.ApprovalStatus = "pending";
+            stage.Resolution = null;
+            stage.RespondedAt = null;
+            stage.UpdatedAt = DateTime.UtcNow;
+        }
         if (approvers.Any(item => item.UserId == route.Reviewer.UserId)) return false;
         var reviewer = ToParticipantEntity(route.Reviewer);
         entity.Participants.Add(reviewer);
@@ -11132,7 +11312,8 @@ public class TasksController : ControllerBase
         RolePermission? Permission,
         DataVisibilityAccess Visibility);
 
-    private sealed record CompletionApprovalRoute(TaskParticipantDraft Reviewer, IReadOnlySet<int> ExcludedUserIds, string Source);
+    private sealed record CompletionApprovalRoute(TaskParticipantDraft Reviewer, IReadOnlySet<int> ExcludedUserIds,
+        string Source, TaskParticipantDraft? Next, IReadOnlySet<int> Completed, string? Error);
 
     private sealed record TaskParticipantDraft(
         int? UserId,
@@ -11143,7 +11324,8 @@ public class TasksController : ControllerBase
         string ApprovalStatus,
         string? Resolution,
         bool IsObserverSubscription = false,
-        int? ObserverDepartmentId = null);
+        int? ObserverDepartmentId = null,
+        DateTime? RespondedAt = null);
 
     private sealed record TaskParticipantsResolution(
         int? PrimaryAssigneeUserId,

@@ -64,7 +64,7 @@ public partial class CasesV2Controller
         var description = kind switch
         {
             GeneratedFinancialDocumentKind.Invoice => NormalizeOptional(invoiceRequest?.Description) ?? $"Счет по заказ-наряду «{order.Title}»",
-            GeneratedFinancialDocumentKind.Act => NormalizeOptional(actRequest?.Comment) ?? $"Сформирован из заказ-наряда «{order.Title}» по делу {clientCase.Title}.",
+            GeneratedFinancialDocumentKind.Act => NormalizeOptional(actRequest?.Comment),
             _ => NormalizeOptional(contractRequest?.Description) ?? BuildWorkOrderContractDescription(clientCase, order, items, amount)
         };
         var domain = new GeneratedFinancialDomainSnapshot(1, clientCase.Id, order.Id,

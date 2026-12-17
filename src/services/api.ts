@@ -2386,7 +2386,11 @@ export interface TaskObserverQuery {
 export interface TaskCompletionRoute {
   required: boolean;
   reviewerName: string | null;
-  source: 'author' | 'manager' | 'backup' | null;
+  source: 'author' | 'manager' | 'backup' | 'manual' | null;
+  active?: boolean;
+  reviewerUserId?: number | null;
+  blockedParticipantId?: number | null;
+  canReturnForCorrection?: boolean;
   canCompleteWithoutApproval: boolean;
   message: string | null;
 }
@@ -6479,6 +6483,15 @@ export class ApiService {
 
   async getTaskCompletionRoute(id: number, signal?: AbortSignal) {
     return this.request<TaskCompletionRoute>(`/tasks/${id}/completion-route`, { signal, cache: 'no-store' });
+  }
+
+  async returnTaskForApprovalCorrection(
+    id: number, reason: string, expectedUpdatedAt: string | null, expectedParticipantId: number | null,
+  ) {
+    return this.request<TaskJournalItem>(`/tasks/${id}/approval-recovery`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, expectedUpdatedAt, expectedParticipantId }),
+    });
   }
 
   async completeTaskWithoutApproval(id: number, reason: string, result?: string) {

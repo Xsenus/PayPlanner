@@ -208,6 +208,7 @@ type TaskJournalContextFilter = {
 type ModalState = {
   mode: 'create' | 'edit' | 'view';
   task?: TaskJournalItem;
+  recoveredApproval?: boolean;
   dueAt?: string;
   defaults?: Partial<TaskJournalUpsertPayload>;
 } | null;
@@ -988,7 +989,13 @@ function formatFileSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
 }
 
-async function uploadTaskCompletionFiles(taskId: number, files: readonly File[]) {
+function completionErrorWithFiles(message: string, published: boolean) {
+  return published
+    ? `${message} Вложения уже могли прикрепиться к задаче. Перед повторной отправкой проверьте раздел «Файлы».`
+    : message;
+}
+
+async function uploadTaskCompletionFiles(taskId: number, files: readonly File[], onPublished: () => void) {
   // A retry with several published attachments needs one fresh files read, not one per file.
   let publishedFiles: Promise<TaskJournalFile[]> | undefined;
   const readPublishedFiles = () => publishedFiles ??= apiService.getTaskJournalFiles(taskId);
@@ -997,6 +1004,7 @@ async function uploadTaskCompletionFiles(taskId: number, files: readonly File[])
     if (result.status === 'waiting') {
       throw new TaskFileUploadWaitingError(result.state);
     }
+    onPublished();
   }
 }
 
@@ -1752,26 +1760,57 @@ function getReviewableApprovalParticipant(task: TaskJournalItem, userId: number 
   return userId !== null && participant?.userId === userId ? participant : null;
 }
 
-function requiresTaskCompletionApproval(task: TaskJournalItem | undefined, settings: TaskJournalSettingsDto) {
+function requiresTaskCompletionApproval(
+  task: TaskJournalItem | undefined, settings: TaskJournalSettingsDto, currentUserId: number | null,
+) {
   const mode = settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off');
   if (mode !== 'selected') return mode === 'all';
   if (task?.completionApprovalRequired != null) return task.completionApprovalRequired;
+  // Non-admin settings omit the selected users. Some task mutation responses omit the per-task flag too.
+  if (task && settings.completionApprovalRequiredForCurrentUser && isTaskExecutorForUser(task, currentUserId)) return true;
   return Boolean(task && (settings.completionApprovalRequiredUserIds ?? []).some((id) => isTaskExecutorForUser(task, id)));
 }
 
-function shouldRouteTaskCompletion(task: TaskJournalItem | undefined, settings: TaskJournalSettingsDto) {
-  return task?.status !== 'done' && task?.status !== 'approved' && requiresTaskCompletionApproval(task, settings);
+function shouldRouteTaskCompletion(
+  task: TaskJournalItem | undefined, settings: TaskJournalSettingsDto, currentUserId: number | null,
+) {
+  return task?.status !== 'done' && task?.status !== 'approved' && requiresTaskCompletionApproval(task, settings, currentUserId);
 }
 
-type CompletionPreview =
-  | { state: 'loading' | 'failed' | 'draft' }
-  | { state: 'ready' | 'blocked' | 'notRequired'; route: TaskCompletionRoute }
-  | null;
+type CompletionPreview = null | ({
+  retry?: () => void;
+  verifyBeforeUpload?: () => Promise<boolean>;
+} & (
+  | { state: 'loading' | 'failed' | 'denied' | 'draft' }
+  | { state: 'ready' | 'blocked' | 'notRequired' | 'active'; route: TaskCompletionRoute }
+));
+const COMPLETION_PREVIEW_TIMEOUT_MS = 10_000;
+
+type CompletionRouteRead = { route: TaskCompletionRoute | null; denied?: boolean };
+
+async function readCompletionRoute(id: number, lifetime: AbortSignal): Promise<CompletionRouteRead> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  // The initial preview and each confirmed upload attempt run sequentially within this card.
+  lifetime.onabort = abort;
+  // Settle even if the transport ignores cancellation.
+  const cancelled = new Promise<null>((resolve) => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
+  const timer = window.setTimeout(abort, COMPLETION_PREVIEW_TIMEOUT_MS);
+  try {
+    const route = await Promise.race([apiService.getTaskCompletionRoute(id, controller.signal), cancelled]);
+    return { route: typeof route?.required === 'boolean' ? route : null };
+  } catch (error) {
+    return { route: null, denied: isHttpErrorStatus(error, 403) || isHttpErrorStatus(error, 401) };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 const COMPLETION_REVIEWER_ROLE = {
   author: 'постановщик',
   manager: 'руководитель',
   backup: 'резервный согласующий',
+  manual: 'назначен вручную',
 };
 
 function completionParticipantsChanged(task: TaskJournalItem, form: TaskForm) {
@@ -1779,13 +1818,14 @@ function completionParticipantsChanged(task: TaskJournalItem, form: TaskForm) {
     || (task.assigneeUserId ?? null) !== (form.assigneeUserId ?? null)
     || (!task.assigneeUserId && (task.assigneeName ?? '') !== (form.assigneeName ?? ''))) return true;
   if (task.participants === form.participants) return false;
-  const executorIds = (participants: TaskJournalItem['participants']) => (participants ?? [])
-    .filter((entry) => entry.role === 'assignee').map((entry) => entry.userId ?? getParticipantDisplayName(entry));
-  return JSON.stringify(executorIds(task.participants)) !== JSON.stringify(executorIds(form.participants));
+  const routeMembers = (participants: TaskJournalItem['participants']) => (participants ?? [])
+    .filter((entry) => entry.role === 'assignee' || entry.role === 'approver')
+    .map((entry) => [entry.role, entry.userId ?? getParticipantDisplayName(entry), entry.sortOrder]);
+  return JSON.stringify(routeMembers(task.participants)) !== JSON.stringify(routeMembers(form.participants));
 }
 
 function shouldWaitForReviewer(preview: CompletionPreview) {
-  return preview?.state === 'loading' || preview?.state === 'blocked';
+  return preview?.state === 'loading' || preview?.state === 'blocked' || preview?.state === 'active';
 }
 
 function useCompletionPreview(
@@ -1794,43 +1834,60 @@ function useCompletionPreview(
   settings: TaskJournalSettingsDto,
   participantsChanged = false,
 ): CompletionPreview {
-  const id = task && userId && isTaskJournalActive(task.status) && !isTaskAwaitingApproval(task)
-    && shouldRouteTaskCompletion(task, settings) && !participantsChanged ? task.id : null;
-  const scope = id && JSON.stringify([id, userId, task?.updatedAt, settings.completionApprovalOrder,
+  const active = Boolean(task && isTaskAwaitingApproval(task));
+  const id = task && userId && isTaskJournalActive(task.status)
+    && (active || shouldRouteTaskCompletion(task, settings, userId)) && !participantsChanged ? task.id : null;
+  const [revision, setRevision] = useState(0);
+  const retry = () => setRevision((value) => value + 1);
+  const scope = id && JSON.stringify([id, userId, task?.status, task?.updatedAt, revision, settings.completionApprovalOrder,
     settings.completionApprovalReviewerUserId, settings.completionApprovalBackupUserId, settings.canCompleteWithoutApproval]);
-  const [snapshot, setSnapshot] = useState<{ scope: string; route: TaskCompletionRoute | null } | null>(null);
+  const [snapshot, setSnapshot] = useState<(CompletionRouteRead & { scope: string; lifetime: AbortSignal }) | null>(null);
 
   useEffect(() => {
     if (!id || !scope) {
       setSnapshot(null);
       return;
     }
-    const controller = new AbortController();
-    const read = async () => {
-      try {
-        const route = await apiService.getTaskCompletionRoute(id, controller.signal);
-        if (!controller.signal.aborted) setSnapshot({ scope, route });
-      } catch {
-        // Older deployments and read-only users may not have the preview endpoint.
-        if (!controller.signal.aborted) setSnapshot({ scope, route: null });
-      }
-    };
-    void read();
-    return () => controller.abort();
+    const owner = new AbortController();
+    void readCompletionRoute(id, owner.signal).then((read) => {
+      if (!owner.signal.aborted) setSnapshot({ scope, lifetime: owner.signal, ...read });
+    });
+    return () => owner.abort();
   }, [id, scope]);
 
   if (participantsChanged) return { state: 'draft' };
   if (!scope) return null;
   if (snapshot?.scope !== scope) return { state: 'loading' };
-  if (!snapshot.route) return { state: 'failed' };
-  if (!snapshot.route.required) return { state: 'notRequired', route: snapshot.route };
-  return { state: snapshot.route.reviewerName ? 'ready' : 'blocked', route: snapshot.route };
+  const verifyBeforeUpload = async () => {
+    const { lifetime, route: previous } = snapshot;
+    if (!id || lifetime.aborted) return false;
+    const read = await readCompletionRoute(id, lifetime);
+    if (lifetime.aborted) return false;
+    setSnapshot({ scope, lifetime, ...read });
+    const { route } = read;
+    if (!route) throw new Error('Не удалось проверить согласующего перед загрузкой. Файлы не отправлены. Повторите проверку.');
+    if (route.active || (route.required && !route.reviewerName?.trim())) return false;
+    if (!route.required) {
+      throw new Error('Правило согласования изменилось. Файлы не отправлены. Обновите карточку задачи.');
+    }
+    if (previous?.reviewerName?.trim() !== route.reviewerName?.trim() || previous?.source !== route.source
+      || (previous?.reviewerUserId ?? null) !== (route.reviewerUserId ?? null)) {
+      throw new Error('Согласующий изменился. Проверьте получателя и подтвердите отправку ещё раз. Файлы пока не загружены.');
+    }
+    return true;
+  };
+  if (!snapshot.route) return { state: snapshot.denied ? 'denied' : 'failed', retry, verifyBeforeUpload };
+  if (snapshot.route.active) return { state: 'active', route: snapshot.route, retry };
+  if (active) return null;
+  if (!snapshot.route.required) return { state: 'notRequired', route: snapshot.route, verifyBeforeUpload };
+  return { state: snapshot.route.reviewerName?.trim() ? 'ready' : 'blocked', route: snapshot.route, retry, verifyBeforeUpload };
 }
 
-function CompletionRouteNotice({ preview, exceptionAction, hasManualSteps }: {
+function CompletionRouteNotice({ preview, exceptionAction, hasManualSteps, saving }: {
   preview: CompletionPreview;
   exceptionAction?: ReactNode;
   hasManualSteps: boolean;
+  saving: boolean;
 }) {
   if (!preview || preview.state === 'notRequired') return null;
   const source = preview.state === 'ready' ? preview.route.source : null;
@@ -1838,10 +1895,20 @@ function CompletionRouteNotice({ preview, exceptionAction, hasManualSteps }: {
     <div role="status" data-testid="task-completion-route" className={`rounded-xl border p-3 text-sm break-words ${
       preview.state === 'blocked' ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-violet-200 bg-violet-50 text-violet-950'
     }`}>
-      <div className="font-semibold">Обязательный согласующий</div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-semibold">{source === 'manual' ? 'Согласующий по очереди' : 'Обязательный согласующий'}</div>
+        {preview.retry ? (
+          <button type="button" onClick={preview.retry} disabled={saving} aria-label="Проверить маршрут согласования ещё раз"
+            title="Проверить маршрут согласования ещё раз" className="shrink-0 rounded-lg p-1 hover:bg-white disabled:opacity-50">
+            <RefreshCw className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
       {preview.state === 'loading' ? <p>Проверяем, кто согласует результат…</p> : null}
       {preview.state === 'failed' ? <p>Не удалось узнать согласующего заранее. Система проверит маршрут при отправке.</p> : null}
+      {preview.state === 'denied' ? <p>Нет доступа к предпросмотру. Система проверит маршрут при отправке.</p> : null}
       {preview.state === 'draft' ? <p>Вы изменили участников. Сохраните изменения и откройте задачу снова, чтобы узнать согласующего.</p> : null}
+      {preview.state === 'active' ? <p>Результат уже на согласовании. Откройте задачу заново, чтобы увидеть текущий этап.</p> : null}
       {preview.state === 'ready' ? (
         <>
           <p>{preview.route.reviewerName}{source ? ` (${COMPLETION_REVIEWER_ROLE[source]})` : ''}</p>
@@ -1864,16 +1931,16 @@ function mayCompleteWithoutApproval(
   task: TaskJournalItem, userId: number | null, settings: TaskJournalSettingsDto, preview: CompletionPreview,
 ) {
   const allowed = preview && 'route' in preview ? preview.route.canCompleteWithoutApproval : settings.canCompleteWithoutApproval;
-  return Boolean(allowed && userId && preview?.state !== 'draft' && preview?.state !== 'loading'
+  return Boolean(allowed && userId && preview?.state !== 'draft' && preview?.state !== 'loading' && preview?.state !== 'denied'
     && isTaskJournalActive(task.status) && task.status !== 'approved' && !isTaskExecutorForUser(task, userId)
     && (task.assigneeUserId || getTaskParticipants(task, 'assignee').some((entry) => entry.userId != null))
-    && (requiresTaskCompletionApproval(task, settings) || hasPendingApprovers(task)));
+    && (requiresTaskCompletionApproval(task, settings, userId) || hasPendingApprovers(task)));
 }
 
 function taskCompletionLabel(
-  task: TaskJournalItem, settings: TaskJournalSettingsDto, completionLabel = 'Завершить',
+  task: TaskJournalItem, settings: TaskJournalSettingsDto, currentUserId: number | null, completionLabel = 'Завершить',
 ) {
-  return shouldRouteTaskCompletion(task, settings) ? 'Отправить на согласование' : completionLabel;
+  return shouldRouteTaskCompletion(task, settings, currentUserId) ? 'Отправить на согласование' : completionLabel;
 }
 
 function taskWorkflowStatusOptions(current: TaskJournalStatus | undefined, requiresApproval: boolean, bulk = false) {
@@ -2110,7 +2177,7 @@ function canCompleteTaskForCurrentUser(
   }
 
   if (canExecutorResubmitReturnedTask(task, currentUserId)
-    || (shouldRouteTaskCompletion(task, settings) && canExecutorSubmitTaskForApproval(task, currentUserId))) {
+    || (shouldRouteTaskCompletion(task, settings, currentUserId) && canExecutorSubmitTaskForApproval(task, currentUserId))) {
     return true;
   }
 
@@ -5081,7 +5148,7 @@ export function TaskJournal({
       }
 
       const participant = getReviewableApprovalParticipant(task, currentUserId,
-        shouldRouteTaskCompletion(task, taskSettings));
+        shouldRouteTaskCompletion(task, taskSettings, currentUserId));
       if (participant) return { task, participant };
     }
 
@@ -5169,7 +5236,7 @@ export function TaskJournal({
           return false;
         }
         const participant = getReviewableApprovalParticipant(task, currentUserId,
-          shouldRouteTaskCompletion(task, taskSettings));
+          shouldRouteTaskCompletion(task, taskSettings, currentUserId));
         return Boolean(participant && participant.id === approvalDecisionPrompt.participant.id);
       });
       if (!stillPending) {
@@ -5954,8 +6021,12 @@ export function TaskJournal({
     return true;
   };
 
-  const handleTaskUpdated = async (updated: TaskJournalItem) => {
-    setModal((current) => current?.task?.id === updated.id ? { ...current, task: updated } : current);
+  const handleTaskUpdated = async (updated: TaskJournalItem, recoveredApproval = false) => {
+    setModal((current) => {
+      if (current?.task?.id !== updated.id) return current;
+      // A recovered queue invalidates the old editor and its approval actions.
+      return recoveredApproval ? { mode: 'view', task: updated, recoveredApproval: true } : { ...current, task: updated };
+    });
     await refreshTasks();
     emitTaskChange();
   };
@@ -6071,8 +6142,13 @@ export function TaskJournal({
     if (forApproval && shouldWaitForReviewer(listPreview)) return;
     const normalizedResult = completionPromptResult.trim();
     setCompletionPromptSaving(true);
+    setCompletionPromptError(null);
+    let submittingResult = false;
+    let published = false;
     try {
-      await uploadTaskCompletionFiles(completionPromptTask.id, files);
+      if (forApproval && files.length && listPreview?.verifyBeforeUpload && !await listPreview.verifyBeforeUpload()) return;
+      await uploadTaskCompletionFiles(completionPromptTask.id, files, () => { published = true; });
+      submittingResult = true;
       if (reason) {
         await completeWithoutApproval(completionPromptTask, reason, normalizedResult);
       } else {
@@ -6085,9 +6161,11 @@ export function TaskJournal({
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
-      setCompletionPromptError(extractDisplayErrorMessage(error, forApproval
+      if (forApproval && submittingResult) listPreview?.retry?.();
+      const message = extractDisplayErrorMessage(error, forApproval
         ? 'Не удалось прикрепить файл или отправить задачу на согласование.'
-        : 'Не удалось прикрепить файл или завершить задачу.'));
+        : 'Не удалось прикрепить файл или завершить задачу.');
+      setCompletionPromptError(completionErrorWithFiles(message, published));
       if (error instanceof TaskFileUploadWaitingError) setExternalUploadStatusRevision((value) => value + 1);
     } finally {
       setCompletionPromptSaving(false);
@@ -6273,7 +6351,7 @@ export function TaskJournal({
 
   const setTaskStatus = async (task: TaskJournalItem, status: TaskJournalStatus) => {
     const shouldSendToApproval = status === 'done'
-      && (shouldRouteTaskCompletion(task, taskSettings)
+      && (shouldRouteTaskCompletion(task, taskSettings, currentUserId)
         || hasPendingApprovers(task));
     const nextStatus = shouldSendToApproval ? 'onApproval' : status;
 
@@ -6283,7 +6361,7 @@ export function TaskJournal({
     }
 
     if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval')
-      && ((requireCompletionResult && !task.result.trim()) || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings)))) {
+      && ((requireCompletionResult && !task.result.trim()) || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
       openCompletionPrompt(task, 'onApproval');
       return;
     }
@@ -6327,7 +6405,7 @@ export function TaskJournal({
 
   const handleQuickTaskCompletion = (task: TaskJournalItem) => {
     if (isTaskAwaitingApproval(task)) {
-      const participant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
+      const participant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings, currentUserId));
       if (taskSettings.approvalQuickActionMode === 'completionButton' && participant) {
         openApprovalDecisionPrompt(task, participant);
         return;
@@ -6819,7 +6897,7 @@ export function TaskJournal({
         <div className="min-h-screen bg-slate-50">
         {routeTaskState ? (
           <TaskCardComponent
-            key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}`}
+            key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}-${Boolean(routeTaskState.recoveredApproval)}`}
             presentation="page"
             state={routeTaskState}
             calendarView={shouldUseCalendarVisibility}
@@ -7612,7 +7690,7 @@ export function TaskJournal({
             saving={bulkSaving || bulkBilling.busy}
             deleting={bulkDeleting}
             canDelete={canDeleteTasks}
-            requiresCompletionApproval={selectedTasksForBulk.some((task) => requiresTaskCompletionApproval(task, taskSettings))}
+            requiresCompletionApproval={selectedTasksForBulk.some((task) => requiresTaskCompletionApproval(task, taskSettings, currentUserId))}
             onAssigneeChange={setBulkAssigneeUserId}
             onPriorityChange={setBulkPriority}
             onStatusChange={setBulkStatus}
@@ -7881,7 +7959,7 @@ export function TaskJournal({
       {bulkBilling.dialog}
       {modal && taskSettingsReady ? (
         <TaskCardComponent
-          key={`${modal.task ? `edit-${modal.task.id}` : 'create'}-${currentUserId}`}
+          key={`${modal.task ? `edit-${modal.task.id}` : 'create'}-${currentUserId}-${Boolean(modal.recoveredApproval)}`}
           presentation="modal"
           state={modal}
           calendarView={shouldUseCalendarVisibility}
@@ -8091,7 +8169,7 @@ function TaskCompletionResultPrompt({
 
         {forApproval && !byException && preview ? (
           <div className="mt-3">
-            <CompletionRouteNotice preview={preview}
+            <CompletionRouteNotice preview={preview} saving={saving}
               hasManualSteps={Boolean(task?.participants?.some((entry) => entry.role === 'approver' && entry.userId != null))}
               exceptionAction={canUseException ? (
                 <button type="button" disabled={saving} onClick={() => setReason('')}
@@ -8204,7 +8282,7 @@ function TaskCompletionResultPrompt({
         {resultError ? <p role="alert" className="mt-2 text-sm font-semibold text-rose-600">
           {forApproval && !byException ? TASK_APPROVAL_RESULT_REQUIRED_MESSAGE : TASK_COMPLETION_RESULT_REQUIRED_MESSAGE}
         </p> : null}
-        {error ? <p className="mt-2 text-sm font-semibold text-rose-600">{error}</p> : null}
+        {error ? <p role="alert" className="mt-2 text-sm font-semibold text-rose-600">{error}</p> : null}
 
         <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
           <button
@@ -9400,7 +9478,7 @@ function TaskTable({
               const pendingDeadlineRequests = getPendingDeadlineChangeRequests(task);
               const pendingDeadlineRequest = pendingDeadlineRequests[0] ?? null;
               const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser && !taskSettings.restrictExecutorDeadlineChanges);
-              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
+              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings, currentUserId));
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval
                 && taskSettings.approvalQuickActionMode === 'separateButton';
@@ -9605,7 +9683,7 @@ function TaskTable({
                           onChange={(event) => onStatusChange(task, event.target.value as TaskJournalStatus)}
                           className={`rounded-xl border-0 px-3 py-2 text-sm font-semibold outline-none ${statusClass(task.status)}`}
                         >
-                          {taskWorkflowStatusOptions(task.status, requiresTaskCompletionApproval(task, taskSettings)).map((option) => (
+                          {taskWorkflowStatusOptions(task.status, requiresTaskCompletionApproval(task, taskSettings, currentUserId)).map((option) => (
                             <option key={option.value} value={option.value}>{option.label}</option>
                           ))}
                         </SystemSelect>
@@ -9673,8 +9751,8 @@ function TaskTable({
                               : 'Задача находится на согласовании у другого сотрудника.'
                             : isAwaitingApproval
                               ? 'Открыть окно согласования'
-                              : taskCompletionLabel(task, taskSettings)}
-                          aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task, taskSettings)}
+                              : taskCompletionLabel(task, taskSettings, currentUserId)}
+                          aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task, taskSettings, currentUserId)}
                         >
                           <CheckCircle2 className="h-4 w-4" />
                         </button>
@@ -10009,7 +10087,7 @@ function TaskBoard({
               const TypeIcon = getTypeMeta(task.type).icon;
               const isHighlighted = highlightedTaskId === task.id;
               const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser && !taskSettings.restrictExecutorDeadlineChanges);
-              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
+              const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings, currentUserId));
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval && approvalQuickActionMode === 'separateButton';
               const completionActionDisabled = isAwaitingApproval
@@ -10103,7 +10181,7 @@ function TaskBoard({
                           : 'Задача находится на согласовании у другого сотрудника.'
                         : isAwaitingApproval
                           ? 'Открыть окно согласования'
-                          : taskCompletionLabel(task, taskSettings)}
+                          : taskCompletionLabel(task, taskSettings, currentUserId)}
                     >
                       <CheckCircle2 className="h-4 w-4" />
                       Завершить
@@ -10589,7 +10667,7 @@ function TaskTimelineCalendar({
                         const canDrag = movingTaskId === null && deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
                         const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const isAwaitingApproval = isTaskAwaitingApproval(task);
-                        const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
+                        const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings, currentUserId));
                         const useSeparateApprovalAction = isAwaitingApproval
                           && taskSettings.approvalQuickActionMode === 'separateButton';
                         const approvalCompletionDisabled = isAwaitingApproval
@@ -10658,8 +10736,8 @@ function TaskTimelineCalendar({
                                   }}
                                   disabled={approvalCompletionDisabled}
                                   className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/20 text-white transition hover:bg-white/30 disabled:cursor-not-allowed disabled:opacity-40"
-                                  title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task, taskSettings)}
-                                  aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task, taskSettings, 'Завершить задачу')}
+                                  title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task, taskSettings, currentUserId)}
+                                  aria-label={isAwaitingApproval ? 'Действие по согласованию' : taskCompletionLabel(task, taskSettings, currentUserId, 'Завершить задачу')}
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5" />
                                 </button>
@@ -11146,7 +11224,7 @@ function TaskCalendar({
                 const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const isAwaitingApproval = isTaskAwaitingApproval(task);
-                const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings));
+                const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId, shouldRouteTaskCompletion(task, taskSettings, currentUserId));
                 const useSeparateApprovalAction = isAwaitingApproval
                   && taskSettings.approvalQuickActionMode === 'separateButton';
                 const approvalCompletionDisabled = isAwaitingApproval
@@ -11220,10 +11298,10 @@ function TaskCalendar({
                         onClick={() => onDone(task)}
                         disabled={approvalCompletionDisabled}
                         className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:cursor-not-allowed disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-transparent"
-                        title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task, taskSettings)}
+                        title={approvalCompletionDisabled ? 'Задача находится на согласовании' : isAwaitingApproval ? 'Открыть окно согласования' : taskCompletionLabel(task, taskSettings, currentUserId)}
                       >
                         <CheckCircle2 className="h-4 w-4" />
-                        {isAwaitingApproval ? 'Согласование' : taskCompletionLabel(task, taskSettings)}
+                        {isAwaitingApproval ? 'Согласование' : taskCompletionLabel(task, taskSettings, currentUserId)}
                       </button>
                     ) : null}
                   </article>
@@ -12058,7 +12136,7 @@ type TaskModalProps = {
   onClose: () => void;
   onEnableEdit: () => void;
   onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
-  onTaskUpdated: (task: TaskJournalItem) => void | Promise<void>;
+  onTaskUpdated: (task: TaskJournalItem, recoveredApproval?: boolean) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
   onOpenLegalEntity?: (legalEntityId: number) => void | Promise<void>;
@@ -12366,14 +12444,14 @@ function TaskModal({
     [approverParticipants],
   );
   const currentApprovalParticipant = useMemo(
-    () => orderedApproverParticipants.find((participant) => participant.approvalStatus !== 'approved') ?? null,
-    [orderedApproverParticipants],
+    () => state?.task && isTaskAwaitingApproval(state.task) ? getCurrentPendingApprover(state.task) : null,
+    [state?.task],
   );
   const isCurrentApprovalFinal = useMemo(
-    () => Boolean(currentApprovalParticipant)
-      && orderedApproverParticipants.every((participant) =>
-        participant === currentApprovalParticipant || participant.approvalStatus === 'approved'),
-    [currentApprovalParticipant, orderedApproverParticipants],
+    () => Boolean(state?.task && currentApprovalParticipant
+      && getTaskParticipants(state.task, 'approver').every((participant) =>
+        participant === currentApprovalParticipant || participant.approvalStatus === 'approved')),
+    [currentApprovalParticipant, state?.task],
   );
   const isImplicitPrimaryAssigneeParticipant = useCallback((participant: TaskJournalParticipant) => {
     if (participant.role !== 'assignee') return false;
@@ -12483,7 +12561,7 @@ function TaskModal({
   );
   const draftExecutorIds = [form.assigneeUserId, ...(form.participants ?? [])
     .filter((participant) => participant.role === 'assignee').map((participant) => participant.userId)];
-  const draftRequiresApproval = requiresTaskCompletionApproval(state?.task, taskSettings)
+  const draftRequiresApproval = requiresTaskCompletionApproval(state?.task, taskSettings, currentUserId)
     || (taskSettings.completionApprovalMode === 'selected' && draftExecutorIds.some((userId) => userId != null
       && (taskSettings.completionApprovalRequiredUserIds?.includes(userId)
         || (userId === currentUserId && taskSettings.completionApprovalRequiredForCurrentUser))));
@@ -12498,11 +12576,15 @@ function TaskModal({
       && state?.task
       && (canCompleteTask || canSubmitForApproval),
   );
-  const previewTask = state?.task && (canUseWorkflowAction || !isReadOnly)
-    && requiresCompletionApproval && !isTaskAwaitingApproval(state.task) && isTaskJournalActive(state.task.status)
+  const isAwaitingApproval = Boolean(state?.task && isTaskAwaitingApproval(state.task));
+  const previewTask = state?.task && isTaskJournalActive(state.task.status)
+    && (isAwaitingApproval || ((canUseWorkflowAction || !isReadOnly) && requiresCompletionApproval))
     ? state.task : null;
-  const participantsChanged = Boolean(previewTask && completionParticipantsChanged(previewTask, form));
+  const participantsChanged = Boolean(!isAwaitingApproval && previewTask && completionParticipantsChanged(previewTask, form));
   const cardPreview = useCompletionPreview(previewTask, currentUserId, taskSettings, participantsChanged);
+  const submissionPreview = isAwaitingApproval ? null : cardPreview;
+  const activeRoute = isAwaitingApproval && cardPreview?.state === 'active' ? cardPreview.route : null;
+  const routeBlocked = Boolean(activeRoute?.message);
   const canUseException = Boolean(state?.task && mayCompleteWithoutApproval(state.task, currentUserId, taskSettings, cardPreview));
   const canUploadFiles = Boolean(canPrepareCreationMaterials || (taskId && canPostComment));
   const canDeleteFiles = Boolean(taskId && !isReadOnly);
@@ -12705,7 +12787,8 @@ function TaskModal({
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
-      await onSave(nextForm, existingTaskId, getCreationMaterials());
+      const saved = await onSave(nextForm, existingTaskId, getCreationMaterials());
+      if (!saved && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
@@ -12745,7 +12828,8 @@ function TaskModal({
       taskSavingRef.current = true;
       setTaskSaving(true);
       try {
-        await onResultSave(task, status, nextForm.result);
+        const saved = await onResultSave(task, status, nextForm.result);
+        if (!saved && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
       } finally {
         taskSavingRef.current = false;
         setTaskSaving(false);
@@ -12782,7 +12866,7 @@ function TaskModal({
 
   const isApprovalResultPromptRequired = (nextForm: TaskForm) =>
     isTaskAwaitingApproval(nextForm)
-    && ((requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(cardPreview));
+    && ((requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(submissionPreview));
 
   const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number, withoutApproval = false) => {
     if (taskSavingRef.current || approvalResultPrompt) return;
@@ -12802,7 +12886,7 @@ function TaskModal({
   const submitApprovalResultPrompt = async (files: File[], reason?: string) => {
     if (!approvalResultPrompt || approvalResultPromptSaving || taskSavingRef.current) return;
     if (reason && (!canUseException || !state?.task)) return;
-    if (!reason && isTaskAwaitingApproval(approvalResultPrompt.form) && shouldWaitForReviewer(cardPreview)) return;
+    if (!reason && isTaskAwaitingApproval(approvalResultPrompt.form) && shouldWaitForReviewer(submissionPreview)) return;
 
     const nextForm = {
       ...approvalResultPrompt.form,
@@ -12811,7 +12895,9 @@ function TaskModal({
 
     taskSavingRef.current = true;
     setApprovalResultPromptSaving(true);
+    setApprovalResultPromptError(null);
     setResultError(null);
+    let published = false;
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
       if (files.length > 0) {
@@ -12819,7 +12905,9 @@ function TaskModal({
           setApprovalResultPromptError('Сначала сохраните задачу, затем прикрепите файл к результату.');
           return;
         }
-        await uploadTaskCompletionFiles(existingTaskId, files);
+        if (!reason && isTaskAwaitingApproval(nextForm) && submissionPreview?.verifyBeforeUpload
+          && !await submissionPreview.verifyBeforeUpload()) return;
+        await uploadTaskCompletionFiles(existingTaskId, files, () => { published = true; });
       }
       if (reason && state?.task) {
         await onCompleteWithoutApproval(state.task, reason, nextForm.result);
@@ -12829,14 +12917,17 @@ function TaskModal({
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
         : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials());
       if (!saved) {
-        setApprovalResultPromptError('Не удалось подтвердить сохранение результата задачи. Введённый текст и выбранные файлы остаются в окне; повторите действие позже.');
+        if (isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
+        setApprovalResultPromptError(completionErrorWithFiles(
+          'Не удалось подтвердить сохранение результата задачи. Введённый текст и выбранные файлы остаются в окне.', published));
         return;
       }
       setApprovalResultPrompt(null);
       setApprovalResultPromptResult('');
       setApprovalResultPromptError(null);
     } catch (error) {
-      setApprovalResultPromptError(extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или сохранить результат задачи.'));
+      const message = extractDisplayErrorMessage(error, 'Не удалось прикрепить файл или сохранить результат задачи.');
+      setApprovalResultPromptError(completionErrorWithFiles(message, published));
       if (error instanceof TaskFileUploadWaitingError) setUploadStatusRevision((value) => value + 1);
     } finally {
       taskSavingRef.current = false;
@@ -12851,6 +12942,7 @@ function TaskModal({
     const removedAllApproversFromActiveApproval = Boolean(
       state?.task
       && isTaskAwaitingApproval(state.task)
+      && state.task.participants?.some((participant) => participant.role === 'approver')
       && (nextForm.status === 'onApproval' || nextForm.status === 'overdueApproval')
       && !(nextForm.participants ?? []).some((participant) => participant.role === 'approver'),
     );
@@ -12918,10 +13010,10 @@ function TaskModal({
 
   const handleApproveParticipant = (participant: TaskJournalParticipant) => {
     const task = state?.task;
-    if (!task) return;
+    if (!task || !canShowApprovalActions || participant !== currentApprovalParticipant || taskSavingRef.current) return;
 
     const resolution = form.result.trim();
-    if (participant === currentApprovalParticipant && isCurrentApprovalFinal) {
+    if (isCurrentApprovalFinal) {
       setApprovalChoice({
         taskId: task.id,
         participantId: participant.id,
@@ -12934,6 +13026,7 @@ function TaskModal({
   };
 
   const handleCompletionAction = async () => {
+    if (routeBlocked || taskSavingRef.current) return;
     const task = state?.task;
     if (task && isTaskAwaitingApproval(task)) {
       if (!approvalCompletionDisabled && taskSettings.approvalQuickActionMode === 'completionButton' && currentApprovalParticipant) {
@@ -13085,17 +13178,14 @@ function TaskModal({
     <TaskObserverPicker draft={observerDraft} taskId={state?.task?.id}
       initiallyOpen={initiallyOpen} onAdd={addObservers} />
   );
-  const isAwaitingApproval = Boolean(
-    state?.task
-    && isTaskAwaitingApproval(state.task)
-    && approverParticipants.length > 0,
-  );
+  const approvalStatusChanged = isAwaitingApproval && !isTaskAwaitingApproval(form);
   const selfApprovalBlocked = Boolean(state?.task && currentUserId && requiresCompletionApproval
     && isTaskExecutorForUser(state.task, currentUserId));
-  const approvalCompletionDisabled = isAwaitingApproval
+  const approvalCompletionDisabled = routeBlocked || approvalStatusChanged || (isAwaitingApproval
     && (taskSettings.approvalQuickActionMode === 'separateButton' || !currentApprovalParticipant
-      || currentApprovalParticipant.userId !== currentUserId || selfApprovalBlocked);
-  const completionButtonLabel = isAwaitingApproval
+      || currentApprovalParticipant.userId !== currentUserId || selfApprovalBlocked));
+  const completionButtonLabel = approvalStatusChanged ? 'Сохраните изменение статуса'
+    : routeBlocked ? 'Требуется исправление маршрута' : isAwaitingApproval
     ? approvalCompletionDisabled
       ? 'Задача находится на согласовании'
       : 'Открыть окно согласования'
@@ -13111,9 +13201,97 @@ function TaskModal({
         Завершить без согласования
       </button>
     ) : null;
-  const routeNotice = cardPreview ? (
-    <CompletionRouteNotice preview={cardPreview} exceptionAction={completionExceptionAction}
-      hasManualSteps={approverParticipants.some((entry) => entry.userId != null)} />
+  const canReturnForCorrection = Boolean(isAdminUser && routeBlocked && activeRoute?.canReturnForCorrection);
+  const correctionOwner = useDocumentDeliveryOwner(JSON.stringify([
+    currentUserId, taskId, state?.task?.status, state?.task?.updatedAt, activeRoute?.blockedParticipantId, canReturnForCorrection,
+  ]));
+  const [correction, setCorrection] = useState<{ scope: string; reason: string; error?: string } | null>(null);
+  const submitRouteCorrection = async () => {
+    const task = state?.task;
+    if (!canReturnForCorrection || !task || !activeRoute || correction?.scope !== correctionOwner.scope
+      || taskSavingRef.current || approvalResultPrompt) return;
+    const reason = correction.reason.trim();
+    if (!reason || reason.length > 1000) {
+      setCorrection({ ...correction, error: 'Укажите причину возврата от 1 до 1000 символов.' });
+      return;
+    }
+    const operation = correctionOwner.begin('return');
+    if (!operation) return;
+    taskSavingRef.current = true;
+    setTaskSaving(true);
+    try {
+      const updated = await apiService.returnTaskForApprovalCorrection(
+        task.id, reason, task.updatedAt ?? null, activeRoute.blockedParticipantId ?? null,
+      );
+      if (!operation.isCurrent() || updated.id !== task.id) return;
+      await onTaskUpdated(updated, true);
+    } catch (error) {
+      if (!operation.isCurrent()) return;
+      setCorrection({ ...correction, error: extractDisplayErrorMessage(error, 'Не удалось вернуть задачу. Проверьте текущий этап согласования.') });
+    } finally {
+      operation.finish();
+      taskSavingRef.current = false;
+      setTaskSaving(false);
+    }
+  };
+  const reviewerName = activeRoute?.reviewerName || (currentApprovalParticipant && getParticipantDisplayName(currentApprovalParticipant));
+  const routeNotice = isAwaitingApproval ? (
+    <section data-testid="task-current-approval-step" className={`space-y-2 rounded-xl border p-3 text-sm break-words ${
+      routeBlocked ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-violet-200 bg-violet-50 text-violet-950'
+    }`}>
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-semibold">Текущий этап согласования</div>
+        {cardPreview?.retry ? (
+          <button type="button" onClick={cardPreview.retry} disabled={taskSaving} aria-label="Проверить этап согласования ещё раз"
+            title="Проверить этап согласования ещё раз" className="shrink-0 rounded-lg p-1 hover:bg-white disabled:opacity-50">
+            <RefreshCw className="h-4 w-4" />
+          </button>
+        ) : null}
+      </div>
+      {routeBlocked ? <p role="status">{activeRoute?.message}</p> : reviewerName ? (
+        <p>Сейчас согласует <strong>{reviewerName}</strong></p>
+      ) : (
+        <p>В очереди нет согласующего. Обратитесь к администратору журнала задач.</p>
+      )}
+      {cardPreview?.state === 'failed' || cardPreview?.state === 'denied' ? (
+        <p className="text-xs">Не удалось проверить доступ согласующего. Показаны данные карточки.</p>
+      ) : null}
+      {canReturnForCorrection ? correction?.scope === correctionOwner.scope ? (
+        <div className="space-y-2">
+          <p className="text-xs">Задача вернётся в работу. Результат, история и файлы сохранятся. После исправления маршрута отправьте результат повторно.</p>
+          {!isReadOnly || commentText.trim() ? (
+            <p className="text-xs font-semibold">Карточка откроется заново. Несохранённые правки и черновик комментария будут сброшены.</p>
+          ) : null}
+          <label className="block font-medium">
+            Причина возврата на исправление
+            <textarea value={correction.reason} onChange={(event) => setCorrection({ scope: correction.scope, reason: event.target.value })}
+              disabled={taskSaving} rows={3} maxLength={1000} required className="form-textarea mt-1 w-full text-sm" />
+          </label>
+          {correction.error ? <p role="alert" className="text-rose-700">{correction.error}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => void submitRouteCorrection()} disabled={taskSaving}
+              className="rounded-lg bg-amber-700 px-3 py-2 font-semibold text-white disabled:opacity-50">Подтвердить возврат</button>
+            <button type="button" onClick={() => setCorrection(null)} disabled={taskSaving}
+              className="rounded-lg border border-amber-300 bg-white px-3 py-2">Отменить возврат</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" disabled={taskSaving} onClick={() => setCorrection({ scope: correctionOwner.scope, reason: '' })}
+          className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-amber-900">
+          Вернуть для исправления маршрута
+        </button>
+      ) : null}
+    </section>
+  ) : state?.recoveredApproval || cardPreview ? (
+    <>
+      {state?.recoveredApproval ? (
+        <p role="status" className="mb-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+          Задача возвращена в работу. Замените недоступного согласующего или добавьте нового и отправьте результат повторно.
+        </p>
+      ) : null}
+      <CompletionRouteNotice preview={cardPreview} exceptionAction={completionExceptionAction} saving={taskSaving || approvalResultPromptSaving}
+        hasManualSteps={approverParticipants.some((entry) => entry.userId != null)} />
+    </>
   ) : null;
   const executorTaskInProgress = state?.task?.status === 'inProgress';
   const focusExecutorComment = () => {
@@ -13708,6 +13886,7 @@ function TaskModal({
   };
   const canShowApprovalActions = Boolean(
     state?.task
+    && !routeBlocked
     && isTaskAwaitingApproval(state.task)
     && (form.status === 'onApproval' || form.status === 'overdueApproval')
     && currentApprovalParticipant
@@ -13948,7 +14127,7 @@ function TaskModal({
       task={state?.task}
       taskTitle={approvalResultPrompt.form.title}
       forApproval={isTaskAwaitingApproval(approvalResultPrompt.form)}
-      preview={cardPreview}
+      preview={submissionPreview}
       canUseException={canUseException}
       withoutApproval={approvalResultPrompt.withoutApproval}
       result={approvalResultPromptResult}
