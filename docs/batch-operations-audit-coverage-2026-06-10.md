@@ -18,9 +18,9 @@
 
 После добавления правил учёта обновлены ссылки в контроллере задач и сервисе заявок. Набор из 230 операций сохранён. При смене этапа заявки PostgreSQL блокирует строки задач до проверки открытых задач и автоматической отмены. Если другая операция уже меняет задачу, переход отклоняется с кодом 409.
 
-- `backend/Controllers/TasksController.cs:3697` удерживает задачу при удалении файла.
-- `backend/Controllers/TasksController.cs:5648` и `backend/Controllers/TasksController.cs:5879` защищают задачу и правило договора при изменении расчёта.
-- `backend/Controllers/TasksController.cs:6045` и `backend/Controllers/TasksController.cs:6355` удерживают строки при групповом и одиночном удалении задач.
+- `backend/Controllers/TasksController.cs:3700` удерживает задачу при удалении файла.
+- `backend/Controllers/TasksController.cs:5651` и `backend/Controllers/TasksController.cs:5882` защищают задачу и правило договора при изменении расчёта.
+- `backend/Controllers/TasksController.cs:6048` и `backend/Controllers/TasksController.cs:6358` удерживают строки при групповом и одиночном удалении задач.
 
 ## Сверка объединённой ветки от 12 декабря 2026 года
 

@@ -50,7 +50,10 @@ public sealed record CourtSyncCaseSearchResult(
     string Instance,
     string Title,
     string Summary,
-    bool CanFetch);
+    bool CanFetch)
+{
+    public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; init; } = [];
+}
 
 public sealed record CourtSyncCaseBinding(
     string SourceUrl,
@@ -201,7 +204,10 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             courtData.Instance,
             title,
             string.Join("; ", summaryParts),
-            !string.IsNullOrWhiteSpace(courtData.SourceUrl));
+            !string.IsNullOrWhiteSpace(courtData.SourceUrl))
+        {
+            PreviewMilestones = courtData.PreviewMilestones,
+        };
     }
 
     private static string? FirstNonEmpty(params string?[] values)

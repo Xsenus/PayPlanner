@@ -55,6 +55,14 @@ public partial class CasesV2Controller
         if (NormalizeOptional(search)?.ToUpperInvariant() is { } term)
         {
             var number = string.Concat(term.Where(ch => !char.IsWhiteSpace(ch)));
+            // A pasted enforcement number can contain a number sign and a typographic dash.
+            // Keep the original term for text matching and leave postal tracking numbers untouched.
+            if (kind == "enforcement")
+            {
+                var normalized = number.TrimStart('№').Replace('‐', '-').Replace('‑', '-').Replace('‒', '-')
+                    .Replace('–', '-').Replace('—', '-').Replace('−', '-');
+                if (normalized.Length > 0 && char.IsAsciiDigit(normalized[0])) number = normalized;
+            }
             // The number becomes immutable once assigned. Older untracked revisions must
             // not match a tracking number that was supplied after the event.
             query = query.Where(row => row.SearchText.Contains(term) ||

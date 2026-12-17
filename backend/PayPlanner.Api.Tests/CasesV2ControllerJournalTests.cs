@@ -383,6 +383,10 @@ public partial class CasesV2ControllerTests
         Assert.Equal(100.27m, closed.Balance);
         var byNumber = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "123 / 26 / 54001- ип"));
         Assert.Equal(closed, Assert.Single(byNumber.Items));
+        var pasted = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "№ 123 / 26 / 54001–ип"));
+        Assert.Equal(closed, Assert.Single(pasted.Items));
+        Assert.Empty(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "№")).Items);
+        Assert.Empty(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "№ 123/26/54002-ИП")).Items);
         var current = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "ДоЛЖНиК"));
         Assert.Equal(2, current.Total);
         Assert.Equal(closed, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", status: "terminated")).Items));

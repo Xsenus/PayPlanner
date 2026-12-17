@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Invoices;
+using PayPlanner.Api.Services.Tax;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -62,6 +63,49 @@ public class LineItemVatRenderingTests
         Assert.StartsWith("Без НДС|", exempt);
         Assert.StartsWith("0,00|", legacy);
         Assert.Contains("Услуга=—;", legacy);
+    }
+
+    [Theory]
+    [InlineData(null, "без НДС")]
+    [InlineData("none", "без НДС")]
+    [InlineData("0", "в том числе НДС 0,00 руб.")]
+    [InlineData("22", "в том числе НДС 22,00 руб.")]
+    public void Invoice_QrPurposeDistinguishesExplicitRatesAndKeepsLegacyInstructions(string? rate, string expected)
+    {
+        var totals = VatCalculator.Calculate([new VatLine(1, 122m, rate)]);
+        var purpose = InvoiceDocumentTemplateEngine.BuildInvoiceQrPurpose(122m, new DateTime(2026, 10, 9), "А-5", totals);
+        Assert.Contains("№А-5", purpose, StringComparison.Ordinal);
+        Assert.EndsWith($"122,00 руб. ({expected})", purpose, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Invoice_QrPurposeUsesTheSameRoundedVatAsThePrintedDocument()
+    {
+        var totals = VatCalculator.Calculate([new VatLine(1, 122m, "22"), new VatLine(1, 110m, "10"), new VatLine(1, 44m, "none")]);
+        var purpose = InvoiceDocumentTemplateEngine.BuildInvoiceQrPurpose(totals.Total, new DateTime(2026, 10, 9), "А-6", totals);
+        Assert.EndsWith("276,00 руб. (в том числе НДС 32,00 руб.)", purpose, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("22", "10", "1 100,00")]
+    [InlineData("22", "none", "1 110,00")]
+    [InlineData("0", "none", "1 330,00")]
+    [InlineData(null, null, "1 330,00")]
+    public void Invoice_SubtotalExcludesOnlyExplicitIncludedTax(string? first, string? second, string expected)
+    {
+        var invoice = new Payment { Account = "5", Amount = 1330m, Type = PaymentType.Income };
+        InvoiceLineItemDto[] lines =
+        [
+            new() { Name = "A", Quantity = 1, Price = 1220m, VatRate = first },
+            new() { Name = "B", Quantity = 1, Price = 110m, VatRate = second },
+        ];
+        var totals = Plain(InvoiceDocumentTemplateEngine.RenderHtml(
+            "{{invoice.netTotal}}|{{invoice.subTotal}}|{{invoice.total}}", invoice, lines, null, false));
+        Assert.Equal(expected + "|1 330,00|1 330,00", totals);
+        var html = Plain(InvoiceDocumentTemplateEngine.RenderHtml(
+            InvoiceDocumentTemplateEngine.DefaultTemplateHtml, invoice, lines, null, false));
+        Assert.Contains($"<td class=\"totals-value\">{expected}</td>", html);
+        Assert.Contains("<td class=\"totals-value\">1 330,00</td>", html);
     }
 
     [Fact]

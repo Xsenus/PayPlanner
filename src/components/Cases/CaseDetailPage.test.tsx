@@ -6788,6 +6788,36 @@ describe('CaseDetailPage', () => {
     });
   });
 
+  it('shows filed complaints from both sides and distinct transfers in the court timeline without duplicates', async () => {
+    const rows = await apiService.getCaseCourtInstances(15);
+    const complaint: ClientCaseCourtComplaint = {
+      id: 91, clientCaseId: 15, courtInstanceId: 81, complaintType: 'appealComplaint', complaintTypeLabel: 'Апелляционная жалоба',
+      title: 'Обжалование решения', targetInstance: 'appeal', targetInstanceLabel: 'Апелляция', filedBy: 'opponent',
+      filedAt: '2026-10-09', status: 'filed', statusLabel: 'Подана', isArchived: false, createdAt: '2026-10-09T12:00:00Z',
+    };
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      { ...rows[0], id: 81, complaints: [
+        complaint, { ...complaint, id: 92, filedBy: 'ours', status: 'accepted', statusLabel: 'Принята' },
+        { ...complaint, id: 93, status: 'draft' }, { ...complaint, id: 94, isArchived: true },
+        { ...complaint, id: 95, filedAt: null }, { ...complaint, id: 96, courtInstanceId: 82 },
+      ] }, ...rows.slice(1),
+    ]);
+    const transfer = createJournalEvent({ eventType: 'movement', title: 'Направлено в областной суд', allDay: true,
+      courtInstance: 'appeal', courtInstanceLabel: 'Апелляция', movementStatus: 'completed' });
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue([
+      transfer, transfer, { ...transfer, id: 101, movementStatus: 'archived' },
+      { ...transfer, id: 102, movementStatus: 'cancelled' }, { ...transfer, id: 103, clientCaseId: 16 },
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    const timeline = within((await screen.findByText('Судебная хронология')).closest('section')!);
+    expect(await timeline.findAllByText('Подача жалобы · Обжалование решения')).toHaveLength(2);
+    expect(timeline.getAllByText('09.10.2026')).toHaveLength(2);
+    expect(timeline.getByText(/Наша сторона · Принята/u)).toBeTruthy();
+    expect(timeline.getByText(/Другая сторона · Подана/u)).toBeTruthy();
+    expect(await timeline.findAllByText('Движение дела · Направлено в областной суд')).toHaveLength(1);
+  });
+
   it('shows the court tab with source and procedural deadlines', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 
@@ -7476,6 +7506,10 @@ describe('CaseDetailPage', () => {
         instanceLabel: 'Апелляция',
         title: 'Хабаровский краевой суд',
         summary: 'Хабаровский краевой суд; № 33а-3390/2026; Судья: Казарикова О.В.',
+        previewMilestones: [
+          { date: '2026-12-12', title: 'Суд выдал исполнительный лист' },
+          { date: '2026-12-04', title: 'Направлено в вышестоящую инстанцию' },
+        ],
         canFetch: true,
         requiresReview: true,
         differences: [
@@ -7545,6 +7579,9 @@ describe('CaseDetailPage', () => {
 
     expect((await screen.findAllByText('Хабаровский краевой суд')).length).toBeGreaterThan(0);
     expect(screen.getByText(/UID 27RS0005-01-2025-002659-56/u)).toBeTruthy();
+    expect(screen.getByText('Суд выдал исполнительный лист').closest('li')?.querySelector('time')?.textContent).toBe('12.12.2026');
+    expect(screen.getByText('Направлено в вышестоящую инстанцию').closest('li')?.querySelector('time')?.textContent).toBe('04.12.2026');
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
     expect(screen.getByText('Требуется проверка изменений')).toBeTruthy();
     expect(screen.getByText('Арбитражный суд Самарской области')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));
@@ -7682,6 +7719,31 @@ describe('CaseDetailPage', () => {
     const courtTabs = within(section!);
     expect(courtTabs.getByText('2 заполнено')).toBeTruthy();
     expect(courtTabs.queryByRole('note')).toBeNull();
+  });
+
+  it('normalizes pasted judicial identifiers and requires the source of the selected court', async () => {
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    const section = screen.getByText('Инстанции судов').closest('section')!;
+    fireEvent.click(within(section).getByRole('button', { name: /Апелляция/u }));
+    fireEvent.change(screen.getByPlaceholderText('63RS0018-01-2025-003508-91'), {
+      target: { value: 'УИД: 63rs0018 – 01 – 2025 – 003508 – 91' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    expect(apiService.searchCaseCourtSyncCases).not.toHaveBeenCalled();
+    expect(screen.getByText(/Для поиска по УИД укажите ссылку/u)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('https://...sudrf.ru/...'), {
+      target: { value: 'https://test--sam.sudrf.ru/' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await waitFor(() => expect(apiService.searchCaseCourtSyncCases).toHaveBeenCalledWith(15, {
+      sourceUrl: 'https://test--sam.sudrf.ru/',
+      courtCaseNumber: null,
+      judicialUid: '63RS0018-01-2025-003508-91',
+      courtName: null,
+      instance: 'appeal',
+    }));
   });
 
   it('does not include another instance details when searching an appeal court card', async () => {

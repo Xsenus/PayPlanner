@@ -3588,6 +3588,47 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Fact]
+    public async Task CourtRegistry_FindsInstanceOnlyUidOnceAndKeepsOwnerScopeInSummary()
+    {
+        await using var db = await CreateContextAsync();
+        var lawyer = await CreateUserAsync(db, "uid-lawyer@example.test", "Юрист");
+        var outsider = await CreateUserAsync(db, "uid-other@example.test", "Другой юрист");
+        const string uid = "63RS0001-01-2026-000123-45";
+        ClientCase MakeCase(int ownerId, string title) => new()
+        {
+            Client = new Client { Name = title, IsActive = true, ResponsibleUserId = ownerId },
+            Title = title,
+            ResponsibleUserId = ownerId,
+            Status = ClientCaseStatus.Open,
+            CourtInstances =
+            [
+                new ClientCaseCourtInstance { Instance = "first", CourtName = "Суд первой инстанции", JudicialUid = uid },
+                new ClientCaseCourtInstance { Instance = "appeal", CourtName = "Апелляционный суд", JudicialUid = uid },
+            ],
+        };
+        var mine = MakeCase(lawyer.Id, "Моё дело");
+        var other = MakeCase(outsider.Id, "Чужое дело");
+        other.CourtInstances.First().JudicialUid = "63RS0001-01-2026-000987-65";
+        db.ClientCases.AddRange(mine, other);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, lawyer);
+        var result = await controller.Get(
+            clientId: null, legalEntityId: null, status: null, search: uid.ToLowerInvariant(),
+            responsibleUserId: null, caseType: null, priority: null, from: null, to: null,
+            minFee: null, maxFee: null, sortBy: null, sortDir: null,
+            scope: "all", courtOnly: true, ct: CancellationToken.None);
+        var match = Assert.Single(GetAnonymousItems(Assert.IsType<OkObjectResult>(result).Value));
+        Assert.Equal(mine.Id, match.Id);
+        foreach (var (term, total) in new[] { (uid, 1), ("000987-65", 0) })
+        {
+            var summary = await controller.GetCourtRegistrySummary(
+                status: null, search: term, responsibleUserId: null, scope: "all", ct: CancellationToken.None);
+            var value = Assert.IsType<OkObjectResult>(summary).Value!;
+            Assert.Equal(total, value.GetType().GetProperty("total")?.GetValue(value));
+        }
+    }
+
+    [Fact]
     public async Task CourtRegistry_ReturnsOnlyCourtCasesAndServerSummary()
     {
         await using var db = await CreateContextAsync();
@@ -6492,6 +6533,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
 
     [Theory]
     [InlineData("https://novokuibyshevsky.sam.sudrf.ru/", true, false, false, "11:00 по местному времени суда")]
+    [InlineData("https://oktyabrsky--sam.sudrf.ru/", true, false, false, "11:00 по местному времени суда")]
+    [InlineData("https://oktyabrsky--sam.sudrf.ru.example.test/", true, false, false, "07:00 UTC")]
     [InlineData("", true, false, false, "11:00 по местному времени суда")]
     [InlineData("", false, false, false, "07:00 UTC")]
     [InlineData("https://novokuibyshevsky.sam.sudrf.ru.example.test/", true, false, false, "07:00 UTC")]
@@ -6525,7 +6568,13 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await db.SaveChangesAsync();
 
         await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, owner.Id, owner.FullName, default);
-        var task = await db.TaskJournalItems.SingleAsync(item => item.ClientCaseId == clientCase.Id);
+        var tasks = await db.TaskJournalItems.Where(item => item.ClientCaseId == clientCase.Id).ToListAsync();
+        Assert.Equal(2, tasks.Count);
+        var task = Assert.Single(tasks, item => item.TagsJson.Contains($"case-deadline:court-event-{courtEvent.Id}", StringComparison.Ordinal));
+        var attendance = Assert.Single(tasks, item => item.TagsJson.Contains($"case-deadline:attendance-court-event-{courtEvent.Id}", StringComparison.Ordinal));
+        Assert.Equal(allDay ? hearingAt.AddHours(9) : hearingAt, attendance.DueAt);
+        Assert.Equal(owner.Id, attendance.AssigneeUserId);
+        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
         var originalDueAt = allDay ? hearingAt.AddDays(-3).AddHours(9) : hearingAt.AddDays(-3);
         var expectedDate = crossesMidnight ? hearingAt.AddDays(1) : hearingAt;
         var expectedLine = $"Заседание назначено на {expectedDate:dd.MM.yyyy}{(expectedTime.Length == 0 ? "" : $" {expectedTime}")}.";
@@ -6538,7 +6587,9 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Contains(expectedLine, task.Description, StringComparison.Ordinal);
         Assert.Equal(originalDueAt, task.DueAt);
         Assert.Equal(hearingAt, courtEvent.ScheduledAt);
-        Assert.Equal(task.Id, (await db.TaskJournalItems.SingleAsync(item => item.ClientCaseId == clientCase.Id)).Id);
+        Assert.Contains(expectedLine, attendance.Description, StringComparison.Ordinal);
+        Assert.Equal(tasks.Select(item => item.Id).Order(), await db.TaskJournalItems
+            .Where(item => item.ClientCaseId == clientCase.Id).OrderBy(item => item.Id).Select(item => item.Id).ToListAsync());
     }
 
     [Fact]
@@ -6650,6 +6701,131 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             Assert.IsType<OkObjectResult>(reclassifiedResult.Result).Value);
         Assert.Null(reclassified.PreviousScheduledAt);
         Assert.Null(reclassified.PreviousAllDay);
+    }
+
+    [Theory]
+    [InlineData("event")]
+    [InlineData("legacy")]
+    [InlineData("deadline")]
+    public async Task HearingAttendance_SeparatesTasksAndKeepsThePairThroughChanges(string source)
+    {
+        await using var db = await CreateContextAsync();
+        var lawyer = await CreateUserAsync(db, "attendance@example.test", "Юрист");
+        var start = DateTime.UtcNow.Date.AddDays(15).AddHours(11);
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = lawyer.Id },
+            Title = "Судебное дело",
+            Status = ClientCaseStatus.Open,
+            ResponsibleUserId = lawyer.Id,
+            NextHearingAt = start,
+        };
+        var hearing = new ClientCaseCourtEvent { Title = "Заседание", ScheduledAt = start, Courtroom = "Зал 7" };
+        var deadline = new ClientCaseProceduralDeadline { Title = "Слушание", DeadlineType = "hearing", DueAt = start, AllDay = false };
+        if (source == "event") clientCase.CourtEvents.Add(hearing);
+        if (source == "deadline") clientCase.ProceduralDeadlines.Add(deadline);
+        db.ClientCases.Add(clientCase);
+        await db.SaveChangesAsync();
+
+        async Task<bool> SyncAsync() => await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, default);
+        var tasks = db.TaskJournalItems.Where(item => item.ClientCaseId == clientCase.Id);
+        Assert.True(await SyncAsync());
+        Assert.False(await SyncAsync());
+        Assert.Equal(2, await tasks.CountAsync());
+        var attendance = await tasks.SingleAsync(item => item.DueAt == start);
+        var preparation = await tasks.SingleAsync(item => item.DueAt == start.AddDays(-3));
+        Assert.Contains("case-deadline:attendance-", attendance.TagsJson, StringComparison.Ordinal);
+        Assert.Equal("courtHearing", attendance.Type);
+        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        Assert.Null(attendance.BillingInvoiceId);
+        Assert.Null(attendance.BillingContractId);
+        if (source == "event") Assert.Contains("Зал 7", attendance.Description, StringComparison.Ordinal);
+
+        preparation.Status = "done";
+        await db.SaveChangesAsync();
+        Assert.False(await SyncAsync());
+        Assert.Equal("new", attendance.Status);
+        var moved = start.AddDays(3);
+        clientCase.NextHearingAt = moved;
+        hearing.ScheduledAt = moved;
+        deadline.DueAt = moved;
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.Equal(moved, attendance.DueAt);
+        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Equal("done", preparation.Status);
+        var nextPreparation = await tasks.SingleAsync(item => item.DueAt == start);
+        Assert.Equal("Учесть новую дату, проверить готовность", nextPreparation.Title);
+        Assert.False(await SyncAsync());
+
+        attendance.Status = "done";
+        await db.SaveChangesAsync();
+        Assert.False(await SyncAsync());
+        Assert.Equal("new", nextPreparation.Status);
+        Assert.Equal(3, await tasks.CountAsync());
+
+        var later = moved.AddDays(2);
+        clientCase.NextHearingAt = later;
+        hearing.ScheduledAt = later;
+        deadline.DueAt = later;
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.Equal("done", attendance.Status);
+        var nextAttendance = await tasks.SingleAsync(item => item.DueAt == later);
+        Assert.Equal("Участвовать в судебном заседании", nextAttendance.Title);
+        clientCase.NextHearingAt = null;
+        hearing.MovementStatus = "cancelled";
+        deadline.Status = "cancelled";
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.Equal("cancelled", nextAttendance.Status);
+        Assert.Equal("cancelled", nextPreparation.Status);
+        Assert.Equal("done", preparation.Status);
+        Assert.Equal("done", attendance.Status);
+        Assert.False(await SyncAsync());
+        Assert.Equal(4, await tasks.CountAsync());
+    }
+
+    [Fact]
+    public async Task HearingAttendance_ReconcilesSourceChangesAndPreservesIndependentEvents()
+    {
+        await using var db = await CreateContextAsync();
+        var lawyer = await CreateUserAsync(db, "attendance-events@example.test", "Юрист");
+        var start = DateTime.UtcNow.Date.AddDays(20).AddHours(12);
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = lawyer.Id },
+            Title = "Судебное дело",
+            Status = ClientCaseStatus.Open,
+            NextHearingAt = start,
+        };
+        db.ClientCases.Add(clientCase);
+        await db.SaveChangesAsync();
+        Task<bool> SyncAsync() => ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, default);
+        var active = db.TaskJournalItems.Where(item => item.ClientCaseId == clientCase.Id && item.Status == "new");
+        Assert.True(await SyncAsync());
+        var old = await active.ToListAsync();
+        Assert.Equal(2, old.Count);
+        var first = new ClientCaseCourtEvent { Title = "Первое заседание", ScheduledAt = start };
+        var second = new ClientCaseCourtEvent { Title = "Второе заседание", ScheduledAt = start.AddDays(3) };
+        clientCase.CourtEvents.Add(first);
+        clientCase.CourtEvents.Add(second);
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.All(old, task => Assert.Equal("cancelled", task.Status));
+        Assert.Equal(4, await active.CountAsync());
+        Assert.Equal(2, await active.CountAsync(task => task.DueAt == start));
+        first.EventType = "movement";
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.Equal(2, await active.CountAsync());
+        Assert.All(await active.ToListAsync(), task => Assert.Contains("Второе заседание", task.Description, StringComparison.Ordinal));
+        second.HearingOutcome = "considered";
+        await db.SaveChangesAsync();
+        Assert.True(await SyncAsync());
+        Assert.Empty(await active.ToListAsync());
+        Assert.False(await SyncAsync());
     }
 
     [Fact]
@@ -12702,6 +12878,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             CaseNumber = "33а-3390/2026",
             JudicialUid = "27RS0005-01-2025-002659-56",
             Instance = "appeal",
+            PreviewMilestones = [new(new DateOnly(2026, 12, 1), "Направлено в вышестоящую инстанцию")],
             JudgeName = "Казарикова Оксана Витальевна",
         };
         var controller = CreateController(db, owner, sudrfCourtSyncService: new FixedSudrfCourtSyncService(courtData));
@@ -12725,6 +12902,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("27RS0005-01-2025-002659-56", item.JudicialUid);
         Assert.Equal("appeal", item.Instance);
         Assert.True(item.CanFetch);
+        Assert.Equal(courtData.PreviewMilestones, item.PreviewMilestones);
         Assert.False(item.RequiresReview);
         Assert.Collection(
             item.Differences.OrderBy(difference => difference.Field),

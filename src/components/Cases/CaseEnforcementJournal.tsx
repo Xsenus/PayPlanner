@@ -34,9 +34,15 @@ const field = 'mt-1 block w-full min-w-0 rounded-lg border border-slate-200 bg-w
 const secondary = 'inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
 const primary = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50';
 
-function EnforcementEditor({ caseId, previous, timeZoneId, saving, stale, saveError, onSave, onCancel }: {
+function fullProceedingNumber(value: string): string | undefined {
+  const number = value.toUpperCase().replace(/^\s*№/u, '').replace(/\s/gu, '').replace(/[‐‑‒–—−]/gu, '-');
+  return /^\d+\/\d{2}\/\d{5}-ИП$/u.test(number) && number.length <= 80 ? number : undefined;
+}
+
+function EnforcementEditor({ caseId, previous, initialNumber, timeZoneId, saving, stale, saveError, onSave, onCancel }: {
   caseId: number;
   previous?: Entry;
+  initialNumber?: string;
   timeZoneId: string;
   saving: boolean;
   stale: boolean;
@@ -102,7 +108,7 @@ function EnforcementEditor({ caseId, previous, timeZoneId, saving, stale, saveEr
           Последнее событие — {formatDateTimeInTimeZone(previous.occurredAt, timeZoneId)}. Предыдущая запись останется в истории.
         </p>}
         <label className="min-w-0">Номер исполнительного производства<span aria-hidden="true"> *</span>
-          <input name="proceedingNumber" autoFocus={!previous} required readOnly={!!previous} maxLength={80} defaultValue={previous?.proceedingNumber} className={field} />
+          <input name="proceedingNumber" autoFocus={!previous} required readOnly={!!previous} maxLength={80} defaultValue={previous?.proceedingNumber ?? initialNumber} className={field} />
         </label>
         <label className="min-w-0">Подразделение ФССП<span aria-hidden="true"> *</span>
           <input name="department" required maxLength={300} defaultValue={previous?.department} className={field} />
@@ -203,11 +209,13 @@ export function CaseEnforcementJournal(props: JournalProps) {
 
 function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedAt }: JournalProps) {
   const journal = useCaseJournal('enforcement', caseId, canEdit);
-  const [editor, setEditor] = useState<{ previous?: Entry; zone: string } | null>(null);
+  const [editor, setEditor] = useState<{ previous?: Entry; initialNumber?: string; zone: string } | null>(null);
   const [notice, setNotice] = useState('');
   const zone = normalizeUserTimeZoneId(timeZoneId);
   const history = journal.entryId !== null;
   const filtered = !!(journal.search.trim() || journal.status || journal.allEvents);
+  const initialNumber = !journal.status && !journal.total && !journal.error && !journal.loading
+    ? fullProceedingNumber(journal.search) : undefined;
   const current = editor?.previous;
   const stale = !!current && !journal.loading && !journal.error &&
     journal.items.find(row => row.entryId === current.entryId)?.version !== current.version;
@@ -215,7 +223,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
   function begin(previous?: Entry) {
     setNotice('');
     journal.beginDraft();
-    setEditor({ previous, zone });
+    setEditor({ previous, initialNumber: previous ? undefined : initialNumber, zone });
   }
 
   async function save(draft: Draft) {
@@ -240,14 +248,19 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
             </button>
             {canEdit && !history && !journal.allEvents && (
               <button type="button" className={primary} disabled={journal.loading || !!journal.error} onClick={() => begin()}>
-                <Plus aria-hidden="true" className="h-4 w-4" />Добавить производство
+                <Plus aria-hidden="true" className="h-4 w-4" />{initialNumber ? 'Добавить по введённому номеру' : 'Добавить производство'}
               </button>
             )}
           </div>
       )}>
       <p className="text-xs leading-5 text-slate-600">
         {writSubmittedAt && !journal.accessDenied && <>Исполнительный лист подан в ФССП {toRuDate(writSubmittedAt)}. </>}
-        Сведения вносятся вручную и могут устареть. Записи в журнале не меняют платежи по делу.
+        Поиск идёт только по журналу этого дела. Сведения вносятся вручную и могут устареть. Записи в журнале не меняют платежи по делу.
+        {!journal.accessDenied && !history && (
+          <> <a className="font-medium text-blue-700 underline" href="https://fssp.gov.ru/iss/ip/" target="_blank" rel="noopener noreferrer">
+            Проверить на сайте ФССП
+          </a>. Выберите «Поиск по номеру ИП» и вставьте номер.</>
+        )}
       </p>
       {notice && !history && !filtered && !journal.accessDenied && journal.page === 1 && <p role="status" className="text-emerald-800">{notice}</p>}
       {journal.error && (
@@ -258,7 +271,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
       {journal.accessDenied ? (
         !journal.error && <p role="alert" className="text-rose-700">{journal.saveError || 'Нет доступа к журналу.'}</p>
       ) : editor ? (
-        <EnforcementEditor caseId={caseId} previous={current} timeZoneId={editor.zone} saving={journal.saving} stale={stale}
+        <EnforcementEditor caseId={caseId} previous={current} initialNumber={editor.initialNumber} timeZoneId={editor.zone} saving={journal.saving} stale={stale}
           saveError={journal.saveError} onSave={save} onCancel={() => setEditor(null)} />
       ) : (
         <>
@@ -271,7 +284,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
             <div className="flex flex-wrap items-center gap-2">
               <label className="relative min-w-0 flex-1 basis-48">
                 <Search aria-hidden="true" className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <input type="search" maxLength={100} aria-label="Поиск по журналу ФССП" placeholder="Поиск по записям журнала"
+                <input type="search" maxLength={100} aria-label="Поиск по журналу ФССП" placeholder="Номер ИП или текст записи"
                   className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-2" value={journal.search} onChange={event => journal.setSearch(event.target.value)} />
               </label>
               <SystemSelect aria-label={journal.allEvents ? 'Статус на дату события' : 'Фильтр по статусу производства'} value={journal.status} onChange={event => journal.setStatus(event.target.value)} className="w-full sm:w-52">

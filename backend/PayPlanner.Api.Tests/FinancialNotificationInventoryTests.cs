@@ -59,8 +59,15 @@ public class FinancialNotificationInventoryTests
         AssertMethodContains(invoicesSource, "MarkSigned", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "MarkNotSigned", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "UpdateWorkflowStatus", "NotifyInvoiceChangedAsync");
-        AssertMethodContains(invoicesSource, "Cancel", "CancelCoreAsync", "lease.CommitAsync", "scope.AfterCommit");
-        AssertMethodContains(invoicesSource, "CancelCoreAsync", "NotifyInvoiceChangedAsync");
+        Assert.Matches(@"public Task<ActionResult<InvoiceDto>> Cancel\([^\r\n]+\)\s*=>\s*WriteCancellationAsync\(scope => CancelCoreAsync\(id, request, scope, ct\), ct\);", invoicesSource);
+        Assert.Matches(@"public Task<ActionResult<InvoiceDto>> Restore\([^\r\n]+\)\s*=>\s*WriteCancellationAsync\(scope => RestoreCoreAsync\(id, request, scope, ct\), ct\);", invoicesSource);
+        var cancellation = ExtractMethodBody(invoicesSource, "WriteCancellationAsync");
+        var execute = cancellation.IndexOf("result = await execute(scope);", StringComparison.Ordinal);
+        var commit = cancellation.IndexOf("if (result.Result is OkObjectResult) await lease.CommitAsync(ct);", StringComparison.Ordinal);
+        var notify = cancellation.IndexOf("if (result.Result is OkObjectResult && scope.AfterCommit is not null) await scope.AfterCommit();", StringComparison.Ordinal);
+        Assert.True(execute >= 0 && commit > execute && notify > commit);
+        AssertMethodContains(invoicesSource, "CancelCoreAsync", "scope.AfterCommit = () => NotifyInvoiceChangedAsync");
+        AssertMethodContains(invoicesSource, "RestoreCoreAsync", "scope.AfterCommit = () => NotifyInvoiceChangedAsync");
 
         AssertMethodContains(actsSource, "Create", "return await CreateActAsync(request, ct);");
         AssertMethodContains(actsSource, "CreateActAsync", "await NotifyActCreatedAsync(act, ct);");

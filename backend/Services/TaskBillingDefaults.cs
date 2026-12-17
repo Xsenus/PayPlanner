@@ -10,6 +10,7 @@ namespace PayPlanner.Api.Services;
 internal static class TaskBillingDefaults
 {
     internal const string CourtHearingKey = "tasks.courtHearingBillingClassification";
+    internal const string CourtAttendanceKey = "tasks.courtAttendanceBillingClassification";
     internal const string CancelledKey = "tasks.cancelledTaskBillingClassification";
 
     internal static bool IsValidSetting(string? value)
@@ -36,18 +37,23 @@ internal static class TaskBillingDefaults
             ApplyDecision(task, settings.CourtHearingBillingClassification, settings.CancelledTaskBillingClassification, now);
     }
 
-    internal static async Task ApplyAsync(PaymentContext db, IEnumerable<TaskJournalItem> events, DateTime now, CancellationToken ct)
+    internal static async Task ApplyAsync(PaymentContext db, IEnumerable<TaskJournalItem> events, DateTime now,
+        CancellationToken ct, IReadOnlySet<TaskJournalItem>? newAttendance = null)
     {
         var candidates = events.Where(HasRule).Where(IsUndecidedWithoutLinks).Distinct().ToArray();
         if (candidates.Length == 0) return;
         var rules = await db.SystemSettings.AsNoTracking()
-            .Where(s => s.Key == CourtHearingKey || s.Key == CancelledKey)
+            .Where(s => s.Key == CourtHearingKey || s.Key == CourtAttendanceKey || s.Key == CancelledKey)
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
         foreach (var task in candidates)
-            ApplyDecision(task, rules.GetValueOrDefault(CourtHearingKey), rules.GetValueOrDefault(CancelledKey), now);
+        {
+            // Only the synchronizer can identify a newly generated attendance task. User-editable tags are not authority.
+            var hearingRule = newAttendance?.Contains(task) == true ? CourtAttendanceKey : CourtHearingKey;
+            ApplyDecision(task, rules.GetValueOrDefault(hearingRule), rules.GetValueOrDefault(CancelledKey), now, hearingRule);
+        }
     }
 
-    private static void ApplyDecision(TaskJournalItem task, string? hearing, string? cancelled, DateTime now)
+    private static void ApplyDecision(TaskJournalItem task, string? hearing, string? cancelled, DateTime now, string hearingRule = CourtHearingKey)
     {
         var isCancelled = task.Status == "cancelled";
         // A court control reminder never becomes a chargeable service on cancellation.
@@ -67,7 +73,7 @@ internal static class TaskBillingDefaults
                 kind = "billingDefault",
                 previousStatus = "legacy",
                 nextStatus = billable ? "unbilled" : "internal",
-                rule = control ? "control" : isCancelled ? CancelledKey : CourtHearingKey,
+                rule = control ? "control" : isCancelled ? CancelledKey : hearingRule,
             }),
             CreatedAt = now,
         });

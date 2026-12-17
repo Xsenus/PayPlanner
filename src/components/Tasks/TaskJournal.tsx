@@ -13964,12 +13964,18 @@ function TaskModal({
     />
   );
 
-  const courtPreparationHint = state?.task?.type === 'courtHearing' && state.task.tags.includes('case-deadline') ? (
-    <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" data-testid="court-preparation-hint">
-      {state.task.status === 'done'
-        ? 'Подготовка по этой задаче завершена. Если заседание перенесли, проверьте новую задачу подготовки.'
-        : 'Проверьте документы к заседанию и завершите эту задачу: тогда в напоминании появится отметка «Документы подготовлены».'}
-    </div>
+  const courtTaskHint = state?.task?.type === 'courtHearing' && state.task.tags.includes('case-deadline') ? (
+    state.task.tags.some(tag => tag.startsWith('case-deadline:attendance-')) ? (
+      <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" data-testid="court-attendance-hint">
+        Это задача на само заседание. Готовность документов отмечается в отдельной задаче подготовки.
+      </div>
+    ) : (
+      <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" data-testid="court-preparation-hint">
+        {state.task.status === 'done'
+          ? 'Подготовка по этой задаче завершена. Если заседание перенесли, проверьте новую задачу подготовки.'
+          : 'Проверьте документы к заседанию и завершите эту задачу: тогда в напоминании появится отметка «Документы подготовлены».'}
+      </div>
+    )
   ) : null;
 
   const refreshPublishedUploads = async (signal: AbortSignal) => {
@@ -14262,7 +14268,7 @@ function TaskModal({
                 />
               </section>
 
-              {courtPreparationHint}
+              {courtTaskHint}
 
               <section className={`rounded-xl border p-3 ${canEditResult ? 'border-emerald-200 bg-emerald-50/50' : 'border-dashed border-slate-200 bg-slate-50'}`}>
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -15600,7 +15606,7 @@ function TaskModal({
             ) : null}
           </section>
 
-          {courtPreparationHint ? <div className="mt-5">{courtPreparationHint}</div> : null}
+          {courtTaskHint ? <div className="mt-5">{courtTaskHint}</div> : null}
 
           <div className="mt-5 grid gap-5" data-testid="task-text-fields">
             <Field label="Описание">

@@ -15,6 +15,96 @@ namespace PayPlanner.Api.Tests;
 public sealed class InvoiceCancellationHistoryTests
 {
     [Theory]
+    [InlineData("new")]
+    [InlineData("stale")]
+    [InlineData("older")]
+    [InlineData("money")]
+    [InlineData("changed")]
+    [InlineData("permission")]
+    [InlineData("reason")]
+    [InlineData("signed")]
+    [InlineData("advance")]
+    public async Task RestoreOnlyVerifiedUnpaidInvoice(string scenario)
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await AssertRestoreAsync(db, scenario);
+    }
+
+    internal static async Task AssertRestoreAsync(PaymentContext db, string scenario)
+    {
+        var fixture = await SeedInvoiceAsync(db, false);
+        var id = fixture.PaymentId;
+        var payment = await db.Payments.SingleAsync(x => x.Id == id);
+        if (scenario != "advance")
+        {
+            payment.Status = PaymentStatus.Pending;
+            payment.PaidAmount = 0m;
+        }
+        if (scenario == "signed") payment.InvoiceSignedAt = DateTime.UtcNow.AddDays(-1);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = Controller(db, fixture);
+        var cancel = await controller.Cancel(id, new CancelInvoiceRequest
+        {
+            Reason = "Ошибка",
+            ReceivedMoneyAction = scenario == "advance"
+                ? InvoiceCancellationMoneyAction.LeaveAsAdvance : InvoiceCancellationMoneyAction.Reject,
+        }, CancellationToken.None);
+        var cancelled = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(cancel.Result).Value);
+        var savedCancellation = await db.Payments.AsNoTracking().Where(p => p.Id == id)
+            .Select(p => p.InvoiceCancelledAt).SingleAsync();
+        Assert.Equal(savedCancellation, cancelled.CancelledAt);
+        var request = new RestoreInvoiceRequest
+        {
+            CancelledAt = scenario == "stale" ? cancelled.CancelledAt?.AddMinutes(-1) : cancelled.CancelledAt,
+            Reason = scenario == "reason" ? "  " : "Проверено",
+        };
+        db.ChangeTracker.Clear();
+        if (scenario == "older")
+            await db.ObjectAuditEvents.Where(e => e.ObjectId == id && e.Action == "InvoiceCancelledUnpaid").ExecuteDeleteAsync();
+        if (scenario == "changed")
+            await db.Payments.Where(p => p.Id == id).ExecuteUpdateAsync(u => u.SetProperty(p => p.Amount, 300m));
+        if (scenario == "permission")
+            await db.RolePermissions.Where(p => p.Section == "accounts").ExecuteUpdateAsync(u => u.SetProperty(p => p.CanEdit, false));
+        if (scenario == "money")
+        {
+            var receipt = PaymentFor(fixture);
+            receipt.InvoiceId = payment.InvoiceId;
+            db.Payments.Add(receipt);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
+        var before = await db.ClientBalanceTransactions.CountAsync();
+        var result = (await controller.Restore(id, request, CancellationToken.None)).Result;
+        if (scenario == "new")
+        {
+            Assert.True(result is OkObjectResult, (result as ObjectResult)?.Value?.ToString());
+            var restored = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(result).Value);
+            Assert.Equal(cancelled.Id, restored.Id);
+            Assert.Equal(cancelled.InvoiceEntityId, restored.InvoiceEntityId);
+            Assert.Equal(cancelled.Amount, restored.Amount);
+            Assert.Equal(0m, restored.PaidAmount);
+            Assert.Equal(InvoiceWorkflowStatus.Draft, restored.WorkflowStatus);
+            Assert.Null(restored.CancelledAt);
+            Assert.True(restored.Status is PaymentStatus.Pending or PaymentStatus.Overdue);
+            Assert.IsType<ConflictObjectResult>((await controller.Restore(id, request, CancellationToken.None)).Result);
+            Assert.Single(await db.ObjectAuditEvents.Where(e => e.ObjectId == id && e.Action == "InvoiceRestored").ToListAsync());
+            Assert.Contains("Проверено", (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id)).SystemNotes);
+        }
+        else
+        {
+            if (scenario == "permission") Assert.IsType<ForbidResult>(result);
+            else if (scenario == "reason") Assert.IsType<BadRequestObjectResult>(result);
+            else Assert.IsType<ConflictObjectResult>(result);
+            Assert.Equal(PaymentStatus.Cancelled, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id)).Status);
+            Assert.False(await db.ObjectAuditEvents.AnyAsync(e => e.ObjectId == id && e.Action == "InvoiceRestored"));
+        }
+        Assert.Equal(before, await db.ClientBalanceTransactions.CountAsync());
+        Assert.False(await db.MoneyOperations.AnyAsync());
+    }
+
+    [Theory]
     [InlineData(499, 499)]
     [InlineData(498, 500)]
     public async Task BoundedDescription_DoesNotSplitAUnicodeCharacter(int prefixLength, int expectedLength)
@@ -219,6 +309,17 @@ public sealed class InvoiceCancellationHistoryTests
 
 public sealed class InvoiceCancellationHistoryPostgresTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Theory]
+    [InlineData("new")]
+    [InlineData("money")]
+    [InlineData("permission")]
+    public async Task NativeRestoreOnlyVerifiedUnpaidInvoice(string scenario)
+    {
+        await using var database = await template.CreateDatabaseAsync();
+        await using var db = Open(database.ConnectionString);
+        await InvoiceCancellationHistoryTests.AssertRestoreAsync(db, scenario);
+    }
+
     [Theory]
     [InlineData(false, InvoiceCancellationMoneyAction.LeaveAsAdvance, false)]
     [InlineData(true, InvoiceCancellationMoneyAction.LeaveAsAdvance, false)]

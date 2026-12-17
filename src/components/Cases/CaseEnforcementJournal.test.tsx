@@ -162,6 +162,31 @@ describe('Журнал ФССП в карточке дела', () => {
       expect.objectContaining({ page: 1, pageSize: 20, status: 'partial', search: '77032', order: 'asc' }), expect.any(AbortSignal));
   });
 
+  it('opens the official search without disclosing any case data and prefills only a new local draft', async () => {
+    api.getCaseJournal.mockResolvedValue(page());
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText('По делу пока нет записей ФССП.');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '№ 12345 / 26 / 00001–ип' } });
+    await screen.findByText('По выбранным условиям записей нет.');
+    const link = screen.getByRole('link', { name: 'Проверить на сайте ФССП' });
+    expect(link.getAttribute('href')).toBe('https://fssp.gov.ru/iss/ip/');
+    expect(link.getAttribute('rel')).toContain('noreferrer');
+    fireEvent.click(button('Добавить по введённому номеру'));
+    expect(textbox('Номер исполнительного производства').value).toBe('12345/26/00001-ИП');
+    expect(textbox('Номер исполнительного производства').readOnly).toBe(false);
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('keeps source checks available to readers without enabling creation', async () => {
+    api.getCaseJournal.mockResolvedValue(page());
+    render(<CaseEnforcementJournal {...props} canEdit={false} />);
+    await screen.findByText('По делу пока нет записей ФССП.');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '12345/26/00001-ИП' } });
+    await screen.findByText('По выбранным условиям записей нет.');
+    expect(screen.getByRole('link', { name: 'Проверить на сайте ФССП' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Добавить/ })).toBeNull();
+  });
+
   it('creates a manual entry with an explicitly chosen document and an unambiguous local date', async () => {
     api.getCaseJournal.mockResolvedValueOnce(page());
     api.getCaseDocumentRegistry.mockResolvedValue({

@@ -366,6 +366,9 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
                  (clientCase.CassationDeadlineAt.HasValue && clientCase.CassationDeadlineAt.Value >= fromUtc && clientCase.CassationDeadlineAt.Value <= toUtc) ||
                  (clientCase.MotionDeadlineAt.HasValue && clientCase.MotionDeadlineAt.Value >= fromUtc && clientCase.MotionDeadlineAt.Value <= toUtc) ||
                  (clientCase.ObjectionDeadlineAt.HasValue && clientCase.ObjectionDeadlineAt.Value >= fromUtc && clientCase.ObjectionDeadlineAt.Value <= toUtc) ||
+                 clientCase.CourtEvents.Any(hearing =>
+                     hearing.EventType == "hearing" && hearing.MovementStatus == "scheduled" &&
+                     hearing.HearingOutcome == null && hearing.ScheduledAt >= fromUtc && hearing.ScheduledAt <= toUtc) ||
                  clientCase.ProceduralDeadlines.Any(deadline =>
                      deadline.Status != "closed" &&
                      deadline.Status != "cancelled" &&

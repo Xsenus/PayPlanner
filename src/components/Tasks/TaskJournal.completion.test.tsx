@@ -849,6 +849,19 @@ describe('TaskJournal', () => {
     expect(within(card).getByTestId('court-preparation-hint').textContent).toContain('Проверьте документы к заседанию');
   });
 
+  it.each(['legacy', 'modern'] as const)('keeps attendance distinct from document readiness in the %s card', async (taskCardWindowMode) => {
+    await renderJournal([createTask({
+      type: 'courtHearing',
+      title: 'Участвовать в судебном заседании',
+      tags: ['case-deadline', 'case-deadline:attendance-court-event-12'],
+    })], { settings: { taskCardWindowMode } });
+
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(within(card).getByTestId('court-attendance-hint').textContent).toContain('на само заседание');
+    expect(within(card).queryByTestId('court-preparation-hint')).toBeNull();
+  });
+
   it.each([
     ['legacy', 'onApproval'], ['modern', 'onApproval'], ['legacy', 'done'], ['modern', 'done'],
   ] as const)('retains the executor result and does not retransmit pending files in the %s card for %s', async (taskCardWindowMode, targetStatus) => {

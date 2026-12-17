@@ -1807,6 +1807,7 @@ export interface ClientCaseCourtSyncSearchResult {
   instanceLabel: string;
   title: string;
   summary: string;
+  previewMilestones?: { date: string; title: string }[];
   canFetch: boolean;
   requiresReview: boolean;
   differences: ClientCaseCourtSyncDifference[];

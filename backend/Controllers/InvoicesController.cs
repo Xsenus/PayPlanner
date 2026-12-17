@@ -1000,7 +1000,15 @@ public partial class InvoicesController : ControllerBase
     }
 
     [HttpPost("{id:int}/cancel")]
-    public async Task<ActionResult<InvoiceDto>> Cancel(int id, [FromBody] CancelInvoiceRequest request, CancellationToken ct)
+    public Task<ActionResult<InvoiceDto>> Cancel(int id, [FromBody] CancelInvoiceRequest request, CancellationToken ct)
+        => WriteCancellationAsync(scope => CancelCoreAsync(id, request, scope, ct), ct);
+
+    [HttpPost("{id:int}/restore")]
+    public Task<ActionResult<InvoiceDto>> Restore(int id, [FromBody] RestoreInvoiceRequest request, CancellationToken ct)
+        => WriteCancellationAsync(scope => RestoreCoreAsync(id, request, scope, ct), ct);
+
+    private async Task<ActionResult<InvoiceDto>> WriteCancellationAsync(
+        Func<InvoiceCancellationWriteScope, Task<ActionResult<InvoiceDto>>> execute, CancellationToken ct)
     {
         var actorId = User.GetUserId();
         if (User.Identity?.IsAuthenticated != true || actorId is not > 0) return Unauthorized();
@@ -1013,7 +1021,7 @@ public partial class InvoicesController : ControllerBase
             if (_db.Database.IsNpgsql()) await _db.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '2s'", ct);
             if (!await _db.Users.AsNoTracking().AnyAsync(user => user.Id == actorId.Value && user.IsActive && user.IsApproved, ct))
                 return Unauthorized();
-            result = await CancelCoreAsync(id, request, scope, ct);
+            result = await execute(scope);
             if (result.Result is OkObjectResult) await lease.CommitAsync(ct);
         }
         catch (Exception error) when (BalanceApplicationLease.IsConflict(error)
@@ -1027,6 +1035,111 @@ public partial class InvoicesController : ControllerBase
     private sealed class InvoiceCancellationWriteScope
     {
         public Func<Task>? AfterCommit { get; set; }
+    }
+
+    private const string SimpleCancellation = "InvoiceCancelledUnpaid";
+    private const string RestoreReview = "Автоматическое восстановление недоступно. Сначала сверьте историю отмены, связанные документы, задачи и расчёты.";
+
+    private static string CancellationIdentity(Payment payment) => JsonSerializer.Serialize(new
+    {
+        payment.InvoiceId,
+        payment.Account,
+        payment.ClientId,
+        payment.LegalEntityId,
+        payment.SellerCompanyId,
+        payment.SellerBranchId,
+        payment.ContractId,
+        payment.ClientCaseId,
+        Amount = payment.Amount.ToString("G29", CultureInfo.InvariantCulture),
+        DueDate = DateOnly.FromDateTime(payment.Date),
+    });
+
+    // Ignore soft-delete filters for the safety check only, after authorizing the visible representative.
+    // A hidden financial link blocks the operation without identifying the linked object.
+    private async Task<bool> IsStandaloneUnpaidAsync(Payment payment, int invoiceId, CancellationToken ct)
+    {
+        var id = payment.Id;
+        if (payment.DocumentKind != DocumentKind.Invoice || payment.Type != PaymentType.Income
+            || payment.Amount <= 0m || payment.PaidAmount != 0m || HasReceivedMoney(payment)
+            || payment.InvoiceSentForSigningAt.HasValue || payment.InvoiceSignedAt.HasValue
+            || payment.AdvanceReviewStatus != PaymentAdvanceReviewStatus.None
+            || payment.AuditIsDeleted) return false;
+
+        return await _db.Payments.AnyAsync(root => root.Id == id
+            && !_db.Payments.IgnoreQueryFilters().Any(p =>
+                p.InvoiceId == invoiceId && p.Id != id)
+            && !_db.BalanceApplicationReceipts.Any(r => r.PaymentId == id && r.AppliedAmount > 0m)
+            && !_db.Acts.IgnoreQueryFilters().Any(a => a.InvoiceId == id)
+            && !_db.TaskJournalItems.IgnoreQueryFilters().Any(t => t.BillingInvoiceId == id)
+            && !_db.ClientBalanceTransactions.IgnoreQueryFilters().Any(t => t.PaymentId == id
+                || t.InvoiceId == invoiceId)
+            && !_db.MoneyOperations.IgnoreQueryFilters().Any(m => m.LinkedInvoiceId == invoiceId)
+            && !_db.BankLateInvoiceReceipts.IgnoreQueryFilters().Any(r => r.InvoiceId == invoiceId)
+            && !_db.PaymentRemainderTransfers.IgnoreQueryFilters().Any(t =>
+                t.SourcePaymentId == id || t.RemainderPaymentId == id)
+            && !_db.InvoiceInstallmentSuspensions.IgnoreQueryFilters().Any(s => s.InvoiceId == invoiceId)
+            && !_db.TerminationRemainderInvoices.IgnoreQueryFilters().Any(t => t.InvoiceId == invoiceId)
+            && !_db.InvoiceAccrualReversals.IgnoreQueryFilters().Any(r => r.InvoiceId == invoiceId), ct)
+            && !await HasTerminationReplacementScheduleAsync(invoiceId, ct);
+    }
+
+    private async Task<ActionResult<InvoiceDto>> RestoreCoreAsync(int id, RestoreInvoiceRequest request,
+        InvoiceCancellationWriteScope scope, CancellationToken ct)
+    {
+        var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (visibility is null) return MissingAccountsVisibilityResult();
+        if (await RequireAccountsPermissionAsync(permission => permission.CanEdit, ct) is { } forbidden) return forbidden;
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+        var reason = Normalize(request.Reason);
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 1000 || !request.CancelledAt.HasValue)
+            return BadRequest("Нужны причина восстановления и время отмены счёта.");
+
+        var payment = await BuildEditableInvoicePaymentsQuery(visibility)
+            .Include(p => p.Invoice).Include(p => p.Client).Include(p => p.LegalEntity)
+            .FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (payment?.InvoiceId is not int invoiceId || payment.DocumentKind != DocumentKind.Invoice) return NotFound();
+        await LockInvoiceCancellationAggregateAsync(invoiceId, ct);
+        if (payment.Status != PaymentStatus.Cancelled || payment.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
+            || payment.InvoiceCancelledAt is not { } cancelledAt
+            || PaymentDomainService.NormalizeUtcInstant(cancelledAt) != PaymentDomainService.NormalizeUtcInstant(request.CancelledAt))
+            return Conflict(new { message = "Состояние счёта изменилось. Обновите карточку." });
+
+        // Cancellation clears payment flags and releases tasks. Current zeroes alone cannot prove eligibility.
+        var identity = CancellationIdentity(payment);
+        if (!await _db.ObjectAuditEvents.AsNoTracking().AnyAsync(e => e.ObjectType == "payment"
+                && e.ObjectId == id && e.Action == SimpleCancellation && e.CreatedAt == cancelledAt
+                && e.ActorUserId == payment.InvoiceCancelledByUserId && e.MetadataJson == identity, ct)
+            || !await IsStandaloneUnpaidAsync(payment, invoiceId, ct)
+            || await HasInvoiceCancellationCompensationAsync(id, invoiceId, ct))
+            return Conflict(new { message = RestoreReview });
+
+        ApplyAuditReason(reason);
+        var now = DateTime.UtcNow;
+        var zone = await ResolveInvoiceTimeZoneAsync(ct);
+        var actor = User.GetDisplayName();
+        var history = $"Счёт {BuildInvoicePaymentReference(payment)} восстановлен в черновик. Причина: {reason}.";
+        payment.Status = payment.Date.Date < (await ResolveInvoiceTodayAsync(ct)).Date
+            ? PaymentStatus.Overdue : PaymentStatus.Pending;
+        ApplyInvoiceWorkflowStatus(payment, InvoiceWorkflowStatus.Draft, now, reason);
+        PaymentDomainService.AppendSystemNote(payment, history, now, actor, zone);
+        await AppendInvoiceCancellationCaseEventsAsync(payment, $"{history} Инициатор: {actor}.", now, zone, ct);
+        _db.ObjectAuditEvents.Add(new ObjectAuditEvent
+        {
+            ObjectType = "payment",
+            ObjectId = id,
+            Action = "InvoiceRestored",
+            Description = "Неоплаченный счёт восстановлен в черновик.",
+            ActorUserId = User.GetUserId(),
+            ActorUserName = actor,
+            CreatedAt = now,
+            MetadataJson = JsonSerializer.Serialize(new { cancelledAt, reason }),
+        });
+        await _db.SaveChangesAsync(ct);
+        var dto = await LoadInvoiceDtoAsync(payment.Id, ct);
+        ApplyPersistedPaymentState(dto, payment);
+        scope.AfterCommit = () => NotifyInvoiceChangedAsync(payment, BuildInvoiceStatusChangeLabels(
+            PaymentStatus.Cancelled, payment.Status, InvoiceWorkflowStatus.Cancelled, payment.InvoiceWorkflowStatus), ct);
+        return Ok(dto);
     }
 
     private async Task<ActionResult<InvoiceDto>> CancelCoreAsync(int id, CancelInvoiceRequest request, InvoiceCancellationWriteScope scope, CancellationToken ct)
@@ -1102,7 +1215,9 @@ public partial class InvoicesController : ControllerBase
             && ((item.DocumentKind != DocumentKind.Payment && !InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item))
                 || (InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(item) && item.Type != payment.Type))))
             return BadRequest("У счёта есть связанные начисления или другие документы. Перед аннулированием требуется сверка; прежние записи и связи не изменены.");
+        // The cancellation response is also the restore version. Match PostgreSQL's microsecond precision.
         var now = DateTime.UtcNow;
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond));
         var actor = User.GetDisplayName();
         var actorId = GetUserId(User);
         var invoiceTimeZone = await ResolveInvoiceTimeZoneAsync(ct);
@@ -1246,6 +1361,25 @@ public partial class InvoicesController : ControllerBase
         if (installmentCancelError is not null)
         {
             return installmentCancelError;
+        }
+
+        // Preserve evidence before cancellation detaches tasks or resets paid amounts.
+        if (receivedAmount == 0m && !hasReceivedMoney && relatedPayments.Count == 0
+            && payment.InvoiceCancelledAt is null && originalStatus is PaymentStatus.Pending or PaymentStatus.Overdue
+            && originalWorkflowStatus is InvoiceWorkflowStatus.Draft or InvoiceWorkflowStatus.NotSigned
+            && await IsStandaloneUnpaidAsync(payment, invoiceEntityId.Value, ct))
+        {
+            _db.ObjectAuditEvents.Add(new ObjectAuditEvent
+            {
+                ObjectType = "payment",
+                ObjectId = payment.Id,
+                Action = SimpleCancellation,
+                Description = "Аннулирован неоплаченный счёт без связанных операций.",
+                ActorUserId = actorId,
+                ActorUserName = actor,
+                CreatedAt = now,
+                MetadataJson = CancellationIdentity(payment),
+            });
         }
 
         await CancelLinkedActsAsync(payment, reason, now, actorId, ct);

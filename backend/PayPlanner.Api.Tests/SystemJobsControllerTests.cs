@@ -1990,6 +1990,16 @@ public partial class SystemJobsControllerTests
             Status = ClientCaseStatus.Open,
             DueDate = now.AddDays(8),
         });
+        var hearingAt = now.AddDays(13);
+        var eventCase = new ClientCase
+        {
+            ClientId = client.Id,
+            ResponsibleUserId = responsible.Id,
+            Title = "Upcoming hearing without NextHearingAt",
+            Status = ClientCaseStatus.Open,
+            CourtEvents = [new ClientCaseCourtEvent { ScheduledAt = hearingAt, Title = "Заседание" }],
+        };
+        scope.Db.ClientCases.Add(eventCase);
         await scope.Db.SaveChangesAsync();
 
         var services = new ServiceCollection();
@@ -2017,6 +2027,10 @@ public partial class SystemJobsControllerTests
         Assert.Contains("before7d", deadlineTask.RemindersJson);
         Assert.Contains("dailyOverdue", deadlineTask.RemindersJson);
         Assert.Contains("inApp", deadlineTask.ChannelsJson);
+        var hearings = await scope.Db.TaskJournalItems.AsNoTracking().Where(task => task.ClientCaseId == eventCase.Id).ToListAsync();
+        Assert.Equal(2, hearings.Count);
+        Assert.Single(hearings, task => task.DueAt == hearingAt.AddDays(-3));
+        Assert.Single(hearings, task => task.DueAt == hearingAt && task.AssigneeUserId == responsible.Id);
     }
 
     [Fact]

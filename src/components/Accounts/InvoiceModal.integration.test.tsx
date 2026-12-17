@@ -188,6 +188,7 @@ vi.mock('../../services/api', () => ({
     updateInvoiceWorkflowStatus: vi.fn(),
     createInvoice: vi.fn(),
     cancelInvoice: vi.fn(),
+    restoreInvoice: vi.fn(),
     createClient: vi.fn(),
     sendInvoiceByEmail: vi.fn(),
     deleteInvoice: vi.fn(),
@@ -362,6 +363,47 @@ describe('InvoiceModal integration', () => {
   });
   describe('invoice direct writes lifecycle', () => {
     const pageProps = () => ({ ...paymentReadProps(), presentation: 'page' as const, onRefreshRequested: vi.fn() });
+    const cancelledProps = () => {
+      const props = pageProps();
+      return { ...props, invoice: { ...props.invoice, type: 'Income', status: 'Cancelled',
+        workflowStatus: 'Cancelled', cancelledAt: '2026-12-17T00:45:32.123456Z' } as Invoice };
+    };
+    it('restores only the selected cancellation with a reason and refreshes the same invoice', async () => {
+      const props = cancelledProps();
+      vi.mocked(apiService.restoreInvoice).mockResolvedValueOnce({
+        ...props.invoice, status: 'Pending', workflowStatus: 'Draft', cancelledAt: null,
+      });
+      render(<InvoiceModal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Восстановить счёт' }));
+      await waitFor(() => expect(apiService.restoreInvoice).toHaveBeenCalledWith(91, props.invoice.cancelledAt, 'Причина изменения'));
+      await waitFor(() => expect(props.onRefreshRequested).toHaveBeenCalledTimes(1));
+      expect(apiService.updateInvoiceWorkflowStatus).not.toHaveBeenCalled();
+      expect(props.onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('ignores a restore prompt if the cancellation has changed', async () => {
+      const reason = createDeferred<string>();
+      promptMock.mockReturnValueOnce(reason.promise);
+      const props = cancelledProps();
+      const view = render(<InvoiceModal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Восстановить счёт' }));
+      await waitFor(() => expect(promptMock).toHaveBeenCalledTimes(1));
+      view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, cancelledAt: '2026-12-17T00:46:32Z' }} />);
+      await act(async () => { reason.resolve('Позднее подтверждение'); });
+      expect(apiService.restoreInvoice).not.toHaveBeenCalled();
+    });
+
+    it('hides restore for linked acts and refuses a blank restore reason', async () => {
+      const props = cancelledProps();
+      const view = render(<InvoiceModal {...props} invoice={{ ...props.invoice, actId: 8 }} />);
+      expect(screen.queryByRole('button', { name: 'Восстановить счёт' })).toBeNull();
+      view.rerender(<InvoiceModal {...props} />);
+      promptMock.mockResolvedValueOnce('   ');
+      fireEvent.click(await screen.findByRole('button', { name: 'Восстановить счёт' }));
+      await waitFor(() => expect(promptMock).toHaveBeenCalledTimes(1));
+      expect(apiService.restoreInvoice).not.toHaveBeenCalled();
+    });
+
     it('retains unsaved edits and explains why a refreshed annulled invoice cannot be saved', async () => {
       const props = paymentReadProps();
       const view = render(<InvoiceModal {...props} />);
@@ -1179,6 +1221,7 @@ describe('InvoiceModal integration', () => {
     vi.mocked(apiService.updateInvoice).mockClear();
     vi.mocked(apiService.createInvoice).mockReset();
     vi.mocked(apiService.cancelInvoice).mockReset();
+    vi.mocked(apiService.restoreInvoice).mockReset();
     vi.mocked(apiService.createClient).mockReset();
   });
 
@@ -5275,6 +5318,35 @@ describe('InvoiceModal integration', () => {
         templateKey: 'invoice-offer',
       });
     });
+  });
+
+  it('previews the unit price discount and common VAT before applying and can undo both', async () => {
+    const save = vi.fn();
+    render(<InvoiceModal open mode="create" invoice={null} onClose={vi.fn()} onSubmit={save}
+      submitting={false} clients={[]} responsibles={[]} lookupsLoading={false} relatedPayments={[]} />);
+    const price = screen.getByLabelText('Цена');
+    fireEvent.change(price, { target: { value: '100' } });
+    fireEvent.blur(price);
+    fireEvent.change(screen.getByLabelText('Количество'), { target: { value: '2' } });
+    fireEvent.click(screen.getByLabelText('Скидка'));
+    fireEvent.change(screen.getByLabelText('Скидка в процентах'), { target: { value: '10,5' } });
+    fireEvent.click(screen.getByLabelText('Общая ставка НДС'));
+    const apply = screen.getByRole('button', { name: 'Применить ко всем позициям' });
+    expect(apply).toHaveProperty('disabled', true);
+    const [common, line] = screen.getAllByTestId('line-item-vat-rate');
+    fireEvent.change(common, { target: { value: 'none' } });
+    expect(screen.getByText(/К оплате после применения 179,00/u)).toBeTruthy();
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    expect(save).not.toHaveBeenCalled();
+    expect(price).toHaveProperty('value', '100,00');
+    expect(line).toHaveProperty('value', '');
+    fireEvent.click(apply);
+    expect(screen.getByLabelText('Сумма позиции').textContent).toBe('179,00');
+    expect(price).toHaveProperty('value', '89,50');
+    expect(line).toHaveProperty('value', 'none');
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуть прежние цены и ставки' }));
+    expect(price).toHaveProperty('value', '100,00');
+    expect(line).toHaveProperty('value', '');
   });
 
   it('shows the calculated line item amount and keeps invoice total in sync', async () => {
