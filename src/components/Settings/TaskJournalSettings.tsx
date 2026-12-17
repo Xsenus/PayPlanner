@@ -241,10 +241,11 @@ export function TaskJournalSettings({
   const needsEscalationDepartments = escalation.enabled && escalation.recipientMode === 'department';
   const [taskRoles, setTaskRoles] = useState<Array<{ id: number; name: string }> | null>(null);
   const [taskRolesError, setTaskRolesError] = useState(false);
-  const deadlineAdminRoleIds = settings.deadlineChangeAdminExceptionRoleIds ?? [];
   const deadlineAdminRoles = taskRoles?.filter((role) => role.name.toLowerCase() === 'admin') ?? [];
-  const unavailableDeadlineAdminRoles = taskRoles === null ? [] : deadlineAdminRoleIds.filter((id) =>
-    !deadlineAdminRoles.some((role) => role.id === id));
+  const deadlineExceptions = [
+    { key: 'deadlineChangeAdminExceptionRoleIds', title: 'Поставил задачу себе' },
+    { key: 'deadlineChangeAdminOtherAuthorRoleIds', title: 'Задачу поставил другой сотрудник' },
+  ] as const;
 
   const loadTaskRoles = async () => {
     if (taskRoles !== null) return;
@@ -255,12 +256,12 @@ export function TaskJournalSettings({
       setTaskRolesError(true);
     }
   };
-  const selectDeadlineAdminRole = (id: number, selected: boolean) => {
+  const selectDeadlineAdminRole = (key: typeof deadlineExceptions[number]['key'], id: number, selected: boolean) => {
     setSettings((current) => {
-      const roles = new Set(current.deadlineChangeAdminExceptionRoleIds ?? []);
+      const roles = new Set(current[key] ?? []);
       if (selected) roles.add(id);
       else roles.delete(id);
-      return { ...current, deadlineChangeAdminExceptionRoleIds: [...roles] };
+      return { ...current, [key]: [...roles] };
     });
   };
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
@@ -1086,24 +1087,39 @@ export function TaskJournalSettings({
           <details className="rounded-xl border border-gray-200 p-3"
             onToggle={(event) => { if (event.currentTarget.open) void loadTaskRoles(); }}>
             <summary className="cursor-pointer font-semibold text-gray-900">Исключения для ролей администратора</summary>
-            <p className="my-2 text-xs text-gray-600">Сотрудник выбранной роли может изменить срок напрямую, если сам поставил задачу и входит в число её исполнителей. Пустой список означает, что исключений нет.</p>
+            <p className="my-2 text-xs text-gray-600">
+              Выберите, когда администратор-исполнитель может сам изменить срок в журнале задач без согласования.
+              Настройка действует для всей выбранной роли, а не для отдельной компании. Доступ к задачам не меняется.
+              Можно включить оба варианта или ни одного. При прямом переносе активной задачи другого постановщика
+              открытый запрос получит статус «Заменено» без согласования или отказа.
+            </p>
             {taskRolesError ? <p role="alert" className="text-xs text-red-700">Не удалось загрузить роли.</p> : null}
-            <div className="space-y-2">
-              {deadlineAdminRoles.map((role) => (
-                <label key={role.id} className="flex items-center gap-2">
-                  <SystemCheckbox type="checkbox" checked={deadlineAdminRoleIds.includes(role.id)} disabled={loading || saving}
-                    onChange={(event) => selectDeadlineAdminRole(role.id, event.target.checked)} />
-                  {deadlineAdminRoles.length === 1 ? 'Администратор' : `Администратор (${role.name}, №${role.id})`}
-                </label>
-              ))}
-              {unavailableDeadlineAdminRoles.map((id) => (
-                <label key={id} className="flex items-center gap-2 text-gray-600">
-                  <SystemCheckbox type="checkbox" checked disabled={loading || saving}
-                    onChange={() => selectDeadlineAdminRole(id, false)} />
-                  Недоступная роль №{id}
-                </label>
-              ))}
-            </div>
+            {deadlineExceptions.map(({ key, title }) => {
+              const selected = settings[key] ?? [];
+              const unavailable = taskRoles === null ? [] : selected.filter((id) =>
+                !deadlineAdminRoles.some((role) => role.id === id));
+              return (
+                <fieldset key={key} className="mt-3 space-y-2">
+                  <legend className="font-medium text-gray-800">{title}</legend>
+                  {key === 'deadlineChangeAdminOtherAuthorRoleIds' && settings[key] == null ? (
+                    <p className="text-xs text-gray-600">Сервер ещё не поддерживает это исключение.</p>
+                  ) : deadlineAdminRoles.map((role) => (
+                    <label key={role.id} className="flex items-center gap-2">
+                      <SystemCheckbox type="checkbox" checked={selected.includes(role.id)} disabled={loading || saving}
+                        onChange={(event) => selectDeadlineAdminRole(key, role.id, event.target.checked)} />
+                      {deadlineAdminRoles.length === 1 ? 'Администратор' : `Администратор (${role.name}, №${role.id})`}
+                    </label>
+                  ))}
+                  {unavailable.map((id) => (
+                    <label key={id} className="flex items-center gap-2 text-gray-600">
+                      <SystemCheckbox type="checkbox" checked disabled={loading || saving}
+                        onChange={() => selectDeadlineAdminRole(key, id, false)} />
+                      Недоступная роль №{id}
+                    </label>
+                  ))}
+                </fieldset>
+              );
+            })}
           </details>
         </section>
 

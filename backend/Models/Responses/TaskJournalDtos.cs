@@ -339,7 +339,9 @@ public class TaskJournalSettingsDto
     public bool RestrictExecutorDeadlineChanges { get; set; }
     public int? DeadlineChangeReviewerUserId { get; set; }
     public List<int>? DeadlineChangeAdminExceptionRoleIds { get; set; }
+    public List<int>? DeadlineChangeAdminOtherAuthorRoleIds { get; set; }
     public bool CanDirectlyMoveSelfAssignedDeadline { get; set; }
+    public bool CanDirectlyMoveOtherAuthorDeadline { get; set; }
     public List<int> ExecutorCompletionAllowedUserIds { get; set; } = [];
     public bool RequireCompletionApproval { get; set; }
     public string CompletionApprovalMode { get; set; } = "off";

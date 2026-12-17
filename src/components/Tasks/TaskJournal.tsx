@@ -955,6 +955,10 @@ function getDeadlineChangeRequestStatusClass(status: string) {
 }
 
 function getDeadlineChangeRequestActionLabel(request: TaskJournalDeadlineChangeRequest) {
+  if (request.status === 'superseded') {
+    return 'Срок изменён напрямую, без решения по запросу';
+  }
+
   if (request.status === 'pending') {
     return request.reviewerName
       ? `Ожидает решения: ${request.reviewerName}`
@@ -1713,6 +1717,11 @@ function getApprovalSummary(task: TaskJournalItem) {
   return `Согласует: ${currentName || allNames}`;
 }
 
+function isStaleDeadlineRequest(task: TaskJournalItem, request: TaskJournalDeadlineChangeRequest, restricted?: boolean) {
+  return request.status === 'pending' && (restricted || request.requiresIndependentReviewer)
+    && Date.parse(task.dueAt) !== Date.parse(request.currentDueAt);
+}
+
 function getPendingDeadlineChangeRequests(task: TaskJournalItem) {
   return (task.activeDeadlineChangeRequests ?? [])
     .filter((request) => request.status === 'pending');
@@ -1918,12 +1927,16 @@ function isDirectDeadlineMoveBlocked(
   settings: TaskJournalSettingsDto,
   nextAuthorId = task.authorUserId,
   nextIsExecutor?: boolean,
+  nextStatus = task.status,
 ) {
   if (!userId || !settings.restrictExecutorDeadlineChanges) return false;
   const wasExecutor = isTaskExecutorForUser(task, userId);
   const willExecute = nextIsExecutor ?? wasExecutor;
-  return (wasExecutor || willExecute) && !(isAdmin && settings.canDirectlyMoveSelfAssignedDeadline
-    && task.authorUserId === userId && nextAuthorId === userId && wasExecutor && willExecute);
+  if (!wasExecutor && !willExecute) return false;
+  if (!isAdmin || !wasExecutor || !willExecute || !task.authorUserId || task.authorUserId < 1 || nextAuthorId !== task.authorUserId) return true;
+  return task.authorUserId === userId
+    ? !settings.canDirectlyMoveSelfAssignedDeadline
+    : !settings.canDirectlyMoveOtherAuthorDeadline || !isTaskJournalActive(task.status) || !isTaskJournalActive(nextStatus);
 }
 
 function taskDeadlineMoveRestriction(
@@ -4518,6 +4531,7 @@ export function TaskJournal({
   ]));
   const { begin: beginCalendarMove, kind: movingTaskKey, scope: calendarMoveScope } = useDocumentDeliveryOwner(JSON.stringify([
     caseCalendarScope, permissions.tasks, taskSettingsReady, taskSettings.restrictExecutorDeadlineChanges,
+    taskSettings.canDirectlyMoveSelfAssignedDeadline, taskSettings.canDirectlyMoveOtherAuthorDeadline,
     taskSettings.allowExecutorDeadlineChangeRequests, calendarConflictPolicy, shouldUseCalendarVisibility,
     Boolean(offlineCalendarSnapshot), listFilterKey,
   ]));
@@ -6240,9 +6254,12 @@ export function TaskJournal({
         : undefined;
       if (revisionDueAt) {
         if (isDirectDeadlineMoveBlocked(task, currentUserId, isAdminUser, taskSettings)) {
-          toast.error(taskSettings.allowExecutorDeadlineChangeRequests
-            ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
-            : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.', 'Журнал задач');
+          const message = !isTaskJournalActive(task.status)
+            ? 'Сначала верните задачу в работу без изменения срока.'
+            : taskSettings.allowExecutorDeadlineChangeRequests
+              ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
+              : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.';
+          toast.error(message, 'Журнал задач');
           openTaskEditor(task, { syncRoute: true });
           return;
         }
@@ -6670,6 +6687,7 @@ export function TaskJournal({
       {deadlineChangeDecisionPrompt ? (
         <TaskDeadlineChangeDecisionPrompt
           state={deadlineChangeDecisionPrompt}
+          restricted={taskSettings.restrictExecutorDeadlineChanges}
           approvedDueAt={deadlineChangeDecisionDueAt}
           comment={deadlineChangeDecisionComment}
           error={deadlineChangeDecisionError}
@@ -8340,6 +8358,7 @@ function TaskApprovalDecisionPrompt({
 
 function TaskDeadlineChangeDecisionPrompt({
   state,
+  restricted,
   approvedDueAt,
   comment,
   error,
@@ -8351,6 +8370,7 @@ function TaskDeadlineChangeDecisionPrompt({
   onSnooze,
 }: {
   state: Exclude<DeadlineChangeDecisionPromptState, null>;
+  restricted?: boolean;
   approvedDueAt: string;
   comment: string;
   error: string | null;
@@ -8362,6 +8382,7 @@ function TaskDeadlineChangeDecisionPrompt({
   onSnooze: (minutes: number) => void;
 }) {
   const { task, request } = state;
+  const stale = isStaleDeadlineRequest(task, request, restricted);
   const rejectDisabled = Boolean(saving) || !comment.trim();
 
   return (
@@ -8401,7 +8422,7 @@ function TaskDeadlineChangeDecisionPrompt({
           </div>
           <div>
             <div className="text-xs font-semibold uppercase text-slate-400">Текущий срок</div>
-            <div className="mt-1 font-medium">{formatDateTime(request.currentDueAt)}</div>
+            <div className="mt-1 font-medium">{formatDateTime(task.dueAt)}</div>
           </div>
           <div>
             <div className="text-xs font-semibold uppercase text-slate-400">Запрошенный исполнителем срок</div>
@@ -8422,12 +8443,14 @@ function TaskDeadlineChangeDecisionPrompt({
           value={approvedDueAt}
           onChange={(event) => onApprovedDueAtChange(event.target.value)}
           className="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50"
-          disabled={Boolean(saving)}
+          disabled={Boolean(saving) || stale}
           aria-label="Новый срок задачи"
           autoFocus
         />
         <p className="mt-2 text-sm text-slate-500">
-          По умолчанию указана дата, которую запросил исполнитель. Ее можно изменить перед согласованием.
+          {stale
+            ? 'Срок уже изменился. Укажите причину и нажмите «Отказать», чтобы закрыть прежний запрос.'
+            : 'По умолчанию указана дата, которую запросил исполнитель. Ее можно изменить перед согласованием.'}
         </p>
 
         <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="deadline-change-decision-comment">
@@ -8456,7 +8479,7 @@ function TaskDeadlineChangeDecisionPrompt({
           <button
             type="button"
             onClick={onApprove}
-            disabled={Boolean(saving) || !approvedDueAt}
+            disabled={Boolean(saving) || stale || !approvedDueAt}
             className="w-full rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
           >
             {saving === 'approve' ? 'Согласовываем...' : 'Согласовать перенос'}
@@ -12346,9 +12369,21 @@ function TaskModal({
     state.task, currentUserId, isAdminUser, taskSettings, form.authorUserId,
     form.assigneeUserId === currentUserId || form.participants?.some((participant) =>
       participant.role === 'assignee' && participant.userId === currentUserId) === true,
+    form.status,
   ));
-  const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status));
+  const otherAuthorDeadline = Boolean(state?.task && isAdminUser && isPersistedDeadlineExecutor
+    && state.task.authorUserId && state.task.authorUserId > 0 && currentUserId !== state.task.authorUserId
+    && taskSettings.restrictExecutorDeadlineChanges && taskSettings.canDirectlyMoveOtherAuthorDeadline);
+  const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status)
+    && (!otherAuthorDeadline || isTaskJournalActive(form.status)));
+  const blocksClosingWithMovedDeadline = (next: TaskForm) => {
+    if (!otherAuthorDeadline || isTaskJournalActive(next.status) || !state?.task
+      || next.dueAt === toLocalInputValue(state.task.dueAt)) return false;
+    toast.error('Сначала сохраните новый срок активной задачи, затем измените статус.', 'Журнал задач');
+    return true;
+  };
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
+    && !deadlineChangeRequests.some((request) => request.status === 'pending')
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
     && (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state.task.authorUserId !== currentUserId)));
   const deadlineRequestOwner = useDocumentDeliveryOwner(JSON.stringify([
@@ -12356,7 +12391,9 @@ function TaskModal({
   ]));
   const deadlineRequestSaving = deadlineRequestOwner.busy;
   useEffect(() => setDeadlineRequestDialogScope(null), [deadlineRequestOwner.scope]);
-  const deadlineRestrictionHint = directDeadlineBlocked && deadlineTaskIsActive ? (
+  const deadlineRestrictionHint = otherAuthorDeadline && !deadlineTaskIsActive ? (
+    <p className="mt-1 text-xs text-slate-600">Срок можно изменить только у активной задачи, отдельно от её завершения или отмены.</p>
+  ) : directDeadlineBlocked && deadlineTaskIsActive ? (
     <p className="mt-1 text-xs text-slate-600">
       {taskSettings.allowExecutorDeadlineChangeRequests
         ? 'Исполнитель меняет срок через запрос переноса.'
@@ -12596,6 +12633,7 @@ function TaskModal({
   const saveWithStatus = async (status: TaskJournalStatus) => {
     const task = state?.task;
     let nextForm = withChangeComment({ ...form, status });
+    if (blocksClosingWithMovedDeadline(nextForm)) return;
     if (status === 'cancelled') {
       await saveTask(nextForm, task?.id);
       return;
@@ -12724,6 +12762,7 @@ function TaskModal({
 
   const handleSaveForm = async () => {
     let nextForm = withChangeComment();
+    if (blocksClosingWithMovedDeadline(nextForm)) return;
     const removedAllApproversFromActiveApproval = Boolean(
       state?.task
       && isTaskAwaitingApproval(state.task)
@@ -13877,7 +13916,7 @@ function TaskModal({
                   <div className="font-medium">{getDeadlineChangeRequestActionLabel(request)}</div>
                 </div>
                 <div>
-                  <div className="text-xs font-semibold uppercase text-slate-400">Текущий срок</div>
+                  <div className="text-xs font-semibold uppercase text-slate-400">Срок на момент запроса</div>
                   <div>{formatDateTime(request.currentDueAt)}</div>
                 </div>
                 <div>
@@ -13888,6 +13927,9 @@ function TaskModal({
               <div className="mt-2 rounded-md bg-amber-50 px-2 py-2 text-sm leading-5 text-amber-900">
                 <span className="font-semibold">Причина:</span> {request.reason || 'Не указана'}
               </div>
+              {state?.task && isStaleDeadlineRequest(state.task, request, taskSettings.restrictExecutorDeadlineChanges) ? (
+                <p className="mt-2 text-sm text-amber-900">Срок уже изменился. Согласующий должен отклонить прежний запрос, прежде чем можно будет отправить новый.</p>
+              ) : null}
               {request.status === 'pending'
                 && state?.task
                 && ((isAdminUser && !taskSettings.restrictExecutorDeadlineChanges && !request.requiresIndependentReviewer) ||

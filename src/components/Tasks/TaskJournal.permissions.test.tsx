@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, authState, offlineCalendarMock, openFirstTaskForEdit, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, toastMock, authState, offlineCalendarMock, openFirstTaskForEdit, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
@@ -300,6 +300,79 @@ describe('TaskJournal', () => {
     expect(Boolean(card.queryByText('Исполнитель меняет срок через запрос переноса.'))).toBe(!canMove);
   });
 
+  it.each(['legacy', 'modern'] as const)('saves an assigned admin’s other-author deadline directly with its original value in the %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = true;
+    const task = createTask({ authorUserId: 8, assigneeUserId: 7 });
+    await renderJournal([task], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, canDirectlyMoveOtherAuthorDeadline: true },
+    });
+    await openFirstTaskForEdit();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    const input = card.getByTestId('task-due-at-input');
+    expect(input).toHaveProperty('disabled', false);
+    expect(card.queryByText('Исполнитель меняет срок через запрос переноса.')).toBeNull();
+    const changed = todayAt(16);
+    fireEvent.change(input, { target: { value: toDatetimeLocalInputValue(new Date(changed)) } });
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(task.id, expect.objectContaining({
+      expectedDueAt: task.dueAt, dueAt: changed, authorUserId: 8, assigneeUserId: 7,
+    })));
+    expect(apiMock.createTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy', 'done'], ['legacy', 'cancelled'], ['modern', 'done'], ['modern', 'cancelled'],
+  ] as const)('does not let an assigned admin move a %s %s deadline, including when reopening', async (taskCardWindowMode, status) => {
+    authState.isAdmin = true;
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ quickFilter: 'all', periodMode: 'all', statusFilter: 'all' }));
+    await renderJournal([createTask({ assigneeUserId: 7, authorUserId: 8, status, result: 'Готово' })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, canDirectlyMoveOtherAuthorDeadline: true },
+    });
+    await openFirstTaskForEdit();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
+    expect(card.queryByRole('button', { name: 'Запросить перенос срока' })).toBeNull();
+    fireEvent.change(card.getByTestId('task-editor-status-select'), { target: { value: 'inProgress' } });
+    expect(card.getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
+    expect(card.getByText(/Срок можно изменить только у активной задачи/u)).toBeTruthy();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each([['legacy', 'done'], ['modern', 'cancelled']] as const)('keeps an unsaved %s deadline separate from a %s transition', async (taskCardWindowMode, status) => {
+    authState.isAdmin = true;
+    await renderJournal([createTask({ authorUserId: 8, assigneeUserId: 7, status: 'inProgress', dueAt: todayAt(18) })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, canDirectlyMoveOtherAuthorDeadline: true },
+    });
+    await openFirstTaskForEdit();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    const input = card.getByTestId('task-due-at-input');
+    const changed = toDatetimeLocalInputValue(new Date(todayAt(16)));
+    fireEvent.change(input, { target: { value: changed } });
+    fireEvent.change(card.getByTestId('task-editor-status-select'), { target: { value: status } });
+    expect(input).toHaveProperty('disabled', true);
+    fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+    expect(toastMock.error).toHaveBeenCalledWith('Сначала сохраните новый срок активной задачи, затем измените статус.', 'Журнал задач');
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    fireEvent.change(card.getByTestId('task-editor-status-select'), { target: { value: 'inProgress' } });
+    expect(input).toHaveProperty('disabled', false);
+    expect(input).toHaveProperty('value', changed);
+  });
+
+  it.each([
+    ['legacy', true, 7], ['modern', true, null], ['legacy', false, 8], ['modern', false, 8],
+  ] as const)('rejects a mismatched other-author exception in %s, admin %s, author %s', async (taskCardWindowMode, admin, authorUserId) => {
+    authState.isAdmin = admin;
+    await renderJournal([createTask({ authorUserId, assigneeUserId: 7 })], {
+      settings: { taskCardWindowMode, restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true,
+        canDirectlyMoveOtherAuthorDeadline: true },
+    });
+    await openFirstTaskForEdit();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByTestId('task-due-at-input')).toHaveProperty('disabled', true);
+    expect(card.getByRole('button', { name: 'Запросить перенос срока' })).toBeTruthy();
+  });
+
   it.each([
     ['legacy', 'inProgress', false, 7],
     ['modern', 'inProgress', true, 9],
@@ -317,6 +390,29 @@ describe('TaskJournal', () => {
     if (!allowExecutorDeadlineChangeRequests) {
       expect(within(card).getByText('Прямой перенос исполнителем запрещён. Запросы переноса отключены в настройках.')).toBeTruthy();
     }
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps the superseded request in %s history without blocking a fresh one', async taskCardWindowMode => {
+    authState.isAdmin = false;
+    apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{
+      id: 909, taskJournalItemId: 101, requestedByUserId: 7, requestedByName: 'Исполнитель', reviewerUserId: 8,
+      reviewerName: 'Постановщик', currentDueAt: todayAt(18), requestedDueAt: todayAt(20), reason: 'Ожидаю документы',
+      status: 'superseded', requiresIndependentReviewer: true, createdAt: todayAt(12), updatedAt: todayAt(13),
+    }]);
+    await renderJournal([createTask({ authorUserId: 8, assigneeUserId: 7, dueAt: todayAt(18) })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, allowExecutorDeadlineChangeRequests: true },
+    });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const section = within(await screen.findByTestId('task-deadline-change-requests'));
+    expect(section.getByText('Заменено')).toBeTruthy();
+    expect(section.getByText('Срок изменён напрямую, без решения по запросу')).toBeTruthy();
+    expect(section.queryByText('Решение зафиксировано')).toBeNull();
+    expect(section.queryByRole('button', { name: /Рассмотреть запрос/u })).toBeNull();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.click(card.getByRole('button', { name: 'Запросить перенос срока' }));
+    expect(await screen.findByLabelText('Новый срок для запроса переноса')).toBeTruthy();
+    expect(apiMock.createTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
   });
 
   it('shows deadline change requests in the task card', async () => {

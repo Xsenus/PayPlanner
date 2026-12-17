@@ -3045,13 +3045,33 @@ describe('ClientDetail integration', () => {
   it('client address caller: suggestions debounce and a newer query rejects an old response', async () => {
     let finish!: (rows: DadataAddressSuggestion[]) => void; vi.mocked(apiService.suggestClientAddresses).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
       .mockResolvedValueOnce([{ value: 'Текущая подсказка' }]);
-    await openAddressProfile(); fireEvent.change(screen.getAllByLabelText('Полный адрес')[0], { target: { value: 'Первый поиск' } });
-    await waitFor(() => expect(apiService.suggestClientAddresses).toHaveBeenCalledOnce()); const signal = vi.mocked(apiService.suggestClientAddresses).mock.calls[0][2]!;
-    fireEvent.change(screen.getAllByLabelText('Полный адрес')[0], { target: { value: 'Новый поиск' } });
-    await screen.findByRole('button', { name: 'Текущая подсказка' });
-    await act(async () => finish([{ value: 'Устаревшая подсказка' }]));
-    expect(signal.aborted).toBe(true); expect(screen.queryByRole('button', { name: 'Устаревшая подсказка' })).toBeNull();
-    expect(latestAddressProps().entries[0].fullAddress).toBe('Новый поиск');
+    await openAddressProfile();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const input = screen.getAllByLabelText('Полный адрес')[0];
+      const suggest = vi.mocked(apiService.suggestClientAddresses);
+      fireEvent.change(input, { target: { value: 'Первый поиск' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(349); });
+      expect(suggest).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(suggest).toHaveBeenCalledOnce();
+      expect(suggest).toHaveBeenCalledWith('Первый поиск', 7, expect.any(AbortSignal));
+      const signal = suggest.mock.calls[0][2]!;
+      expect(signal.aborted).toBe(false);
+
+      fireEvent.change(input, { target: { value: 'Новый поиск' } });
+      expect(signal.aborted).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      expect(suggest).toHaveBeenCalledTimes(2);
+      expect(suggest).toHaveBeenLastCalledWith('Новый поиск', 7, expect.any(AbortSignal));
+      expect(screen.getByRole('button', { name: 'Текущая подсказка' })).toBeTruthy();
+      await act(async () => finish([{ value: 'Устаревшая подсказка' }]));
+      expect(screen.queryByRole('button', { name: 'Устаревшая подсказка' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Текущая подсказка' })).toBeTruthy();
+      expect(latestAddressProps().entries[0].fullAddress).toBe('Новый поиск');
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('client address caller: a cached suggestion cannot overwrite a manual field edit', async () => {
     await openAddressProfile(); fireEvent.change(screen.getAllByLabelText('Полный адрес')[0], { target: { value: 'Поиск адреса' } });
