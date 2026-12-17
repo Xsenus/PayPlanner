@@ -248,10 +248,30 @@ async function qualifyNativeBrowserFixture(coldTransformDelayMs = 0, coldClientT
     expect(await page.evaluate(() => localStorage.getItem('pp_restored_browser_instance'))).toBe(ID);
     await context.addCookies([{ name: 'fixture_device', value: 'sample', domain: '127.0.0.1',
       path: '/api/', httpOnly: true, sameSite: 'Strict' }]);
-    await page.evaluate(async () => {
-      const responses = await Promise.all([window.__restoredProbe.request(), window.__restoredProbe.request()]);
-      if (responses.some(response => !response.ok)) throw new Error('Probe request rejected');
+    // Distinguish a browser/network rejection from a failed identity check without
+    // logging response bodies, headers, cookies or URLs. Do not retry the handshake.
+    const identityUrl = apiUrl + '/restored-runtime/identity';
+    let identityFailure = '';
+    let identityStatus = 0;
+    page.on('requestfailed', request => {
+      if (request.url() !== identityUrl) return;
+      const code = request.failure()?.errorText ?? '';
+      identityFailure = /^net::ERR_[A-Z0-9_]{1,64}$/u.test(code) ? code : 'unknown';
     });
+    page.on('response', response => {
+      if (response.url() === identityUrl) identityStatus = response.status();
+    });
+    try {
+      await page.evaluate(async () => {
+        const responses = await Promise.all([window.__restoredProbe.request(), window.__restoredProbe.request()]);
+        if (responses.some(response => !response.ok)) throw new Error('Probe request rejected');
+      });
+    } catch (cause) {
+      const diagnostics = { identityFailure, identityStatus,
+        identityRequests: requests.filter(request => request.path.endsWith('/identity')).length,
+        probes: requests.filter(request => request.path.endsWith('/probe')).length, outside: outside.length };
+      throw new Error(`Native fixture handshake failed: ${JSON.stringify(diagnostics)}`, { cause });
+    }
     expect(requests.filter(request => request.path.endsWith('/identity'))).toHaveLength(1);
     expect(requests.filter(request => request.path.endsWith('/probe'))).toEqual([
       { path: '/api/probe', marker: ID }, { path: '/api/probe', marker: ID },
