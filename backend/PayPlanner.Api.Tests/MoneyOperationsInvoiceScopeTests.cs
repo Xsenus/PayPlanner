@@ -97,6 +97,70 @@ public partial class MoneyOperationsControllerTests
         return endpoint == "create" ? await controller.Create(model) : await controller.Update(invoice.Operation.Id, model);
     }
 
+    [Theory]
+    [InlineData("22", "22", "single", "22")]
+    [InlineData("none", "none", "single", "none")]
+    [InlineData("0", "0", "single", "0")]
+    [InlineData("22", "0", "mixed", null)]
+    [InlineData("22", null, "mixed", null)]
+    [InlineData(null, null, "unspecified", null)]
+    public async Task InvoiceVatPreview_ReturnsOnlyAnUnambiguousRateAndNeverModifiesTheOperation(
+        string? first, string? second, string state, string? expected)
+    {
+        await using var fixture = await CreateAccountSessionsFixtureAsync(false, admin: false);
+        await using var db = fixture.Open();
+        var seed = fixture.Seed;
+        var item = await PrepareInvoiceScopeAsync(db, seed);
+        var invoiceId = item.Header.InvoiceId!.Value;
+        item.Header.InvoiceLineItems =
+        [
+            new() { Name = "Первая", Price = 10m, Quantity = 1m, VatRate = first },
+            new() { Name = "Вторая", Price = 10m, Quantity = 1m, VatRate = second },
+        ];
+        await db.SaveChangesAsync();
+        var before = await CaptureInvoiceScopeAsync(db);
+        var controller = CreateController(db, seed.Actor.Id);
+        foreach (var account in new[] { seed.Own, await db.MoneyAccounts.SingleAsync(x => x.Source == MoneyOperationSource.Cash && x.CompanyId == seed.Company.Id) })
+        {
+            var response = await controller.GetInvoiceVat(invoiceId, account.Id, "Income", account.Source.ToString(), default);
+            var preview = Assert.IsType<MoneyOperationsController.InvoiceVatPreview>(Assert.IsType<OkObjectResult>(response.Result).Value);
+            Assert.Equal(invoiceId, preview.InvoiceId);
+            Assert.Equal(seed.Company.Id, preview.CompanyId);
+            Assert.Equal(state, preview.State);
+            Assert.Equal(expected, preview.Rate);
+        }
+        Assert.IsType<NotFoundResult>((await controller.GetInvoiceVat(invoiceId, seed.Foreign.Id, "Income", "Bank", default)).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetInvoiceVat(invoiceId, seed.Own.Id, "Expense", "Bank", default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.GetInvoiceVat(invoiceId, seed.Own.Id, "Transfer", "Bank", default)).Result);
+        Assert.Equal(before, await CaptureInvoiceScopeAsync(db));
+    }
+
+    [Theory]
+    [InlineData("no-view")]
+    [InlineData("no-edit")]
+    [InlineData("foreign-company")]
+    [InlineData("hidden-header")]
+    [InlineData("foreign-installment")]
+    [InlineData("mixed-direction")]
+    [InlineData("cancelled")]
+    [InlineData("completed")]
+    public async Task InvoiceVatPreview_DoesNotDiscloseProtectedHeaders(string reason)
+    {
+        await using var fixture = await CreateAccountSessionsFixtureAsync(false, admin: false);
+        await using var db = fixture.Open();
+        var item = await PrepareInvoiceScopeAsync(db, fixture.Seed, reason);
+        if (reason == "completed")
+        {
+            item.Header.Status = PaymentStatus.Completed;
+            item.Header.PaidAmount = item.Header.Amount;
+            item.Header.IsPaid = true;
+            await db.SaveChangesAsync();
+        }
+        var result = await CreateController(db, fixture.Seed.Actor.Id).GetInvoiceVat(
+            item.Header.InvoiceId!.Value, fixture.Seed.Own.Id, "Income", "Bank", default);
+        Assert.True(result.Result is NotFoundResult or ForbidResult);
+    }
+
     public static IEnumerable<object[]> InvoiceScopeDeniedCases =>
         from postgres in new[] { false, true }
         from endpoint in new[] { "candidates", "link", "create", "update" }

@@ -95,6 +95,7 @@ public static class InvoiceDocumentTemplateEngine
             ActiveTemplateKey = activeTemplateKey,
             PrintWithSignatureAndSealByDefault = normalizedStorage.PrintWithSignatureAndSealByDefault,
             UseSellerVatWhenUnspecified = normalizedStorage.UseSellerVatWhenUnspecified,
+            PrintNotForAccountingMark = normalizedStorage.PrintNotForAccountingMark,
             Templates = templates,
             Tokens = GetAvailableTokens(),
             DefaultTemplateHtml = DefaultTemplateHtml,
@@ -122,6 +123,7 @@ public static class InvoiceDocumentTemplateEngine
             ActiveTemplateKey = request.ActiveTemplateKey.Trim(),
             PrintWithSignatureAndSealByDefault = request.PrintWithSignatureAndSealByDefault,
             UseSellerVatWhenUnspecified = request.UseSellerVatWhenUnspecified ?? false,
+            PrintNotForAccountingMark = request.PrintNotForAccountingMark ?? false,
             StandardTemplateFingerprint = ResolveManagedStandardTemplateFingerprint(
                 standardTemplate?.Html,
                 currentFingerprint: null),
@@ -177,10 +179,11 @@ public static class InvoiceDocumentTemplateEngine
     internal static string RenderForBuyer(
         string templateHtml, Payment payment, IReadOnlyCollection<InvoiceLineItemDto> lineItems,
         LegalEntity? mainCompany, bool includeSignatureAndSeal, string? installmentScheduleHtml,
-        DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport, bool useSellerVatWhenUnspecified = false)
+        DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport, bool useSellerVatWhenUnspecified = false,
+        bool printNotForAccountingMark = false)
     {
         var model = BuildRenderModel(payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml,
-            imageOptions, includeBuyerPassport, useSellerVatWhenUnspecified);
+            imageOptions, includeBuyerPassport, useSellerVatWhenUnspecified, printNotForAccountingMark);
         var rendered = RenderLineItems(templateHtml, model.LineItems);
         return ReplaceTokens(rendered, model.Tokens);
     }
@@ -199,7 +202,7 @@ public static class InvoiceDocumentTemplateEngine
             new() { Key = "invoice.description", Category = "Счет", Description = "Описание счета", IsRepeating = false },
             new() { Key = "invoice.clientCommentHtml", Category = "Счет", Description = "HTML-блок комментария для клиента", IsRepeating = false },
             new() { Key = "invoice.dueDateHtml", Category = "Счет", Description = "HTML-блок срока оплаты", IsRepeating = false },
-            new() { Key = "invoice.notForAccountingHtml", Category = "Счет", Description = "HTML-блок пометки, что счет не для бухгалтерии", IsRepeating = false },
+            new() { Key = "invoice.notForAccountingHtml", Category = "Счет", Description = "Пометка «Счет не для бухгалтерии» для внутренней печати, если включена в настройках", IsRepeating = false },
             new() { Key = "invoice.total", Category = "Счет", Description = "Итого по позициям", IsRepeating = false },
             new() { Key = "invoice.subTotal", Category = "Счет", Description = "Итого по позициям с учётом НДС (прежние шаблоны)", IsRepeating = false },
             new() { Key = "invoice.netTotal", Category = "Счет", Description = "Итого за вычетом НДС, указанного в позициях", IsRepeating = false },
@@ -277,7 +280,8 @@ public static class InvoiceDocumentTemplateEngine
         string? installmentScheduleHtml,
         DocumentImagePrintOptions? imageOptions,
         bool includeBuyerPassport,
-        bool useSellerVatWhenUnspecified)
+        bool useSellerVatWhenUnspecified,
+        bool printNotForAccountingMark)
     {
         var invoiceDate = PaymentDomainService.NormalizeLocalDate(payment.Invoice?.Date ?? payment.AccountDate ?? payment.Date);
         var dueDate = PaymentDomainService.NormalizeLocalDate(payment.Date);
@@ -335,7 +339,7 @@ public static class InvoiceDocumentTemplateEngine
         var clientCommentHtml = string.IsNullOrWhiteSpace(payment.Description)
             ? string.Empty
             : $"<div class=\"invoice-meta-line\"><strong>Комментарий для клиента:</strong> {clientCommentContentHtml}</div>";
-        var notForAccountingHtml = payment.IsNotForAccounting
+        var notForAccountingHtml = printNotForAccountingMark && payment.IsNotForAccounting
             ? "<div class=\"invoice-meta-line invoice-flag\">Счет не для бухгалтерии</div>"
             : string.Empty;
 
@@ -1428,6 +1432,7 @@ public static class InvoiceDocumentTemplateEngine
             ActiveTemplateKey = storage.ActiveTemplateKey,
             PrintWithSignatureAndSealByDefault = storage.PrintWithSignatureAndSealByDefault,
             UseSellerVatWhenUnspecified = storage.UseSellerVatWhenUnspecified,
+            PrintNotForAccountingMark = storage.PrintNotForAccountingMark,
             StandardTemplateFingerprint = string.IsNullOrWhiteSpace(storage.StandardTemplateFingerprint)
                 ? null
                 : storage.StandardTemplateFingerprint.Trim(),
@@ -1639,6 +1644,7 @@ public static class InvoiceDocumentTemplateEngine
         public string ActiveTemplateKey { get; set; } = string.Empty;
         public bool PrintWithSignatureAndSealByDefault { get; set; }
         public bool UseSellerVatWhenUnspecified { get; set; }
+        public bool PrintNotForAccountingMark { get; set; }
         public string? StandardTemplateFingerprint { get; set; }
         public List<InvoiceDocumentTemplateStorageItem> Templates { get; set; } = new();
     }

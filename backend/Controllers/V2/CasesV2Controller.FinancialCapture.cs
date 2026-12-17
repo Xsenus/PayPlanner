@@ -116,7 +116,7 @@ public partial class CasesV2Controller
                     SortOrder = sort++,
                     CreatedAt = now
                 });
-            html = BuildWorkOrderInvoiceDocumentHtml(clientCase, order, payment, number, date, dueDate.Value, clock.NowLocal);
+            html = BuildWorkOrderInvoiceDocumentHtml(clientCase, order, payment, number, date, dueDate.Value);
         }
         else if (kind == GeneratedFinancialDocumentKind.Act)
         {
@@ -149,7 +149,7 @@ public partial class CasesV2Controller
                     SortOrder = sort++,
                     CreatedAt = now
                 });
-            html = BuildWorkOrderActDocumentHtml(clientCase, order, act, clock.NowLocal);
+            html = BuildWorkOrderActDocumentHtml(clientCase, order, act);
         }
         else
         {
@@ -168,7 +168,7 @@ public partial class CasesV2Controller
                 Amount = amount,
                 CreatedAt = now
             };
-            html = BuildWorkOrderContractDocumentHtml(clientCase, order, contract, items, clock.NowLocal);
+            html = BuildWorkOrderContractDocumentHtml(clientCase, order, contract, items);
         }
         return new(domain, AppendFinancialSellerHtml(html, sellerCapture.Seller));
     }

@@ -150,7 +150,7 @@ function offerVatField(html: string) {
   return { text, update: (next: string) => html.slice(0, from) + encode(next) + html.slice(end) };
 }
 
-function renderTemplatePreview(templateHtml: string, includeSignatureAndSeal: boolean) {
+function renderTemplatePreview(templateHtml: string, settings: InvoiceDocumentTemplateSettingsDto) {
   const withLineItems = templateHtml.replace(/\{\{#lineItems\}\}([\s\S]*?)\{\{\/lineItems\}\}/g, (_, rowTemplate: string) => (
     PREVIEW_LINE_ITEMS.map((item) => rowTemplate.replace(/\{\{\s*([a-zA-Z0-9._]+)\s*\}\}/g, (match: string, key: string) => (
       Object.prototype.hasOwnProperty.call(item, key)
@@ -160,9 +160,14 @@ function renderTemplatePreview(templateHtml: string, includeSignatureAndSeal: bo
   ));
 
   return withLineItems.replace(/\{\{\s*([a-zA-Z0-9._]+)\s*\}\}/g, (_match, key: string) => {
+    if (key === 'invoice.notForAccountingHtml') {
+      return settings.printNotForAccountingMark
+        ? '<div class="invoice-meta-line invoice-flag">Счет не для бухгалтерии</div>'
+        : '';
+    }
     const raw = PREVIEW_TOKENS[key];
     if (raw === undefined) return '';
-    if (!includeSignatureAndSeal && (key === 'seller.sealHtml' || key === 'seller.signatureHtml')) {
+    if (!settings.printWithSignatureAndSealByDefault && (key === 'seller.sealHtml' || key === 'seller.signatureHtml')) {
       return '';
     }
     return PREVIEW_HTML_TOKEN_KEYS.has(key) ? raw : escapeHtml(raw);
@@ -293,7 +298,7 @@ export function InvoiceDocumentTemplateSettings() {
   );
   const offerVat = useMemo(() => selectedTemplate ? offerVatField(selectedTemplate.html) : null, [selectedTemplate]);
   const previewHtml = useMemo(
-    () => (selectedTemplate && settings ? renderTemplatePreview(selectedTemplate.html, settings.printWithSignatureAndSealByDefault) : ''),
+    () => (selectedTemplate && settings ? renderTemplatePreview(selectedTemplate.html, settings) : ''),
     [selectedTemplate, settings],
   );
 
@@ -466,9 +471,11 @@ export function InvoiceDocumentTemplateSettings() {
         activeTemplateKey: settings.activeTemplateKey,
         printWithSignatureAndSealByDefault: settings.printWithSignatureAndSealByDefault,
         useSellerVatWhenUnspecified: settings.useSellerVatWhenUnspecified,
+        printNotForAccountingMark: settings.printNotForAccountingMark ?? false,
         templates: settings.templates,
       });
       setSettings(response);
+      setHistoryRefreshKey(value => value + 1);
       setSelectedTemplateKey((prev) => (
         prev && response.templates.some((item) => item.key === prev)
           ? prev
@@ -606,6 +613,22 @@ export function InvoiceDocumentTemplateSettings() {
               С подписью и печатью
             </button>
           </div>
+          <label className="mt-4 flex items-center gap-2 text-sm font-medium text-slate-900">
+            <SystemCheckbox
+              checked={settings.printNotForAccountingMark ?? false}
+              disabled={loading || saving}
+              onChange={event => {
+                const checked = event.target.checked;
+                setSettings(prev => prev ? { ...prev, printNotForAccountingMark: checked } : prev);
+              }}
+            />
+            Печатать пометку «Счет не для бухгалтерии» для внутреннего использования
+          </label>
+          <p className="mt-1 text-xs text-slate-600">
+            Только для отмеченных счетов и шаблонов с <code>{'{{invoice.notForAccountingHtml}}'}</code>.
+            Пометка видна всем пользователям в предпросмотре и в PDF по кнопке «Печать».
+            При скачивании и отправке она не добавляется.
+          </p>
           <label className="mt-4 flex items-center gap-2 text-sm font-medium text-slate-900">
             <SystemCheckbox
               checked={settings.useSellerVatWhenUnspecified ?? false}

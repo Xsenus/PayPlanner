@@ -2320,6 +2320,7 @@ export interface InvoiceDocumentTemplateSettingsDto {
   activeTemplateKey: string;
   printWithSignatureAndSealByDefault: boolean;
   useSellerVatWhenUnspecified?: boolean;
+  printNotForAccountingMark?: boolean;
   templates: InvoiceDocumentTemplateDto[];
   tokens: InvoiceDocumentTemplateTokenDto[];
   defaultTemplateHtml: string;
@@ -2382,6 +2383,14 @@ export interface TaskObserverQuery {
   draft: Partial<TaskJournalUpsertPayload>;
 }
 
+export interface TaskCompletionRoute {
+  required: boolean;
+  reviewerName: string | null;
+  source: 'author' | 'manager' | 'backup' | null;
+  canCompleteWithoutApproval: boolean;
+  message: string | null;
+}
+
 export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
@@ -2398,6 +2407,8 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   canCompleteWithoutApproval?: boolean;
   completionApprovalRequiredUserIds?: number[];
   completionApprovalReviewerUserId?: number | null;
+  completionApprovalBackupUserId?: number | null;
+  completionApprovalOrder?: 'authorFirst' | 'managerFirst' | 'managerOnly';
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   overdueEscalation?: TaskOverdueEscalationSettings | null;
@@ -2579,6 +2590,8 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   completionApprovalMode?: 'all' | 'selected' | 'off';
   completionApprovalRequiredUserIds?: number[];
   completionApprovalReviewerUserId?: number | null;
+  completionApprovalBackupUserId?: number | null;
+  completionApprovalOrder?: 'authorFirst' | 'managerFirst' | 'managerOnly';
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   overdueEscalation?: TaskOverdueEscalationSettings | null;
@@ -5507,7 +5520,7 @@ export class ApiService {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/invoices/document-template-settings');
   }
 
-  async updateInvoiceDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault' | 'useSellerVatWhenUnspecified'>) {
+  async updateInvoiceDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault' | 'useSellerVatWhenUnspecified' | 'printNotForAccountingMark'>) {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/invoices/document-template-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -5654,6 +5667,7 @@ export class ApiService {
       invoiceId?: number;
       clientRole?: ClientRole;
       payablesOnly?: boolean;
+      notForAccounting?: boolean;
       sortBy?: 'date' | 'number' | 'amount' | 'counterparty' | 'dueDate' | 'responsible';
       sortDir?: SortDir;
       page?: number;
@@ -6461,6 +6475,10 @@ export class ApiService {
       method: 'PATCH',
       body: JSON.stringify({ status, result, dueAt, expectedDueAt, cancellationReason }),
     });
+  }
+
+  async getTaskCompletionRoute(id: number, signal?: AbortSignal) {
+    return this.request<TaskCompletionRoute>(`/tasks/${id}/completion-route`, { signal, cache: 'no-store' });
   }
 
   async completeTaskWithoutApproval(id: number, reason: string, result?: string) {
@@ -10606,6 +10624,19 @@ export class ApiService {
       method: 'POST',
       headers: { 'X-PayPlanner-Currency-Contract': '1' },
     });
+  }
+
+  async getMoneyInvoiceVat(invoiceId: number, moneyAccountId: number, direction: 'Income' | 'Expense', source: 'Bank' | 'Cash', signal?: AbortSignal) {
+    const query = new URLSearchParams({ invoiceId: String(invoiceId), moneyAccountId: String(moneyAccountId), direction, source });
+    return this.request<{
+      invoiceId: number;
+      moneyAccountId: number;
+      companyId: number;
+      direction: 'Income' | 'Expense';
+      source: 'Bank' | 'Cash';
+      state: 'single' | 'mixed' | 'unspecified';
+      rate: string | null;
+    }>(`/money-operations/invoice-vat?${query}`, { signal, cache: 'no-store' });
   }
 
   async getMoneyOperation(id: number, signal?: AbortSignal) {

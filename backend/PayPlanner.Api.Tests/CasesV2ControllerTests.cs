@@ -14139,6 +14139,14 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Empty(await db.ClientCaseWorkOrders.AsNoTracking().ToListAsync());
     }
 
+    private static async Task AssertWorkOrderDocumentDatesAsync(string root, string path, params string[] dates)
+    {
+        var storage = new LocalCaseDocumentStorage(new TestWebHostEnvironment { ContentRootPath = root });
+        var html = await File.ReadAllTextAsync(storage.ResolvePath(path), Encoding.UTF8);
+        Assert.DoesNotContain("Сформировано:", html, StringComparison.Ordinal);
+        foreach (var date in dates) Assert.Contains(date, html, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task WorkOrder_CreatesInvoiceFromServices()
     {
@@ -14194,7 +14202,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         db.ClientCaseWorkOrders.Add(workOrder);
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        var controller = CreateController(db, owner);
+        var root = Path.Combine(Path.GetTempPath(), "payplanner-case-documents", Guid.NewGuid().ToString("N"));
+        var controller = CreateController(db, owner, root);
 
         var result = await controller.CreateInvoiceFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderInvoiceRequest
         {
@@ -14233,6 +14242,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal($"invoice-{payment.Id}", invoiceDocument.DocumentKey);
         Assert.Equal("Счет", invoiceDocument.DocumentType);
         Assert.Equal("text/html; charset=utf-8", invoiceDocument.ContentType);
+        await AssertWorkOrderDocumentDatesAsync(root, invoiceDocument.StoragePath, "02.06.2026", "12.06.2026");
         Assert.Equal("Клиент счета", db.ClientCases.Local.Single(item => item.Id == clientCase.Id).Client?.Name);
 
         var reloadedWorkOrder = await db.ClientCaseWorkOrders.AsNoTracking().SingleAsync(item => item.Id == workOrder.Id);
@@ -14326,7 +14336,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         });
         await db.SaveChangesAsync();
         var targetItem = workOrder.Items.Single(item => item.ServiceName == "Новая услуга для акта");
-        var controller = CreateController(db, owner);
+        var root = Path.Combine(Path.GetTempPath(), "payplanner-case-documents", Guid.NewGuid().ToString("N"));
+        var controller = CreateController(db, owner, root);
 
         var result = await controller.CreateActFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderActRequest
         {
@@ -14362,6 +14373,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal($"act-{act.Id}", actDocument.DocumentKey);
         Assert.Equal("Акт", actDocument.DocumentType);
         Assert.Equal("text/html; charset=utf-8", actDocument.ContentType);
+        await AssertWorkOrderDocumentDatesAsync(root, actDocument.StoragePath, "03.06.2026");
 
         await db.Entry(workOrder).ReloadAsync();
         await db.Entry(clientCase).ReloadAsync();
@@ -14421,7 +14433,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         db.ClientCases.Add(clientCase);
         db.ClientCaseWorkOrders.Add(workOrder);
         await db.SaveChangesAsync();
-        var controller = CreateController(db, owner);
+        var root = Path.Combine(Path.GetTempPath(), "payplanner-case-documents", Guid.NewGuid().ToString("N"));
+        var controller = CreateController(db, owner, root);
 
         var result = await controller.CreateContractFromWorkOrder(clientCase.Id, new CasesV2Controller.CreateClientCaseWorkOrderContractRequest
         {
@@ -14460,6 +14473,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal($"contract-{contract.Id}", contractDocument.DocumentKey);
         Assert.Equal("Договор", contractDocument.DocumentType);
         Assert.Equal("text/html; charset=utf-8", contractDocument.ContentType);
+        await AssertWorkOrderDocumentDatesAsync(root, contractDocument.StoragePath, "04.06.2026");
 
         await db.Entry(workOrder).ReloadAsync();
         await db.Entry(clientCase).ReloadAsync();
@@ -14630,15 +14644,6 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "owner@example.com", "Владелец");
-        var nowUtc = DateTime.UtcNow;
-        var selectedZone = TimeZoneInfo.GetSystemTimeZones()
-            .Select(zone => new
-            {
-                Zone = zone,
-                LocalNow = CalendarTimeZoneHelper.ToUserLocal(nowUtc, zone),
-            })
-            .FirstOrDefault(item => item.LocalNow.Date != nowUtc.Date);
-        Assert.NotNull(selectedZone);
         var executor = await CreateUserAsync(db, "executor@example.com", "Исполнитель");
         var client = new Client
         {
@@ -14681,14 +14686,6 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         db.Clients.Add(client);
         db.ClientCases.Add(clientCase);
         db.ClientCaseWorkOrders.Add(workOrder);
-        db.UserSettings.Add(new UserSetting
-        {
-            UserId = owner.Id,
-            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
-            Value = selectedZone!.Zone.Id,
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow,
-        });
         await db.SaveChangesAsync();
         var controller = CreateController(db, owner);
 
@@ -14702,7 +14699,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Contains("Подготовка заявления", content.Content, StringComparison.Ordinal);
         Assert.Contains("<th>№</th>", content.Content, StringComparison.Ordinal);
         Assert.Contains("24", content.Content, StringComparison.Ordinal);
-        Assert.Contains(selectedZone.LocalNow.ToString("dd.MM.yyyy", CultureInfo.GetCultureInfo("ru-RU")), content.Content, StringComparison.Ordinal);
+        Assert.Contains("01.06.2026", content.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("Сформировано:", content.Content, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1,15 +1,11 @@
+import { VAT_PERCENT_RATES } from '../../utils/vatRates';
 import { SystemSelect } from '../ui/SystemSelect';
 
 /** Коды совпадают с серверными (`VatRates`): none — «без НДС», 0 — нулевая ставка. */
 const VAT_RATE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '', label: 'Не задана' },
   { value: 'none', label: 'Без НДС' },
-  { value: '0', label: '0%' },
-  { value: '5', label: '5%' },
-  { value: '7', label: '7%' },
-  { value: '10', label: '10%' },
-  { value: '20', label: '20%' },
-  { value: '22', label: '22%' },
+  ...VAT_PERCENT_RATES.map(rate => ({ value: String(rate), label: `${rate}%` })),
 ];
 
 interface VatRateSelectProps {

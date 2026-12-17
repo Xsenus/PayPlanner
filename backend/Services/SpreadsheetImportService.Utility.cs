@@ -546,6 +546,7 @@ public sealed partial class SpreadsheetImportService
                     Quantity = item.Quantity,
                     Unit = item.Unit,
                     Price = item.Price,
+                    VatRate = item.VatRate,
                 })
                 .ToList(),
             ResponsibleUserIds = payment.Responsibles
@@ -585,6 +586,7 @@ public sealed partial class SpreadsheetImportService
                     Quantity = item.Quantity,
                     Unit = item.Unit,
                     Price = item.Price,
+                    VatRate = item.VatRate,
                 })
                 .ToList(),
         };

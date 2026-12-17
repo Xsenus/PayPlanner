@@ -48,7 +48,8 @@ public class AccountsController : ControllerBase
         [FromQuery] int? invoiceId = null,
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] bool? notForAccounting = null)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
@@ -83,6 +84,16 @@ public class AccountsController : ControllerBase
                         .Where(target => target.Id == invoiceId.Value)
                         .Select(target => target.InvoiceId)
                         .FirstOrDefault()));
+        }
+        if (notForAccounting.HasValue)
+        {
+            // A search may match only an instalment. Filter the visible invoice as a whole,
+            // never remove individual settlement rows on account of their own flag.
+            var documents = BuildInvoiceCandidateQuery(visibility).ApplyInvoiceRepresentativeFilter(_db.Payments)
+                .Where(header => header.IsNotForAccounting == notForAccounting.Value);
+            candidateQuery = candidateQuery.Where(payment => !payment.InvoiceId.HasValue ||
+                documents.Any(header => header.InvoiceId == payment.InvoiceId && header.Type == payment.Type
+                    && header.ClientId == payment.ClientId && header.LegalEntityId == payment.LegalEntityId));
         }
         var candidateItems = await candidateQuery
             .Select(payment => new AccountInvoiceCandidate
@@ -214,6 +225,8 @@ public class AccountsController : ControllerBase
                     Type = representative.Type,
                 };
             })
+            .Where(group => !notForAccounting.HasValue || group.InvoiceEntityId.HasValue
+                || group.Representative.IsNotForAccounting == notForAccounting.Value)
             .ToList();
 
         var canonicalIds = groups
@@ -391,7 +404,7 @@ public class AccountsController : ControllerBase
             var editors = await BuildInvoiceCandidateQuery(visibility)
                 .ApplyInvoiceRepresentativeFilter(_db.Payments)
                 .Where(payment => payment.InvoiceId.HasValue && pageInvoiceIds.Contains(payment.InvoiceId.Value))
-                .Select(payment => new { payment.Id, payment.InvoiceId, payment.ClientId, payment.LegalEntityId, payment.Type })
+                .Select(payment => new { payment.Id, payment.InvoiceId, payment.ClientId, payment.LegalEntityId, payment.Type, payment.IsNotForAccounting })
                 .ToDictionaryAsync(payment => payment.InvoiceId!.Value, ct);
             foreach (var group in pagedGroups)
             {
@@ -401,6 +414,7 @@ public class AccountsController : ControllerBase
                     && editor.Type == group.Type)
                 {
                     group.EditorPaymentId = editor.Id;
+                    group.Representative.IsNotForAccounting = editor.IsNotForAccounting;
                     // A search may have matched only a sibling payment. Acts point
                     // to the visible document's Payment.Id, never its InvoiceId.
                     group.InvoicePaymentIds.Add(editor.Id);
@@ -1827,7 +1841,7 @@ public class AccountsController : ControllerBase
         public string? ClientCaseTitle { get; init; }
         public string? ClientCaseReference { get; init; }
         public string? Description { get; init; }
-        public bool IsNotForAccounting { get; init; }
+        public bool IsNotForAccounting { get; set; }
         public string? ActReference { get; init; }
         public int? ResponsibleId { get; init; }
         public string? ResponsibleName { get; init; }

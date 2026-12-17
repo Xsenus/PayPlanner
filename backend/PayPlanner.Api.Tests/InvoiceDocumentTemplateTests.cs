@@ -50,20 +50,29 @@ public partial class InvoiceDocumentTemplateTests
         {
             ActiveTemplateKey = "custom-test",
             UseSellerVatWhenUnspecified = true,
+            PrintNotForAccountingMark = true,
             Templates = [new() { Key = "custom-test", Name = "Тест", Html = "<html><body>{{invoice.number}}</body></html>" }],
         };
         await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
         request.UseSellerVatWhenUnspecified = null;
+        request.PrintNotForAccountingMark = null;
         var saved = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
-        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(saved.Result).Value).UseSellerVatWhenUnspecified);
+        var preferences = Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(saved.Result).Value);
+        Assert.True(preferences.UseSellerVatWhenUnspecified);
+        Assert.True(preferences.PrintNotForAccountingMark);
+        Assert.Equal(request.Templates[0].Html, preferences.Templates.Single(item => item.Key == "custom-test").Html);
 
         var history = await controller.GetDocumentTemplateHistory(CancellationToken.None);
         var versions = Assert.IsAssignableFrom<IReadOnlyList<DocumentTemplateVersionDto>>(Assert.IsType<OkObjectResult>(history.Result).Value);
         var configured = versions.Single(version => version.Revision == 2);
         request.UseSellerVatWhenUnspecified = false;
-        await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        request.PrintNotForAccountingMark = false;
+        var disabled = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.False(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(disabled.Result).Value).PrintNotForAccountingMark);
         var restored = await controller.RestoreDocumentTemplateVersion(configured.Id, CancellationToken.None);
-        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(restored.Result).Value).UseSellerVatWhenUnspecified);
+        var restoredPreferences = Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(restored.Result).Value);
+        Assert.True(restoredPreferences.UseSellerVatWhenUnspecified);
+        Assert.True(restoredPreferences.PrintNotForAccountingMark);
     }
 
     [Fact]
@@ -121,6 +130,7 @@ public partial class InvoiceDocumentTemplateTests
         Assert.NotEmpty(dto.Tokens);
         Assert.Equal(dto.Templates[0].Key, dto.ActiveTemplateKey);
         Assert.False(dto.PrintWithSignatureAndSealByDefault);
+        Assert.False(dto.PrintNotForAccountingMark);
         Assert.Contains("{{invoice.number}}", dto.DefaultTemplateHtml);
         Assert.Contains("{{seller.sealHtml}}", dto.DefaultTemplateHtml);
         Assert.Contains("{{buyer.foundationRowHtml}}", dto.DefaultTemplateHtml);
@@ -626,6 +636,56 @@ public partial class InvoiceDocumentTemplateTests
     }
 
     [Fact]
+    public async Task PrintNotForAccountingMark_RequiresOptInAndNeverMarksClientAttachments()
+    {
+        const string mark = "Счет не для бухгалтерии";
+        await using var db = await CreateContextAsync();
+        var id = await CreateInvoiceDocumentFixtureAsync(db);
+        var pdf = new ImagePrintPdfRecorder();
+        var controller = CreateController(db, isAdmin: true, pdfService: pdf, yandexDiskService: new RecordingYandexDiskService());
+
+        Assert.DoesNotContain(mark, Assert.IsType<ContentResult>(await controller.GetPreview(id)).Content);
+        Assert.IsType<FileContentResult>(await controller.PreparePrintDocument(id, format: "pdf"));
+        Assert.DoesNotContain(mark, pdf.Html);
+        Assert.Contains("Срок оплаты:</strong> 12.04.2026", pdf.Html);
+
+        var key = InvoiceDocumentTemplateEngine.DefaultTemplateKey;
+        var save = await controller.UpsertDocumentTemplateSettings(new InvoiceDocumentTemplateSettingsRequest
+        {
+            ActiveTemplateKey = key,
+            PrintNotForAccountingMark = true,
+            Templates = [new() { Key = key, Name = "Стандартный счет", Html = InvoiceDocumentTemplateEngine.DefaultTemplateHtml }],
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(save.Result);
+        Assert.Contains(mark, Assert.IsType<ContentResult>(await controller.GetPreview(id)).Content);
+        Assert.Contains(mark, Assert.IsType<ContentResult>(await controller.PreparePrintDocument(id)).Content);
+        Assert.IsType<FileContentResult>(await controller.PreparePrintDocument(id, format: "pdf"));
+        Assert.Contains(mark, pdf.Html);
+
+        Assert.IsType<FileContentResult>(await controller.GetDocument(id, "pdf"));
+        Assert.DoesNotContain(mark, pdf.Html);
+        Assert.IsType<OkObjectResult>(await controller.SendInvoiceEmail(id, new SendInvoiceEmailRequest { Format = "pdf" }, CancellationToken.None));
+        Assert.DoesNotContain(mark, pdf.Html);
+        Assert.True((await controller.UploadDocumentToYandexDisk(id, "pdf")).Value?.Success);
+        Assert.DoesNotContain(mark, pdf.Html);
+        var payment = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == id);
+        Assert.True(payment.IsNotForAccounting);
+        Assert.Equal(11_000m, payment.Amount);
+    }
+
+    [Fact]
+    public void PrintNotForAccountingMark_LeavesUnmarkedInvoicesAndCustomTextAlone()
+    {
+        var payment = new Payment { Account = "25", Date = new DateTime(2026, 4, 2), IsNotForAccounting = false };
+        const string template = "<p>Свой текст</p>{{invoice.notForAccountingHtml}}";
+        Assert.Equal("<p>Свой текст</p>", InvoiceDocumentTemplateEngine.RenderForBuyer(template, payment, [], null,
+            false, null, null, includeBuyerPassport: false, printNotForAccountingMark: true));
+        payment.IsNotForAccounting = true;
+        const string customText = "<p>Счет не для бухгалтерии</p>";
+        Assert.Equal(customText, InvoiceDocumentTemplateEngine.RenderHtml(customText, payment, [], null));
+    }
+
+    [Fact]
     public async Task GetDocument_RendersExtendedBuyerBlock_WhenContractAndCaseAreLinked()
     {
         await using var db = await CreateContextAsync();
@@ -648,7 +708,7 @@ public partial class InvoiceDocumentTemplateTests
         Assert.Contains("Договор № DOG-42 от 15.03.2026 Договор на сопровождение", content.Content);
         Assert.Contains("Комментарий для клиента:</strong> Тестовый счет", content.Content);
         Assert.Contains("Срок оплаты:</strong> 12.04.2026", content.Content);
-        Assert.Contains("Счет не для бухгалтерии", content.Content);
+        Assert.DoesNotContain("Счет не для бухгалтерии", content.Content);
         Assert.Contains("class=\"logo-wrap\" style=\"width: 40%; vertical-align: middle;\"", content.Content);
         Assert.Contains("<td class=\"invoice-qr-cell\" style=\"width: 150px; vertical-align: top;\">", content.Content);
         Assert.DoesNotContain("class=\"brand-column\" rowspan=\"2\"", content.Content);
@@ -1618,6 +1678,7 @@ public partial class InvoiceDocumentTemplateTests
             new InvoiceDocumentTemplateSettingsRequest
             {
                 ActiveTemplateKey = "default",
+                PrintNotForAccountingMark = true,
                 Templates =
                 [
                     new InvoiceDocumentTemplateRequest

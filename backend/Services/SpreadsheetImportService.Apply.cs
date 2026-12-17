@@ -382,7 +382,7 @@ public sealed partial class SpreadsheetImportService
             if (matchError is not null) throw new InvalidOperationException(matchError);
 
             var payment = existingPaymentId > 0
-                ? await db.Payments.Include(item => item.Invoice).Include(item => item.InvoiceLineItems).Include(item => item.Responsibles)
+                ? await InvoiceSnapshotQuery(db)
                     .FirstOrDefaultAsync(item => item.Id == existingPaymentId, cancellationToken)
                 : null;
 
@@ -473,10 +473,13 @@ public sealed partial class SpreadsheetImportService
         }
     }
 
-    private static async Task<Payment> LoadInvoicePaymentForSnapshotAsync(PaymentContext db, int paymentId, CancellationToken cancellationToken)
-        => await db.Payments
+    // Compare the same active graph in both directions. Removed invoice lines remain in the audit archive.
+    private static IQueryable<Payment> InvoiceSnapshotQuery(PaymentContext db)
+        => db.Payments
             .Include(item => item.Invoice)
             .Include(item => item.InvoiceLineItems)
-            .Include(item => item.Responsibles)
-            .FirstAsync(item => item.Id == paymentId, cancellationToken);
+            .Include(item => item.Responsibles);
+
+    private static async Task<Payment> LoadInvoicePaymentForSnapshotAsync(PaymentContext db, int paymentId, CancellationToken cancellationToken)
+        => await InvoiceSnapshotQuery(db).FirstAsync(item => item.Id == paymentId, cancellationToken);
 }

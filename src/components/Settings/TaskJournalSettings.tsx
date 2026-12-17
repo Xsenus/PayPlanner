@@ -357,12 +357,27 @@ export function TaskJournalSettings({
 
   const save = async () => {
     if (loading || loadFailed || saving) return;
+    const approvalEnabled = (settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')) !== 'off';
+    if (approvalEnabled && !settings.completionApprovalReviewerUserId) {
+      setMessage(null);
+      toast.error('Выберите руководителя для согласования задач.', 'Журнал задач');
+      return;
+    }
+    if (approvalEnabled && settings.completionApprovalBackupUserId && settings.completionApprovalBackupUserId === settings.completionApprovalReviewerUserId) {
+      setMessage(null);
+      toast.error('Выберите резервного согласующего, который отличается от руководителя.', 'Журнал задач');
+      return;
+    }
     setSaving(true);
     setMessage(null);
     try {
       const response = await apiService.updateTaskJournalSettings({
         ...settings,
         deadlineChangeReviewerUserId: settings.deadlineChangeReviewerUserId ?? 0,
+        // Hidden reviewer fields must not prevent disabling approval after a reviewer loses access.
+        completionApprovalReviewerUserId: approvalEnabled ? settings.completionApprovalReviewerUserId : undefined,
+        completionApprovalBackupUserId: approvalEnabled ? settings.completionApprovalBackupUserId ?? 0 : undefined,
+        completionApprovalOrder: approvalEnabled ? settings.completionApprovalOrder ?? 'authorFirst' : undefined,
       });
       const saved = settingsForForm(response);
       setSettings(saved);
@@ -931,26 +946,71 @@ export function TaskJournalSettings({
                 <option value="selected">Для выбранных сотрудников</option>
               </SystemSelect>
             </label>
-            <p className="text-gray-600">Результат получает постановщик. Если он сам выполняет задачу или недоступен, её получает выбранный руководитель.</p>
             {(settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')) !== 'off' ? (
-              <label className="grid gap-1 text-sm text-gray-700 sm:max-w-sm">
-                Руководитель для согласования задач
-                <SystemSelect
-                  aria-label="Руководитель для согласования задач"
-                  value={settings.completionApprovalReviewerUserId ?? ''}
-                  onChange={(event) => setSettings((prev) => ({
-                    ...prev, completionApprovalReviewerUserId: event.target.value ? Number(event.target.value) : null,
-                  }))}
-                  disabled={loading || saving}
-                  className="form-input"
-                >
-                  <option value="">Выберите руководителя</option>
-                  {settings.completionApprovalReviewerUserId && !assignees.some((user) => user.id === settings.completionApprovalReviewerUserId) ? (
-                    <option value={settings.completionApprovalReviewerUserId} disabled>Назначенный руководитель недоступен</option>
-                  ) : null}
-                  {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
-                </SystemSelect>
-              </label>
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                <label className="grid gap-1 text-sm text-gray-700">
+                  Порядок выбора согласующего
+                  <SystemSelect
+                    aria-label="Порядок выбора согласующего"
+                    value={settings.completionApprovalOrder ?? 'authorFirst'}
+                    onChange={(event) => {
+                      const order = event.target.value as TaskJournalSettingsDto['completionApprovalOrder'];
+                      setSettings((prev) => ({ ...prev, completionApprovalOrder: order }));
+                    }}
+                    disabled={loading || saving}
+                    className="form-input"
+                  >
+                    <option value="authorFirst">Постановщик, затем руководитель</option>
+                    <option value="managerFirst">Руководитель, затем постановщик</option>
+                    <option value="managerOnly">Руководитель без постановщика</option>
+                  </SystemSelect>
+                </label>
+                <label className="grid gap-1 text-sm text-gray-700">
+                  Руководитель для согласования задач
+                  <SystemSelect
+                    aria-label="Руководитель для согласования задач"
+                    value={settings.completionApprovalReviewerUserId ?? ''}
+                    onChange={(event) => setSettings((prev) => ({
+                      ...prev, completionApprovalReviewerUserId: event.target.value ? Number(event.target.value) : null,
+                    }))}
+                    disabled={loading || saving}
+                    className="form-input"
+                  >
+                    <option value="">Выберите руководителя</option>
+                    {settings.completionApprovalReviewerUserId && !assignees.some((user) => user.id === settings.completionApprovalReviewerUserId) ? (
+                      <option value={settings.completionApprovalReviewerUserId} disabled>Назначенный руководитель недоступен</option>
+                    ) : null}
+                    {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                  </SystemSelect>
+                </label>
+                <label className="grid gap-1 text-sm text-gray-700">
+                  Резервный согласующий
+                  <SystemSelect
+                    aria-label="Резервный согласующий"
+                    value={settings.completionApprovalBackupUserId || ''}
+                    onChange={(event) => {
+                      const id = Number(event.target.value);
+                      setSettings((prev) => ({ ...prev, completionApprovalBackupUserId: id || null }));
+                    }}
+                    disabled={loading || saving}
+                    className="form-input"
+                  >
+                    <option value="">Без резервного согласующего</option>
+                    {settings.completionApprovalBackupUserId && !assignees.some((user) => user.id === settings.completionApprovalBackupUserId) ? (
+                      <option value={settings.completionApprovalBackupUserId} disabled>Резервный согласующий недоступен</option>
+                    ) : null}
+                    {assignees.map((user) => (
+                      <option key={user.id} value={user.id} disabled={user.id === settings.completionApprovalReviewerUserId}>{user.name}</option>
+                    ))}
+                  </SystemSelect>
+                </label>
+                <p className="text-gray-600 md:col-span-full">
+                  Исполнители задачи и тот, кто отправляет результат, не могут его согласовать.
+                  Если по выбранному правилу никто не подходит, результат получит резервный согласующий.
+                  Без него отправка будет недоступна. Отдельное право «Разрешить завершение без согласования» настраивается ниже.
+                  Согласующие, добавленные вручную, сохраняют свою очередь, если они не исполняют и не отправляют задачу.
+                </p>
+              </div>
             ) : null}
             {settings.completionApprovalMode === 'selected' ? (
             <fieldset className="space-y-2 border-t border-slate-200 pt-2">

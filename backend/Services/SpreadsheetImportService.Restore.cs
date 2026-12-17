@@ -121,6 +121,7 @@ public sealed partial class SpreadsheetImportService
             lineItem.Quantity = desiredItem.Quantity;
             lineItem.Unit = desiredItem.Unit;
             lineItem.Price = desiredItem.Price;
+            lineItem.VatRate = desiredItem.VatRate;
 
             if (lineItem.Id == 0 && !payment.InvoiceLineItems.Contains(lineItem))
             {
@@ -186,6 +187,7 @@ public sealed partial class SpreadsheetImportService
             lineItem.Quantity = desiredItem.Quantity;
             lineItem.Unit = desiredItem.Unit;
             lineItem.Price = desiredItem.Price;
+            lineItem.VatRate = desiredItem.VatRate;
 
             if (lineItem.Id == 0 && !act.LineItems.Contains(lineItem))
             {

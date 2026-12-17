@@ -9,6 +9,7 @@ public class InvoiceDocumentTemplateSettingsRequest
 
     public bool PrintWithSignatureAndSealByDefault { get; set; }
     public bool? UseSellerVatWhenUnspecified { get; set; }
+    public bool? PrintNotForAccountingMark { get; set; }
 
     [Required]
     public List<InvoiceDocumentTemplateRequest> Templates { get; set; } = new();

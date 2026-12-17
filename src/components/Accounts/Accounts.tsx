@@ -22,7 +22,7 @@ import {
   WalletCards,
   X,
 } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
@@ -140,6 +140,7 @@ type AccountsViewState = {
   selectedCounterparty: CounterpartySelection | null;
   contractId: number | null;
   clientRoleFilter: ClientRoleFilter;
+  notForAccounting?: boolean;
   payablesOnly: boolean;
   search: string;
   sortState: SortState;
@@ -622,6 +623,10 @@ export function Accounts({
   const [contractsLoading, setContractsLoading] = useState(false);
   const [clientRoleFilter, setClientRoleFilter] = useState<ClientRoleFilter>(() => savedViewState?.clientRoleFilter ?? 'all');
   const [payablesOnly, setPayablesOnly] = useState(() => savedViewState?.payablesOnly ?? false);
+  const [notForAccounting, setNotForAccounting] = useState<boolean | undefined>(() =>
+    !savedViewState?.payablesOnly && typeof savedViewState?.notForAccounting === 'boolean'
+      ? savedViewState.notForAccounting : undefined);
+  const accountingFilterHintId = useId();
   const [payablesDashboardOpen, setPayablesDashboardOpen] = useState(false);
   const [search, setSearch] = useState(() => savedViewState?.search ?? '');
   const debouncedSearch = useDebouncedValue(search.trim(), 400);
@@ -738,6 +743,7 @@ export function Accounts({
     legalEntityId: selectedLegalEntityIdNumber,
     contractId: effectiveSelectedContractId ?? undefined,
     clientRole: clientRoleFilter === 'all' ? undefined : clientRoleFilter,
+    notForAccounting,
     payablesOnly,
     sortBy: sortState.key,
     sortDir: sortState.direction,
@@ -906,6 +912,7 @@ export function Accounts({
     selectedLegalEntityIdNumber,
     selectedContractId,
     clientRoleFilter,
+    notForAccounting,
     payablesOnly,
     pageSize,
   ]);
@@ -955,6 +962,7 @@ export function Accounts({
       selectedCounterparty: counterparty,
       contractId: effectiveSelectedContractId,
       clientRoleFilter,
+      notForAccounting,
       payablesOnly,
       search,
       sortState,
@@ -964,6 +972,7 @@ export function Accounts({
   }, [
     clientRoleFilter,
     expandedAccounts,
+    notForAccounting,
     page,
     payablesOnly,
     search,
@@ -976,10 +985,10 @@ export function Accounts({
   ]);
 
   useEffect(() => {
-    if (page > totalPages) {
+    if (!isLoading && page > totalPages) {
       setPage(totalPages);
     }
-  }, [page, totalPages]);
+  }, [isLoading, page, totalPages]);
 
   const deferEditorClose = useCallback((callback: () => void) => {
     window.setTimeout(callback, 160);
@@ -1285,6 +1294,9 @@ export function Accounts({
         `Роль: ${clientRoleFilter === 'counterparty' ? 'Контрагент / поставщик' : 'Клиент расхода'}`,
       );
     }
+    if (notForAccounting !== undefined) {
+      badges.push(notForAccounting ? 'Только внутренние счета' : 'Без внутренних счетов');
+    }
     if (payablesOnly) {
       badges.push('Кредиторка');
     }
@@ -1304,6 +1316,7 @@ export function Accounts({
     period,
     accountStatusLabels,
     clientRoleFilter,
+    notForAccounting,
     payablesOnly,
     effectiveSelectedCounterparty,
     selectedContractLabel,
@@ -1858,6 +1871,15 @@ export function Accounts({
     await handleDeleteSelectedInvoices([invoice.id]);
   };
 
+  const applyAccountingFilter = (value: boolean | undefined) => {
+    setNotForAccounting(value);
+    setPage(1);
+    clearInvoiceSelection();
+    closeTableMenu();
+    setExpandedActListKey(null);
+    setExpandedAccounts({});
+  };
+
   const handleResetFilters = () => {
     setPeriod(defaultPeriod);
     setStatusFilter('all');
@@ -1868,11 +1890,12 @@ export function Accounts({
     setPayablesOnly(false);
     setPayablesDashboardOpen(false);
     setSearch('');
-    setPage(1);
+    applyAccountingFilter(undefined);
   };
 
   const openPayablesDashboard = () => {
     if (!payablesOnly) {
+      if (notForAccounting !== undefined) applyAccountingFilter(undefined);
       setPayablesOnly(true);
       setTypeFilter('Expense');
       setStatusFilter('all');
@@ -2871,7 +2894,7 @@ export function Accounts({
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-3" aria-busy={isLoading}>
                 {summaryCards.map((card) => (
                   <div
                     key={card.key}
@@ -2881,9 +2904,9 @@ export function Accounts({
                     <div className="flex flex-col">
                       <span className="text-xs uppercase text-gray-500">{card.title}</span>
                       <span className="text-lg font-semibold text-gray-900">
-                        {formatCurrencySmart(card.amount).full}
+                        {isLoading ? '—' : formatCurrencySmart(card.amount).full}
                       </span>
-                      <span className="text-sm text-gray-600">{card.count} шт.</span>
+                      <span className="text-sm text-gray-600">{isLoading ? 'Загрузка…' : `${card.count} шт.`}</span>
                     </div>
                   </div>
                 ))}
@@ -2955,7 +2978,7 @@ export function Accounts({
                     <option value="expenseClient">Клиент расхода</option>
                   </SystemSelect>
                 </label>
-                <div className="sm:col-span-2 lg:col-span-3">
+                <div className={payablesOnly ? 'sm:col-span-2 lg:col-span-3' : 'min-w-0 sm:col-span-1 lg:col-span-2'}>
                   <LookupSelect
                     label="Договор"
                     value={effectiveSelectedContractId ? String(effectiveSelectedContractId) : ''}
@@ -2975,7 +2998,29 @@ export function Accounts({
                     noOptionsText="Договоры не найдены"
                   />
                 </div>
+                {!payablesOnly ? (
+                  <div className="flex min-w-0 flex-col gap-1 text-sm">
+                    <span className="flex min-h-7 items-center font-medium text-gray-700">Счет не для бухгалтерии</span>
+                    <SystemSelect
+                      aria-label="Счет не для бухгалтерии"
+                      aria-describedby={accountingFilterHintId}
+                      value={notForAccounting === undefined ? 'all' : notForAccounting ? 'internal' : 'regular'}
+                      onChange={(event) => applyAccountingFilter(event.target.value === 'all' ? undefined : event.target.value === 'internal')}
+                      className="min-h-[42px] w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
+                    >
+                      <option value="all">Все записи</option>
+                      <option value="internal">Только внутренние</option>
+                      <option value="regular">Без внутренних</option>
+                    </SystemSelect>
+                  </div>
+                ) : null}
               </div>
+              {!payablesOnly ? (
+                <p id={accountingFilterHintId} className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-900">
+                  Фильтр по внутренней отметке меняет только список и его итоги. Налоговый учёт не меняется.
+                  {notForAccounting !== undefined ? ' Платежи без счёта скрыты.' : ''}
+                </p>
+              ) : null}
 
               <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                 <div className="relative w-full md:flex-1">

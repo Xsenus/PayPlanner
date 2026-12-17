@@ -513,6 +513,11 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         self.check_installed_admits_reviewed_catalog('1.14.985', '1.14.986', 3, migration_count=274)
 
+    def test_deadline_installation_admits_only_the_987_catalog_and_seed(self):
+        for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
+            (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        self.check_installed_admits_reviewed_catalog('1.14.986', '1.14.987', 4, migration_count=274)
+
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.982', '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50', '1.14.981')
 

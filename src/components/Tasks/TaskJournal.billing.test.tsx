@@ -78,14 +78,20 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
   });
 
-  it.each(['legacy', 'modern'] as const)('changes the billing decision from the %s task card', async (taskCardWindowMode) => {
-    const task = createTask({ clientBillingClassification: 'billable', billingStatus: 'unbilled' });
+  it.each([
+    ['legacy', 100], ['modern', 100], ['legacy', undefined], ['modern', undefined],
+  ] as const)('changes the billing decision from the %s task card with case %s', async (taskCardWindowMode, clientCaseId) => {
+    const task = createTask({ clientCaseId, clientBillingClassification: 'billable', billingStatus: 'unbilled' });
     await renderJournal([task], { settings: { taskCardWindowMode } });
 
     fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     fireEvent.click(within(card).getByRole('button', { name: 'Учёт и счёт' }));
     const dialog = await screen.findByRole('dialog', { name: 'Учёт задачи и счёт' });
+    if (!clientCaseId) {
+      expect(within(dialog).getByText(/Без дела можно выбрать «Неоплачиваемая/)).toBeTruthy();
+      expect(apiMock.getTaskBillingContext).not.toHaveBeenCalled();
+    }
     fireEvent.click(within(dialog).getByRole('combobox', { name: /^Тип оплаты задачи/ }));
     fireEvent.click(screen.getByRole('option', { name: 'Неоплачиваемая / внутренняя' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить тип оплаты' }));

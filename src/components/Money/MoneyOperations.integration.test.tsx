@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MoneyOperations } from './MoneyOperations';
+import { documentCopyTestSession } from '../../test/documentCopySession';
 import type { BankStatementAutoImportRunResult, MoneyAccount, MoneyOperation, MoneyOperationsSummary } from '../../types';
 
 const {
@@ -36,6 +37,7 @@ const {
   getMoneyBalanceReconciliationResultsMock,
   getMoneyOperationInvoiceCandidatesMock,
   getMoneyOperationInvoiceCandidatePageMock,
+  getMoneyInvoiceVatMock,
   getMoneyOperationMock,
   getMoneyOperationsPagedMock,
   getMoneyOperationsPrintHtmlMock,
@@ -98,6 +100,7 @@ const {
     getMoneyBalanceReconciliationResultsMock: vi.fn(),
     getMoneyOperationInvoiceCandidatesMock: vi.fn(),
     getMoneyOperationInvoiceCandidatePageMock: vi.fn(),
+    getMoneyInvoiceVatMock: vi.fn(),
     getMoneyOperationMock: vi.fn(),
     getMoneyOperationsPagedMock: vi.fn(),
     getMoneyOperationsPrintHtmlMock: vi.fn(),
@@ -129,6 +132,7 @@ const {
 
 const permissionsState = vi.hoisted(() => ({
   accountsCanView: true,
+  accountsCanEdit: true,
   clientsCanView: true,
   paymentsCanView: true,
   paymentsCanCreate: true,
@@ -164,7 +168,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
       legalEntities: { ...section },
       clients: { ...section, canView: permissionsState.clientsCanView },
       cases: { ...section },
-      accounts: { ...section, canView: permissionsState.accountsCanView },
+      accounts: { ...section, canView: permissionsState.accountsCanView, canEdit: permissionsState.accountsCanEdit },
       acts: { ...section },
       accrualReversals: { ...section },
       payments: {
@@ -253,6 +257,7 @@ vi.mock('../../services/api', () => ({
     getMoneyBalanceReconciliationResults: getMoneyBalanceReconciliationResultsMock,
     getMoneyOperationInvoiceCandidates: getMoneyOperationInvoiceCandidatesMock,
     getMoneyOperationInvoiceCandidatePage: getMoneyOperationInvoiceCandidatePageMock,
+    getMoneyInvoiceVat: getMoneyInvoiceVatMock,
     getMoneyOperation: getMoneyOperationMock,
     getMoneyOperationsPaged: getMoneyOperationsPagedMock,
     getMoneyOperationsPrintHtml: getMoneyOperationsPrintHtmlMock,
@@ -452,6 +457,7 @@ describe('MoneyOperations integration', () => {
     getMoneyBalanceReconciliationResultsMock.mockReset();
     getMoneyOperationInvoiceCandidatesMock.mockReset();
     getMoneyOperationInvoiceCandidatePageMock.mockReset();
+    getMoneyInvoiceVatMock.mockReset();
     getMoneyOperationInvoiceCandidatePageMock.mockImplementation(async (id, search, cursor, signal) => ({
       items: await getMoneyOperationInvoiceCandidatesMock(id, search, signal), search: search ?? null,
       cursor: cursor ?? null, nextCursor: null, hasMore: false,
@@ -483,6 +489,7 @@ describe('MoneyOperations integration', () => {
     creditLateReceiptMock.mockReset();
     upsertUserSettingMock.mockReset();
     permissionsState.accountsCanView = true;
+    permissionsState.accountsCanEdit = true;
     permissionsState.clientsCanView = true;
     permissionsState.paymentsCanView = true;
     permissionsState.paymentsCanCreate = true;
@@ -1852,6 +1859,207 @@ describe('MoneyOperations integration', () => {
     await user.click(save as HTMLElement);
     expect(await screen.findByText('Выберите денежный счёт своей компании.')).toBeTruthy();
     expect(createMoneyOperationMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['Bank', 'Cash'] as const)('offers the shared VAT rates and saves 22%% on a new %s operation', async source => {
+    render(<MoneyOperations source={source} />);
+    await waitFor(() => expect(getIncomeTypesMock).toHaveBeenCalledWith('Expense', true));
+    fireEvent.click(screen.getByRole('button', { name: 'Добавить операцию' }));
+    const editor = within(await screen.findByRole('dialog', { name: /Добавить операцию по/ }));
+    fireEvent.click(editor.getByLabelText('Расход'));
+    const rate = editor.getByLabelText('НДС, %') as HTMLSelectElement;
+    expect(Array.from(rate.options, option => option.textContent)).toEqual(['Без НДС', '0%', '5%', '7%', '10%', '20%', '22%']);
+    expect(rate.value).toBe('');
+    fireEvent.change(rate, { target: { value: '22' } });
+    fireEvent.change(editor.getByLabelText('Сумма, RUB'), { target: { value: '1220' } });
+    expect(editor.getByLabelText('Сумма НДС')).toHaveProperty('value', '220');
+    fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(createMoneyOperationMock).toHaveBeenCalledWith(
+      expect.objectContaining({ source, amount: 1220, vatRate: 22, vatAmount: 220 }),
+    ));
+  });
+
+  it.each([
+    { value: '22', vatRate: 22, vatAmount: 220 },
+    { value: '0', vatRate: 0, vatAmount: 0 },
+    { value: '', vatRate: null, vatAmount: null },
+  ])('distinguishes VAT option "$value" while editing an operation', async ({ value, vatRate, vatAmount }) => {
+    operations = [{ ...createOperation({ moneyAccountId: 101, amount: 1220 }), vatRate: 20, vatAmount: 203.33 }];
+    render(<MoneyOperations source="Bank" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+    const rate = editor.getByLabelText('НДС, %');
+    expect(rate).toHaveProperty('value', '20');
+    fireEvent.change(rate, { target: { value } });
+    expect(editor.getByLabelText('Сумма НДС')).toHaveProperty('value', String(vatAmount ?? ''));
+    fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledWith(1,
+      expect.objectContaining({ amount: 1220, vatRate, vatAmount }),
+    ));
+  });
+
+  it('keeps an existing nonstandard VAT rate visible and unchanged on a description edit', async () => {
+    operations = [{ ...createOperation({ moneyAccountId: 101, amount: 1182.5 }), vatRate: 18.25, vatAmount: 182.5 }];
+    render(<MoneyOperations source="Bank" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Изменить' }));
+    const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+    expect(editor.getByRole('combobox', { name: /НДС.*18,25%/ })).toBeTruthy();
+    expect(editor.getByLabelText('НДС, %')).toHaveProperty('value', '18.25');
+    fireEvent.change(editor.getByLabelText('Назначение'), { target: { value: 'Новое описание' } });
+    fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledWith(1, expect.objectContaining({
+      purpose: 'Новое описание', amount: 1182.5, vatRate: 18.25, vatAmount: 182.5,
+    })));
+  });
+
+  describe('invoice VAT for manual money operations', () => {
+    let session: ReturnType<typeof documentCopyTestSession>;
+    beforeEach(() => { session = documentCopyTestSession(); });
+    afterEach(() => session.restore());
+    const checkButton = { name: 'Сверить НДС со счётом' };
+    const invoiceVat = { invoiceId: 33, companyId: 1, moneyAccountId: 101, direction: 'Income', source: 'Bank', state: 'single', rate: '22' };
+    async function newOperation(source: 'Bank' | 'Cash' = 'Bank') {
+      const view = render(<MoneyOperations source={source} />);
+      await waitFor(() => expect(getIncomeTypesMock).toHaveBeenCalledWith('Expense', true));
+      expect(getMoneyInvoiceVatMock).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить операцию' }));
+      const editor = within(await screen.findByRole('dialog', { name: /Добавить операцию по/ }));
+      expect(editor.queryByRole('button', checkButton)).toBeNull();
+      const amount = editor.getByLabelText('Сумма, RUB');
+      const rate = editor.getByLabelText('НДС, %');
+      const invoiceId = editor.getByLabelText('ID счёта');
+      fireEvent.change(amount, { target: { value: '1220' } });
+      fireEvent.change(rate, { target: { value: '5' } });
+      fireEvent.change(invoiceId, { target: { value: '33' } });
+      expect(getMoneyInvoiceVatMock).not.toHaveBeenCalled();
+      return { view, editor, amount, rate, invoiceId };
+    }
+
+    it.each([
+      { source: 'Bank', code: '22', label: '22%', value: 22, vat: 110 },
+      { source: 'Cash', code: '0', label: '0%', value: 0, vat: 0 },
+      { source: 'Cash', code: 'none', label: 'Без НДС', value: null, vat: null },
+    ] as const)('applies $code only on confirmation and uses the actual $source amount', async ({ source, code, label, value, vat }) => {
+      const moneyAccountId = source === 'Bank' ? 101 : 103;
+      const direction = source === 'Bank' ? 'Income' : 'Expense';
+      getMoneyInvoiceVatMock.mockResolvedValue({ ...invoiceVat, source, direction, moneyAccountId, rate: code });
+      const { editor, rate, amount, invoiceId } = await newOperation(source);
+      if (direction === 'Expense') {
+        fireEvent.click(editor.getByLabelText('Расход'));
+        fireEvent.change(invoiceId, { target: { value: '33' } });
+      }
+      fireEvent.click(editor.getByRole('button', checkButton));
+      const apply = await editor.findByRole('button', { name: `Применить ${label}` });
+      expect(getMoneyInvoiceVatMock).toHaveBeenCalledWith(33, moneyAccountId, direction, source, expect.any(AbortSignal));
+      expect(rate).toHaveProperty('value', '5');
+      if (code === '22') expect(editor.getByText(/220,00 ₽/)).toBeTruthy();
+      fireEvent.click(apply);
+      expect(rate).toHaveProperty('value', String(value ?? ''));
+      fireEvent.change(amount, { target: { value: '610' } });
+      expect(editor.getByLabelText('Сумма НДС')).toHaveProperty('value', String(vat ?? ''));
+      expect(getMoneyInvoiceVatMock).toHaveBeenCalledOnce();
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(createMoneyOperationMock).toHaveBeenCalledWith(expect.objectContaining({
+        linkedInvoiceId: 33, amount: 610, direction, source, moneyAccountId, vatRate: value, vatAmount: vat,
+      })));
+    });
+
+    it.each(['mixed', 'unspecified'])('does not average or fill %s rates', async state => {
+      getMoneyInvoiceVatMock.mockResolvedValue({ ...invoiceVat, state, rate: null });
+      const { editor, rate } = await newOperation();
+      fireEvent.click(editor.getByRole('button', checkButton));
+      expect(await editor.findByText(/Единой ставки нет.*частичной оплате/)).toBeTruthy();
+      expect(editor.queryByRole('button', { name: /Применить/ })).toBeNull();
+      expect(rate).toHaveProperty('value', '5');
+    });
+
+    it('restores the manual rate on unlink, undo or changing the money account and keeps later manual edits', async () => {
+      getMoneyInvoiceVatMock.mockResolvedValue(invoiceVat);
+      const { editor, rate, invoiceId } = await newOperation();
+      const apply = async () => {
+        fireEvent.click(editor.getByRole('button', checkButton));
+        fireEvent.click(await editor.findByRole('button', { name: 'Применить 22%' }));
+        expect(rate).toHaveProperty('value', '22');
+      };
+      await apply();
+      fireEvent.click(editor.getByRole('button', { name: 'Отменить перенос' }));
+      expect(rate).toHaveProperty('value', '5');
+      fireEvent.click(editor.getByRole('button', { name: 'Применить 22%' }));
+      fireEvent.change(invoiceId, { target: { value: '' } });
+      expect(rate).toHaveProperty('value', '5');
+      fireEvent.change(invoiceId, { target: { value: '33' } });
+      expect(editor.queryByRole('button', { name: 'Применить 22%' })).toBeNull();
+      await apply();
+      fireEvent.change(rate, { target: { value: '7' } });
+      fireEvent.change(invoiceId, { target: { value: '34' } });
+      expect(rate).toHaveProperty('value', '7');
+      fireEvent.change(invoiceId, { target: { value: '33' } });
+      await apply();
+      fireEvent.change(editor.getByLabelText('Банковский счёт'), { target: { value: '102' } });
+      expect(rate).toHaveProperty('value', '7');
+      expect(editor.queryByRole('button', { name: 'Отменить перенос' })).toBeNull();
+    });
+
+    it.each(['invoice', 'account', 'permission', 'login', 'close'])('rejects a late response after a change of %s', async change => {
+      let finish!: (data: typeof invoiceVat) => void;
+      getMoneyInvoiceVatMock.mockReturnValue(new Promise<typeof invoiceVat>(resolve => { finish = resolve; }));
+      const { editor, view, rate, invoiceId } = await newOperation();
+      fireEvent.click(editor.getByRole('button', checkButton));
+      const signal = getMoneyInvoiceVatMock.mock.calls[0][4] as AbortSignal;
+      if (change === 'invoice') {
+        fireEvent.change(invoiceId, { target: { value: '34' } });
+        fireEvent.change(invoiceId, { target: { value: '33' } });
+      }
+      if (change === 'account') fireEvent.change(editor.getByLabelText('Банковский счёт'), { target: { value: '102' } });
+      if (change === 'permission') {
+        permissionsState.accountsCanView = false;
+        view.rerender(<MoneyOperations source="Bank" />);
+      }
+      if (change === 'login') session.replace();
+      if (change === 'close') fireEvent.click(editor.getByRole('button', { name: 'Закрыть форму денежной операции' }));
+      await act(async () => finish(invoiceVat));
+      if (change !== 'login') expect(signal.aborted).toBe(true);
+      if (change === 'login') expect(editor.getByRole('button', checkButton)).toHaveProperty('disabled', false);
+      expect(screen.queryByRole('button', { name: 'Применить 22%' })).toBeNull();
+      expect(rate).toHaveProperty('value', '5');
+    });
+
+    it.each([{ companyId: 2 }, { moneyAccountId: 102 }, { invoiceId: 34 }, { direction: 'Expense' }, { source: 'Cash' }, { rate: '99' }])(
+      'rejects an unexpected VAT response %j', async mismatch => {
+        getMoneyInvoiceVatMock.mockResolvedValue({ ...invoiceVat, ...mismatch });
+        const { editor, rate } = await newOperation();
+        fireEvent.click(editor.getByRole('button', checkButton));
+        expect(await editor.findByText(/Не удалось сверить НДС/)).toBeTruthy();
+        expect(editor.queryByRole('button', { name: /Применить/ })).toBeNull();
+        expect(rate).toHaveProperty('value', '5');
+      },
+    );
+
+    it('keeps the manual rate after denial and allows retry without disclosing the server response', async () => {
+      getMoneyInvoiceVatMock.mockRejectedValueOnce(new Error('private response')).mockResolvedValueOnce(invoiceVat);
+      const { editor, rate } = await newOperation();
+      fireEvent.click(editor.getByRole('button', checkButton));
+      expect(await editor.findByText(/Не удалось сверить НДС/)).toBeTruthy();
+      expect(editor.queryByText(/private response/)).toBeNull();
+      expect(rate).toHaveProperty('value', '5');
+      fireEvent.click(editor.getByRole('button', checkButton));
+      expect(await editor.findByRole('button', { name: 'Применить 22%' })).toBeTruthy();
+      expect(rate).toHaveProperty('value', '5');
+    });
+
+    it('does not offer invoice VAT without invoice editing rights or for an existing operation', async () => {
+      permissionsState.accountsCanEdit = false;
+      const { editor, view } = await newOperation();
+      expect(editor.queryByRole('button', checkButton)).toBeNull();
+      view.unmount();
+      permissionsState.accountsCanEdit = true;
+      operations = [createOperation({ moneyAccountId: 101, linkedInvoiceId: 33, matchStatus: 'Matched' })];
+      render(<MoneyOperations source="Bank" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Изменить' }));
+      await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' });
+      expect(screen.queryByRole('button', checkButton)).toBeNull();
+      expect(getMoneyInvoiceVatMock).not.toHaveBeenCalled();
+    });
   });
 
   it('uses the local current date when creating a bank operation and saves it', async () => {

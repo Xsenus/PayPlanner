@@ -5,12 +5,17 @@ using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services.Tasks;
 
-internal sealed record TaskCompletionApprovalPolicy(string Mode, IReadOnlySet<int> SelectedUserIds, int? ReviewerUserId)
+internal sealed record TaskCompletionApprovalPolicy(string Mode, IReadOnlySet<int> SelectedUserIds, int? ReviewerUserId, int? BackupUserId)
 {
     internal const string LegacyModeKey = "tasks.requireCompletionApproval";
     internal const string ModeKey = "tasks.completionApprovalMode";
     internal const string SelectedUsersKey = "tasks.completionApprovalRequiredUserIds";
     internal const string ReviewerKey = "tasks.completionApprovalReviewerUserId";
+
+    internal const string BackupKey = "tasks.completionApprovalBackupUserId";
+    internal const string OrderKey = "tasks.completionApprovalOrder";
+
+    internal static bool IsKnownOrder(string? value) => value is "authorFirst" or "managerFirst" or "managerOnly";
 
     internal bool Requires(IEnumerable<int> executors) => Mode == "all" || (Mode == "selected" && executors.Any(SelectedUserIds.Contains));
 
@@ -36,9 +41,10 @@ internal sealed record TaskCompletionApprovalPolicy(string Mode, IReadOnlySet<in
     internal static async Task<TaskCompletionApprovalPolicy> ReadAsync(PaymentContext db, CancellationToken ct)
     {
         var values = await db.SystemSettings.AsNoTracking().Where(item => item.Key == LegacyModeKey ||
-                item.Key == ModeKey || item.Key == SelectedUsersKey || item.Key == ReviewerKey)
+                item.Key == ModeKey || item.Key == SelectedUsersKey || item.Key == ReviewerKey || item.Key == BackupKey)
             .ToDictionaryAsync(item => item.Key, item => item.Value, ct);
         return new(ReadMode(values), ParseUserIds(values.GetValueOrDefault(SelectedUsersKey)).ToHashSet(),
-            int.TryParse(values.GetValueOrDefault(ReviewerKey), out var id) && id > 0 ? id : null);
+            int.TryParse(values.GetValueOrDefault(ReviewerKey), out var id) && id > 0 ? id : null,
+            int.TryParse(values.GetValueOrDefault(BackupKey), out var backup) && backup > 0 ? backup : null);
     }
 }

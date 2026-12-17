@@ -3676,7 +3676,7 @@ function VatReportSection({
           </div>
           <h2 className="mt-3 text-xl font-semibold text-slate-950">Отчет по НДС</h2>
           <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
-            Сводка фактических операций по ставкам НДС: начисленный налог с поступлений, входящий НДС по расходам и итог к уплате или возмещению.
+            Сводка НДС по фактическим поступлениям и расходам. Баланс операций не определяет сумму налога к уплате или возмещению.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -3703,6 +3703,18 @@ function VatReportSection({
         </div>
       ) : (
         <>
+          <details className="mt-4 rounded-2xl border border-slate-200 p-4 text-sm text-slate-700">
+            <summary className="cursor-pointer font-semibold">Сверка перед подготовкой декларации</summary>
+            <p className="mt-2">Проверьте период и фильтры, затем сопоставьте суммы по ставкам с книгами продаж и покупок.
+              Отдельно проверьте авансы, корректировки и право на вычеты.</p>
+            {rows.filter(row => row.vatRate == null).map(row => (
+              <p key={row.vatRateLabel} className="mt-2 text-amber-800">
+                Операций без числовой ставки — {row.incomeCount + row.expenseCount}.
+                Сверьте группу «{row.vatRateLabel}» с документами. Ставка 0% учитывается отдельно.
+              </p>
+            ))}
+            <p className="mt-2">Выгрузка содержит данные денежных операций для сверки. Декларация не формируется и не отправляется.</p>
+          </details>
           <div className="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-5">
             <MetricCard
               title="Поступления с НДС"
@@ -3723,7 +3735,7 @@ function VatReportSection({
               value={formatCurrency(report.vatBalance)}
               icon={Percent}
               tone={report.vatBalance >= 0 ? 'profit' : 'rate'}
-              subtitle={report.vatBalance >= 0 ? 'К уплате по операциям' : 'К возмещению по операциям'}
+              subtitle="НДС поступлений минус НДС расходов"
             />
             <MetricCard
               title="База доходов"
@@ -3782,7 +3794,7 @@ function VatReportSection({
                       </div>
                     </div>
                     <div className="rounded-2xl bg-teal-50 px-4 py-3">
-                      <div className="text-xs text-teal-700">Налоговый итог</div>
+                      <div className="text-xs text-teal-700">Разница по операциям</div>
                       <div className="mt-1 font-semibold text-teal-800">{formatCurrency(row.netVat)}</div>
                       <div className="mt-1 text-xs text-teal-700">
                         начислено минус входящий НДС

@@ -2,6 +2,9 @@ using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Models.Responses;
 
+public sealed record TaskCompletionRouteDto(
+    bool Required, string? ReviewerName, string? Source, bool CanCompleteWithoutApproval, string? Message);
+
 public class TaskJournalItemDto
 {
     public int Id { get; set; }
@@ -349,6 +352,8 @@ public class TaskJournalSettingsDto
     public bool CanCompleteWithoutApproval { get; set; }
     public List<int> CompletionApprovalRequiredUserIds { get; set; } = [];
     public int? CompletionApprovalReviewerUserId { get; set; }
+    public int? CompletionApprovalBackupUserId { get; set; }
+    public string CompletionApprovalOrder { get; set; } = "authorFirst";
     public bool RequireCompletionResult { get; set; } = true;
     public TaskOverdueEscalationSettingsDto? OverdueEscalation { get; set; }
     public List<int>? ObserverManagerRoleIds { get; set; }

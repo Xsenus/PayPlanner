@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -634,6 +634,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.983-9b91fa9ee', viteInstalledRevision, '1.14.984', '2026-12-17-payplanner-hearing-attendance', 9, 274],
   ['1.14.984', release984InstalledRevision, '1.14.985', '2026-12-17-payplanner-court-lookup-offer-vat', 5, 274],
   ['1.14.985', release985InstalledRevision, '1.14.986', '2026-12-17-payplanner-admin-assigned-deadline', 3, 274],
+  ['1.14.986', release986InstalledRevision, '1.14.987', '2026-12-17-payplanner-result-approval-print', 4, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -854,8 +855,13 @@ test('1.14.985 preserves the installed migration rows and appends only the court
 });
 
 test('1.14.986 preserves the installed migration rows and appends only the admin deadline release', () => {
-  checkReleaseWithoutMigration('1.14.985', '1.14.984', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.985', '1.14.984', catalogStartingAt('2026-12-17-payplanner-admin-assigned-deadline'),
     catalogStartingAt('2026-12-17-payplanner-court-lookup-offer-vat'));
+});
+
+test('1.14.987 preserves the installed migration rows and appends only the completion and print release', () => {
+  checkReleaseWithoutMigration('1.14.986', '1.14.985', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-17-payplanner-admin-assigned-deadline'));
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {

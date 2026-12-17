@@ -15,6 +15,8 @@ public class TaskJournalSettingsRequest
     public string? CompletionApprovalMode { get; set; }
     public List<int>? CompletionApprovalRequiredUserIds { get; set; }
     public int? CompletionApprovalReviewerUserId { get; set; }
+    public int? CompletionApprovalBackupUserId { get; set; }
+    public string? CompletionApprovalOrder { get; set; }
     public bool RequireCompletionResult { get; set; } = true;
     public TaskOverdueEscalationSettingsDto? OverdueEscalation { get; set; }
     public List<int>? ObserverManagerRoleIds { get; set; }

@@ -2066,7 +2066,7 @@ public class CashOrdersController : ControllerBase
             signer,
             signer,
             signer,
-            "Без налога (НДС) 0,00 руб.");
+            BuildCashOrderTaxText(order, vatWithoutVat: null));
     }
 
     private static string BuildIncomingCashOrderPrintHtml(CashOrder order, CashOrderPrintContext context)
@@ -3081,7 +3081,7 @@ public class CashOrdersController : ControllerBase
 
     private static string BuildCashOrderTaxText(CashOrder order, bool? vatWithoutVat)
     {
-        if (vatWithoutVat != false)
+        if (vatWithoutVat == true)
         {
             return "Без налога (НДС) 0,00 руб.";
         }

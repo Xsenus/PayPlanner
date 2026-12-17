@@ -123,10 +123,9 @@ public partial class CasesV2Controller
             if (key.HasValue && await GuardFinancialLegacyAttemptAsync(clientCase.Id, ct) is { } blocked) return blocked;
             var seller = await new DocumentSellerService(_db).ResolveAsync(act,
                 await OwnCompanyRegistry.LoadDefaultAsync(_db, ct), freeze: false, ct);
-            var clock = await ResolveCaseStatusClockAsync(ct);
             document = await SaveGeneratedCaseDocumentAsync(clientCase, documentKey, "Акт", "Черновик",
                 $"case-{clientCase.Id}-act-{act.Id}.html",
-                AppendFinancialSellerHtml(BuildWorkOrderActDocumentHtml(clientCase, order, act, clock.NowLocal), seller),
+                AppendFinancialSellerHtml(BuildWorkOrderActDocumentHtml(clientCase, order, act), seller),
                 "Generated", $"Сформирован документ акта №{act.Number} из заказ-наряда «{order.Title}».",
                 $"Акт №{act.Number} из заказ-наряда «{order.Title}» сохранен в документы дела. Автор: {User.GetDisplayName()}.", ct,
                 actCreate: key.HasValue ? (User.GetUserId()!.Value, key.Value, act.Id) : null);

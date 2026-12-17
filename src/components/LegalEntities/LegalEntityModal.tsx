@@ -4887,7 +4887,13 @@ export function LegalEntityModal({
                 <option value="Archived">В архиве</option>
               </SystemSelect>
             </div>
-            <CompanyTaxRegisterSection companyId={currentLegalEntityId} readOnly={readOnly} ownerScope={classificationScope} />
+            <CompanyTaxRegisterSection
+              companyId={currentLegalEntityId}
+              readOnly={readOnly}
+              ownerScope={classificationScope}
+              incomeTaxRate={initial?.incomeTaxRate}
+              incomeExpenseTaxRate={initial?.incomeExpenseTaxRate}
+            />
           </>
         ) : null}
 

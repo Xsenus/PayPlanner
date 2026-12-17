@@ -567,14 +567,6 @@ vi.mock('../ui/TableColumnSettings', () => ({
   TableColumnSettings: () => null,
 }));
 
-vi.mock('../ui/TablePagination', () => ({
-  TablePagination: () => null,
-}));
-
-vi.mock('../ui/TableSelectCheckbox', () => ({
-  TableSelectCheckbox: () => null,
-}));
-
 describe('Accounts integration', () => {
   const clearInvoiceEditorDraftMock = vi.mocked(clearInvoiceEditorDraft);
   const peekInvoiceEditorDraftMock = vi.mocked(peekInvoiceEditorDraft);
@@ -803,6 +795,60 @@ describe('Accounts integration', () => {
     expect(screen.getByRole('heading', { name: 'Все счета' })).toBeTruthy();
   });
 
+  it('filters the whole registry by the internal mark and resets page and selection without changing other filters', async () => {
+    const registry = getAccountsRegistryResultMock();
+    const withTotal = (count: number) => ({
+      ...registry, total: count, summary: { ...createSummary(), total: { amount: count * 100, count } },
+    });
+    const all = withTotal(48);
+    const internal = withTotal(17);
+    const regular = withTotal(2);
+    getAccountsRegistryResultMock.mockImplementation(({ notForAccounting }: { notForAccounting?: boolean } = {}) =>
+      notForAccounting === undefined ? all : notForAccounting ? internal : regular);
+    const query = () => getAccountsRegistryResultMock.mock.lastCall?.[0];
+    const select = () => screen.getByRole('combobox', { name: /^Счет не для бухгалтерии/ });
+    const changeFilter = (label: string) => {
+      fireEvent.click(select());
+      fireEvent.click(screen.getByRole('option', { name: label }));
+    };
+    const checkbox = () => screen.getByRole('checkbox', { name: 'Выбрать счет 24' });
+    const { unmount } = render(<Accounts />);
+    expect(query().notForAccounting).toBeUndefined();
+    expect(screen.getByText(/Налоговый учёт не меняется/)).toBeTruthy();
+    expect(screen.queryByText(/Платежи без счёта скрыты/)).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('Номер счёта, клиент или акт'), { target: { value: 'Test Client' } });
+    fireEvent.click(screen.getByTestId('pagination-next'));
+    expect(query().page).toBe(2);
+    fireEvent.click(checkbox());
+    expect(checkbox()).toHaveProperty('checked', true);
+    changeFilter('Только внутренние');
+    expect(query()).toMatchObject({ notForAccounting: true, search: 'Test Client', page: 1 });
+    expect(checkbox()).toHaveProperty('checked', false);
+    expect(screen.getByText('17 шт.')).toBeTruthy();
+    expect(screen.getByText('1 / 2')).toBeTruthy();
+    expect(screen.getByText('Только внутренние счета')).toBeTruthy();
+    expect(screen.getByText(/Платежи без счёта скрыты/)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('pagination-next'));
+    expect(query()).toMatchObject({ notForAccounting: true, page: 2 });
+    changeFilter('Без внутренних');
+    expect(query()).toMatchObject({ notForAccounting: false, search: 'Test Client', page: 1 });
+    expect(screen.getByText('2 шт.')).toBeTruthy();
+    expect(screen.getByText('1 / 1')).toBeTruthy();
+    unmount();
+    render(<Accounts />);
+    expect(query()).toMatchObject({ notForAccounting: false, search: 'Test Client' });
+    expect(screen.getByText('Без внутренних счетов')).toBeTruthy();
+    fireEvent.click(checkbox());
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить все' }));
+    expect(query()).toMatchObject({ notForAccounting: undefined, search: undefined, page: 1 });
+    expect(checkbox()).toHaveProperty('checked', false);
+    expect(screen.getByText('48 шт.')).toBeTruthy();
+    expect(screen.queryByText(/Платежи без счёта скрыты/)).toBeNull();
+    expect(screen.queryByText('Применены фильтры:')).toBeNull();
+    expect(createPaymentMock).not.toHaveBeenCalled();
+    expect(updatePaymentMock).not.toHaveBeenCalled();
+  });
+
   it('passes client role filters into the accounts registry query', async () => {
     Object.assign(rolePermissionsResult.clients, { canView: true });
     Object.assign(rolePermissionsResult.contracts, { canView: true });
@@ -864,6 +910,9 @@ describe('Accounts integration', () => {
   it('passes the payables mode into the accounts registry query', async () => {
     render(<Accounts />);
 
+    fireEvent.click(screen.getByRole('combobox', { name: /^Счет не для бухгалтерии/ }));
+    fireEvent.click(screen.getByRole('option', { name: 'Без внутренних' }));
+    expect(getAccountsRegistryResultMock.mock.lastCall?.[0].notForAccounting).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Кредиторка' }));
 
     await waitFor(() => {
@@ -871,6 +920,7 @@ describe('Accounts integration', () => {
       expect(lastCall).toMatchObject({
         type: 'Expense',
         payablesOnly: true,
+        notForAccounting: undefined,
       });
     });
     expect(screen.getByRole('heading', { name: 'Доска кредиторки' })).toBeTruthy();
@@ -883,6 +933,7 @@ describe('Accounts integration', () => {
       }),
     );
     expect(screen.getByRole('heading', { name: 'Кредиторка' })).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: /^Счет не для бухгалтерии/ })).toBeNull();
   });
 
   it('shows contractor payment recipient separately from expense client', () => {

@@ -17,6 +17,7 @@ type UseAccountsRegistryParams = {
   clientIds?: string;
   contractId?: number;
   clientRole?: ClientRole;
+  notForAccounting?: boolean;
   payablesOnly?: boolean;
   sortBy?: AccountRegistrySortBy;
   sortDir?: 'asc' | 'desc';
@@ -54,6 +55,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       clientIds: params.clientIds,
       contractId: params.contractId,
       clientRole: params.clientRole,
+      notForAccounting: params.notForAccounting,
       payablesOnly: params.payablesOnly || undefined,
       sortBy: params.sortBy,
       sortDir: params.sortDir,
@@ -66,6 +68,7 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       params.clientIds,
       params.contractId,
       params.clientRole,
+      params.notForAccounting,
       params.from,
       params.page,
       params.pageSize,
@@ -86,11 +89,8 @@ export function useAccountsRegistry(params: UseAccountsRegistryParams) {
       abortRef.current = controller;
 
       setError(null);
-      if (mode === 'initial') {
-        setLoadingInitial(true);
-      } else {
-        setRefreshing(true);
-      }
+      setLoadingInitial(mode === 'initial');
+      setRefreshing(mode === 'refresh');
 
       try {
         const data = await apiService.getAccountsRegistry(

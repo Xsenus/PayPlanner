@@ -8,15 +8,32 @@ import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type AuthSess
 import type { TaxRegisterBook, TaxRegisterEntryItem } from '../../types';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { TaxRegisterJournal } from './TaxRegisterJournal';
+import { CompanyUsnEstimate, type CompanyUsnRates } from './CompanyUsnEstimate';
+import { usnEstimateCsv } from './usnEstimate';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 
-interface CompanyTaxRegisterSectionProps {
+interface CompanyTaxRegisterSectionProps extends CompanyUsnRates {
   companyId: number;
   readOnly?: boolean;
   ownerScope?: string;
 }
 
 interface TaxOperation { current: () => boolean; signal: AbortSignal }
+
+interface RegisterYearsProps extends CompanyUsnRates {
+  companyId: number;
+  readOnly: boolean;
+  session: AuthSessionIdentity;
+}
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  try { document.body.appendChild(link); link.click(); }
+  finally { link.remove(); URL.revokeObjectURL(url); }
+}
 
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -27,19 +44,19 @@ const emptyForm = () => ({ type: 'Income' as 'Income' | 'Expense', operationDate
  * Видно только администратору (сервер отдаёт данные только ему). Налоговые правила здесь не применяются: в книгу попадают
  * только утверждённые вручную записи со ссылкой на первичный документ.
  */
-export function CompanyTaxRegisterSection({ companyId, readOnly = true, ownerScope }: CompanyTaxRegisterSectionProps) {
+export function CompanyTaxRegisterSection({ companyId, readOnly = true, ownerScope, ...rates }: CompanyTaxRegisterSectionProps) {
   const { epoch, actor, authenticated } = captureAuthSessionIdentity();
   const session = useMemo(() => ({ epoch, actor, authenticated }), [epoch, actor, authenticated]);
   if (!authenticated || !Number.isInteger(companyId) || companyId <= 0) return null;
-  return <CompanyTaxRegisterYears key={JSON.stringify([companyId, readOnly, ownerScope, session])} companyId={companyId} readOnly={readOnly} session={session} />;
+  return <CompanyTaxRegisterYears key={JSON.stringify([companyId, readOnly, ownerScope, session])} companyId={companyId} readOnly={readOnly} session={session} {...rates} />;
 }
 
-function CompanyTaxRegisterYears(props: { companyId: number; readOnly: boolean; session: AuthSessionIdentity }) {
+function CompanyTaxRegisterYears(props: RegisterYearsProps) {
   const [year, setYear] = useState(new Date().getFullYear());
   return <CompanyTaxRegisterScreen key={year} {...props} year={year} onYearChange={setYear} />;
 }
 
-function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearChange }: { companyId: number; readOnly: boolean; session: AuthSessionIdentity; year: number; onYearChange: (year: number) => void }) {
+function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearChange, ...rates }: RegisterYearsProps & { year: number; onYearChange: (year: number) => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const { capture, isCurrent } = useAsyncOperationOwner('company-tax-register');
@@ -85,6 +102,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
       setDraftTotal(loadedDrafts.total);
       setLoadError(null);
       if (loadedDrafts.items.length === 0 && draftPage > 1) setDraftPage(draftPage - 1);
+      return loadedBook;
     } catch (error) {
       if (!belongs()) return;
       setBook(null);
@@ -147,12 +165,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
 
   const download = async (format: 'csv' | 'xlsx', operation: TaxOperation) => {
     const blob = await awaitOwnedUiResult(() => apiService.downloadTaxRegisterExport(companyId, year, format), operation.current);
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `kudir-${year}.${format}`;
-    try { document.body.appendChild(link); link.click(); }
-    finally { link.remove(); URL.revokeObjectURL(url); }
+    saveBlob(blob, `kudir-${year}.${format}`);
   };
 
   return (
@@ -223,6 +236,21 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
         <div>Расходы: <b>{money(book.totals.expense)}</b></div>
         <div>Разность: <b>{money(book.totals.taxBase)}</b></div>
       </div>
+
+      <CompanyUsnEstimate
+        {...rates} book={book} busy={busy} ownsScreen={ownsScreen}
+        onExport={estimate => void run(async operation => {
+          // Повторно проверяем доступ и сверяем снимок, который пользователь видел до скачивания.
+          const fresh = await awaitOwnedUiResult(() => load(owner), operation.current);
+          if (!fresh) return;
+          if (fresh.isClosed !== book.isClosed || fresh.totals.entries !== book.totals.entries
+            || fresh.totals.income !== book.totals.income || fresh.totals.expense !== book.totals.expense
+            || fresh.totals.taxBase !== book.totals.taxBase)
+            throw new Error('Данные книги изменились. Проверьте обновлённые итоги и скачайте справку заново.');
+          const csv = usnEstimateCsv(year, fresh.isClosed, estimate);
+          saveBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `usn-${year}.csv`);
+        }, 'Не удалось выгрузить справку УСН.', false)}
+      />
 
       {!book.isClosed && !readOnly ? (
         <fieldset disabled={busy} className="mt-3 flex min-w-0 flex-wrap items-end gap-2 text-sm">

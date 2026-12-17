@@ -7411,8 +7411,7 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound(new { message = "По делу еще нет заказ-наряда." });
         }
 
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-        return Content(BuildWorkOrderPrintHtml(clientCase, workOrder, statusClock.NowLocal), "text/html; charset=utf-8", Encoding.UTF8);
+        return Content(BuildWorkOrderPrintHtml(clientCase, workOrder), "text/html; charset=utf-8", Encoding.UTF8);
     }
 
     [HttpPost("{id:int}/work-order/generate-document")]
@@ -7470,7 +7469,7 @@ public partial class CasesV2Controller : ControllerBase
                 "Заказ-наряд",
                 NormalizeWorkOrderStatus(workOrder.Status) == "approved" ? "Согласован" : "Подготовлен",
                 $"case-{id}-work-order.html",
-                BuildWorkOrderPrintHtml(clientCase, workOrder, (await ResolveCaseStatusClockAsync(ct)).NowLocal),
+                BuildWorkOrderPrintHtml(clientCase, workOrder),
                 "Generated",
                 $"Сформирована печатная форма заказ-наряда «{workOrder.Title}».",
                 $"Заказ-наряд «{workOrder.Title}» сохранен в документы дела. Автор: {User.GetDisplayName()}.",
@@ -7504,7 +7503,7 @@ public partial class CasesV2Controller : ControllerBase
             if (workOrder is null) return NotFound(new { message = "По делу еще нет заказ-наряда." });
             var status = NormalizeWorkOrderStatus(workOrder.Status) == "approved" ? "Согласован" : "Подготовлен";
             var name = $"case-{clientCase.Id}-work-order.html";
-            var bytes = Encoding.UTF8.GetBytes(BuildWorkOrderPrintHtml(clientCase, workOrder, (await ResolveCaseStatusClockAsync(ct)).NowLocal));
+            var bytes = Encoding.UTF8.GetBytes(BuildWorkOrderPrintHtml(clientCase, workOrder));
             var snapshot = new GeneratedWorkOrderDocumentSnapshot(1, clientCase.Id, workOrder.Id, workOrder.Title, status);
             var generation = new ManagedCaseDocumentGeneration("work-order", requestHash,
                 JsonSerializer.Serialize(snapshot, ManagedGeneratedDocumentJsonOptions));
@@ -8000,7 +7999,7 @@ public partial class CasesV2Controller : ControllerBase
             "Счет",
             "Черновик",
             $"case-{id}-invoice-{payment.Id}.html",
-            AppendFinancialSellerHtml(BuildWorkOrderInvoiceDocumentHtml(clientCase, workOrder, payment, number, invoiceDate, dueDate, statusClock.NowLocal), sellerCapture.Seller),
+            AppendFinancialSellerHtml(BuildWorkOrderInvoiceDocumentHtml(clientCase, workOrder, payment, number, invoiceDate, dueDate), sellerCapture.Seller),
             "Generated",
             $"Сформирован документ счета №{number} из заказ-наряда «{workOrder.Title}».",
             $"Счет №{number} из заказ-наряда «{workOrder.Title}» сохранен в документы дела. Автор: {User.GetDisplayName()}.",
@@ -8291,7 +8290,7 @@ public partial class CasesV2Controller : ControllerBase
             "Договор",
             "Черновик",
             $"case-{id}-contract-{contract.Id}.html",
-            AppendFinancialSellerHtml(BuildWorkOrderContractDocumentHtml(clientCase, workOrder, contract, items, statusClock.NowLocal), sellerCapture.Seller),
+            AppendFinancialSellerHtml(BuildWorkOrderContractDocumentHtml(clientCase, workOrder, contract, items), sellerCapture.Seller),
             "Generated",
             $"Сформирован документ договора №{number} из заказ-наряда «{workOrder.Title}».",
             $"Договор №{number} из заказ-наряда «{workOrder.Title}» сохранен в документы дела. Автор: {User.GetDisplayName()}.",
@@ -13362,10 +13361,9 @@ public partial class CasesV2Controller : ControllerBase
             SortOrder = item.SortOrder,
         };
 
-    private static string BuildWorkOrderPrintHtml(ClientCase clientCase, ClientCaseWorkOrder workOrder, DateTime generatedAtLocal)
+    private static string BuildWorkOrderPrintHtml(ClientCase clientCase, ClientCaseWorkOrder workOrder)
     {
         RecalculateWorkOrder(workOrder);
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
         var rows = string.Join(Environment.NewLine, workOrder.Items
             .OrderBy(item => item.SortOrder)
             .ThenBy(item => item.Id)
@@ -13418,7 +13416,6 @@ public partial class CasesV2Controller : ControllerBase
 <body>
   <main>
     <h1>Заказ-наряд / предварительный расчет</h1>
-    <div class="meta">Сформировано: {{Html(generatedAt)}}</div>
     <div class="grid">
       <div class="stat"><span>Дело</span><strong>{{Html(clientCase.Title)}}</strong><div class="muted">{{Html(clientCase.CaseNumber)}}</div></div>
       <div class="stat"><span>Клиент</span><strong>{{Html(GetOwnerName(clientCase))}}</strong></div>
@@ -13458,10 +13455,8 @@ public partial class CasesV2Controller : ControllerBase
         Payment payment,
         string number,
         DateTime invoiceDate,
-        DateTime dueDate,
-        DateTime generatedAtLocal)
+        DateTime dueDate)
     {
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
         var rows = string.Join(Environment.NewLine, payment.InvoiceLineItems
             .OrderBy(item => item.SortOrder)
             .ThenBy(item => item.Id)
@@ -13508,7 +13503,6 @@ public partial class CasesV2Controller : ControllerBase
 <body>
   <main>
     <h1>Счет №{{Html(number)}}</h1>
-    <div class="meta">Сформировано: {{Html(generatedAt)}}</div>
     <div class="grid">
       <div class="stat"><span>Дело</span><strong>{{Html(clientCase.Title)}}</strong><div class="meta">{{Html(clientCase.CaseNumber)}}</div></div>
       <div class="stat"><span>Клиент</span><strong>{{Html(GetOwnerName(clientCase))}}</strong></div>
@@ -13542,10 +13536,8 @@ public partial class CasesV2Controller : ControllerBase
     private static string BuildWorkOrderActDocumentHtml(
         ClientCase clientCase,
         ClientCaseWorkOrder workOrder,
-        Act act,
-        DateTime generatedAtLocal)
+        Act act)
     {
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
         var rows = string.Join(Environment.NewLine, act.LineItems
             .OrderBy(item => item.SortOrder)
             .ThenBy(item => item.Id)
@@ -13592,7 +13584,6 @@ public partial class CasesV2Controller : ControllerBase
 <body>
   <main>
     <h1>Акт №{{Html(act.Number)}}</h1>
-    <div class="meta">Сформировано: {{Html(generatedAt)}}</div>
     <div class="grid">
       <div class="stat"><span>Дело</span><strong>{{Html(clientCase.Title)}}</strong><div class="meta">{{Html(clientCase.CaseNumber)}}</div></div>
       <div class="stat"><span>Клиент</span><strong>{{Html(GetOwnerName(clientCase))}}</strong></div>
@@ -13651,10 +13642,8 @@ public partial class CasesV2Controller : ControllerBase
         ClientCase clientCase,
         ClientCaseWorkOrder workOrder,
         Contract contract,
-        IReadOnlyCollection<ClientCaseWorkOrderItem> items,
-        DateTime generatedAtLocal)
+        IReadOnlyCollection<ClientCaseWorkOrderItem> items)
     {
-        var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
         var rows = string.Join(Environment.NewLine, items
             .OrderBy(item => item.SortOrder)
             .ThenBy(item => item.Id)
@@ -13706,7 +13695,6 @@ public partial class CasesV2Controller : ControllerBase
 <body>
   <main>
     <h1>Договор №{{Html(contract.Number)}}</h1>
-    <div class="meta">Сформировано: {{Html(generatedAt)}}</div>
     <div class="grid">
       <div class="stat"><span>Дело</span><strong>{{Html(clientCase.Title)}}</strong><div class="meta">{{Html(clientCase.CaseNumber)}}</div></div>
       <div class="stat"><span>Клиент</span><strong>{{Html(GetOwnerName(clientCase))}}</strong></div>

@@ -13,9 +13,10 @@ vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: mocks.con
 vi.mock('./DocumentTemplateHistoryPanel', () => ({ DocumentTemplateHistoryPanel: () => null }));
 
 const offer = (text: string) => '<html><body><div class="offer-clause">5.1. ' + text + '</div><div>5.2. Сохранить</div></body></html>';
-const setup = async (html: string) => {
+const setup = async (html: string, printNotForAccountingMark?: boolean) => {
   const settings = {
     activeTemplateKey: 'invoice-offer', printWithSignatureAndSealByDefault: false,
+    printNotForAccountingMark,
     templates: [{ key: 'invoice-offer', name: 'Счет-оферта', html }], tokens: [], defaultTemplateHtml: '',
   };
   mocks.read.mockResolvedValue(settings);
@@ -29,10 +30,24 @@ const save = async () => {
   return mocks.save.mock.calls[0][0];
 };
 
-describe('invoice print VAT preferences', () => {
+describe('invoice print preferences', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.confirm.mockResolvedValue(true);
+  });
+
+  it.each([undefined, true])('previews and saves the internal mark without rewriting the template (initial %s)', async initial => {
+    const html = '<html><body>Свой текст {{invoice.notForAccountingHtml}}</body></html>';
+    await setup(html, initial);
+    const flag = screen.getByRole('checkbox', { name: /Печатать пометку «Счет не для бухгалтерии»/u }) as HTMLInputElement;
+    const preview = () => screen.getByTitle('Превью шаблона Счет-оферта').getAttribute('srcdoc');
+    expect(flag.checked).toBe(Boolean(initial));
+    expect(preview()?.includes('Счет не для бухгалтерии')).toBe(Boolean(initial));
+    fireEvent.click(flag);
+    expect(preview()?.includes('Счет не для бухгалтерии')).toBe(!initial);
+    const saved = await save();
+    expect(saved.printNotForAccountingMark).toBe(!initial);
+    expect(saved.templates[0].html).toBe(html);
   });
 
   it('opts into seller-based VAT and converts only the selected clause after confirmation', async () => {

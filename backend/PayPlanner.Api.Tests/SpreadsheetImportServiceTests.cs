@@ -916,6 +916,79 @@ public partial class SpreadsheetImportServiceTests : IClassFixture<PostgreSqlMod
         Assert.Equal(SpreadsheetImportRollbackAction.Error, storedOperation.RollbackAction);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RollbackAsync_RestoresRemovedInvoiceAndActVatRatesUnlessEditedAfterImport(bool editedAfterImport)
+    {
+        await using var connection = await CreateOpenConnectionAsync();
+        var service = await CreateServiceAsync(connection);
+        await using (var db = CreateContext(connection))
+        {
+            var client = new Client { Name = "Синтетический клиент", IsActive = true };
+            var date = new DateTime(2026, 6, 1);
+            var payment = OwnershipImportPayment(client, new Invoice { Number = "VAT-1", Date = date }, 300m);
+            payment.InvoiceLineItems =
+            [
+                new() { Name = "Услуга", SortOrder = 0, Price = 100m, Quantity = 1m, VatRate = "none" },
+                new() { Name = "Консультация", SortOrder = 1, Price = 200m, Quantity = 1m, VatRate = "22" },
+            ];
+            db.Payments.Add(payment);
+            db.Acts.Add(new Act
+            {
+                Number = "VAT-2",
+                Client = client,
+                Date = date,
+                Amount = 300m,
+                LineItems =
+                [
+                    new() { Name = "Услуга", SortOrder = 0, SourceKey = "a", Price = 100m, Quantity = 1m, VatRate = "10" },
+                    new() { Name = "Консультация", SortOrder = 1, SourceKey = "b", Price = 200m, Quantity = 1m, VatRate = "0" },
+                ],
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var files = new[]
+        {
+            CreateInvoiceFile(["Дата счета", "№ счета", "Сумма", "Контрагент", "Статус"],
+                ["01.06.2026", "VAT-1", "100", "Синтетический клиент", "Ожидает"]),
+            CreateActFile(["Дата акта", "№ акта", "Сумма", "Контрагент", "Статус"],
+                ["01.06.2026", "VAT-2", "100", "Синтетический клиент", "Подписан"]),
+        };
+        var selection = SelectOwnershipRows(await service.PreviewAsync(files));
+        selection.AllowUpdates = true;
+        selection.AllowClearingExistingValues = true;
+        var batch = await service.ApplyAsync(files, selection);
+        await using (var db = CreateContext(connection))
+        {
+            var invoiceRow = await db.InvoiceLineItems.SingleAsync();
+            var actRow = await db.Set<ActLineItem>().SingleAsync();
+            Assert.Equal("none", invoiceRow.VatRate);
+            Assert.Equal("10", actRow.VatRate);
+            if (editedAfterImport)
+            {
+                invoiceRow.VatRate = actRow.VatRate = "5";
+                await db.SaveChangesAsync();
+            }
+        }
+
+        var rollback = await service.RollbackAsync(batch.Id);
+        var expected = editedAfterImport ? SpreadsheetImportRollbackAction.Skipped : SpreadsheetImportRollbackAction.Restored;
+        Assert.Equal(expected, Assert.Single(rollback.Operations, row => row.SectionKey == "invoices").RollbackAction);
+        Assert.Equal(expected, Assert.Single(rollback.Operations, row => row.SectionKey == "acts").RollbackAction);
+        var repeated = await service.RollbackAsync(batch.Id);
+        Assert.Equal(expected, Assert.Single(repeated.Operations, row => row.SectionKey == "invoices").RollbackAction);
+        Assert.Equal(expected, Assert.Single(repeated.Operations, row => row.SectionKey == "acts").RollbackAction);
+        await using var verify = CreateContext(connection);
+        var invoice = await verify.Payments.Include(row => row.InvoiceLineItems).SingleAsync();
+        var act = await verify.Acts.Include(row => row.LineItems).SingleAsync();
+        Assert.Equal(editedAfterImport ? 100m : 300m, invoice.Amount);
+        Assert.Equal(editedAfterImport ? 100m : 300m, act.Amount);
+        Assert.Equal(editedAfterImport ? new[] { "5" } : new[] { "none", "22" }, invoice.InvoiceLineItems.OrderBy(row => row.SortOrder).Select(row => row.VatRate));
+        Assert.Equal(editedAfterImport ? new[] { "5" } : new[] { "10", "0" }, act.LineItems.OrderBy(row => row.SortOrder).Select(row => row.VatRate));
+    }
+
     [Fact]
     public async Task RollbackAsync_WhenUpdatedInvoiceRestoresSnapshot_AndRemovesOrphanInvoice()
     {
@@ -1004,13 +1077,15 @@ public partial class SpreadsheetImportServiceTests : IClassFixture<PostgreSqlMod
             };
 
             var batch = CreateBatch();
+            var afterJson = CaptureSnapshotJson("CaptureInvoiceSnapshot", payment);
+            Assert.DoesNotContain("\"vatRate\"", afterJson);
             batch.Operations.Add(CreateOperation(
                 sectionKey: "invoices",
                 action: SpreadsheetImportOperationAction.Updated,
                 entityType: nameof(Payment),
                 entityId: payment.Id,
                 beforeJson: CaptureSnapshotJson("CaptureInvoiceSnapshot", beforePayment),
-                afterJson: CaptureSnapshotJson("CaptureInvoiceSnapshot", payment)));
+                afterJson: afterJson));
 
             db.SpreadsheetImportBatches.Add(batch);
             await db.SaveChangesAsync();
