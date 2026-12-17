@@ -8,6 +8,7 @@ public class InvoiceDocumentTemplateSettingsRequest
     public string ActiveTemplateKey { get; set; } = string.Empty;
 
     public bool PrintWithSignatureAndSealByDefault { get; set; }
+    public bool? UseSellerVatWhenUnspecified { get; set; }
 
     [Required]
     public List<InvoiceDocumentTemplateRequest> Templates { get; set; } = new();

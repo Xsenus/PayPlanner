@@ -7746,6 +7746,69 @@ describe('CaseDetailPage', () => {
     }));
   });
 
+  async function previewTransfer(options: { existing?: boolean; uid?: string; event?: string; dirty?: boolean } = {}) {
+    const uid = '63RS0018-01-2025-003508-91';
+    const sourceUrl = 'https://first.example.sudrf.ru/modules.php?name=sud_delo';
+    const rows = await apiService.getCaseCourtInstances(15);
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      { ...rows[0], courtUrl: sourceUrl, judicialUid: uid },
+      options.existing ? { ...rows[1], id: 82, courtName: 'Ранее выбранный суд' } : rows[1], ...rows.slice(2),
+    ]);
+    const court = { id: 41, name: 'Областной суд', instance: 'appeal', instanceLabel: 'Апелляция',
+      url: 'https://regional.example.sudrf.ru/', createdAt: '2026-10-01T00:00:00Z', isActive: true, sortOrder: 1 };
+    vi.mocked(apiService.getCaseCourtDirectory).mockResolvedValue([
+      court, { ...court, id: 42, instance: 'first', name: 'Районный суд' },
+      { ...court, id: 43, isActive: false, name: 'Закрытый суд' },
+    ]);
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([{
+      providerKey: 'sudrf', sourceType: 'sudrf', sourceUrl, canFetch: true, instance: 'first', instanceLabel: 'Первая инстанция',
+      courtName: rows[0].courtName!, courtCaseNumber: rows[0].courtCaseNumber!, judicialUid: options.uid ?? uid.replaceAll('-', '—'),
+      requiresReview: false, differences: [], summary: '', title: 'Карточка для проверки перехода',
+      previewMilestones: [{ date: '2026-12-04', title: options.event ?? 'Направлено в вышестоящую инстанцию' }],
+    }]).mockResolvedValueOnce([]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    await screen.findByDisplayValue('Арбитражный суд Самарской области');
+    if (options.dirty) fireEvent.change(screen.getByPlaceholderText('33а-3390/2026'), { target: { value: 'Мои правки' } });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await screen.findByText('Карточка для проверки перехода');
+    return { uid, court };
+  }
+
+  it('prepares an appeal search with only the first-instance UID and requires a new court website', async () => {
+    const { uid, court } = await previewTransfer();
+    fireEvent.click(screen.getByRole('button', { name: 'Подготовить поиск в апелляции' }));
+    expect(screen.queryByText('Карточка для проверки перехода')).toBeNull();
+    const input = screen.getByPlaceholderText('https://...sudrf.ru/...') as HTMLInputElement;
+    expect(input.value).toBe('');
+    expect((screen.getByPlaceholderText('33а-3390/2026') as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText(uid) as HTMLInputElement).value).toBe(uid);
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    expect(apiService.searchCaseCourtSyncCases).toHaveBeenCalledTimes(1);
+    const websites = screen.getByLabelText(/Сайт суда из справочника/u, { selector: 'select' });
+    expect(websites.textContent).toContain(court.name);
+    expect(websites.textContent).not.toMatch(/Районный суд|Закрытый суд/u);
+    fireEvent.change(websites, { target: { value: String(court.id) } });
+    expect(input.value).toBe(court.url);
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await waitFor(() => expect(apiService.searchCaseCourtSyncCases).toHaveBeenLastCalledWith(15, {
+      sourceUrl: court.url, judicialUid: uid, courtCaseNumber: null, courtName: null, instance: 'appeal',
+    }));
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
+    expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { existing: true }, { uid: '63RS0018-01-2025-003508-92' }, { uid: '' },
+    { event: 'Жалоба подана' }, { dirty: true },
+  ])('protects the court instance from an unsafe transfer %j', async options => {
+    await previewTransfer(options);
+    expect(screen.queryByRole('button', { name: 'Подготовить поиск в апелляции' })).toBeNull();
+    if ('dirty' in options) expect((screen.getByPlaceholderText('33а-3390/2026') as HTMLInputElement).value).toBe('Мои правки');
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
+    expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
+  });
+
   it('does not include another instance details when searching an appeal court card', async () => {
     vi.mocked(apiService.getCaseV2).mockResolvedValueOnce(createCase({ judicialUid: 'UID-FIRST-ONLY' }));
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);

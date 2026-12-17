@@ -348,6 +348,44 @@ public partial class CasesV2ControllerTests
         Assert.Equal(2, await db.CaseJournalRevisions.CountAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaseJournal_PastedNumbersMatchOlderAndNewProceedingsWithoutRewritingHistory(bool legacy)
+    {
+        await using var db = await CreateContextAsync();
+        var (owner, id) = await JournalCaseAsync(db);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, canEdit: false);
+        var controller = CreateController(db, owner);
+        var pasted = EnforcementCommand() with { ProceedingNumber = "№ 123 / 26 / 54001–ип" };
+        var saved = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", pasted));
+        const string canonical = "123/26/54001-ИП";
+        var originalKey = legacy ? "№123/26/54001–ИП" : canonical;
+        var parent = await db.CaseJournalEntries.SingleAsync();
+        Assert.Equal(canonical, parent.NumberKey);
+        if (legacy)
+        {
+            parent.NumberKey = originalKey;
+            await db.SaveChangesAsync();
+        }
+
+        foreach (var term in new[] { canonical, "№123/26/54001‑ип", "123 / 26 / 54001—ИП" })
+        {
+            Assert.Equal(saved, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: term)).Items));
+            Assert.IsType<ConflictObjectResult>(await controller.SaveCaseJournal(id, "enforcement",
+                EnforcementCommand() with { ProceedingNumber = term }));
+        }
+
+        Assert.Equal(saved, SavedRevision(await controller.SaveCaseJournal(id, "enforcement", pasted)));
+        var followUp = pasted with { EntryId = saved.EntryId, ExpectedVersion = 1, OperationId = Guid.NewGuid(), Action = "Запрос" };
+        var updated = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", followUp));
+        Assert.Equal(2, updated.Version);
+        Assert.Equal(pasted.ProceedingNumber, updated.ProceedingNumber);
+        Assert.Equal(originalKey, (await db.CaseJournalEntries.AsNoTracking().SingleAsync()).NumberKey);
+        Assert.Equal(2, await db.CaseJournalRevisions.CountAsync());
+        Assert.Empty(await db.Payments.ToArrayAsync());
+    }
+
     [Fact]
     public async Task CaseJournal_FinancialAccessAndSeveralProceedingsDoNotPostPayments()
     {

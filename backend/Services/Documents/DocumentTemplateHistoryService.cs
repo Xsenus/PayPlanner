@@ -23,6 +23,7 @@ public static class DocumentTemplateHistoryService
         {
             ActiveTemplateKey = settings.ActiveTemplateKey,
             PrintWithSignatureAndSealByDefault = settings.PrintWithSignatureAndSealByDefault,
+            UseSellerVatWhenUnspecified = settings.UseSellerVatWhenUnspecified,
             Templates = settings.Templates.Select(template => new InvoiceDocumentTemplateRequest
             {
                 Key = template.Key,

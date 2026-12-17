@@ -2693,6 +2693,12 @@ public partial class InvoicesController : ControllerBase
         }
 
         var storage = InvoiceDocumentTemplateEngine.NormalizeRequest(request);
+        if (!request.UseSellerVatWhenUnspecified.HasValue)
+        {
+            // Older editors do not send the flag. Keep the administrator's saved preference.
+            storage.UseSellerVatWhenUnspecified = (await GetInvoiceDocumentTemplateSettingsAsync(ct)).UseSellerVatWhenUnspecified;
+        }
+
         var validationError = ValidateInvoiceDocumentTemplateSettings(storage);
         if (validationError is not null)
         {
@@ -3633,7 +3639,7 @@ public partial class InvoicesController : ControllerBase
         var settings = await GetInvoiceDocumentTemplateSettingsAsync(ct);
         var template = SelectInvoiceDocumentTemplate(settings, null);
         var mainCompany = await ResolveInvoiceSellerAsync(payment, await LoadMainCompanyAsync(ct), false, ct);
-        var html = await RenderInvoiceDocumentAsync(template.Html, payment, installmentContext, mainCompany, false, null, ct);
+        var html = await RenderInvoiceDocumentAsync(template.Html, payment, installmentContext, mainCompany, false, null, settings.UseSellerVatWhenUnspecified, ct);
         return Content(html, "text/html; charset=utf-8");
     }
 
@@ -3717,7 +3723,7 @@ public partial class InvoicesController : ControllerBase
         var imageOptions = DocumentImagePrintOptions.WithDefaults(defaults, true, documentSettings.PrintWithSignatureAndSealByDefault,
             includeSignatureAndSeal, includeLogo, includeSeal, includeSignature);
         var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
-            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, ct);
+            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, documentSettings.UseSellerVatWhenUnspecified, ct);
 
         if (normalizedFormat == "html")
         {
@@ -3792,7 +3798,7 @@ public partial class InvoicesController : ControllerBase
         var shouldIncludeSignatureAndSeal = includeSignatureAndSeal ?? documentSettings.PrintWithSignatureAndSealByDefault;
         var imageOptions = includeSignatureAndSeal.HasValue ? null : await _documentSeller.ReadImagePrintDefaultsAsync(payment, ct);
         var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
-            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, ct);
+            mainCompany, shouldIncludeSignatureAndSeal, imageOptions, documentSettings.UseSellerVatWhenUnspecified, ct);
 
         var documentNumber = payment.Invoice?.Number ?? payment.Account;
         byte[] bytes;
@@ -3941,7 +3947,7 @@ public partial class InvoicesController : ControllerBase
         var mainCompany = await ResolveInvoiceSellerAsync(payment, await LoadMainCompanyAsync(ct), true, ct);
         var imageOptions = await _documentSeller.ReadImagePrintDefaultsAsync(payment, ct);
         var documentHtml = await RenderInvoiceDocumentAsync(template.Html, payment, installmentDocumentContext,
-            mainCompany, documentSettings.PrintWithSignatureAndSealByDefault, imageOptions, ct);
+            mainCompany, documentSettings.PrintWithSignatureAndSealByDefault, imageOptions, documentSettings.UseSellerVatWhenUnspecified, ct);
         byte[] bytes;
         string fileName;
         string contentType;
@@ -4005,12 +4011,12 @@ public partial class InvoicesController : ControllerBase
 
     private async Task<string> RenderInvoiceDocumentAsync(string templateHtml, Payment payment,
         InvoiceDocumentInstallmentContext installmentContext, LegalEntity? mainCompany,
-        bool includeSignatureAndSeal, DocumentImagePrintOptions? imageOptions, CancellationToken ct)
+        bool includeSignatureAndSeal, DocumentImagePrintOptions? imageOptions, bool useSellerVatWhenUnspecified, CancellationToken ct)
     {
         var buyerClientId = InvoiceDocumentTemplateEngine.GetBuyerPassportClientId(payment);
         var includeBuyerPassport = buyerClientId is int clientId && await ClientPassportAccess.CanReadClientAsync(_db, User, clientId, ct);
         return InvoiceDocumentTemplateEngine.RenderForBuyer(templateHtml, payment, installmentContext.LineItems,
-            mainCompany, imageOptions is null && includeSignatureAndSeal, installmentContext.ScheduleHtml, imageOptions, includeBuyerPassport);
+            mainCompany, imageOptions is null && includeSignatureAndSeal, installmentContext.ScheduleHtml, imageOptions, includeBuyerPassport, useSellerVatWhenUnspecified);
     }
 
     private Task<byte[]> RenderInvoicePdfAsync(string documentHtml, CancellationToken ct)

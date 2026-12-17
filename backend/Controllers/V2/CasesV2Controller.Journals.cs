@@ -55,19 +55,14 @@ public partial class CasesV2Controller
         if (NormalizeOptional(search)?.ToUpperInvariant() is { } term)
         {
             var number = string.Concat(term.Where(ch => !char.IsWhiteSpace(ch)));
-            // A pasted enforcement number can contain a number sign and a typographic dash.
-            // Keep the original term for text matching and leave postal tracking numbers untouched.
-            if (kind == "enforcement")
-            {
-                var normalized = number.TrimStart('№').Replace('‐', '-').Replace('‑', '-').Replace('‒', '-')
-                    .Replace('–', '-').Replace('—', '-').Replace('−', '-');
-                if (normalized.Length > 0 && char.IsAsciiDigit(normalized[0])) number = normalized;
-            }
+            if (kind == "enforcement") number = NormalizeProceedingSearch(number);
+            var aliases = kind == "enforcement" ? ProceedingAliases(number) : Array.Empty<string>();
             // The number becomes immutable once assigned. Older untracked revisions must
             // not match a tracking number that was supplied after the event.
             query = query.Where(row => row.SearchText.Contains(term) ||
                 ((row.TrackingNumber != null || row.ProceedingNumber != null)
-                    && row.Entry.NumberKey != null && row.Entry.NumberKey.Contains(number)));
+                    && row.Entry.NumberKey != null
+                    && (row.Entry.NumberKey.Contains(number) || aliases.Contains(row.Entry.NumberKey))));
         }
         if (kind == "postal" && status != null && PostalStatuses.Active.Contains(status))
         {
@@ -92,6 +87,29 @@ public partial class CasesV2Controller
         if (items.Count > 0) total = Math.Max(total, offset + items.Count);
         var available = kind == "postal" && _postalTracking?.Value.IsConfigured == true;
         return Ok(new JournalPage(items, total, page, pageSize, allEvents, available));
+    }
+
+    private const string ProceedingSeparators = "-‐‑‒–—−";
+
+    private static string NormalizeProceedingSearch(string value)
+    {
+        var number = value.TrimStart('№');
+        if (number.Length == 0 || !char.IsAsciiDigit(number[0])) return value;
+        foreach (var separator in ProceedingSeparators) number = number.Replace(separator, '-');
+        return number;
+    }
+
+    // Older keys kept the optional sign and original dash. Match a bounded set
+    // of exact variants without changing history or treating a partial number as unique.
+    private static string[] ProceedingAliases(string number)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(number, @"\A[0-9]+/[0-9]{2}/[0-9]{5}-ИП\z"))
+            return [];
+        return ProceedingSeparators.SelectMany(separator =>
+        {
+            var key = number.Replace('-', separator);
+            return new[] { key, "№" + key };
+        }).ToArray();
     }
 
     [HttpPost("{id:int}/journals/{kind}")]
@@ -143,6 +161,24 @@ public partial class CasesV2Controller
                 return Conflict(new { message = "Документ изменился. Выберите его заново." });
         }
 
+        var numberKey = command.NumberKey;
+        if (kind == "enforcement" && numberKey != null)
+        {
+            var normalized = NormalizeProceedingSearch(numberKey);
+            var aliases = ProceedingAliases(normalized);
+            if (aliases.Length > 0)
+            {
+                if (command.EntryId == null && await _db.CaseJournalEntries.AsNoTracking().AnyAsync(entry =>
+                    entry.ClientCaseId == id && entry.Kind == kind && entry.NumberKey != null
+                        && aliases.Contains(entry.NumberKey), ct))
+                    return await ConflictOrReplayAsync();
+
+                // Keep the submitted text and request hash, use the canonical key
+                // for concurrent inserts protected by the existing unique index.
+                numberKey = normalized;
+            }
+        }
+
         string? previousStatus = null;
         if (command.EntryId is int entryId)
         {
@@ -165,7 +201,8 @@ public partial class CasesV2Controller
             }
             else if (command.OccurredAt < current.OccurredAt)
                 return BadRequest(new { message = "Новое событие не может быть раньше предыдущего." });
-            if (current.Entry.NumberKey != null && current.Entry.NumberKey != command.NumberKey)
+            if (current.Entry.NumberKey != null && current.Entry.NumberKey != command.NumberKey
+                && current.Entry.NumberKey != numberKey)
                 return BadRequest(new { message = "Номер зарегистрированной записи нельзя заменить. Создайте отдельную запись." });
 
             revision.Entry = current.Entry;
@@ -182,7 +219,7 @@ public partial class CasesV2Controller
                 || (command.Status == "tracking" && PostalStatuses.IsCarrierStatus(previousStatus))))
             return BadRequest(new { message = "Этот статус может установить только Почта России." });
 
-        revision.Entry.NumberKey = command.NumberKey;
+        revision.Entry.NumberKey ??= numberKey;
         revision.Entry.CurrentVersion = revision.Version;
         _db.CaseJournalRevisions.Add(revision);
         try

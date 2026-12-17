@@ -8822,13 +8822,19 @@ public partial class CasesV2Controller : ControllerBase
         CancellationToken ct)
     {
         var normalizedInstance = NormalizeCourtInstance(request?.Instance);
+        // The case summary may still describe a different court. Later instances
+        // use only the selected site's search fields, never the first court's number.
+        var laterInstance = normalizedInstance != "first";
         CourtSyncCaseSearchRequest ResolveSearch(ClientCase clientCase) => new(
-            NormalizeOptional(request?.SourceUrl) ?? NormalizeOptional(clientCase.CourtUrl),
-            NormalizeOptional(request?.CourtCaseNumber) ?? NormalizeOptional(clientCase.CourtCaseNumber),
+            NormalizeOptional(request?.SourceUrl) ?? (laterInstance ? null : NormalizeOptional(clientCase.CourtUrl)),
+            NormalizeOptional(request?.CourtCaseNumber) ?? (laterInstance ? null : NormalizeOptional(clientCase.CourtCaseNumber)),
             NormalizeOptional(request?.JudicialUid),
-            NormalizeOptional(request?.CourtName) ?? NormalizeOptional(clientCase.CourtName),
+            NormalizeOptional(request?.CourtName) ?? (laterInstance ? null : NormalizeOptional(clientCase.CourtName)),
             NormalizeOptional(request?.PartyName),
             normalizedInstance);
+
+        Task<ClientCaseCourtInstance?> ReadInstanceAsync() => _db.ClientCaseCourtInstances.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.ClientCaseId == id && item.Instance == normalizedInstance, ct);
 
         // Reuse the current-actor and case locks only for the short reads.
         // The external provider must never run inside a database transaction.
@@ -8841,7 +8847,12 @@ public partial class CasesV2Controller : ControllerBase
                 return await read(clientCase);
             }, ct);
 
-        var admission = await ReadCurrentAsync(clientCase => Task.FromResult<IActionResult>(Ok(ResolveSearch(clientCase))));
+        CourtBindingInstanceState? expectedInstance = null;
+        var admission = await ReadCurrentAsync(async clientCase =>
+        {
+            if (laterInstance) expectedInstance = CourtBindingInstanceState.Capture(await ReadInstanceAsync());
+            return Ok(ResolveSearch(clientCase));
+        });
         if (admission is not OkObjectResult { Value: CourtSyncCaseSearchRequest search }) return (ActionResult)admission;
         if (search.SourceUrl is null)
             return BadRequest(new { message = "Укажите ссылку на судебную карточку или страницу поиска суда." });
@@ -8868,9 +8879,10 @@ public partial class CasesV2Controller : ControllerBase
         {
             if (ResolveSearch(clientCase) != search)
                 return Conflict(new { message = "Судебные данные дела изменились во время поиска. Повторите поиск с актуальными данными." });
+            var currentCourtInstance = await ReadInstanceAsync();
+            if (laterInstance && CourtBindingInstanceState.Capture(currentCourtInstance) != expectedInstance)
+                return Conflict(new { message = "Сведения судебной инстанции изменились. Обновите дело и повторите поиск." });
             if (sourceError is not null) return BadRequest(new { message = sourceError });
-            var currentCourtInstance = await _db.ClientCaseCourtInstances.AsNoTracking()
-                .FirstOrDefaultAsync(item => item.ClientCaseId == id && item.Instance == normalizedInstance, ct);
             return Ok(results!.Select(item => MapCourtSyncSearchResult(clientCase, currentCourtInstance, item)).ToList());
         });
         return (ActionResult)response;

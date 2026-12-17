@@ -130,6 +130,73 @@ public partial class CasesV2ControllerTests
         await AssertCourtSearchDidNotWriteAsync(db);
     }
 
+    [Theory]
+    [InlineData("appeal")]
+    [InlineData("cassation")]
+    [InlineData("supreme")]
+    public async Task CourtSearchHttp_LaterInstanceRequiresOwnSiteAndNeverInheritsCaseSummary(string instance)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var provider = new CourtSearchProvider(() => Task.CompletedTask);
+        using var server = CourtSearchServer(db, user, provider);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", user.Id.ToString());
+        var url = $"/api/v2/cases/{clientCase.Id}/court-sync/search";
+        const string judicialUid = "63RS0018-01-2025-003508-91";
+        using var missing = await client.PostAsJsonAsync(url, new { instance, judicialUid });
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal(0, provider.Calls);
+
+        const string sourceUrl = "https://court.test/receiving";
+        using var result = await client.PostAsJsonAsync(url, new { instance, judicialUid, sourceUrl });
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal(new CourtSyncCaseSearchRequest(sourceUrl, null, judicialUid, null, null, instance), provider.LastRequest);
+        Assert.Equal(1, provider.Calls);
+        await AssertCourtSearchDidNotWriteAsync(db);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CourtSearchHttp_LaterInstanceChangedDuringLookupRequiresFreshPreview(bool existing, bool sourceError)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var appeal = new ClientCaseCourtInstance { ClientCaseId = clientCase.Id, Instance = "appeal", CourtName = "Исходный суд" };
+        if (existing)
+        {
+            db.ClientCaseCourtInstances.Add(appeal);
+            await db.SaveChangesAsync();
+        }
+        var provider = new CourtSearchProvider(async () =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            if (existing)
+            {
+                var updated = await db.ClientCaseCourtInstances.Where(row => row.Id == appeal.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.CourtName, "Обновлённый суд"));
+                Assert.Equal(1, updated);
+            }
+            else
+            {
+                appeal.CourtName = "Обновлённый суд";
+                db.ClientCaseCourtInstances.Add(appeal);
+                await db.SaveChangesAsync();
+            }
+        }, sourceError);
+        using var server = CourtSearchServer(db, user, provider);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", user.Id.ToString());
+        using var result = await client.PostAsJsonAsync($"/api/v2/cases/{clientCase.Id}/court-sync/search",
+            new { instance = "appeal", sourceUrl = "https://court.test/receiving" });
+        Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        Assert.DoesNotContain("private-source", await result.Content.ReadAsStringAsync());
+        Assert.Equal("Обновлённый суд", (await db.ClientCaseCourtInstances.AsNoTracking().SingleAsync()).CourtName);
+        await AssertCourtSearchDidNotWriteAsync(db);
+    }
+
     [Fact]
     public async Task CourtSearchHttp_CurrentInstanceAndUnrelatedCaseEditArePreserved()
     {
