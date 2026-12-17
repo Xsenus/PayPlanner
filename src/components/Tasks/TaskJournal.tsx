@@ -1927,6 +1927,7 @@ function isDirectDeadlineMoveBlocked(
   settings: TaskJournalSettingsDto,
   nextAuthorId = task.authorUserId,
   nextIsExecutor?: boolean,
+  nextStatus = task.status,
 ) {
   if (!userId || !settings.restrictExecutorDeadlineChanges) return false;
   const wasExecutor = isTaskExecutorForUser(task, userId);
@@ -1935,7 +1936,7 @@ function isDirectDeadlineMoveBlocked(
   if (!isAdmin || !wasExecutor || !willExecute || !task.authorUserId || task.authorUserId < 1 || nextAuthorId !== task.authorUserId) return true;
   return task.authorUserId === userId
     ? !settings.canDirectlyMoveSelfAssignedDeadline
-    : !settings.canDirectlyMoveOtherAuthorDeadline;
+    : !settings.canDirectlyMoveOtherAuthorDeadline || !isTaskJournalActive(task.status) || !isTaskJournalActive(nextStatus);
 }
 
 function taskDeadlineMoveRestriction(
@@ -6253,9 +6254,12 @@ export function TaskJournal({
         : undefined;
       if (revisionDueAt) {
         if (isDirectDeadlineMoveBlocked(task, currentUserId, isAdminUser, taskSettings)) {
-          toast.error(taskSettings.allowExecutorDeadlineChangeRequests
-            ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
-            : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.', 'Журнал задач');
+          const message = !isTaskJournalActive(task.status)
+            ? 'Сначала верните задачу в работу без изменения срока.'
+            : taskSettings.allowExecutorDeadlineChangeRequests
+              ? 'Для возврата на доработку запросите новый срок в карточке задачи.'
+              : 'Для возврата на доработку нужен новый срок. Запросы переноса отключены.';
+          toast.error(message, 'Журнал задач');
           openTaskEditor(task, { syncRoute: true });
           return;
         }
@@ -12365,8 +12369,19 @@ function TaskModal({
     state.task, currentUserId, isAdminUser, taskSettings, form.authorUserId,
     form.assigneeUserId === currentUserId || form.participants?.some((participant) =>
       participant.role === 'assignee' && participant.userId === currentUserId) === true,
+    form.status,
   ));
-  const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status));
+  const otherAuthorDeadline = Boolean(state?.task && isAdminUser && isPersistedDeadlineExecutor
+    && state.task.authorUserId && state.task.authorUserId > 0 && currentUserId !== state.task.authorUserId
+    && taskSettings.restrictExecutorDeadlineChanges && taskSettings.canDirectlyMoveOtherAuthorDeadline);
+  const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status)
+    && (!otherAuthorDeadline || isTaskJournalActive(form.status)));
+  const blocksClosingWithMovedDeadline = (next: TaskForm) => {
+    if (!otherAuthorDeadline || isTaskJournalActive(next.status) || !state?.task
+      || next.dueAt === toLocalInputValue(state.task.dueAt)) return false;
+    toast.error('Сначала сохраните новый срок активной задачи, затем измените статус.', 'Журнал задач');
+    return true;
+  };
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
     && !deadlineChangeRequests.some((request) => request.status === 'pending')
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
@@ -12376,7 +12391,9 @@ function TaskModal({
   ]));
   const deadlineRequestSaving = deadlineRequestOwner.busy;
   useEffect(() => setDeadlineRequestDialogScope(null), [deadlineRequestOwner.scope]);
-  const deadlineRestrictionHint = directDeadlineBlocked && deadlineTaskIsActive ? (
+  const deadlineRestrictionHint = otherAuthorDeadline && !deadlineTaskIsActive ? (
+    <p className="mt-1 text-xs text-slate-600">Срок можно изменить только у активной задачи, отдельно от её завершения или отмены.</p>
+  ) : directDeadlineBlocked && deadlineTaskIsActive ? (
     <p className="mt-1 text-xs text-slate-600">
       {taskSettings.allowExecutorDeadlineChangeRequests
         ? 'Исполнитель меняет срок через запрос переноса.'
@@ -12616,6 +12633,7 @@ function TaskModal({
   const saveWithStatus = async (status: TaskJournalStatus) => {
     const task = state?.task;
     let nextForm = withChangeComment({ ...form, status });
+    if (blocksClosingWithMovedDeadline(nextForm)) return;
     if (status === 'cancelled') {
       await saveTask(nextForm, task?.id);
       return;
@@ -12744,6 +12762,7 @@ function TaskModal({
 
   const handleSaveForm = async () => {
     let nextForm = withChangeComment();
+    if (blocksClosingWithMovedDeadline(nextForm)) return;
     const removedAllApproversFromActiveApproval = Boolean(
       state?.task
       && isTaskAwaitingApproval(state.task)

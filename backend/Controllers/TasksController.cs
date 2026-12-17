@@ -4586,7 +4586,7 @@ public class TasksController : ControllerBase
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
         var previousDueAt = entity.DueAt;
         var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, nextAuthorUserId, requestedExecutorIds.Contains(access.UserId));
-        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, previousDueAt, requestDueAt, request.ExpectedDueAt, move);
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt, request.ExpectedDueAt, move, nextStatus);
         if (deadlineRejection is not null) return deadlineRejection;
         var revisionDueAtValidation = ValidateRevisionDueAt(nextStatus, requestDueAt, DateTime.UtcNow);
         if (revisionDueAtValidation is not null)
@@ -4906,7 +4906,7 @@ public class TasksController : ControllerBase
         var deadlineExceptions = requestedDueAt != entity.DueAt && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
         var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId, IsTaskExecutor(entity, access.UserId));
-        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestedDueAt, request.ExpectedDueAt, move);
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity, requestedDueAt, request.ExpectedDueAt, move, nextStatus);
         if (deadlineRejection is not null) return deadlineRejection;
         if (requestedDueAt != entity.DueAt
             && !CanFullyModifyTask(
@@ -5319,7 +5319,7 @@ public class TasksController : ControllerBase
             var expectedDueAt = request.ExpectedDueAtById?.GetValueOrDefault(entity.Id);
             var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId,
                 assignee is null ? IsTaskExecutor(entity, access.UserId) : assignee.Id == access.UserId);
-            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt.Value, expectedDueAt, move) is not null)
+            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt.Value, expectedDueAt, move, nextStatus) is not null)
             {
                 deadlineSkipped++;
                 continue;
@@ -10128,9 +10128,10 @@ public class TasksController : ControllerBase
         settings.RestrictExecutorDeadlineChanges, settings.AllowExecutorDeadlineChangeRequests,
         settings.DeadlineChangeReviewerUserId, settings.DeadlineChangeAdminExceptionRoleIds, settings.DeadlineChangeAdminOtherAuthorRoleIds);
 
-    private static ConflictObjectResult? CheckDirectDeadlineChange(TaskDeadlinePolicy policy, DateTime current,
-        DateTime proposed, DateTime? expected, TaskDeadlinePolicy.MovePermission move)
+    private static ConflictObjectResult? CheckDirectDeadlineChange(TaskDeadlinePolicy policy, TaskJournalItem task,
+        DateTime proposed, DateTime? expected, TaskDeadlinePolicy.MovePermission move, string? nextStatus)
     {
+        var current = task.DueAt;
         if (proposed == current) return null;
         if (expected.HasValue && NormalizeUtcInstant(expected.Value) != current)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
@@ -10138,6 +10139,10 @@ public class TasksController : ControllerBase
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.DirectChangeMessage, code = "deadlineRequestRequired" });
         if (!expected.HasValue && policy.Restrict)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
+        if (move == TaskDeadlinePolicy.MovePermission.OtherAuthorException
+            && (!ActiveTaskStatuses.Contains(task.Status, StringComparer.OrdinalIgnoreCase)
+                || !ActiveTaskStatuses.Contains(nextStatus ?? task.Status, StringComparer.OrdinalIgnoreCase)))
+            return new ConflictObjectResult(new { message = "Перенос по этому исключению доступен только для активных задач.", code = "inactiveDeadlineMove" });
         return null;
     }
 

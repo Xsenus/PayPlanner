@@ -385,6 +385,69 @@ public partial class TasksControllerTests
         Assert.Equal("superseded", (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync(row => row.Id == request.Id)).Status);
     }
 
+    [Theory]
+    [InlineData("done", "done")]
+    [InlineData("cancelled", "cancelled")]
+    [InlineData("done", "inProgress")]
+    [InlineData("cancelled", "inProgress")]
+    [InlineData("inProgress", "done")]
+    [InlineData("inProgress", "cancelled")]
+    public async Task DirectDeadlinePolicy_OtherAuthorNeedsActiveTaskBeforeAndAfterMove(string before, string after)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "inactive-admin@example.test", "Исполнитель");
+        var author = await CreateTaskUserAsync(db, "inactive-author@example.test", "Автор", canEdit: true);
+        var task = await CreateTaskAsync(db, author.Id, (await CreateClientAsync(db, "Клиент")).Id, admin.Id);
+        var original = task.DueAt;
+        var revised = original.AddHours(2);
+        await EnableDirectDeadlinePolicyAsync(db, author.Id);
+        var notifications = new RecordingNotificationService();
+        var actor = CreateController(db, notifications, admin);
+        Assert.IsType<CreatedResult>((await actor.CreateDeadlineChangeRequest(task.Id, new()
+        {
+            RequestedDueAt = original.AddHours(1),
+            Reason = "Жду документы.",
+        }, default)).Result);
+        task.Status = before;
+        task.Result = "Подготовлено";
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>((await actor.UpdateSettings(new() { DeadlineChangeAdminOtherAuthorRoleIds = [admin.RoleId] }, default)).Result);
+        var historyCount = await db.TaskJournalComments.CountAsync();
+        var card = DeadlineCardUpdate(task, original, revised);
+        card.Status = after;
+        card.Result = task.Result;
+        card.CancellationReason = "Не требуется";
+        var rejected = Assert.IsType<ConflictObjectResult>((await actor.UpdateTask(task.Id, card, default)).Result);
+        Assert.Equal("inactiveDeadlineMove", System.Text.Json.JsonSerializer.SerializeToElement(rejected.Value).GetProperty("code").GetString());
+        Assert.IsType<ConflictObjectResult>((await actor.UpdateStatus(task.Id, new()
+        {
+            Status = after,
+            Result = task.Result,
+            CancellationReason = card.CancellationReason,
+            DueAt = revised,
+            ExpectedDueAt = original,
+        }, default)).Result);
+        var batch = Assert.IsType<OkObjectResult>((await actor.BulkUpdateTasks(new()
+        {
+            Ids = [task.Id],
+            Status = after == before ? null : after,
+            Result = task.Result,
+            CancellationReason = card.CancellationReason,
+            DueAt = revised,
+            ExpectedDueAtById = new() { [task.Id] = original },
+        }, default)).Result);
+        var counts = System.Text.Json.JsonSerializer.SerializeToElement(batch.Value);
+        Assert.Equal(1, counts.GetProperty("deadlineSkipped").GetInt32());
+        Assert.Equal(0, counts.GetProperty("updated").GetInt32());
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(before, saved.Status);
+        Assert.Equal(original, saved.DueAt);
+        Assert.Equal("pending", (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal(historyCount, await db.TaskJournalComments.CountAsync());
+        Assert.Empty(notifications.DeadlineChangeApprovedTaskIds);
+        Assert.Empty(notifications.DeadlineChangeRejectedTaskIds);
+    }
+
     [Fact]
     public async Task DirectDeadlinePolicy_FailedSupersessionRollsBackTaskAndHistory()
     {
