@@ -1,4 +1,4 @@
-import { normalizeCourtSearch } from '../../utils/courtSearch';
+import { normalizeCourtSearch, parseJudicialUid } from '../../utils/courtSearch';
 import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
 import { buildCaseUpdatePayload } from '../../utils/caseEditPayload';
@@ -1428,6 +1428,29 @@ function buildCourtInstanceDraft(instance?: ClientCaseCourtInstance | null): Cou
   };
 }
 
+function matchesCourtDraft<T extends CourtInstanceDraft | CourtComplaintDraft>(draft: T, initial: T) {
+  return (Object.keys(initial) as (keyof T)[]).every(key => draft[key] === initial[key]);
+}
+
+function courtTransferTarget(
+  result: ClientCaseCourtSyncSearchResult, source: ClientCaseCourtInstance | undefined, instances: ClientCaseCourtInstance[],
+  instanceDraft: CourtInstanceDraft, complaintDraft: CourtComplaintDraft,
+) {
+  if (!source || (source.instance !== 'first' && source.instance !== 'appeal')
+    || result.instance !== source.instance || !result.canFetch || result.providerKey !== 'sudrf'
+    || !result.previewMilestones?.some(event => event.title === 'Направлено в вышестоящую инстанцию')) return null;
+
+  const uid = parseJudicialUid(result.judicialUid ?? '');
+  if (!uid || uid !== parseJudicialUid(source.judicialUid ?? '')
+    || !matchesCourtDraft(instanceDraft, buildCourtInstanceDraft(source))
+    || !matchesCourtDraft(complaintDraft, buildCourtComplaintDraft(source.instance))) return null;
+  const target = instances.find(item => item.instance === getNextCourtInstance(source.instance));
+  // A movement on the source site is not proof of registration in the receiving court.
+  if (!target || target.clientCaseId !== source.clientCaseId || target.id || target.complaints?.length
+    || Object.values(buildCourtInstanceDraft(target)).some(value => value.trim())) return null;
+  return { target, uid };
+}
+
 function buildCourtComplaintDraft(instance = 'first', complaint?: ClientCaseCourtComplaint | null): CourtComplaintDraft {
   return {
     complaintType: complaint?.complaintType ?? (instance === 'cassation' ? 'supervisoryComplaint' : instance === 'appeal' ? 'cassationComplaint' : 'appealComplaint'),
@@ -2052,8 +2075,21 @@ function CaseDetailScreen({
     currentCourtRows.current.searchResults = results;
     setCourtSyncSearchResults(results);
   };
-  const changeCourtInstance = (instance: string) => {
+  const pendingCourtSearch = useRef<{ target: ClientCaseCourtInstance; uid: string } | null>(null);
+  const changeCourtInstance = (instance: string, result?: ClientCaseCourtSyncSearchResult) => {
     if (!courtContextIsCurrent() || childCaseOwner.busy || instance === activeCourtInstance) return;
+    if (result) {
+      const rows = currentCourtRows.current;
+      const source = rows.courtInstances.find(item => item.instance === activeCourtInstance);
+      const transfer = courtTransferTarget(result, source, rows.courtInstances, courtInstanceDraft, courtComplaintDraft);
+      if (!canEdit || !caseReadConfirmed.current || courtInstancesLoading || courtInstancesError
+        || !rows.searchResults.includes(result) || !transfer || transfer.target.clientCaseId !== caseId
+        || transfer.target.instance !== instance || editingCourtComplaint) return;
+      pendingCourtSearch.current = transfer;
+      setNotice('УИД подставлен только для поиска. Укажите сайт принимающего суда и нажмите «Найти». Стадия дела не изменилась.');
+    } else {
+      pendingCourtSearch.current = null;
+    }
     currentCourtRows.current.instance = instance;
     updateCourtSearchResults([]);
     setActiveCourtInstance(instance);
@@ -2134,6 +2170,7 @@ function CaseDetailScreen({
     setCourtInstances([]);
     setCourtInstancesLoading(true);
     setCourtInstancesError(null);
+    pendingCourtSearch.current = null;
     setActiveCourtInstance('first');
     setCourtInstanceDraft(buildCourtInstanceDraft(null));
     setCourtComplaintDraft(buildCourtComplaintDraft('first'));
@@ -2675,7 +2712,11 @@ function CaseDetailScreen({
 
   useEffect(() => {
     const selected = courtInstances.find((item) => item.instance === activeCourtInstance);
-    setCourtInstanceDraft(buildCourtInstanceDraft(selected ?? null));
+    const draft = buildCourtInstanceDraft(selected);
+    const transfer = pendingCourtSearch.current;
+    pendingCourtSearch.current = null;
+    if (transfer && transfer.target === selected) draft.judicialUid = transfer.uid;
+    setCourtInstanceDraft(draft);
     setCourtComplaintDraft(buildCourtComplaintDraft(activeCourtInstance));
     setEditingCourtComplaint(null);
     setCourtSyncSearchResults([]);
@@ -8537,7 +8578,7 @@ function CourtPanel({
   syncingCourt: boolean;
   searchingCourtSync: boolean;
   bindingCourtSyncSource: boolean;
-  onActiveCourtInstanceChange: (value: string) => void;
+  onActiveCourtInstanceChange: (value: string, result?: ClientCaseCourtSyncSearchResult) => void;
   onCourtInstanceDraftChange: (draft: CourtInstanceDraft) => void;
   onSearchCourtSyncCases: () => void;
   onBindCourtSyncCase: (result: ClientCaseCourtSyncSearchResult) => void;
@@ -8599,6 +8640,8 @@ function CourtPanel({
   const selectedActiveCourtEvents = selectedCourtEvents.filter((event) => (event.movementStatus || '').trim().toLowerCase() !== 'archived');
   const selectedArchivedCourtEventsCount = selectedCourtEvents.length - selectedActiveCourtEvents.length;
   const courtDirectoryForInstance = courtDirectory.filter((court) => court.instance === activeCourtInstance || (activeCourtInstance === 'supreme' && court.instance === 'supervision'));
+  const searchCourts = courtDirectoryForInstance.filter(court => court.isActive && court.url?.trim());
+  const transferAvailable = canEdit && !courtInstancesLoading && !courtInstancesError && !editingCourtComplaint;
   const [courtSafeModeExpanded, setCourtSafeModeExpanded] = useState(false);
   const [editingHearingOutcomeId, setEditingHearingOutcomeId] = useState<number | null>(null);
   const [hearingOutcomeDraft, setHearingOutcomeDraft] = useState<'postponed' | 'considered' | 'interim'>('considered');
@@ -9094,6 +9137,23 @@ function CourtPanel({
         <p className="mt-2 text-xs text-slate-600">
           Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции. Поиск выполняется только на этом сайте.
         </p>
+        {canEdit && !courtInstanceDraft.courtUrl.trim() && !courtInstanceDraft.courtId
+          && !courtInstanceDraft.courtName.trim() && searchCourts.length > 0 ? (
+          <label className="mt-2 block text-sm text-slate-700">
+            Сайт суда из справочника
+            <SystemSelect
+              value=""
+              disabled={busy || courtDirectoryLoading}
+              onChange={event => {
+                const court = searchCourts.find(item => String(item.id) === event.target.value);
+                if (court?.url) onCourtInstanceDraftChange({ ...courtInstanceDraft, courtUrl: court.url.trim() });
+              }}
+              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+              <option value="">Выберите суд или укажите ссылку вручную</option>
+              {searchCourts.map(court => <option key={court.id} value={court.id}>{court.name}</option>)}
+            </SystemSelect>
+          </label>
+        ) : null}
         <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(200px,0.5fr)_minmax(240px,0.6fr)]">
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Ссылка на источник</span>
@@ -9153,6 +9213,16 @@ function CourtPanel({
                         <p className="mt-2 text-slate-500">
                           До 20 последних событий. Стадию дела и получение листа нужно подтвердить отдельно.
                         </p>
+                        {transferAvailable && courtTransferTarget(result, selectedCourtInstance, courtInstances, courtInstanceDraft, courtComplaintDraft) ? (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <button type="button" disabled={busy || searchingCourtSync || bindingCourtSyncSource}
+                              className="rounded-lg border border-blue-200 px-3 py-2 font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                              onClick={() => onActiveCourtInstanceChange(getNextCourtInstance(activeCourtInstance), result)}>
+                              {activeCourtInstance === 'first' ? 'Подготовить поиск в апелляции' : 'Подготовить поиск в кассации'}
+                            </button>
+                            <span className="text-slate-600">Перенесётся только УИД. Суд и привязку карточки вы подтвердите отдельно.</span>
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                     {result.differences.length > 0 ? (

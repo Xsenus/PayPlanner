@@ -133,6 +133,42 @@ public class LineItemVatRenderingTests
         Assert.Contains("Без НДС;", legacy);
     }
 
+    [Theory]
+    [InlineData(null, false, "Ставка НДС не указана.", "Ставка не указана")]
+    [InlineData(null, true, "Без НДС.", "-")]
+    [InlineData("none", false, "Без НДС.", "-")]
+    [InlineData("0", true, "В том числе НДС (0%) — 0,00 руб.", "0,00")]
+    [InlineData("22", true, "В том числе НДС (22%) — 22,00 руб.", "22,00")]
+    public void OfferAndOrder_UseActualRateThenExplicitSellerFlag(string? rate, bool exempt, string clause, string orderVat)
+    {
+        var seller = new LegalEntity { ShortName = "Тест", VatWithoutVat = exempt, TaxSystem = "УСН" };
+        var payment = new Payment { Amount = 122m, Type = PaymentType.Income };
+        InvoiceLineItemDto[] items = [new() { Name = "A", Price = 122m, Quantity = 1, VatRate = rate }];
+        string Render(string html) => Plain(InvoiceDocumentTemplateEngine.RenderForBuyer(
+            html, payment, items, seller, false, null, null, includeBuyerPassport: false, useSellerVatWhenUnspecified: true));
+
+        var offer = Render(InvoiceDocumentTemplateEngine.OfferTemplateHtml);
+        Assert.Contains("5.1. " + clause, offer);
+        Assert.DoesNotContain("исполнитель применяет УСН", offer);
+        Assert.Equal(orderVat + "|122,00", Render("{{invoice.orderVatValue}}|{{invoice.total}}"));
+        Assert.Equal("5.1. Свой текст", Render("5.1. Свой текст"));
+    }
+
+    [Fact]
+    public void UnspecifiedVat_DoesNotDeclareExemptionOrOverrideExplicitRatesInQr()
+    {
+        var date = new DateTime(2026, 12, 17);
+        var missing = VatCalculator.Calculate([new VatLine(1m, 122m, null)]);
+        Assert.DoesNotContain("НДС", InvoiceDocumentTemplateEngine.BuildInvoiceQrPurpose(122m, date, "Тест", missing, true));
+        var mixed = VatCalculator.Calculate([new VatLine(1m, 122m, "22"), new VatLine(1m, 110m, "10")]);
+        Assert.Contains("НДС 32,00", InvoiceDocumentTemplateEngine.BuildInvoiceQrPurpose(232m, date, "Тест", mixed, true));
+
+        var offer = Plain(InvoiceDocumentTemplateEngine.RenderHtml(
+            "{{invoice.offerVatClause}}", new Payment { Amount = 232m, Type = PaymentType.Income },
+            [new() { Quantity = 1m, Price = 122m, VatRate = "22" }, new() { Quantity = 1m, Price = 110m, VatRate = "10" }], null, false));
+        Assert.Equal("В том числе НДС (22%, 10%) — 32,00 руб.", offer);
+    }
+
     [Fact]
     public void Invoice_ZeroRateIsNotTreatedAsNoVat()
     {

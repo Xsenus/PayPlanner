@@ -177,6 +177,21 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(api.saveCaseJournal).not.toHaveBeenCalled();
   });
 
+  it('waits for server search and offers no prefilled duplicate for a match beyond the displayed page', async () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: i + 10, entryId: i + 100, proceedingNumber: String(i) }));
+    api.getCaseJournal.mockResolvedValueOnce({ ...page(...items), total: 21 }).mockResolvedValueOnce(page(latest));
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByRole('button', { name: 'Вперёд' });
+    const search = '№ 12345 / 26 / 77032–ип';
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: search } });
+    expect(screen.queryByRole('button', { name: 'Добавить по введённому номеру' })).toBeNull();
+    await screen.findByText(latest.action);
+    expect(api.getCaseJournal).toHaveBeenLastCalledWith(42, 'enforcement',
+      expect.objectContaining({ search, page: 1 }), expect.any(AbortSignal));
+    expect(screen.queryByRole('button', { name: 'Добавить по введённому номеру' })).toBeNull();
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
   it('keeps source checks available to readers without enabling creation', async () => {
     api.getCaseJournal.mockResolvedValue(page());
     render(<CaseEnforcementJournal {...props} canEdit={false} />);

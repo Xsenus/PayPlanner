@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -632,6 +632,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.981', release981InstalledRevision, '1.14.982', '2026-12-16-payplanner-postal-pause', 2, 274],
   ['1.14.982-881005871', testSpeedInstalledRevision, '1.14.983', '2026-12-16-payplanner-invoice-view', 1, 274],
   ['1.14.983-9b91fa9ee', viteInstalledRevision, '1.14.984', '2026-12-17-payplanner-hearing-attendance', 9, 274],
+  ['1.14.984', release984InstalledRevision, '1.14.985', '2026-12-17-payplanner-court-lookup-offer-vat', 5, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -842,8 +843,13 @@ test('1.14.983 preserves the installed migration rows and appends only the invoi
 });
 
 test('1.14.984 preserves the installed migration rows and appends only the hearing release', () => {
-  checkReleaseWithoutMigration('1.14.983-9b91fa9ee', '1.14.983-046ee33af', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.983-9b91fa9ee', '1.14.983-046ee33af', catalogStartingAt('2026-12-17-payplanner-hearing-attendance'),
     catalogStartingAt('2026-12-16-payplanner-invoice-view'));
+});
+
+test('1.14.985 preserves the installed migration rows and appends only the court and VAT release', () => {
+  checkReleaseWithoutMigration('1.14.984', '1.14.983-9b91fa9ee', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-17-payplanner-hearing-attendance'));
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {

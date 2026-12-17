@@ -94,6 +94,7 @@ public static class InvoiceDocumentTemplateEngine
         {
             ActiveTemplateKey = activeTemplateKey,
             PrintWithSignatureAndSealByDefault = normalizedStorage.PrintWithSignatureAndSealByDefault,
+            UseSellerVatWhenUnspecified = normalizedStorage.UseSellerVatWhenUnspecified,
             Templates = templates,
             Tokens = GetAvailableTokens(),
             DefaultTemplateHtml = DefaultTemplateHtml,
@@ -120,6 +121,7 @@ public static class InvoiceDocumentTemplateEngine
         {
             ActiveTemplateKey = request.ActiveTemplateKey.Trim(),
             PrintWithSignatureAndSealByDefault = request.PrintWithSignatureAndSealByDefault,
+            UseSellerVatWhenUnspecified = request.UseSellerVatWhenUnspecified ?? false,
             StandardTemplateFingerprint = ResolveManagedStandardTemplateFingerprint(
                 standardTemplate?.Html,
                 currentFingerprint: null),
@@ -175,10 +177,10 @@ public static class InvoiceDocumentTemplateEngine
     internal static string RenderForBuyer(
         string templateHtml, Payment payment, IReadOnlyCollection<InvoiceLineItemDto> lineItems,
         LegalEntity? mainCompany, bool includeSignatureAndSeal, string? installmentScheduleHtml,
-        DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport)
+        DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport, bool useSellerVatWhenUnspecified = false)
     {
         var model = BuildRenderModel(payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml,
-            imageOptions, includeBuyerPassport);
+            imageOptions, includeBuyerPassport, useSellerVatWhenUnspecified);
         var rendered = RenderLineItems(templateHtml, model.LineItems);
         return ReplaceTokens(rendered, model.Tokens);
     }
@@ -204,6 +206,9 @@ public static class InvoiceDocumentTemplateEngine
             new() { Key = "invoice.totalWords", Category = "Счет", Description = "Итого прописью", IsRepeating = false },
             new() { Key = "invoice.itemsCount", Category = "Счет", Description = "Количество наименований в счете", IsRepeating = false },
             new() { Key = "invoice.vatText", Category = "Счет", Description = "Строка по НДС", IsRepeating = false },
+            new() { Key = "invoice.offerVatClause", Category = "Счет", Description = "Текст пункта об НДС для оферты по данным счета", IsRepeating = false },
+            new() { Key = "invoice.orderVatLabel", Category = "Счет", Description = "Подпись строки НДС в заказе", IsRepeating = false },
+            new() { Key = "invoice.orderVatValue", Category = "Счет", Description = "Сумма или отметка НДС в заказе", IsRepeating = false },
             new() { Key = "invoice.installmentScheduleHtml", Category = "Счет", Description = "HTML-блок графика платежей (если есть рассрочка)", IsRepeating = false },
             new() { Key = "invoice.qrCodeHtml", Category = "Счет", Description = "HTML-блок QR-кода для оплаты", IsRepeating = false },
             new() { Key = "seller.shortName", Category = "Продавец", Description = "Краткое название продавца", IsRepeating = false },
@@ -271,7 +276,8 @@ public static class InvoiceDocumentTemplateEngine
         bool includeSignatureAndSeal,
         string? installmentScheduleHtml,
         DocumentImagePrintOptions? imageOptions,
-        bool includeBuyerPassport)
+        bool includeBuyerPassport,
+        bool useSellerVatWhenUnspecified)
     {
         var invoiceDate = PaymentDomainService.NormalizeLocalDate(payment.Invoice?.Date ?? payment.AccountDate ?? payment.Date);
         var dueDate = PaymentDomainService.NormalizeLocalDate(payment.Date);
@@ -306,16 +312,17 @@ public static class InvoiceDocumentTemplateEngine
         var chiefAccountantPosition = !string.IsNullOrWhiteSpace(chiefAccountant?.Position)
             ? chiefAccountant!.Position!
             : "Главный (старший) бухгалтер";
-        var qrCodeHtml = BuildInvoiceQrCodeHtml(seller, total, invoiceDate, number, vatTotals);
+        var unspecifiedVat = useSellerVatWhenUnspecified && !vatTotals.HasRates && !seller.IsVatExempt;
+        var qrCodeHtml = BuildInvoiceQrCodeHtml(seller, total, invoiceDate, number, vatTotals, unspecifiedVat);
         var hasInstallmentSchedule = !string.IsNullOrWhiteSpace(installmentScheduleHtml);
-        var vatText = ResolveVatText(seller);
+        var vatText = unspecifiedVat ? "Ставка не указана" : ResolveVatText(seller);
         var lineItemVat = ResolveLineItemVat(seller);
         var orderSellerPosition = sellerLegalEntity is null ? string.Empty : directorPosition;
         var orderSellerSignatory = sellerLegalEntity is null ? seller.ShortName : directorShortName;
         // Если у позиций задана ставка НДС, документ считается построчно; иначе — прежние правила по признаку продавца.
         var withoutVat = vatTotals.HasRates ? vatTotals.AllWithoutVat : seller.IsVatExempt;
-        var orderVatLabel = withoutVat ? "Без налога (НДС):" : "В том числе НДС:";
-        var orderVatValue = withoutVat ? "-" : (vatTotals.HasRates ? FormatMoney(vatTotals.Vat) : "0,00");
+        var orderVatLabel = unspecifiedVat ? "НДС:" : withoutVat ? "Без налога (НДС):" : "В том числе НДС:";
+        var orderVatValue = unspecifiedVat ? vatText : withoutVat ? "-" : (vatTotals.HasRates ? FormatMoney(vatTotals.Vat) : "0,00");
         if (vatTotals.HasRates)
         {
             vatText = vatTotals.AllWithoutVat ? "Без НДС" : $"В том числе НДС {FormatMoney(vatTotals.Vat)}";
@@ -353,6 +360,7 @@ public static class InvoiceDocumentTemplateEngine
                 ["invoice.totalWords"] = Encode(SpellMoney(total)),
                 ["invoice.itemsCount"] = Encode(normalizedLineItems.Count.ToString(CultureInfo.InvariantCulture)),
                 ["invoice.vatText"] = Encode(vatText),
+                ["invoice.offerVatClause"] = Encode(OfferVatClause(normalizedLineItems, vatTotals, seller, unspecifiedVat)),
                 ["invoice.orderVatLabel"] = Encode(orderVatLabel),
                 ["invoice.orderVatValue"] = Encode(orderVatValue),
                 ["invoice.qrCodeHtml"] = qrCodeHtml,
@@ -1238,13 +1246,31 @@ public static class InvoiceDocumentTemplateEngine
         return $"<img src=\"{dataUrl}\" alt=\"{Encode(alt)}\" class=\"{cssClass}\" />";
     }
 
-    internal static string BuildInvoiceQrPurpose(decimal total, DateTime invoiceDate, string invoiceNumber, VatTotals vatTotals)
+    private static string OfferVatClause(
+        IEnumerable<InvoiceLineItemDto> items, VatTotals totals, SellerInfo seller, bool unspecifiedVat)
     {
-        // Preserve existing payment instructions for invoices without explicit line rates.
+        if (!totals.HasRates)
+        {
+            if (seller.IsVatExempt) return "Без НДС.";
+            return unspecifiedVat ? "Ставка НДС не указана." : "Условия по НДС указаны в счете.";
+        }
+
+        if (totals.AllWithoutVat) return "Без НДС.";
+        var rates = items.Select(item => VatRates.Normalize(item.VatRate))
+            .Where(rate => rate is not null && rate != VatRates.None)
+            .Distinct().Select(VatRates.Label);
+        return $"В том числе НДС ({string.Join(", ", rates)}) — {FormatMoney(totals.Vat)} руб.";
+    }
+
+    internal static string BuildInvoiceQrPurpose(
+        decimal total, DateTime invoiceDate, string invoiceNumber, VatTotals vatTotals, bool unspecifiedVat = false)
+    {
+        var purpose = $"Оплата счета №{invoiceNumber} от {FormatDate(invoiceDate)} на сумму {FormatMoney(total)} руб.";
+        if (unspecifiedVat && !vatTotals.HasRates) return purpose;
         var vat = vatTotals.HasRates && !vatTotals.AllWithoutVat
             ? $"в том числе НДС {FormatMoney(vatTotals.Vat)} руб."
             : "без НДС";
-        return $"Оплата счета №{invoiceNumber} от {FormatDate(invoiceDate)} на сумму {FormatMoney(total)} руб. ({vat})";
+        return $"{purpose} ({vat})";
     }
 
     private static string BuildInvoiceQrCodeHtml(
@@ -1252,7 +1278,8 @@ public static class InvoiceDocumentTemplateEngine
         decimal total,
         DateTime invoiceDate,
         string invoiceNumber,
-        VatTotals vatTotals)
+        VatTotals vatTotals,
+        bool unspecifiedVat)
     {
         if (string.IsNullOrWhiteSpace(seller.AccountNumber)
             || string.IsNullOrWhiteSpace(seller.BankName)
@@ -1262,7 +1289,7 @@ public static class InvoiceDocumentTemplateEngine
             return string.Empty;
         }
 
-        var purpose = BuildInvoiceQrPurpose(total, invoiceDate, invoiceNumber, vatTotals);
+        var purpose = BuildInvoiceQrPurpose(total, invoiceDate, invoiceNumber, vatTotals, unspecifiedVat);
         var qrPayload =
             "ST00012"
             + $"|Name={seller.FullName}"
@@ -1400,6 +1427,7 @@ public static class InvoiceDocumentTemplateEngine
         {
             ActiveTemplateKey = storage.ActiveTemplateKey,
             PrintWithSignatureAndSealByDefault = storage.PrintWithSignatureAndSealByDefault,
+            UseSellerVatWhenUnspecified = storage.UseSellerVatWhenUnspecified,
             StandardTemplateFingerprint = string.IsNullOrWhiteSpace(storage.StandardTemplateFingerprint)
                 ? null
                 : storage.StandardTemplateFingerprint.Trim(),
@@ -1610,6 +1638,7 @@ public static class InvoiceDocumentTemplateEngine
     {
         public string ActiveTemplateKey { get; set; } = string.Empty;
         public bool PrintWithSignatureAndSealByDefault { get; set; }
+        public bool UseSellerVatWhenUnspecified { get; set; }
         public string? StandardTemplateFingerprint { get; set; }
         public List<InvoiceDocumentTemplateStorageItem> Templates { get; set; } = new();
     }
@@ -2504,7 +2533,7 @@ public static class InvoiceDocumentTemplateEngine
         <div class="offer-clause">4.3.6. Произвести своевременную и полную оплату услуг Исполнителя в течение 10 календарных дней с даты формирования Счета-договора.</div>
 
         <div class="offer-heading">5. Оплата услуг</div>
-        <div class="offer-clause">5.1. Стоимость Услуг не включает НДС (НДС не облагается) исполнитель применяет УСН.</div>
+        <div class="offer-clause">5.1. {{invoice.offerVatClause}}</div>
         <div class="offer-clause">5.2. Стоимость Услуги определяется исходя из задания Заказчика, согласно стоимости по каждой услуге, определенной Исполнителем.</div>
         <div class="offer-clause offer-page-break-before offer-payment-page">5.3. Оплата услуг осуществляется в рублях путем перечисления соответствующих денежных средств на расчетный счет Исполнителя.</div>
         <div class="offer-clause">5.4. При оплате ссылка на номер и дату Счета-договора обязательны.</div>

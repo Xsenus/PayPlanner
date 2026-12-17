@@ -5,6 +5,7 @@ import type { InvoiceDocumentTemplateDto, InvoiceDocumentTemplateSettingsDto } f
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { DocumentTemplateHistoryPanel } from './DocumentTemplateHistoryPanel';
 
 function slugifyTemplateKey(value: string) {
@@ -61,7 +62,12 @@ const PREVIEW_TOKENS: Record<string, string> = {
   'invoice.total': '11 000,00',
   'invoice.totalWords': 'Одиннадцать тысяч рублей 00 копеек',
   'invoice.itemsCount': '2',
-  'invoice.vatText': 'Без налога (НДС): —',
+  'invoice.vatText': 'Без НДС',
+  'invoice.offerVatClause': 'Без НДС.',
+  'invoice.netTotal': '11 000,00',
+  'invoice.subTotal': '11 000,00',
+  'invoice.orderVatLabel': 'Без налога (НДС)',
+  'invoice.orderVatValue': '—',
   'invoice.qrCodeHtml': '<img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=demo" alt="QR-код" style="display:block;width:150px;height:150px;margin-left:auto;object-fit:contain;" />',
   'seller.shortName': 'ИП Кожеваткин А.В.',
   'seller.fullName': 'Индивидуальный предприниматель Кожеваткин Андрей Владимирович',
@@ -121,6 +127,27 @@ function escapeHtml(value: string) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+const OFFER_VAT_TOKEN = '{{invoice.offerVatClause}}';
+
+// Keep the existing, versioned HTML as the single source of truth. Do not
+// serialize the whole document or replace custom markup and unknown tokens.
+function offerVatField(html: string) {
+  const prefix = '<div class="offer-clause">5.1. ';
+  const start = html.indexOf(prefix);
+  if (start === -1 || start !== html.lastIndexOf(prefix)) return null;
+  const from = start + prefix.length;
+  const end = html.indexOf('</div>', from);
+  if (end < from || end - from > 4096) return null;
+  const raw = html.slice(from, end);
+  if (/[<>\r\n]/u.test(raw) || raw.replaceAll(OFFER_VAT_TOKEN, '').includes('{{')) return null;
+  const text = raw.replaceAll(OFFER_VAT_TOKEN, '{НДС}').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'").replaceAll('&#123;', '{').replaceAll('&#125;', '}').replaceAll('&amp;', '&');
+  const encode = (text: string) => text.split('{НДС}')
+    .map(part => escapeHtml(part).replaceAll('{', '&#123;').replaceAll('}', '&#125;')).join(OFFER_VAT_TOKEN);
+  if (encode(text) !== raw) return null;
+  return { text, update: (next: string) => html.slice(0, from) + encode(next) + html.slice(end) };
 }
 
 function renderTemplatePreview(templateHtml: string, includeSignatureAndSeal: boolean) {
@@ -264,6 +291,7 @@ export function InvoiceDocumentTemplateSettings() {
     () => settings?.templates.find((item) => item.key === selectedTemplateKey) ?? null,
     [selectedTemplateKey, settings],
   );
+  const offerVat = useMemo(() => selectedTemplate ? offerVatField(selectedTemplate.html) : null, [selectedTemplate]);
   const previewHtml = useMemo(
     () => (selectedTemplate && settings ? renderTemplatePreview(selectedTemplate.html, settings.printWithSignatureAndSealByDefault) : ''),
     [selectedTemplate, settings],
@@ -416,6 +444,12 @@ export function InvoiceDocumentTemplateSettings() {
   const saveTemplates = async () => {
     if (!settings) return;
 
+    const emptyClause = settings.templates.find(template => offerVatField(template.html)?.text.trim() === '');
+    if (emptyClause) {
+      setSelectedTemplateKey(emptyClause.key);
+      setError('Заполните пункт 5.1 оферты или выберите подстановку НДС из счёта.');
+      return;
+    }
     const approved = await confirm({
       title: 'Сохранить шаблоны печати',
       description: 'Сохранить текущие настройки печатных шаблонов счетов?',
@@ -431,6 +465,7 @@ export function InvoiceDocumentTemplateSettings() {
       const response = await apiService.updateInvoiceDocumentTemplateSettings({
         activeTemplateKey: settings.activeTemplateKey,
         printWithSignatureAndSealByDefault: settings.printWithSignatureAndSealByDefault,
+        useSellerVatWhenUnspecified: settings.useSellerVatWhenUnspecified,
         templates: settings.templates,
       });
       setSettings(response);
@@ -571,6 +606,22 @@ export function InvoiceDocumentTemplateSettings() {
               С подписью и печатью
             </button>
           </div>
+          <label className="mt-4 flex items-center gap-2 text-sm font-medium text-slate-900">
+            <SystemCheckbox
+              checked={settings.useSellerVatWhenUnspecified ?? false}
+              disabled={loading || saving}
+              onChange={event => {
+                const checked = event.target.checked;
+                setSettings(prev => prev ? { ...prev, useSellerVatWhenUnspecified: checked } : prev);
+              }}
+            />
+            Если ставки не заданы, брать «Без НДС» только из реквизитов продавца
+          </label>
+          <p className="mt-1 text-xs text-slate-600">
+            Если отметки в реквизитах нет, в счёте и заказе будет «Ставка не указана», а в QR не будет пометки о НДС.
+            При выключенной настройке для пустых ставок сохраняется прежняя печать и «без НДС» в QR.
+            Указанные в позициях ставки, включая 0%, имеют приоритет.
+          </p>
         </div>
       ) : null}
 
@@ -772,6 +823,31 @@ export function InvoiceDocumentTemplateSettings() {
                       className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
                     />
                   </label>
+
+                  {offerVat ? (
+                    <div className="mt-4 space-y-2">
+                      <label className="block text-sm font-medium text-slate-800">
+                        Пункт 5.1 оферты об НДС
+                        <input type="text" maxLength={500} disabled={saving}
+                          value={offerVat.text}
+                          onChange={event => updateSelectedTemplate({ html: offerVat.update(event.target.value) })}
+                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                      </label>
+                      <p className="text-xs text-slate-600">
+                        Метка {'{НДС}'} подставляет текст из счёта, включая ставки и сумму налога.
+                        Без метки во всех счетах по этому шаблону будет одинаковый текст.
+                      </p>
+                      <button type="button" disabled={saving || offerVat.text === '{НДС}'}
+                        onClick={() => updateSelectedTemplate({ html: offerVat.update('{НДС}') })}
+                        className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-700 disabled:opacity-50">
+                        Заменить пункт данными счёта
+                      </button>
+                    </div>
+                  ) : selectedTemplate.key === 'invoice-offer' ? (
+                    <p className="mt-3 text-sm text-slate-600">
+                      У оферты своя разметка. Чтобы подставлять условия по НДС, добавьте в HTML метку {OFFER_VAT_TOKEN}.
+                    </p>
+                  ) : null}
 
                   <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                     Пока шаблон редактируется как HTML. Word/DOCX-шаблоны в этот блок еще не подключены.

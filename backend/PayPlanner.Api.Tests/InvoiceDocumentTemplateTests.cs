@@ -42,6 +42,31 @@ public partial class InvoiceDocumentTemplateTests
     }
 
     [Fact]
+    public async Task SellerVatOption_SurvivesOlderEditorAndVersionRestore()
+    {
+        await using var db = await CreateContextAsync();
+        var controller = CreateController(db, isAdmin: true);
+        var request = new InvoiceDocumentTemplateSettingsRequest
+        {
+            ActiveTemplateKey = "custom-test",
+            UseSellerVatWhenUnspecified = true,
+            Templates = [new() { Key = "custom-test", Name = "Тест", Html = "<html><body>{{invoice.number}}</body></html>" }],
+        };
+        await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        request.UseSellerVatWhenUnspecified = null;
+        var saved = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(saved.Result).Value).UseSellerVatWhenUnspecified);
+
+        var history = await controller.GetDocumentTemplateHistory(CancellationToken.None);
+        var versions = Assert.IsAssignableFrom<IReadOnlyList<DocumentTemplateVersionDto>>(Assert.IsType<OkObjectResult>(history.Result).Value);
+        var configured = versions.Single(version => version.Revision == 2);
+        request.UseSellerVatWhenUnspecified = false;
+        await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        var restored = await controller.RestoreDocumentTemplateVersion(configured.Id, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(restored.Result).Value).UseSellerVatWhenUnspecified);
+    }
+
+    [Fact]
     public async Task DocumentTemplateHistory_StoresBaseline_Deduplicates_AndRestores()
     {
         await using var db = await CreateContextAsync();

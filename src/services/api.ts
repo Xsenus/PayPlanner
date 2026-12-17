@@ -2319,6 +2319,7 @@ export interface InvoiceDocumentTemplateTokenDto {
 export interface InvoiceDocumentTemplateSettingsDto {
   activeTemplateKey: string;
   printWithSignatureAndSealByDefault: boolean;
+  useSellerVatWhenUnspecified?: boolean;
   templates: InvoiceDocumentTemplateDto[];
   tokens: InvoiceDocumentTemplateTokenDto[];
   defaultTemplateHtml: string;
@@ -5503,7 +5504,7 @@ export class ApiService {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/invoices/document-template-settings');
   }
 
-  async updateInvoiceDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault'>) {
+  async updateInvoiceDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault' | 'useSellerVatWhenUnspecified'>) {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/invoices/document-template-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),

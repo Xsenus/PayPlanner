@@ -1294,6 +1294,14 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_vite_installation_admits_only_the_hearing_release(self):
         self.check_installed_983('1.14.983-9b91fa9ee', proof.VITE_INSTALLED_REVISION, '1.14.984')
 
+    def test_hearing_installation_admits_only_the_followup_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        for source in ('1.14.979', '1.14.980', '1.14.981', '1.14.982-881005871', '1.14.983-9b91fa9ee'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{source}-installed.json'))
+            self.add_seed(previous['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.984', proof.HEARING_INSTALLED_REVISION, '1.14.985')
+
     def test_installed_983_preserves_all_rows_without_replaying_the_invoice_view_release(self):
         self.check_installed_983('1.14.983', proof.INVOICE_VIEW_INSTALLED_REVISION)
 
