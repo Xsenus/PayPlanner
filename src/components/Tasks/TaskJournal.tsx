@@ -955,6 +955,10 @@ function getDeadlineChangeRequestStatusClass(status: string) {
 }
 
 function getDeadlineChangeRequestActionLabel(request: TaskJournalDeadlineChangeRequest) {
+  if (request.status === 'superseded') {
+    return 'Срок изменён напрямую, без решения по запросу';
+  }
+
   if (request.status === 'pending') {
     return request.reviewerName
       ? `Ожидает решения: ${request.reviewerName}`

@@ -354,6 +354,29 @@ describe('TaskJournal', () => {
     }
   });
 
+  it.each(['legacy', 'modern'] as const)('keeps the superseded request in %s history without blocking a fresh one', async taskCardWindowMode => {
+    authState.isAdmin = false;
+    apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{
+      id: 909, taskJournalItemId: 101, requestedByUserId: 7, requestedByName: 'Исполнитель', reviewerUserId: 8,
+      reviewerName: 'Постановщик', currentDueAt: todayAt(18), requestedDueAt: todayAt(20), reason: 'Ожидаю документы',
+      status: 'superseded', requiresIndependentReviewer: true, createdAt: todayAt(12), updatedAt: todayAt(13),
+    }]);
+    await renderJournal([createTask({ authorUserId: 8, assigneeUserId: 7, dueAt: todayAt(18) })], {
+      settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true, allowExecutorDeadlineChangeRequests: true },
+    });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const section = within(await screen.findByTestId('task-deadline-change-requests'));
+    expect(section.getByText('Заменено')).toBeTruthy();
+    expect(section.getByText('Срок изменён напрямую, без решения по запросу')).toBeTruthy();
+    expect(section.queryByText('Решение зафиксировано')).toBeNull();
+    expect(section.queryByRole('button', { name: /Рассмотреть запрос/u })).toBeNull();
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.click(card.getByRole('button', { name: 'Запросить перенос срока' }));
+    expect(await screen.findByLabelText('Новый срок для запроса переноса')).toBeTruthy();
+    expect(apiMock.createTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+  });
+
   it('shows deadline change requests in the task card', async () => {
     apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([
       {

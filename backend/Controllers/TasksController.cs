@@ -4584,8 +4584,9 @@ public class TasksController : ControllerBase
         var deadlinePolicy = CreateDeadlinePolicy(settings);
         var deadlineExceptions = requestDueAt != entity.DueAt && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
-        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt, request.ExpectedDueAt,
-            deadlinePolicy.RestrictsDirectMove(entity, access.UserId, deadlineExceptions, nextAuthorUserId, requestedExecutorIds.Contains(access.UserId)));
+        var previousDueAt = entity.DueAt;
+        var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, nextAuthorUserId, requestedExecutorIds.Contains(access.UserId));
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, previousDueAt, requestDueAt, request.ExpectedDueAt, move);
         if (deadlineRejection is not null) return deadlineRejection;
         var revisionDueAtValidation = ValidateRevisionDueAt(nextStatus, requestDueAt, DateTime.UtcNow);
         if (revisionDueAtValidation is not null)
@@ -4664,7 +4665,9 @@ public class TasksController : ControllerBase
         }
 
         List<TaskJournalDeadlineChangeRequest> pendingDeadlineRequests = [];
-        if (authorChanged || settings.RestrictExecutorDeadlineChanges && !originalExecutorIds.SetEquals(requestedExecutorIds))
+        if (move == TaskDeadlinePolicy.MovePermission.OtherAuthorException && requestDueAt != previousDueAt)
+            await SupersedeDeadlineRequestsAsync(new() { [id] = (previousDueAt, requestDueAt) }, access, updatedAt, ct);
+        else if (authorChanged || settings.RestrictExecutorDeadlineChanges && !originalExecutorIds.SetEquals(requestedExecutorIds))
         {
             pendingDeadlineRequests = await _db.TaskJournalDeadlineChangeRequests
                 .Where(item => item.TaskJournalItemId == entity.Id && item.Status == "pending")
@@ -4902,8 +4905,8 @@ public class TasksController : ControllerBase
         var deadlinePolicy = CreateDeadlinePolicy(settings);
         var deadlineExceptions = requestedDueAt != entity.DueAt && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
-        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestedDueAt, request.ExpectedDueAt,
-            deadlinePolicy.RestrictsDirectMove(entity, access.UserId, deadlineExceptions));
+        var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId, IsTaskExecutor(entity, access.UserId));
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestedDueAt, request.ExpectedDueAt, move);
         if (deadlineRejection is not null) return deadlineRejection;
         if (requestedDueAt != entity.DueAt
             && !CanFullyModifyTask(
@@ -5054,6 +5057,8 @@ public class TasksController : ControllerBase
             };
             _db.TaskStatusNotificationOutboxes.Add(statusNotification);
         }
+        if (dueAtChanged && move == TaskDeadlinePolicy.MovePermission.OtherAuthorException)
+            await SupersedeDeadlineRequestsAsync(new() { [id] = (oldDueAt, requestedDueAt) }, access, DateTime.UtcNow, ct);
         await _db.SaveChangesAsync(ct);
         await statusLease.CommitAsync(ct);
         await SynchronizeExistingTaskChatMembersAsync([entity], ct);
@@ -5277,6 +5282,7 @@ public class TasksController : ControllerBase
 
         var updated = 0;
         var deadlineSkipped = 0;
+        var otherAuthorMoves = new Dictionary<int, (DateTime Previous, DateTime Current)>();
         var deadlinePolicy = CreateDeadlinePolicy(settings);
         var deadlineExceptions = hasDueAtChange && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
@@ -5311,9 +5317,9 @@ public class TasksController : ControllerBase
             }
 
             var expectedDueAt = request.ExpectedDueAtById?.GetValueOrDefault(entity.Id);
-            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt.Value, expectedDueAt,
-                    deadlinePolicy.RestrictsDirectMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId,
-                        assignee is null ? IsTaskExecutor(entity, access.UserId) : assignee.Id == access.UserId)) is not null)
+            var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId,
+                assignee is null ? IsTaskExecutor(entity, access.UserId) : assignee.Id == access.UserId);
+            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity.DueAt, requestDueAt.Value, expectedDueAt, move) is not null)
             {
                 deadlineSkipped++;
                 continue;
@@ -5369,6 +5375,8 @@ public class TasksController : ControllerBase
 
             if (requestDueAt.HasValue && entity.DueAt != requestDueAt.Value)
             {
+                if (move == TaskDeadlinePolicy.MovePermission.OtherAuthorException)
+                    otherAuthorMoves.Add(entity.Id, (entity.DueAt, requestDueAt.Value));
                 changes.Add($"Срок: {FormatHistoryDateTime(entity.DueAt)} -> {FormatHistoryDateTime(requestDueAt.Value)}");
                 entity.DueAt = requestDueAt.Value;
             }
@@ -5452,6 +5460,8 @@ public class TasksController : ControllerBase
             notifications.Add((entity, changes, becameCancelled, assigneeChanged, previousAssigneeUserId, previousAssigneeName, statusNotification));
         }
 
+        if (otherAuthorMoves.Count > 0)
+            await SupersedeDeadlineRequestsAsync(otherAuthorMoves, access, now, ct);
         await _db.SaveChangesAsync(ct);
         if (updateTransaction is not null)
         {
@@ -10119,16 +10129,52 @@ public class TasksController : ControllerBase
         settings.DeadlineChangeReviewerUserId, settings.DeadlineChangeAdminExceptionRoleIds, settings.DeadlineChangeAdminOtherAuthorRoleIds);
 
     private static ConflictObjectResult? CheckDirectDeadlineChange(TaskDeadlinePolicy policy, DateTime current,
-        DateTime proposed, DateTime? expected, bool requiresRequest)
+        DateTime proposed, DateTime? expected, TaskDeadlinePolicy.MovePermission move)
     {
         if (proposed == current) return null;
         if (expected.HasValue && NormalizeUtcInstant(expected.Value) != current)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
-        if (requiresRequest)
+        if (move == TaskDeadlinePolicy.MovePermission.RequestRequired)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.DirectChangeMessage, code = "deadlineRequestRequired" });
         if (!expected.HasValue && policy.Restrict)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
         return null;
+    }
+
+    // Вызывается только для фактических переносов по новому исключению. Карточка, статус и пакет
+    // уже заблокировали задачи в транзакции. Возврат прежней даты не должен оживлять старый запрос.
+    private async Task SupersedeDeadlineRequestsAsync(
+        Dictionary<int, (DateTime Previous, DateTime Current)> moves, TaskAccess access, DateTime now, CancellationToken ct)
+    {
+        var ids = moves.Keys.ToArray();
+        var pending = await _db.TaskJournalDeadlineChangeRequests
+            .Where(item => ids.Contains(item.TaskJournalItemId) && item.Status == "pending")
+            .ToListAsync(ct);
+        foreach (var request in pending)
+        {
+            var (previous, current) = moves[request.TaskJournalItemId];
+            // Status — токен конкурентности. Не записываем согласие/отказ от имени согласующего.
+            request.Status = "superseded";
+            request.UpdatedAt = now;
+            request.ReviewerDispatchPending = false;
+            request.ReviewerDispatchLeaseToken = null;
+            request.ReviewerDispatchLeaseUntil = null;
+            var entry = _db.Entry(request);
+            entry.Property(item => item.ReviewerDispatchPending).IsModified = true;
+            entry.Property(item => item.ReviewerDispatchLeaseToken).IsModified = true;
+            entry.Property(item => item.ReviewerDispatchLeaseUntil).IsModified = true;
+            _db.TaskJournalComments.Add(CreateTaskComment(request.TaskJournalItemId, access, "system",
+                $"Запрос №{request.Id} заменён: администратор-исполнитель изменил срок напрямую с {FormatHistoryDateTime(previous)} на {FormatHistoryDateTime(current)}. Решение по запросу не принималось.",
+                JsonSerializer.Serialize(new
+                {
+                    type = "deadlineChangeSuperseded",
+                    deadlineChangeRequestId = request.Id,
+                    actorUserId = access.UserId,
+                    previousDueAt = ToIso(previous),
+                    currentDueAt = ToIso(current),
+                    requestedDueAt = ToIso(request.RequestedDueAt)
+                }, JsonOptions)));
+        }
     }
 
     private static bool IsTaskOwnedByUser(TaskJournalItem entity, int userId)

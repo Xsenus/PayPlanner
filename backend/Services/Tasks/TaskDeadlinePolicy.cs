@@ -73,21 +73,23 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     internal async Task<bool> HasAdminExceptionAsync(PaymentContext db, int userId, CancellationToken ct) =>
         (await GetJournalExceptionsAsync(db, userId, ct)).SelfAssigned;
 
+    internal enum MovePermission { Direct, RequestRequired, OtherAuthorException }
+
     internal bool RestrictsDirectMove(TaskJournalItem task, int userId, bool hasAdminException) =>
-        RestrictsDirectMove(task, userId, new AdminExceptions(hasAdminException, false));
+        CheckJournalMove(task, userId, new AdminExceptions(hasAdminException, false),
+            task.AuthorUserId, IsExecutor(task, userId)) == MovePermission.RequestRequired;
 
-    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, AdminExceptions exceptions) =>
-        RestrictsDirectMove(task, userId, exceptions, task.AuthorUserId, IsExecutor(task, userId));
-
-    internal bool RestrictsDirectMove(TaskJournalItem task, int userId, AdminExceptions exceptions, int? nextAuthorId, bool willExecute)
+    internal MovePermission CheckJournalMove(TaskJournalItem task, int userId, AdminExceptions exceptions, int? nextAuthorId, bool willExecute)
     {
-        if (!Restrict) return false;
+        if (!Restrict) return MovePermission.Direct;
         var wasExecutor = IsExecutor(task, userId);
-        if (!wasExecutor && !willExecute) return false;
+        if (!wasExecutor && !willExecute) return MovePermission.Direct;
         // Нельзя получить исключение, одновременно меняя постановщика или назначая/снимая себя.
         if (!wasExecutor || !willExecute || task.AuthorUserId is not > 0 || nextAuthorId != task.AuthorUserId)
-            return true;
-        return task.AuthorUserId == userId ? !exceptions.SelfAssigned : !exceptions.OtherAuthor;
+            return MovePermission.RequestRequired;
+        if (task.AuthorUserId == userId)
+            return exceptions.SelfAssigned ? MovePermission.Direct : MovePermission.RequestRequired;
+        return exceptions.OtherAuthor ? MovePermission.OtherAuthorException : MovePermission.RequestRequired;
     }
 
     internal static async Task<SectionAccessContext?> ResolveTaskAccessAsync(PaymentContext db, int userId, CancellationToken ct)
