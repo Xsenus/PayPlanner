@@ -1423,15 +1423,35 @@ describe('CasesRegistry', () => {
   });
 
   it('case bulk boundary: an old login response cannot clear the new selection or reload its view', async () => {
-    const session = documentCopyTestSession(); let resolve!: (value: { updated: number; requested: number }) => void;
+    const session = documentCopyTestSession();
+    const read = vi.mocked(apiService.getCasesV2);
+    let resolve!: (value: { updated: number; requested: number }) => void;
     vi.mocked(apiService.bulkUpdateCases).mockReturnValue(new Promise(done => { resolve = done; }));
     try {
-      render(<CasesRegistry />); await screen.findByText('ЗЕМЦОВ - банкротство');
-      fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]); fireEvent.change(screen.getByDisplayValue('Не менять статус'), { target: { value: 'OnHold' } }); fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
-      await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce()); const reads = vi.mocked(apiService.getCasesV2).mock.calls.length;
-      session.replace('actor'); await act(async () => resolve({ updated: 1, requested: 1 }));
+      const view = render(<CasesRegistry />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      const selection = () => screen.getAllByLabelText<HTMLInputElement>('Выбрать дело 2026-001')[0];
+      fireEvent.click(selection());
+      fireEvent.change(screen.getByDisplayValue('Не менять статус'), { target: { value: 'OnHold' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Применить' }));
+      await waitFor(() => expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce());
+
+      // Finish the identity change and select the same row in the new session
+      // before letting the previous user's request complete.
+      read.mockResolvedValue({ items: [createCase({ title: 'Дело в новом сеансе' })], total: 1, page: 1, pageSize: 25 });
+      session.replace('actor');
+      view.rerender(<CasesRegistry />);
+      await screen.findByText('Дело в новом сеансе');
+      expect(selection().checked).toBe(false);
+      fireEvent.click(selection());
+      expect(selection().checked).toBe(true);
+      const reads = read.mock.calls.length;
+
+      await act(async () => resolve({ updated: 1, requested: 1 }));
       expect(screen.queryByText('Массовое изменение применено: обновлено дел 1.')).toBeNull();
-      expect((screen.getAllByLabelText('Выбрать дело 2026-001')[0] as HTMLInputElement).checked).toBe(true); expect(apiService.getCasesV2).toHaveBeenCalledTimes(reads);
+      expect(selection().checked).toBe(true);
+      expect(read).toHaveBeenCalledTimes(reads);
+      expect(apiService.bulkUpdateCases).toHaveBeenCalledOnce();
     } finally { session.restore(); }
   });
 
