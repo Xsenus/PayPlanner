@@ -3,7 +3,10 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Contracts;
+using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Storage;
 using Xunit;
 
@@ -12,21 +15,37 @@ namespace PayPlanner.Api.Tests;
 public sealed partial class ManagedGeneratedCaseDocumentTests
 {
     [Theory]
-    [InlineData(false, GeneratedFinancialDocumentKind.Invoice, false)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Invoice, false)]
-    [InlineData(false, GeneratedFinancialDocumentKind.Act, false)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Act, false)]
-    [InlineData(false, GeneratedFinancialDocumentKind.Contract, false)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Contract, false)]
-    [InlineData(false, GeneratedFinancialDocumentKind.Invoice, true)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Invoice, true)]
-    [InlineData(false, GeneratedFinancialDocumentKind.Act, true)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Act, true)]
-    [InlineData(false, GeneratedFinancialDocumentKind.Contract, true)]
-    [InlineData(true, GeneratedFinancialDocumentKind.Contract, true)]
-    public async Task FinancialPrintCaptureUsesActualRendererAndFreezesRequestDefaults(bool postgres, GeneratedFinancialDocumentKind kind, bool rounding)
+    [InlineData(false, GeneratedFinancialDocumentKind.Invoice, false, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Invoice, false, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Act, false, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Act, false, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Contract, false, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Contract, false, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Invoice, true, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Invoice, true, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Act, true, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Act, true, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Contract, true, false)]
+    [InlineData(true, GeneratedFinancialDocumentKind.Contract, true, false)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Act, false, true)]
+    [InlineData(false, GeneratedFinancialDocumentKind.Contract, false, true)]
+    public async Task FinancialPrintCaptureUsesActualRendererAndFreezesRequestDefaults(
+        bool postgres, GeneratedFinancialDocumentKind kind, bool rounding, bool reference)
     {
         await using var f = await CreateFixtureAsync(postgres, 2);
+        SystemSetting? referenceSetting = null;
+        if (reference)
+        {
+            var actSettings = kind == GeneratedFinancialDocumentKind.Act;
+            var settings = actSettings ? ActDocumentTemplateEngine.CreateDefaultSettings() : ContractDocumentTemplateEngine.CreateDefaultSettings();
+            settings.IncludeWorkOrderReference = true;
+            referenceSetting = new SystemSetting
+            {
+                Key = actSettings ? "acts.documentTemplates" : "contracts.documentTemplates",
+                Value = DocumentTemplateHistoryService.SerializeSettings(settings),
+            };
+            f.Db.SystemSettings.Add(referenceSetting);
+        }
         var company = new LegalEntity
         {
             ShortName = "Продавец до принятия",
@@ -92,13 +111,17 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         if (kind == GeneratedFinancialDocumentKind.Act)
         {
             Assert.StartsWith("Акт по заказ-наряду", frozen.Domain.Title);
-            Assert.Null(frozen.Domain.Description);
+            Assert.Equal(reference ? $"По заказ-наряду №{order.Id}." : null, frozen.Domain.Description);
         }
         if (kind == GeneratedFinancialDocumentKind.Contract)
         {
             Assert.Equal(date.Date, frozen.Domain.StartDate); Assert.Equal(date.AddYears(1).Date, frozen.Domain.ValidUntil);
             Assert.False(frozen.Domain.IsOpenEnded);
             Assert.DoesNotContain("Договор сформирован из заказ-наряда", frozen.Domain.Description);
+            if (reference)
+                Assert.StartsWith($"По заказ-наряду №{order.Id}.", frozen.Domain.Description);
+            else
+                Assert.DoesNotContain("По заказ-наряду №", frozen.Domain.Description);
             Assert.Contains("Первая услуга", frozen.Domain.Description);
             Assert.EndsWith(rounding ? "Итого: 0,02 ₽." : "Итого: 41,50 ₽.", frozen.Domain.Description);
         }
@@ -115,6 +138,7 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         Assert.Equal(0, await FinancialRowsAsync(f.Db)); Assert.Empty(await f.Db.ClientCaseDocuments.ToArrayAsync());
         Assert.Equal(0, f.Local.PutCount); Assert.Equal(0, f.Mirror.PutCount);
         order.Title = "После принятия"; order.Items.First().Quantity = 100;
+        if (referenceSetting is not null) f.Db.SystemSettings.Remove(referenceSetting);
         company.ShortName = "Позднее имя"; company.LogoDataUrl = null;
         policy.Value = DocumentSellerSnapshotPolicy.OnCreate;
         await f.Db.SaveChangesAsync();
@@ -122,6 +146,7 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         Assert.True(replay.IsReplay); Assert.Equal(receipt, replay.Receipt); Assert.Equal(1, calls);
         Assert.Equal(frozen.Bytes, (await registry.ReadFrozenAsync(receipt, default))!.Bytes);
         var replayDomain = (await registry.ReadFrozenAsync(receipt, default))!.Domain;
+        Assert.Equal(frozen.Domain.Description, replayDomain.Description);
         Assert.Equal(frozen.Domain.SellerSnapshotJson, replayDomain.SellerSnapshotJson);
         Assert.Equal(frozen.Domain.SellerSnapshotPolicy, replayDomain.SellerSnapshotPolicy);
         Assert.Equal(image.DataUrl, (await f.Db.CompanyBrandImageVersions.AsNoTracking().SingleAsync()).DataUrl);

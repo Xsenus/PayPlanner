@@ -35,7 +35,7 @@ public partial class TasksControllerTests
         await db.SaveChangesAsync();
         var notifications = new RecordingNotificationService { FailDurableDelivery = true };
         var controller = CreateController(db, notifications, first);
-        var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { Decision = "approved" }, CancellationToken.None);
+        var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved" }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(result.Result);
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == task.Id);
         Assert.Equal("approval", pending.EventType);
@@ -105,11 +105,12 @@ public partial class TasksControllerTests
     {
         await using var db = await CreateContextAsync();
         var author = await CreateAdminUserAsync(db, "create-before-dispatch-author@example.test", "Автор");
+        var worker = await CreateTaskUserAsync(db, "create-before-dispatch-worker@example.test", "Исполнитель", canEdit: false);
         var client = await CreateClientAsync(db, "Синтетический клиент");
         var notifications = new RecordingNotificationService();
         var publisher = new RecordingRealtimeNotificationPublisher { FailTaskJournalChange = true };
         var controller = CreateController(db, notifications, author, realtimePublisher: publisher);
-        await Assert.ThrowsAsync<IOException>(() => controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, AssigneeUserId = worker.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None));
         db.ChangeTracker.Clear();
         var task = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Title == "Задача на согласовании");
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == task.Id);
@@ -132,10 +133,11 @@ public partial class TasksControllerTests
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options)
             : await CreateContextAsync();
         var author = await CreateAdminUserAsync(db, "create-queue-author@example.test", "Автор");
+        var worker = await CreateTaskUserAsync(db, "create-queue-worker@example.test", "Исполнитель", canEdit: false);
         var client = await CreateClientAsync(db, "Синтетический клиент");
         var notifications = new RecordingNotificationService { FailDurableDelivery = true };
         var controller = CreateController(db, notifications, author);
-        var result = await controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None);
+        var result = await controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, AssigneeUserId = worker.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None);
         var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<CreatedResult>(result.Result).Value);
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == dto.Id);
         Assert.Equal("approval", pending.EventType);
@@ -162,7 +164,7 @@ public partial class TasksControllerTests
         var notifications = new RecordingNotificationService();
         var publisher = new RecordingRealtimeNotificationPublisher { FailTaskJournalChange = true };
         var controller = CreateController(db, notifications, approver, realtimePublisher: publisher);
-        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { Decision = "approved", FinalAction = "complete" }, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved", FinalAction = "complete" }, CancellationToken.None));
         db.ChangeTracker.Clear();
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == task.Id);
         Assert.Equal(0, pending.Attempts);
@@ -190,7 +192,7 @@ public partial class TasksControllerTests
         await db.SaveChangesAsync();
         var notifications = new RecordingNotificationService { FailDurableDelivery = true };
         var controller = CreateController(db, notifications, approver);
-        var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { Decision = "approved", FinalAction = "complete" }, CancellationToken.None);
+        var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved", FinalAction = "complete" }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(result.Result);
         var pending = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync(item => item.TaskJournalItemId == task.Id);
         Assert.Null(pending.CompletedAt);
@@ -321,7 +323,7 @@ public partial class TasksControllerTests
         await db.SaveChangesAsync();
         var controller = CreateController(db, new RecordingNotificationService(), first);
         interceptor.Enabled = true;
-        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { Decision = "approved" }, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved" }, CancellationToken.None));
         db.ChangeTracker.Clear();
         var saved = await db.TaskJournalItems.AsNoTracking().Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
         Assert.Equal("onApproval", saved.Status);
@@ -343,10 +345,11 @@ public partial class TasksControllerTests
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).AddInterceptors(interceptor).Options)
             : await CreateContextAsync(interceptor);
         var author = await CreateAdminUserAsync(db, "create-rollback-author@example.test", "Автор");
+        var worker = await CreateTaskUserAsync(db, "create-rollback-worker@example.test", "Исполнитель", canEdit: false);
         var client = await CreateClientAsync(db, "Синтетический клиент");
         var controller = CreateController(db, new RecordingNotificationService(), author);
         interceptor.Enabled = true;
-        await Assert.ThrowsAsync<IOException>(() => controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => controller.CreateTask(new UpsertTaskJournalItemRequest { ClientId = client.Id, AssigneeUserId = worker.Id, Title = "Задача на согласовании", DueAt = DateTime.UtcNow.AddDays(1), Status = "onApproval", Result = "Результат", Participants = [] }, CancellationToken.None));
         db.ChangeTracker.Clear();
         Assert.Empty(await db.TaskJournalItems.AsNoTracking().Where(item => item.Title == "Задача на согласовании").ToListAsync());
         Assert.Empty(await db.TaskStatusNotificationOutboxes.AsNoTracking().ToListAsync());
@@ -374,7 +377,7 @@ public partial class TasksControllerTests
         var token = task.StatusTransitionToken;
         var controller = CreateController(db, new RecordingNotificationService(), approver);
         interceptor.Enabled = true;
-        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { Decision = "approved", FinalAction = "complete" }, CancellationToken.None));
+        await Assert.ThrowsAsync<IOException>(() => controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved", FinalAction = "complete" }, CancellationToken.None));
         db.ChangeTracker.Clear();
         var saved = await db.TaskJournalItems.AsNoTracking().Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
         Assert.Equal("onApproval", saved.Status);
@@ -596,8 +599,9 @@ public partial class TasksControllerTests
         var gate = new PauseApprovalDecisionSave();
         await using var firstDb = Context(gate);
         await using var secondDb = Context();
-        var firstDecision = new UpdateTaskJournalApprovalRequest { Decision = "approved" };
-        var secondDecision = new UpdateTaskJournalApprovalRequest { Decision = "revisionRequested", Resolution = "Уточнить результат" };
+        var version = ApprovalVersion(await seed.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id));
+        var firstDecision = new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = version, Decision = "approved" };
+        var secondDecision = new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = version, Decision = "revisionRequested", Resolution = "Уточнить результат" };
         var slow = CreateController(firstDb, new RecordingNotificationService(), first).UpdateApproval(task.Id, firstDecision, CancellationToken.None);
         await gate.Reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
         ActionResult? during;
@@ -606,7 +610,10 @@ public partial class TasksControllerTests
         Assert.IsType<OkObjectResult>((await slow.WaitAsync(TimeSpan.FromSeconds(30))).Result);
         Assert.Equal(423, Assert.IsType<ObjectResult>(during).StatusCode);
         secondDb.ChangeTracker.Clear();
-        Assert.IsType<OkObjectResult>((await CreateController(secondDb, new RecordingNotificationService(), second).UpdateApproval(task.Id, secondDecision, CancellationToken.None)).Result);
+        var reviewer = CreateController(secondDb, new RecordingNotificationService(), second);
+        Assert.IsType<ConflictObjectResult>((await reviewer.UpdateApproval(task.Id, secondDecision, CancellationToken.None)).Result);
+        secondDecision.ExpectedUpdatedAt = ApprovalOk(await reviewer.GetTask(task.Id, default)).UpdatedAt;
+        Assert.IsType<OkObjectResult>((await reviewer.UpdateApproval(task.Id, secondDecision, CancellationToken.None)).Result);
         var saved = await seed.TaskJournalItems.AsNoTracking().Include(item => item.Participants).SingleAsync(item => item.Id == task.Id);
         Assert.Equal("revision", saved.Status);
         Assert.Equal("approved", saved.Participants.Single(item => item.UserId == first.Id && item.Role == "approver").ApprovalStatus);
@@ -633,7 +640,8 @@ public partial class TasksControllerTests
         var permission = await seed.RolePermissions.SingleAsync(item => item.RoleId == reviewer.RoleId && item.Section == RolePermissionCatalog.Tasks);
         await using var requestDb = Context();
         var controller = CreateController(requestDb, new RecordingNotificationService(), reviewer);
-        var decision = new UpdateTaskJournalApprovalRequest { Decision = "approved" };
+        var version = ApprovalVersion(await seed.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id));
+        var decision = new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = version, Decision = "approved" };
         await using (var transaction = await seed.Database.BeginTransactionAsync())
         {
             permission.CanView = false;
@@ -687,7 +695,8 @@ public partial class TasksControllerTests
         var gate = new PauseApprovalDecisionSave();
         await using var slowDb = Context(gate);
         await using var fastDb = Context();
-        var request = new UpdateTaskJournalApprovalRequest { Decision = "approved" };
+        var version = ApprovalVersion(await seed.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id));
+        var request = new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = version, Decision = "approved" };
         var slow = CreateController(slowDb, new RecordingNotificationService(), first).UpdateApproval(task.Id, request, CancellationToken.None);
         await gate.Reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
         ActionResult? fast;

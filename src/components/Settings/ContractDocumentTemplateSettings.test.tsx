@@ -76,6 +76,7 @@ describe('ContractDocumentTemplateSettings', () => {
       expect(apiService.updateContractDocumentTemplateSettings).toHaveBeenCalledWith({
         activeTemplateKey: 'contract-standard',
         printWithSignatureAndSealByDefault: false,
+        includeWorkOrderReference: false,
         templates: [
           {
             key: 'contract-standard',
@@ -86,5 +87,19 @@ describe('ContractDocumentTemplateSettings', () => {
         ],
       });
     });
+  });
+
+  it('loads and clears the saved work order reference without editing HTML', async () => {
+    vi.mocked(apiService.getContractDocumentTemplateSettings).mockResolvedValue({
+      ...settingsFixture, includeWorkOrderReference: true,
+    });
+    render(<ContractDocumentTemplateSettings />);
+    const option = await screen.findByRole('checkbox', { name: /номер заказ-наряда в описание нового договора/ });
+    expect(option).toHaveProperty('checked', true);
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить шаблон' }));
+    await waitFor(() => expect(apiService.updateContractDocumentTemplateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ includeWorkOrderReference: false, templates: settingsFixture.templates }),
+    ));
   });
 });

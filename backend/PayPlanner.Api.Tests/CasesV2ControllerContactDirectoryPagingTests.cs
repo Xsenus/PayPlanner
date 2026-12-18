@@ -32,7 +32,8 @@ public partial class CasesV2ControllerTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var rows = await response.Content.ReadFromJsonAsync<List<ContactDirectoryItemDto>>();
-        Assert.Equal(ids.Skip(2).Take(2), rows!.Select(x => x.SourceId));
+        Assert.NotNull(rows);
+        Assert.Equal(ids.Skip(2).Take(2), rows.Select(x => x.SourceId));
         Assert.All(rows, row => Assert.Equal("external", row.SourceType));
         var sql = Assert.Single(recorder.Commands, command => command.Contains("FROM \"ExternalContacts\"", StringComparison.Ordinal));
         Assert.Contains("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
@@ -56,8 +57,10 @@ public partial class CasesV2ControllerTests
         var first = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>("/api/contacts?scope=external&search=same%20name&page=1&pageSize=3");
         var second = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>("/api/contacts?scope=external&search=same%20name&page=2&pageSize=3");
 
-        Assert.Equal(ids.Take(3), first!.Select(x => x.SourceId));
-        Assert.Equal(ids.Skip(3), second!.Select(x => x.SourceId));
+        Assert.NotNull(first);
+        Assert.Equal(ids.Take(3), first.Select(x => x.SourceId));
+        Assert.NotNull(second);
+        Assert.Equal(ids.Skip(3), second.Select(x => x.SourceId));
         Assert.Empty(first.Select(x => x.SourceId).Intersect(second.Select(x => x.SourceId)));
     }
 
@@ -76,8 +79,10 @@ public partial class CasesV2ControllerTests
         var first = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>("/api/contacts?scope=external&search=" + Uri.EscapeDataString("одно имя") + "&page=1&pageSize=3");
         var second = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>("/api/contacts?scope=external&search=" + Uri.EscapeDataString("одно имя") + "&page=2&pageSize=3");
 
-        Assert.Equal(ids.Take(3), first!.Select(x => x.SourceId));
-        Assert.Equal(ids.Skip(3), second!.Select(x => x.SourceId));
+        Assert.NotNull(first);
+        Assert.Equal(ids.Take(3), first.Select(x => x.SourceId));
+        Assert.NotNull(second);
+        Assert.Equal(ids.Skip(3), second.Select(x => x.SourceId));
         Assert.All(first.Concat(second), row => Assert.Equal("Одно имя", row.FullName));
     }
 

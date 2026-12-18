@@ -246,7 +246,7 @@ public partial class TasksControllerTests
         var participantId = participant.Id;
         var notifications = new RecordingNotificationService { FailDurableDelivery = true };
         Assert.IsType<OkObjectResult>((await CreateController(db, notifications, reviewer).UpdateApproval(task.Id,
-            new UpdateTaskJournalApprovalRequest { Decision = "approved", FinalAction = "complete", Resolution = "Первоначальная рецензия" }, CancellationToken.None)).Result);
+            new UpdateTaskJournalApprovalRequest { ExpectedUpdatedAt = ApprovalVersion(task), Decision = "approved", FinalAction = "complete", Resolution = "Первоначальная рецензия" }, CancellationToken.None)).Result);
         var entry = await db.TaskStatusNotificationOutboxes.AsNoTracking().SingleAsync();
         Assert.Equal(TaskCompletionNotificationPolicy.ApprovalEventType, entry.EventType);
         Assert.Equal(participantId, entry.ApprovalParticipantId);

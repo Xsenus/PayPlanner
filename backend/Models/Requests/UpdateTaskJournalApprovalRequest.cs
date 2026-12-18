@@ -10,6 +10,7 @@ public sealed class ReturnTaskForApprovalCorrectionRequest
 public class UpdateTaskJournalApprovalRequest
 {
     public int? ParticipantId { get; set; }
+    public string? ExpectedUpdatedAt { get; set; }
     public string Decision { get; set; } = "approved";
     public string? FinalAction { get; set; }
     public string? Resolution { get; set; }

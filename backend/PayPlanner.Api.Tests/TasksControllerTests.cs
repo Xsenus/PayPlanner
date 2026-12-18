@@ -4585,10 +4585,14 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal("pending", pendingReviewer.ApprovalStatus);
         Assert.Contains(task.Id, notifications.ApprovalRequestedTaskIds);
 
-        var decision = await CreateController(db, notifications, reviewer).UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
+        db.ChangeTracker.Clear();
+        var reviewController = CreateController(db, notifications, reviewer);
+        var displayed = ApprovalOk(await reviewController.GetTask(task.Id, default));
+        var decision = await reviewController.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
             Decision = "approved",
             ParticipantId = pendingReviewer.Id,
+            ExpectedUpdatedAt = displayed.UpdatedAt,
             FinalAction = "complete",
         }, CancellationToken.None);
         var completed = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(decision.Result).Value);
@@ -11207,6 +11211,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "revisionRequested",
             Resolution = "Нужно исправить дату.",
             RevisionDueAt = revisionDueAt,
@@ -11262,6 +11267,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "revisionRequested",
             Resolution = "   ",
         }, CancellationToken.None);
@@ -11303,6 +11309,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "revisionRequested",
             Resolution = "Нужно доработать документы.",
         }, CancellationToken.None);
@@ -11346,6 +11353,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "approved",
             FinalAction = "complete",
         }, CancellationToken.None);
@@ -11384,6 +11392,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "approved",
             FinalAction = "returnToAssignee",
         }, CancellationToken.None);
@@ -11471,6 +11480,7 @@ public partial class TasksControllerTests : IDisposable
 
         var approvalResult = await approverController.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "approved",
             Resolution = "Согласовано.",
         }, CancellationToken.None);
@@ -12359,6 +12369,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "approved",
             Resolution = "Согласовано.",
         }, CancellationToken.None);
@@ -12405,6 +12416,7 @@ public partial class TasksControllerTests : IDisposable
 
         var result = await controller.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
         {
+            ExpectedUpdatedAt = ApprovalVersion(task),
             Decision = "approved",
             Resolution = "Согласовано.",
         }, CancellationToken.None);
@@ -12684,6 +12696,9 @@ public partial class TasksControllerTests : IDisposable
             UploadedByName = author.FullName,
             UploadedAt = uploadedAt,
         };
+
+    private static string? ApprovalVersion(TaskJournalItem task)
+        => task.UpdatedAt is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc).ToString("O") : null;
 
     private static async Task<TaskJournalItem> CreateTaskAsync(
         PaymentContext db,

@@ -40,6 +40,19 @@ describe('cash report currency', () => {
     expect(vat.getByText(/без подтверждения данных — 1/)).toBeTruthy();
   });
 
+  it('drops previously visible VAT on reload when the administrator disables it and keeps the book totals', () => {
+    const vatSummary = {
+      rates: [{ rate: 22, incomeVat: 0, expenseVat: 3.61, incomingCount: 0, outgoingCount: 1 }],
+      withoutRateCount: 0, unconfirmedCount: 0,
+    };
+    const { rerender } = render(<CashReportSection report={{ ...report, vatSummary }} loading={false} error={null} onReload={vi.fn()} canExportPaymentReports />);
+    expect(screen.getByText('3,61 USD')).toBeTruthy();
+    rerender(<CashReportSection report={{ ...report, vatSummary: null }} loading={false} error={null} onReload={vi.fn()} canExportPaymentReports />);
+    expect(screen.queryByRole('region', { name: 'НДС по ставкам' })).toBeNull();
+    expect(screen.queryByText('3,61 USD')).toBeNull();
+    expect(screen.getAllByText('80,00 USD').length).toBeGreaterThan(0);
+  });
+
   it('shows the confirmed currency in metrics and daily balances', () => {
     const { container } = render(<CashReportSection report={report} loading={false} error={null} onReload={vi.fn()} canExportPaymentReports />);
     expect(within(container).getAllByText('100,00 USD').length).toBeGreaterThan(0);

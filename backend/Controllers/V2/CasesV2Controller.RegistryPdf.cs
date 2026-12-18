@@ -55,7 +55,8 @@ public partial class CasesV2Controller
             var rows = ReadRegistryExportRowsAsync(query!, paymentsVisibility, ct, paymentFilter, contractLinks);
             await using var source = new FileStream(htmlPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await WriteRegistryPrintHtmlAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, source, ct, splitTables: true);
+            await WriteRegistryPrintHtmlAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, source, ct,
+                await ShowRegistryGeneratedAtAsync(ct), splitTables: true);
             return null;
         }
     }

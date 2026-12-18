@@ -12,7 +12,7 @@ public partial class CasesV2Controller
 
     private static async Task WriteRegistryPrintHtmlAsync(IAsyncEnumerable<ClientCase> cases,
         DataVisibilityAccess? paymentsVisibility, DateTime generatedAtLocal, TimeZoneInfo timeZone,
-        Stream output, CancellationToken ct, bool splitTables = false, IReadOnlyList<RegistryPrintColumn>? columns = null)
+        Stream output, CancellationToken ct, bool showGeneratedAt, bool splitTables = false, IReadOnlyList<RegistryPrintColumn>? columns = null)
     {
         var canViewFinance = paymentsVisibility is not null;
         var includeFinanceSummary = canViewFinance && (columns is null || columns.Any(column => column.Total is not null));
@@ -38,7 +38,7 @@ public partial class CasesV2Controller
 
         var hasPartialFinance = includeFinanceSummary && totals.Count > 0 && paymentsVisibility is { SeesAll: false };
         await using var document = new StreamWriter(output, new UTF8Encoding(false), bufferSize: 8192, leaveOpen: true);
-        var header = BuildRegistryPrintHeader(totals, generatedAtLocal, includeFinanceSummary, hasPartialFinance, splitTables, columns);
+        var header = BuildRegistryPrintHeader(totals, generatedAtLocal, includeFinanceSummary, hasPartialFinance, splitTables, columns, showGeneratedAt);
         await document.WriteLineAsync(header.AsMemory(), ct);
         await document.WriteLineAsync((configuredTableStart ?? BuildRegistryPrintTableStart(canViewFinance, hasPartialFinance)).AsMemory(), ct);
         await document.FlushAsync(ct);
@@ -50,7 +50,7 @@ public partial class CasesV2Controller
     }
 
     private static string BuildRegistryPrintHeader(RegistryReportTotals totals, DateTime generatedAtLocal,
-        bool canViewFinance, bool hasPartialFinance, bool splitTables, IReadOnlyList<RegistryPrintColumn>? columns)
+        bool canViewFinance, bool hasPartialFinance, bool splitTables, IReadOnlyList<RegistryPrintColumn>? columns, bool showGeneratedAt)
     {
         var generatedAt = FormatUserGeneratedAt(generatedAtLocal);
         var contentPolicy = splitTables
@@ -98,7 +98,7 @@ public partial class CasesV2Controller
             </head>
             <body>
               <h1>Реестр дел</h1>
-              <div class="meta">Сформировано: {{Html(generatedAt)}}.</div>
+              {{(showGeneratedAt ? $"<div class=\"meta\">Сформировано: {Html(generatedAt)}.</div>" : string.Empty)}}
               {{(hasPartialFinance ? "<div class=\"meta\">Финансовые суммы рассчитаны только по доступным платежам и могут быть неполными.</div>" : string.Empty)}}
               <section class="summary">
                 <div><span>Дел</span><strong>{{totals.Count}}</strong></div>

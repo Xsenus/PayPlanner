@@ -149,6 +149,7 @@ public static class ActDocumentTemplateEngine
         {
             ActiveTemplateKey = activeTemplateKey,
             PrintWithSignatureAndSealByDefault = storage.PrintWithSignatureAndSealByDefault,
+            IncludeWorkOrderReference = storage.IncludeWorkOrderReference,
             Templates = templates,
             Tokens = GetAvailableTokens(),
             DefaultTemplateHtml = DefaultTemplateHtml,
@@ -169,6 +170,7 @@ public static class ActDocumentTemplateEngine
         {
             ActiveTemplateKey = request.ActiveTemplateKey.Trim(),
             PrintWithSignatureAndSealByDefault = request.PrintWithSignatureAndSealByDefault,
+            IncludeWorkOrderReference = request.IncludeWorkOrderReference ?? false,
             Templates = request.Templates
                 .Where(static item => !string.IsNullOrWhiteSpace(item.Key) || !string.IsNullOrWhiteSpace(item.Name) || !string.IsNullOrWhiteSpace(item.Html))
                 .Select(item => new ActDocumentTemplateStorageItem
@@ -759,6 +761,7 @@ public static class ActDocumentTemplateEngine
     {
         public string ActiveTemplateKey { get; set; } = string.Empty;
         public bool PrintWithSignatureAndSealByDefault { get; set; }
+        public bool IncludeWorkOrderReference { get; set; }
         public List<ActDocumentTemplateStorageItem> Templates { get; set; } = new();
     }
 

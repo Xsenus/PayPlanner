@@ -12,7 +12,7 @@ public partial class CasesV2Controller
 
     private static async Task WriteRegistryExcelAsync(IAsyncEnumerable<ClientCase> cases,
         DataVisibilityAccess? paymentsVisibility, DateTime generatedAtLocal, TimeZoneInfo timeZone,
-        Stream output, CancellationToken ct, bool includeContracts)
+        Stream output, CancellationToken ct, bool includeContracts, bool showGeneratedAt)
     {
         var canViewFinance = paymentsVisibility is not null;
         var totals = new RegistryReportTotals();
@@ -46,7 +46,7 @@ public partial class CasesV2Controller
             .AppendLine("""<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">""");
         AppendRegistryExcelWorksheetStart(markup, "Реестр дел");
         AppendExcelRow(markup, ["Реестр дел"]);
-        AppendExcelRow(markup, ["Сформировано", FormatUserGeneratedAt(generatedAtLocal)]);
+        if (showGeneratedAt) AppendExcelRow(markup, ["Сформировано", FormatUserGeneratedAt(generatedAtLocal)]);
         if (hasPartialFinance)
         {
             AppendExcelRow(markup, ["Доступ к платежам", "Финансовые суммы рассчитаны только по доступным платежам и могут быть неполными."]);

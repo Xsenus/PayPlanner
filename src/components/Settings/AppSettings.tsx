@@ -18,6 +18,7 @@ import { DatabaseMaintenanceSettings } from './DatabaseMaintenanceSettings';
 import { StorageCapacityRecoverySettings } from './StorageCapacityRecoverySettings';
 import { StorageCasePublicationQueueSettings } from './StorageCasePublicationQueueSettings';
 import { CaseDocumentTemplateSettings } from './CaseDocumentTemplateSettings';
+import { CasesRegistryPrintSettings } from './CasesRegistryPrintSettings';
 import { CalendarSyncProviderSettings } from './CalendarSyncProviderSettings';
 import { ContractDocumentTemplateSettings } from './ContractDocumentTemplateSettings';
 import { ActDocumentTemplateSettings } from './ActDocumentTemplateSettings';
@@ -1322,6 +1323,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                 {activeFinancialRulesSubsection === 'case-documents' && (
                   <div className="space-y-6">
                     <ProceduralDeadlineCalendarSettings />
+                    {isAdminRole && <CasesRegistryPrintSettings />}
                     <CaseDocumentTemplateSettings />
                   </div>
                 )}

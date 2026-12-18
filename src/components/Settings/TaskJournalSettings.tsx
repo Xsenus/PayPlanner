@@ -1,6 +1,6 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Loader2, RefreshCcw, RotateCcw, Save, Search, ShieldCheck, X } from 'lucide-react';
 import {
   apiService,
@@ -233,8 +233,14 @@ export function TaskJournalSettings({
   onOpenCase?: (caseId: number, clientId?: number | null) => void;
 } = {}) {
   const toast = useToast();
+  const sectionId = useId();
   const [settings, setSettings] = useState<TaskJournalSettingsDto>(DEFAULT_SETTINGS);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
+  const approvalMode = settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off');
+  const approvalEnabled = approvalMode !== 'off';
+  const stageOrder = settings.completionApprovalStageOrder ?? 'keepOrder';
+  const onRevision = settings.completionApprovalOnRevision ?? 'resume';
+  const availableAssigneeIds = new Set(assignees.map((user) => user.id));
   const [escalationDepartments, setEscalationDepartments] = useState<Array<{ id: number; name: string }> | null>(null);
   const [escalationDepartmentsUnavailable, setEscalationDepartmentsUnavailable] = useState(false);
   const escalation = settings.overdueEscalation ?? DEFAULT_ESCALATION;
@@ -357,7 +363,6 @@ export function TaskJournalSettings({
 
   const save = async () => {
     if (loading || loadFailed || saving) return;
-    const approvalEnabled = (settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')) !== 'off';
     if (approvalEnabled && !settings.completionApprovalReviewerUserId) {
       setMessage(null);
       toast.error('Выберите руководителя для согласования задач.', 'Журнал задач');
@@ -378,10 +383,17 @@ export function TaskJournalSettings({
         completionApprovalReviewerUserId: approvalEnabled ? settings.completionApprovalReviewerUserId : undefined,
         completionApprovalBackupUserId: approvalEnabled ? settings.completionApprovalBackupUserId ?? 0 : undefined,
         completionApprovalOrder: approvalEnabled ? settings.completionApprovalOrder ?? 'authorFirst' : undefined,
+        completionApprovalStageOrder: approvalEnabled ? stageOrder : undefined,
+        completionApprovalOnRevision: approvalEnabled ? onRevision : undefined,
       });
       const saved = settingsForForm(response);
       setSettings(saved);
       void refreshDiagnostics();
+      if (approvalEnabled && ((saved.completionApprovalStageOrder ?? 'keepOrder') !== stageOrder
+        || (saved.completionApprovalOnRevision ?? 'resume') !== onRevision)) {
+        toast.error('Сервер не подтвердил порядок согласования или правило доработки. Проверьте сохранённые значения.', 'Журнал задач');
+        return;
+      }
       if (CASE_BILLING_RULES.some(({ key }) => settings[key] !== undefined && saved[key] !== settings[key])) {
         toast.error('Сервер не подтвердил правила учёта задач по делу. Проверьте сохранённые значения.', 'Журнал задач');
         return;
@@ -514,8 +526,25 @@ export function TaskJournalSettings({
 
   return (
     <div className="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm">
-      <div className="mb-6">
+      <div className="mb-4">
         <h4 className="text-xl font-semibold text-gray-900">Журнал задач</h4>
+        <nav aria-label="Разделы настроек журнала задач" className="mt-3 flex flex-wrap gap-2">
+          {[
+            { key: 'approval', label: 'Согласование результата' },
+            { key: 'deadline', label: 'Перенос сроков' },
+            { key: 'billing', label: 'Учёт задач' },
+          ].map(({ key, label }) => (
+            <button key={key} type="button" aria-controls={`${sectionId}-${key}`}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+              onClick={() => {
+                const section = document.getElementById(`${sectionId}-${key}`);
+                section?.focus({ preventScroll: true });
+                section?.scrollIntoView?.({ block: 'start' });
+              }}>
+              {label}
+            </button>
+          ))}
+        </nav>
       </div>
 
       <div className="space-y-3">
@@ -550,7 +579,7 @@ export function TaskJournalSettings({
           </label>
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-gray-700">
+        <section id={`${sectionId}-billing`} tabIndex={-1} aria-label="Учёт задач" className="scroll-mt-20 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-gray-700">
           <h5 className="font-semibold text-gray-900">Учёт задач по договору</h5>
           <label className="mt-3 block max-w-xl">
             <span className="text-sm font-medium text-gray-700">Изменение учёта договорных задач</span>
@@ -927,13 +956,13 @@ export function TaskJournalSettings({
           <p className="mt-2 text-xs text-gray-600">Нужен доступ ко всем делам. Если руководитель не назначен или потеряет доступ, дополнительные уведомления ему не отправляются.</p>
         </section>
 
-        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
+        <section id={`${sectionId}-approval`} tabIndex={-1} aria-label="Согласование результата" className="scroll-mt-20 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-sm text-gray-700">
           <div className="mb-3 space-y-2 rounded-lg border border-slate-200 bg-white p-3">
             <label className="grid gap-1 font-semibold text-gray-900 sm:max-w-sm">
               Обязательное согласование результата
               <SystemSelect
                 aria-label="Обязательное согласование результата"
-                value={settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')}
+                value={approvalMode}
                 onChange={(event) => {
                   const mode = event.target.value as NonNullable<TaskJournalSettingsDto['completionApprovalMode']>;
                   setSettings((prev) => ({ ...prev, completionApprovalMode: mode, requireCompletionApproval: mode === 'all' }));
@@ -946,7 +975,7 @@ export function TaskJournalSettings({
                 <option value="selected">Для выбранных сотрудников</option>
               </SystemSelect>
             </label>
-            {(settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off')) !== 'off' ? (
+            {approvalEnabled ? (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 <label className="grid gap-1 text-sm text-gray-700">
                   Порядок выбора согласующего
@@ -977,7 +1006,7 @@ export function TaskJournalSettings({
                     className="form-input"
                   >
                     <option value="">Выберите руководителя</option>
-                    {settings.completionApprovalReviewerUserId && !assignees.some((user) => user.id === settings.completionApprovalReviewerUserId) ? (
+                    {settings.completionApprovalReviewerUserId && !availableAssigneeIds.has(settings.completionApprovalReviewerUserId) ? (
                       <option value={settings.completionApprovalReviewerUserId} disabled>Назначенный руководитель недоступен</option>
                     ) : null}
                     {assignees.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
@@ -996,7 +1025,7 @@ export function TaskJournalSettings({
                     className="form-input"
                   >
                     <option value="">Без резервного согласующего</option>
-                    {settings.completionApprovalBackupUserId && !assignees.some((user) => user.id === settings.completionApprovalBackupUserId) ? (
+                    {settings.completionApprovalBackupUserId && !availableAssigneeIds.has(settings.completionApprovalBackupUserId) ? (
                       <option value={settings.completionApprovalBackupUserId} disabled>Резервный согласующий недоступен</option>
                     ) : null}
                     {assignees.map((user) => (
@@ -1005,14 +1034,69 @@ export function TaskJournalSettings({
                   </SystemSelect>
                 </label>
                 <p className="text-gray-600 md:col-span-full">
-                  Исполнители задачи и тот, кто отправляет результат, не могут его согласовать.
-                  Если по выбранному правилу никто не подходит, результат получит резервный согласующий.
-                  Без него отправка будет недоступна. Отдельное право «Разрешить завершение без согласования» настраивается ниже.
-                  Согласующие, добавленные вручную, сохраняют свою очередь, если они не исполняют и не отправляют задачу.
+                  Исполнители и отправитель результата не могут его согласовать. Если руководитель сдаёт работу за исполнителя,
+                  CRM пропускает руководителя. Когда никто из основных согласующих не подходит, нужен доступный резервный.
+                  Без него попросите исполнителя отправить результат самостоятельно или назначьте другого согласующего в настройках.
                 </p>
+                {settings.completionApprovalOrder === 'managerOnly' ? (
+                  <p className="text-gray-600 md:col-span-full">
+                    «Руководитель без постановщика» относится только к автоматическому выбору.
+                    Резервный согласующий и ручные этапы сохраняются. Постановщик может участвовать в них,
+                    если он не исполнитель и не отправляет результат.
+                  </p>
+                ) : null}
+                <div className="grid gap-3 md:col-span-full md:grid-cols-2">
+                  <label className="grid content-start gap-1 text-gray-700">
+                    Порядок этапов согласования
+                    <SystemSelect
+                      aria-label="Порядок этапов согласования"
+                      value={stageOrder}
+                      onChange={(event) => {
+                        const order = event.target.value as TaskJournalSettingsDto['completionApprovalStageOrder'];
+                        setSettings((prev) => ({ ...prev, completionApprovalStageOrder: order }));
+                      }}
+                      disabled={loading || saving}
+                      className="form-input"
+                    >
+                      <option value="keepOrder">Сохранить порядок из карточки</option>
+                      <option value="requiredFirst">Сначала обязательный согласующий</option>
+                    </SystemSelect>
+                    <span className="text-xs text-gray-600">
+                      {stageOrder === 'requiredFirst'
+                        ? 'Если обязательный согласующий уже в очереди, CRM перенесёт его на первое место. Порядок остальных этапов сохранится.'
+                        : 'Если обязательного согласующего ещё нет в очереди, CRM добавит его первым. Если он уже в очереди, его место сохранится.'}
+                    </span>
+                  </label>
+                  <label className="grid content-start gap-1 text-gray-700">
+                    После возврата на доработку
+                    <SystemSelect
+                      aria-label="После возврата на доработку"
+                      value={onRevision}
+                      onChange={(event) => {
+                        const revision = event.target.value as TaskJournalSettingsDto['completionApprovalOnRevision'];
+                        setSettings((prev) => ({ ...prev, completionApprovalOnRevision: revision }));
+                      }}
+                      disabled={loading || saving}
+                      className="form-input"
+                    >
+                      <option value="resume">Продолжить согласование</option>
+                      <option value="restart">Пройти все этапы заново</option>
+                    </SystemSelect>
+                    <span className="text-xs text-gray-600">
+                      {onRevision === 'restart'
+                        ? 'После повторной отправки все согласующие снова проверят результат, даже если уже одобрили его.'
+                        : 'При неизменном составе участников CRM зачтёт пройденные этапы и продолжит с первого непройденного.'}
+                    </span>
+                  </label>
+                </div>
               </div>
+            ) : !loading && !loadFailed ? (
+              <p className="text-sm text-gray-600">
+                Выберите «Для всех» или «Для выбранных сотрудников», чтобы настроить руководителя, резервного согласующего,
+                порядок этапов и повторное согласование после доработки.
+              </p>
             ) : null}
-            {settings.completionApprovalMode === 'selected' ? (
+            {approvalMode === 'selected' ? (
             <fieldset className="space-y-2 border-t border-slate-200 pt-2">
               <legend className="pr-2 font-semibold text-gray-900">Всегда согласовывать результат перед закрытием</legend>
               <p className="text-gray-600">Отметьте сотрудников, для задач которых нужно согласование, включая задачи, поставленные себе.</p>
@@ -1033,7 +1117,7 @@ export function TaskJournalSettings({
                     <span className="truncate">{name}</span>
                   </label>
                 ))}
-                {settings.completionApprovalRequiredUserIds?.filter((id) => !assignees.some((user) => user.id === id)).map((id) => (
+                {settings.completionApprovalRequiredUserIds?.filter((id) => !availableAssigneeIds.has(id)).map((id) => (
                   <label key={id} className="flex items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5">
                     <SystemCheckbox
                       type="checkbox"
@@ -1054,7 +1138,9 @@ export function TaskJournalSettings({
             <div>
               <h5 className="font-semibold text-gray-900">Кто может завершать назначенные задачи</h5>
               <p className="mt-1 text-gray-500">
-                Все назначенные исполнители могут приложить результат и отправить задачу постановщику или выбранному согласующему. Отмеченные ниже сотрудники дополнительно могут закрывать созданные другим пользователем задачи напрямую, без согласования.
+                Все назначенные исполнители могут приложить результат и отправить задачу на согласование.
+                Отмеченные сотрудники могут закрывать назначенные им задачи напрямую, только если согласование не требуется.
+                Обязательную проверку проходят и задачи, которые исполнитель поставил себе.
               </p>
             </div>
             <div className="flex shrink-0 gap-2">
@@ -1107,13 +1193,26 @@ export function TaskJournalSettings({
                 </label>
               );
             })}
+            {settings.executorCompletionAllowedUserIds.filter((id) => !availableAssigneeIds.has(id)).map((id) => (
+              <label key={id} className="flex items-center gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2">
+                <SystemCheckbox
+                  type="checkbox"
+                  checked
+                  onChange={() => setSettings((prev) => ({
+                    ...prev, executorCompletionAllowedUserIds: prev.executorCompletionAllowedUserIds.filter((userId) => userId !== id),
+                  }))}
+                  disabled={loading || saving}
+                />
+                <span>Сотрудник №{id} отсутствует в списке</span>
+              </label>
+            ))}
           </div>
           <div className="mt-2 text-xs font-medium text-emerald-800">
             Выбрано: {settings.executorCompletionAllowedUserIds.length}
           </div>
         </section>
 
-        <section className="space-y-3 rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-700">
+        <section id={`${sectionId}-deadline`} tabIndex={-1} aria-label="Перенос сроков" className="scroll-mt-20 space-y-3 rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-700">
           <label className="flex items-start gap-3">
             <SystemCheckbox
               type="checkbox"
@@ -1239,7 +1338,7 @@ export function TaskJournalSettings({
           />
           <span>
             <span className="block font-semibold text-gray-900">Разрешить завершение без согласования</span>
-            <span className="mt-1 block text-gray-500">Администратор с правом «Завершать любые задачи» сможет отдельным действием закрыть задачу другого исполнителя. Причина сохранится в истории.</span>
+            <span className="mt-1 block text-gray-500">Администратор с правом «Завершать любые задачи» может закрыть задачу за другого исполнителя отдельным действием. Нужно указать причину, она сохранится в истории. Если администратор сам входит в число исполнителей, это исключение недоступно.</span>
           </span>
         </label>
       </div>

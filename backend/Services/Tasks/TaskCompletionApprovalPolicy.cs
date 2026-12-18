@@ -14,8 +14,12 @@ internal sealed record TaskCompletionApprovalPolicy(string Mode, IReadOnlySet<in
 
     internal const string BackupKey = "tasks.completionApprovalBackupUserId";
     internal const string OrderKey = "tasks.completionApprovalOrder";
+    internal const string OnRevisionKey = "tasks.completionApprovalOnRevision";
+    internal const string StageOrderKey = "tasks.completionApprovalStageOrder";
 
     internal static bool IsKnownOrder(string? value) => value is "authorFirst" or "managerFirst" or "managerOnly";
+    internal static bool IsKnownOnRevision(string? value) => value is "resume" or "restart";
+    internal static bool IsKnownStageOrder(string? value) => value is "keepOrder" or "requiredFirst";
 
     internal bool Requires(IEnumerable<int> executors) => Mode == "all" || (Mode == "selected" && executors.Any(SelectedUserIds.Contains));
 

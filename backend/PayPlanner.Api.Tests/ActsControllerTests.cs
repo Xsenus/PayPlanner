@@ -148,6 +148,7 @@ public class ActsControllerTests
         {
             ActiveTemplateKey = "act-custom",
             PrintWithSignatureAndSealByDefault = false,
+            IncludeWorkOrderReference = true,
             Templates =
             [
                 new InvoiceDocumentTemplateRequest
@@ -161,6 +162,10 @@ public class ActsControllerTests
 
         var saveAction = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
         Assert.IsType<OkObjectResult>(saveAction.Result);
+        request.IncludeWorkOrderReference = null;
+        var legacySave = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(legacySave.Result).Value)
+            .IncludeWorkOrderReference);
 
         var documentAction = await controller.GetDocument(act.Id, "html", false, CancellationToken.None);
         var document = Assert.IsType<ContentResult>(documentAction);
@@ -181,6 +186,14 @@ public class ActsControllerTests
         var restoreOk = Assert.IsType<OkObjectResult>(restoreAction.Result);
         var restored = Assert.IsType<InvoiceDocumentTemplateSettingsDto>(restoreOk.Value);
         Assert.Equal(ActDocumentTemplateEngine.DefaultTemplateKey, restored.ActiveTemplateKey);
+        Assert.False(restored.IncludeWorkOrderReference);
+        var selected = await controller.RestoreDocumentTemplateVersion(history.Single(row => row.Revision == 2).Id, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(selected.Result).Value)
+            .IncludeWorkOrderReference);
+        request.IncludeWorkOrderReference = false;
+        var disabled = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.False(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(disabled.Result).Value)
+            .IncludeWorkOrderReference);
     }
 
     [Fact]

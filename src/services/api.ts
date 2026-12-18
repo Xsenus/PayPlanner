@@ -2321,6 +2321,7 @@ export interface InvoiceDocumentTemplateSettingsDto {
   printWithSignatureAndSealByDefault: boolean;
   useSellerVatWhenUnspecified?: boolean;
   printNotForAccountingMark?: boolean;
+  includeWorkOrderReference?: boolean;
   templates: InvoiceDocumentTemplateDto[];
   tokens: InvoiceDocumentTemplateTokenDto[];
   defaultTemplateHtml: string;
@@ -2413,6 +2414,8 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   completionApprovalReviewerUserId?: number | null;
   completionApprovalBackupUserId?: number | null;
   completionApprovalOrder?: 'authorFirst' | 'managerFirst' | 'managerOnly';
+  completionApprovalStageOrder?: 'keepOrder' | 'requiredFirst';
+  completionApprovalOnRevision?: 'resume' | 'restart';
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   overdueEscalation?: TaskOverdueEscalationSettings | null;
@@ -2596,6 +2599,8 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   completionApprovalReviewerUserId?: number | null;
   completionApprovalBackupUserId?: number | null;
   completionApprovalOrder?: 'authorFirst' | 'managerFirst' | 'managerOnly';
+  completionApprovalStageOrder?: 'keepOrder' | 'requiredFirst';
+  completionApprovalOnRevision?: 'resume' | 'restart';
   requireCompletionResult: boolean;
   dailyOverdueReminderEnabled: boolean;
   overdueEscalation?: TaskOverdueEscalationSettings | null;
@@ -4058,7 +4063,7 @@ export class ApiService {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/acts/document-template-settings');
   }
 
-  async updateActDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault'>) {
+  async updateActDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault' | 'includeWorkOrderReference'>) {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/acts/document-template-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -4196,7 +4201,7 @@ export class ApiService {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/contracts/document-template-settings');
   }
 
-  async updateContractDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault'>) {
+  async updateContractDocumentTemplateSettings(payload: Pick<InvoiceDocumentTemplateSettingsDto, 'activeTemplateKey' | 'templates' | 'printWithSignatureAndSealByDefault' | 'includeWorkOrderReference'>) {
     return this.request<InvoiceDocumentTemplateSettingsDto>('/contracts/document-template-settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -6573,10 +6578,11 @@ export class ApiService {
     participantId?: number,
     finalAction?: 'complete' | 'returnToAssignee',
     revisionDueAt?: string,
+    expectedUpdatedAt?: string | null,
   ) {
     return this.request<TaskJournalItem>(`/tasks/${id}/approval`, {
       method: 'PATCH',
-      body: JSON.stringify({ decision, resolution, participantId, finalAction, revisionDueAt }),
+      body: JSON.stringify({ decision, resolution, participantId, finalAction, revisionDueAt, expectedUpdatedAt }),
     });
   }
 
@@ -8090,6 +8096,20 @@ export class ApiService {
       fileName: parseContentDispositionFileName(response.headers.get('content-disposition')) ??
         `cases-registry${selectedIds ? '-selected' : ''}.${extension}`,
     };
+  }
+
+  async getCasesRegistryPrintSettings(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ showGeneratedAt: boolean }>('/v2/cases/print/settings', {
+      signal: options?.signal,
+      cache: 'no-store',
+    });
+  }
+
+  async updateCasesRegistryPrintSettings(payload: { showGeneratedAt: boolean }) {
+    return this.request<{ showGeneratedAt: boolean }>('/v2/cases/print/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   }
 
   async getCasesRegistryPrintHtml(params?: CasesRegistryQueryParams & { printColumns?: readonly string[] }, signal?: AbortSignal) {
@@ -10805,6 +10825,20 @@ export class ApiService {
       pageSize: params?.pageSize ?? 25,
     });
     return this.request<PagedResult<CashOrder>>(`/cash-orders/paged${q}`, options);
+  }
+
+  async getCashBookSettings(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ showVatSummary: boolean }>('/cash-orders/cashbook/settings', {
+      signal: options?.signal,
+      cache: 'no-store',
+    });
+  }
+
+  async updateCashBookSettings(payload: { showVatSummary: boolean }) {
+    return this.request<{ showVatSummary: boolean }>('/cash-orders/cashbook/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   }
 
   async getCashBook(

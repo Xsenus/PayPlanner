@@ -8985,76 +8985,9 @@ public class ReportsController : ControllerBase
                     operation.IncomeTypeId == targetIncomeTypeId)));
         }
 
-        var aggregateGroups = await postedOrders
-            .Where(order => order.Date <= to)
-            .GroupBy(order => new { IsOpening = order.Date < from, Date = order.Date < from ? from : order.Date.Date })
-            .Select(group => new
-            {
-                group.Key.IsOpening,
-                group.Key.Date,
-                HasVatLinks = group.Any(order => order.MoneyOperationId.HasValue && order.MoneyAccountId.HasValue && order.CompanyId.HasValue),
-                Income = group.Where(order => order.Type == CashOrderType.Incoming).Sum(order => order.Amount),
-                Expense = group.Where(order => order.Type == CashOrderType.Outgoing).Sum(order => order.Amount),
-                IncomingCount = group.Count(order => order.Type == CashOrderType.Incoming),
-                OutgoingCount = group.Count(order => order.Type == CashOrderType.Outgoing),
-                HasUnknownCurrency = group.Any(order => order.Currency == null || order.Currency.Trim() == ""),
-                MinCurrency = group.Min(order => order.Currency == null ? null : order.Currency.Trim().ToUpper()),
-                MaxCurrency = group.Max(order => order.Currency == null ? null : order.Currency.Trim().ToUpper()),
-            })
-            .OrderBy(group => group.Date)
-            .ToListAsync(ct);
-        var (currencyStatus, currency) = CashOrdersController.ResolveCashBookCurrency(aggregateGroups.Select(group =>
-            (group.HasUnknownCurrency, group.MinCurrency, group.MaxCurrency)));
-        if (currencyStatus is "mixed" or "unknown") return null;
-        var openingBalance = aggregateGroups.Where(group => group.IsOpening).Sum(group => group.Income - group.Expense);
-        var periodGroups = aggregateGroups.Where(group => !group.IsOpening).ToArray();
-        var periodGroupsByDate = periodGroups.ToDictionary(group => group.Date);
-
-        var runningBalance = openingBalance;
-        var days = new List<CashBookDayDto>((to - from).Days + 1);
-        for (var date = from; date <= to; date = date.AddDays(1))
-        {
-            periodGroupsByDate.TryGetValue(date, out var group);
-            var dayOpening = runningBalance;
-            var dayIncome = group?.Income ?? 0m;
-            var dayExpense = group?.Expense ?? 0m;
-            runningBalance += dayIncome - dayExpense;
-
-            days.Add(new CashBookDayDto
-            {
-                Date = date,
-                OpeningBalance = dayOpening,
-                Income = dayIncome,
-                Expense = dayExpense,
-                ClosingBalance = runningBalance,
-                IncomingCount = group?.IncomingCount ?? 0,
-                OutgoingCount = group?.OutgoingCount ?? 0,
-            });
-        }
-
-        var income = periodGroups.Sum(group => group.Income);
-        var expense = periodGroups.Sum(group => group.Expense);
-
-        return new CashBookResponseDto
-        {
-            From = from,
-            To = to,
-            AccountName = accountName,
-            CurrencyStatus = currencyStatus,
-            Currency = currency,
-            OpeningBalance = openingBalance,
-            Income = income,
-            Expense = expense,
-            ClosingBalance = openingBalance + income - expense,
-            IncomingCount = periodGroups.Sum(group => group.IncomingCount),
-            OutgoingCount = periodGroups.Sum(group => group.OutgoingCount),
-            Days = days,
-            VatSummary = await CashOrdersController.BuildCashBookVatAsync(
-                _db, postedOrders.Where(order => order.Date >= from && order.Date <= to),
-                ApplyMoneyOperationVisibility(_db.MoneyOperations.AsNoTracking(), paymentsVisibility),
-                moneyReportAccess, currency, periodGroups.Sum(group => group.IncomingCount + group.OutgoingCount),
-                periodGroups.Any(group => group.HasVatLinks), ct),
-        };
+        return await CashOrdersController.AggregateCashBookAsync(_db, postedOrders,
+            ApplyMoneyOperationVisibility(_db.MoneyOperations.AsNoTracking(), paymentsVisibility),
+            moneyReportAccess, from, to, accountName, null, ct);
     }
 
     private async Task<CashOrderReportDto> BuildCashOrderReportAsync(

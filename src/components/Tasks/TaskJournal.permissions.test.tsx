@@ -88,6 +88,11 @@ describe('TaskJournal', () => {
 
     expect(within(card).getAllByRole('button', { name: 'Редактировать задачу' }).length).toBeGreaterThan(0);
     expect(within(card).queryByRole('button', { name: 'Завершить' })).toBeNull();
+    fireEvent.click(within(card).getAllByRole('button', { name: 'Редактировать задачу' })[0]);
+    const status = await screen.findByTestId('task-editor-status-select');
+    expect(within(status).queryByText('Готово')).toBeNull();
+    expect(within(status).queryByText('На согласовании')).toBeNull();
+    expect(within(status).getByText('В работе')).toBeTruthy();
   });
 
   it.each(['legacy', 'modern'] as const)('preserves assignee approval and comments after edit rights are removed from the open %s task card', async (taskCardWindowMode) => {

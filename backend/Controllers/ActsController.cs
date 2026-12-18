@@ -1437,6 +1437,8 @@ public partial class ActsController : ControllerBase
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
 
         var storage = ActDocumentTemplateEngine.NormalizeRequest(request);
+        if (!request.IncludeWorkOrderReference.HasValue)
+            storage.IncludeWorkOrderReference = (await GetActDocumentTemplateSettingsAsync(ct)).IncludeWorkOrderReference;
         var validationError = ValidateActDocumentTemplateSettings(storage);
         if (validationError is not null) return BadRequest(validationError);
 

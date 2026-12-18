@@ -59,7 +59,8 @@ public class CashOrdersControllerTests
         Assert.Equal(250m, response.Expense);
         Assert.Equal(750m, response.ClosingBalance);
         Assert.Equal(2, response.Days.Count);
-        Assert.Single(recorder.Commands, sql => sql.Contains("FROM \"CashOrders\"", StringComparison.Ordinal));
+        var aggregate = Assert.Single(recorder.Commands, sql => sql.Contains("FROM \"CashOrders\"", StringComparison.Ordinal));
+        Assert.Contains("\"SystemSettings\"", aggregate);
         Assert.DoesNotContain(
             recorder.Commands,
             sql => sql.Contains("FROM \"UserSettings\"", StringComparison.Ordinal));

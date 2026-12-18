@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace PayPlanner.Api.Models.Requests;
 
@@ -10,6 +11,8 @@ public class InvoiceDocumentTemplateSettingsRequest
     public bool PrintWithSignatureAndSealByDefault { get; set; }
     public bool? UseSellerVatWhenUnspecified { get; set; }
     public bool? PrintNotForAccountingMark { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncludeWorkOrderReference { get; set; }
 
     [Required]
     public List<InvoiceDocumentTemplateRequest> Templates { get; set; } = new();

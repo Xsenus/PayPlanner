@@ -4,12 +4,14 @@ import { Building2, CreditCard, Landmark, Pencil, Plus, Save, Trash2, WalletCard
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { apiService } from '../../services/api';
 import type { LegalEntitySummary, MoneyAccount, MoneyOperationSource } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { CashBookSettings } from './CashBookSettings';
 
 type MoneyAccountForm = {
   companyId: string;
@@ -103,6 +105,7 @@ function formatAccountMeta(account: MoneyAccount) {
 }
 
 export function MoneyAccountSettings() {
+  const { user, isAdmin } = useAuth();
   const toast = useToast();
   const { confirm } = useDialog();
   const [accounts, setAccounts] = useState<MoneyAccount[]>([]);
@@ -275,6 +278,8 @@ export function MoneyAccountSettings() {
           Добавить счет
         </button>
       </div>
+
+      {isAdmin() && <CashBookSettings key={user?.id} />}
 
       <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {groupedTotals.map(({ source, active, total }) => {

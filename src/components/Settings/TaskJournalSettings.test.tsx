@@ -108,6 +108,34 @@ describe('TaskJournalSettings', () => {
     apiMock.updateTaskJournalSettings.mockImplementation(async (payload: TaskJournalSettingsDto) => payload);
   });
 
+  it('navigates inside the settings without saving or changing the address and explains how to open the queue', async () => {
+    const initialUrl = window.location.href;
+    render(<TaskJournalSettings />);
+    const nav = within(screen.getByRole('navigation', { name: 'Разделы настроек журнала задач' }));
+    await screen.findByText(/Выберите «Для всех» или «Для выбранных сотрудников»/);
+    for (const [name, control] of [
+      ['Согласование результата', 'Обязательное согласование результата'],
+      ['Перенос сроков', 'Руководитель по переносам'],
+      ['Учёт задач', 'Изменение учёта договорных задач'],
+    ]) {
+      const target = screen.getByRole('region', { name });
+      const scroll = vi.fn();
+      target.scrollIntoView = scroll;
+      const button = nav.getByRole('button', { name });
+      expect(button.getAttribute('aria-controls')).toBe(target.id);
+      fireEvent.click(button);
+      expect(document.activeElement).toBe(target);
+      expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'start' });
+      expect(within(target).getByLabelText(control)).toBeTruthy();
+    }
+    expect(window.location.href).toBe(initialUrl);
+    expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('Порядок этапов согласования')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Обязательное согласование результата'), { target: { value: 'all' } });
+    expect(screen.queryByText(/Выберите «Для всех» или «Для выбранных сотрудников»/)).toBeNull();
+    expect(screen.getByLabelText('Порядок этапов согласования')).toBeTruthy();
+  });
+
   it('saves escalation for one department officer independently of the daily reminder', async () => {
     apiMock.getTaskJournalAssignees.mockResolvedValue([
       { id: 7, name: 'Ответственный', departmentId: 4 },
@@ -147,6 +175,7 @@ describe('TaskJournalSettings', () => {
     const ivan = await within(accessList).findByRole('checkbox', { name: /Иван Петров/i });
     expect(screen.getByText(/Исполнитель по-прежнему может добавлять комментарии и файлы/u)).toBeTruthy();
     expect(screen.getByText(/Все назначенные исполнители могут приложить результат и отправить задачу/u)).toBeTruthy();
+    expect(screen.getByText(/напрямую, только если согласование не требуется/)).toBeTruthy();
     expect((natalia as HTMLInputElement).checked).toBe(true);
     expect((ivan as HTMLInputElement).checked).toBe(false);
 
@@ -217,6 +246,7 @@ describe('TaskJournalSettings', () => {
   it('can turn approval off without resubmitting an unavailable reviewer', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({
       ...settings, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8, completionApprovalBackupUserId: 99,
+      completionApprovalStageOrder: 'requiredFirst', completionApprovalOnRevision: 'restart',
     });
     render(<TaskJournalSettings />);
     await screen.findByLabelText('Резервный согласующий');
@@ -228,6 +258,77 @@ describe('TaskJournalSettings', () => {
     expect(sent.completionApprovalMode).toBe('off');
     expect(sent).not.toHaveProperty('completionApprovalReviewerUserId');
     expect(sent).not.toHaveProperty('completionApprovalBackupUserId');
+    expect(sent).not.toHaveProperty('completionApprovalStageOrder');
+    expect(sent).not.toHaveProperty('completionApprovalOnRevision');
+    expect(screen.queryByLabelText('Порядок этапов согласования')).toBeNull();
+    expect(screen.queryByLabelText('После возврата на доработку')).toBeNull();
+  });
+
+  it('changes stage order and revision independently without losing participants or other rules', async () => {
+    const enabled = {
+      ...settings, completionApprovalMode: 'selected', completionApprovalReviewerUserId: 8,
+      completionApprovalBackupUserId: 7, completionApprovalOrder: 'managerFirst', completionApprovalRequiredUserIds: [8],
+    };
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce(enabled);
+    render(<TaskJournalSettings />);
+    const order = await screen.findByLabelText('Порядок этапов согласования');
+    const revision = screen.getByLabelText('После возврата на доработку');
+    expect(order).toHaveProperty('value', 'keepOrder');
+    expect(revision).toHaveProperty('value', 'resume');
+    expect(screen.getByText(/Если руководитель сдаёт работу за исполнителя/)).toBeTruthy();
+    fireEvent.change(order, { target: { value: 'requiredFirst' } });
+    expect(screen.getByText(/Порядок остальных этапов сохранится/)).toBeTruthy();
+    expect(revision).toHaveProperty('value', 'resume');
+    fireEvent.change(revision, { target: { value: 'restart' } });
+    expect(screen.getByText(/все согласующие снова проверят результат/)).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    fireEvent.click(save);
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+    const expected = {
+      completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8], completionApprovalReviewerUserId: 8,
+      completionApprovalBackupUserId: 7, completionApprovalOrder: 'managerFirst', completionApprovalStageOrder: 'requiredFirst',
+      completionApprovalOnRevision: 'restart', executorCompletionAllowedUserIds: [7], allowAdminCompleteAnyTask: true,
+    };
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining(expected));
+    expect(order).toHaveProperty('value', 'requiredFirst');
+    expect(revision).toHaveProperty('value', 'restart');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Разрешить завершение без согласования/ }));
+    fireEvent.click(save);
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...expected, allowAdminCompleteAnyTask: false })));
+  });
+
+  it('loads non-default rules and shows an unconfirmed save instead of reporting success', async () => {
+    const enabled = { ...settings, completionApprovalMode: 'all', completionApprovalReviewerUserId: 8 };
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...enabled,
+      completionApprovalStageOrder: 'requiredFirst', completionApprovalOnRevision: 'restart',
+    });
+    apiMock.updateTaskJournalSettings.mockResolvedValueOnce(enabled);
+    render(<TaskJournalSettings />);
+    const order = await screen.findByLabelText('Порядок этапов согласования');
+    const revision = screen.getByLabelText('После возврата на доработку');
+    expect(order).toHaveProperty('value', 'requiredFirst');
+    expect(revision).toHaveProperty('value', 'restart');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Сервер не подтвердил порядок'), 'Журнал задач'));
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(order).toHaveProperty('value', 'keepOrder');
+    expect(revision).toHaveProperty('value', 'resume');
+  });
+
+  it('allows removing one unavailable direct-completion user without losing other rights', async () => {
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({ ...settings,
+      completionApprovalMode: 'selected', completionApprovalRequiredUserIds: [8, 99], completionApprovalReviewerUserId: 8,
+      executorCompletionAllowedUserIds: [7, 99],
+    });
+    render(<TaskJournalSettings />);
+    const list = within(await screen.findByTestId('executor-completion-access-list'));
+    fireEvent.click(await list.findByRole('checkbox', { name: /Сотрудник №99 отсутствует/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledWith(expect.objectContaining({
+      completionApprovalRequiredUserIds: [8, 99], executorCompletionAllowedUserIds: [7],
+      completionApprovalStageOrder: 'keepOrder', completionApprovalOnRevision: 'resume',
+    })));
   });
 
   it('keeps approval order independent of the backup and explicitly clears the backup', async () => {
@@ -248,6 +349,7 @@ describe('TaskJournalSettings', () => {
     })));
     await waitFor(() => expect(save).toHaveProperty('disabled', false));
     fireEvent.change(order, { target: { value: 'managerOnly' } });
+    expect(screen.getByText(/относится только к автоматическому выбору/).textContent).toContain('Резервный согласующий и ручные этапы сохраняются');
     fireEvent.change(backup, { target: { value: '' } });
     fireEvent.click(save);
     await waitFor(() => expect(apiMock.updateTaskJournalSettings).toHaveBeenLastCalledWith(expect.objectContaining({
