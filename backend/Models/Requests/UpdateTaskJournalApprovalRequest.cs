@@ -1,5 +1,12 @@
 namespace PayPlanner.Api.Models.Requests;
 
+public sealed class ReturnTaskForApprovalCorrectionRequest
+{
+    public required string Reason { get; init; }
+    public required string? ExpectedUpdatedAt { get; init; }
+    public required int? ExpectedParticipantId { get; init; }
+}
+
 public class UpdateTaskJournalApprovalRequest
 {
     public int? ParticipantId { get; set; }

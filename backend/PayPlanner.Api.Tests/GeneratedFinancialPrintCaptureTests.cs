@@ -60,7 +60,7 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         var key = Guid.NewGuid();
         var date = new DateTime(2026, 10, 1, 17, 30, 0);
         var invoice = new CasesV2Controller.CreateClientCaseWorkOrderInvoiceRequest { Date = date, Number = " PRINT-42 ", Description = "  " };
-        var act = new CasesV2Controller.CreateClientCaseWorkOrderActRequest { Date = date, Number = " PRINT-42 ", Title = "  " };
+        var act = new CasesV2Controller.CreateClientCaseWorkOrderActRequest { Date = date, Number = " PRINT-42 ", Title = "  ", Comment = "  " };
         var contract = new CasesV2Controller.CreateClientCaseWorkOrderContractRequest { Date = date, Number = " PRINT-42 ", IsOpenEnded = false, ValidUntil = date.AddYears(1) };
         var calls = 0;
         async Task<GeneratedFinancialDocumentCapture> Capture(ClientCase c, ClientCaseWorkOrder o, GeneratedFinancialIdentity identity, CancellationToken token)
@@ -90,14 +90,25 @@ public sealed partial class ManagedGeneratedCaseDocumentTests
         if (kind == GeneratedFinancialDocumentKind.Invoice)
         { Assert.Equal(date.Date, frozen.Domain.DueDate); Assert.StartsWith("Счет по заказ-наряду", frozen.Domain.Description); }
         if (kind == GeneratedFinancialDocumentKind.Act)
-        { Assert.StartsWith("Акт по заказ-наряду", frozen.Domain.Title); Assert.StartsWith("Сформирован из заказ-наряда", frozen.Domain.Description); }
+        {
+            Assert.StartsWith("Акт по заказ-наряду", frozen.Domain.Title);
+            Assert.Null(frozen.Domain.Description);
+        }
         if (kind == GeneratedFinancialDocumentKind.Contract)
         {
             Assert.Equal(date.Date, frozen.Domain.StartDate); Assert.Equal(date.AddYears(1).Date, frozen.Domain.ValidUntil);
             Assert.False(frozen.Domain.IsOpenEnded);
+            Assert.DoesNotContain("Договор сформирован из заказ-наряда", frozen.Domain.Description);
+            Assert.Contains("Первая услуга", frozen.Domain.Description);
             Assert.EndsWith(rounding ? "Итого: 0,02 ₽." : "Итого: 41,50 ₽.", frozen.Domain.Description);
         }
         var html = Encoding.UTF8.GetString(frozen.Bytes);
+        Assert.Equal(order.Id, frozen.Domain.WorkOrderId);
+        Assert.Equal(f.Case.Id, frozen.Domain.CaseId);
+        Assert.Equal(order.Title, frozen.Domain.WorkOrderTitle);
+        Assert.Contains("Основание", html);
+        Assert.DoesNotContain("Сформирован из заказ-наряда", html);
+        Assert.DoesNotContain("Договор сформирован из заказ-наряда", html);
         Assert.Contains("<!doctype html>", html); Assert.Contains(frozen.Domain.Number, html);
         Assert.Contains("&lt;script&gt;", html); Assert.DoesNotContain("Услуга <script>", html);
         Assert.Contains("Продавец до принятия", html);

@@ -68,6 +68,7 @@ import { MonthRangePicker, type MonthRange } from '../MonthRange/MonthRangePicke
 import { apiService } from '../../services/api';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed } from '../../utils/moneyBalanceIdentity';
+import { CashBookVatSummary } from '../Money/CashBookVatSummary';
 import { toManagementReportApiFilters } from '../../utils/managementReportExportFilters';
 import { buildReportMonthPresetRange, currentReportMonthInTimeZone, type ReportMonthPreset } from '../../utils/reportPeriod';
 import {
@@ -743,6 +744,8 @@ export function CashReportSection({
               subtitle="Контроль закрытия кассового периода"
             />
           </div>
+
+          {report.vatSummary && <div className="mt-6"><CashBookVatSummary book={report} /></div>}
 
           <div className="mt-6 rounded-3xl border border-slate-100 bg-slate-50/70 p-5">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">

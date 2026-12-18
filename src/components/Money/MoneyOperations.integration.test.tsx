@@ -3776,12 +3776,18 @@ describe('MoneyOperations integration', () => {
   it('shows cash book balances in their confirmed foreign currency', async () => {
     getCashBookMock.mockResolvedValueOnce({ from: '2026-04-01', to: '2026-04-30', currencyStatus: 'single', currency: 'USD',
       openingBalance: 100, income: 0, expense: 20, closingBalance: 80, incomingCount: 0, outgoingCount: 1,
+      vatSummary: { rates: [{ rate: 22, incomingCount: 0, outgoingCount: 1, incomeVat: 0, expenseVat: 3.61 }],
+        withoutRateCount: 0, unconfirmedCount: 0 },
       days: [{ date: '2026-04-29', openingBalance: 100, income: 0, expense: 20, closingBalance: 80, incomingCount: 0, outgoingCount: 1 }] });
     render(<MoneyOperations source="Cash" />);
     const summary = await screen.findByTestId('cash-book-summary');
     expect(within(summary).getAllByText('100,00 USD').length).toBeGreaterThan(0);
     expect(within(summary).getAllByText('80,00 USD').length).toBeGreaterThan(0);
     expect(within(summary).queryByText('80,00 ₽')).toBeNull();
+    const vat = within(within(summary).getByRole('region', { name: 'НДС по ставкам' }));
+    expect(vat.getByText('22%')).toBeTruthy();
+    expect(vat.getByText('3,61 USD')).toBeTruthy();
+    expect(vat.queryByText('0,00 USD')).toBeNull();
     expect((screen.getByRole('button', { name: 'Кассовая книга' }) as HTMLButtonElement).disabled).toBe(false);
   });
 

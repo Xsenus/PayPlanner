@@ -1318,6 +1318,14 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
             self.add_seed(previous['expectedReleaseSeeds'][0])
         self.check_installed_security_release('1.14.986', proof.DEADLINE_INSTALLED_REVISION, '1.14.987')
 
+    def test_result_approval_installation_admits_only_the_recovery_release(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        for source in ('1.14.979', '1.14.980', '1.14.981', '1.14.982-881005871', '1.14.983-9b91fa9ee', '1.14.984', '1.14.985', '1.14.986'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{source}-installed.json'))
+            self.add_seed(previous['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.987', proof.RESULT_APPROVAL_INSTALLED_REVISION, '1.14.988')
+
     def test_installed_983_preserves_all_rows_without_replaying_the_invoice_view_release(self):
         self.check_installed_983('1.14.983', proof.INVOICE_VIEW_INSTALLED_REVISION)
 

@@ -8129,8 +8129,7 @@ public partial class CasesV2Controller : ControllerBase
             ClientId = clientCase.ClientId,
             LegalEntityId = clientCase.LegalEntityId,
             ResponsibleId = actItems.FirstOrDefault(item => item.ExecutorUserId.HasValue)?.ExecutorUserId,
-            Comment = NormalizeOptional(request?.Comment)
-                ?? $"Сформирован из заказ-наряда «{workOrder.Title}» по делу {clientCase.Title}.",
+            Comment = NormalizeOptional(request?.Comment),
             CreatedAt = now,
         };
 
@@ -13620,13 +13619,12 @@ public partial class CasesV2Controller : ControllerBase
         IReadOnlyCollection<ClientCaseWorkOrderItem> items, decimal? totalAmount = null)
     {
         var builder = new StringBuilder();
-        builder.AppendLine($"Договор сформирован из заказ-наряда «{workOrder.Title}» по делу {clientCase.Title}.");
         if (!string.IsNullOrWhiteSpace(clientCase.CaseNumber))
         {
             builder.AppendLine($"Номер дела: {clientCase.CaseNumber}.");
+            builder.AppendLine();
         }
 
-        builder.AppendLine();
         builder.AppendLine("Услуги:");
         foreach (var item in items.OrderBy(item => item.SortOrder).ThenBy(item => item.Id))
         {

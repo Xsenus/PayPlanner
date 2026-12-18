@@ -3,7 +3,8 @@ using PayPlanner.Api.Models;
 namespace PayPlanner.Api.Models.Responses;
 
 public sealed record TaskCompletionRouteDto(
-    bool Required, string? ReviewerName, string? Source, bool CanCompleteWithoutApproval, string? Message);
+    bool Required, string? ReviewerName, string? Source, bool CanCompleteWithoutApproval, string? Message,
+    bool Active = false, int? BlockedParticipantId = null, bool CanReturnForCorrection = false, int? ReviewerUserId = null);
 
 public class TaskJournalItemDto
 {

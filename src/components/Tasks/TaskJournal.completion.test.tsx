@@ -1,7 +1,7 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
 import { TaskJournal } from './TaskJournal';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type TaskJournalItem } from '../../utils/taskJournalStore';
 
 describe('TaskJournal', () => {
@@ -67,6 +67,153 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
   });
 
+  it.each(['legacy', 'modern', 'list'] as const)('uses the current executor flag when selected users and the task rule are omitted in %s', async (surface) => {
+    await renderJournal([{ ...selfAssignedReadOnly(), completionApprovalRequired: null }], { settings: {
+      taskCardWindowMode: surface === 'list' ? 'legacy' : surface, completionApprovalMode: 'selected',
+      completionApprovalRequiredUserIds: [], completionApprovalRequiredForCurrentUser: true,
+    } });
+    if (surface !== 'list') fireEvent.click(screen.getByTitle('Просмотр'));
+    const view = surface === 'list' ? screen : within(await screen.findByTestId(`task-${surface}-card-window`));
+    expect(view.queryByRole('button', { name: 'Завершить' })).toBeNull();
+    fireEvent.click(view.getAllByRole('button', { name: 'Отправить на согласование' })[0]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    expect(await prompt.findByText('Руководитель отдела (руководитель)')).toBeTruthy();
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(1);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern', 'list'] as const)('rechecks the reviewer after a submission failure and preserves the result in %s', async (surface) => {
+    apiMock.getTaskCompletionRoute
+      .mockResolvedValueOnce({ ...unavailable, reviewerName: 'Иван Иванов', source: 'manager', message: null })
+      .mockResolvedValueOnce(unavailable)
+      .mockResolvedValueOnce({ ...unavailable, reviewerName: 'Мария Котова', source: 'backup', message: null });
+    apiMock.updateTaskJournalStatus.mockRejectedValueOnce(new Error('HTTP 400 - Согласующий недоступен.'));
+    await renderJournal([delegated()], { settings: {
+      taskCardWindowMode: surface === 'list' ? 'legacy' : surface, completionApprovalMode: 'all', canCompleteWithoutApproval: true,
+    } });
+    if (surface !== 'list') fireEvent.click(screen.getByTitle('Просмотр'));
+    const view = surface === 'list' ? screen : within(await screen.findByTestId(`task-${surface}-card-window`));
+    fireEvent.click(view.getAllByRole('button', { name: 'Отправить на согласование' })[0]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    await prompt.findByText('Иван Иванов (руководитель)');
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Готовый отчёт' } });
+    fireEvent.click(prompt.getByRole('button', { name: 'Отправить на согласование' }));
+    await prompt.findByText(unavailable.message);
+    expect(prompt.queryByText(/Иван Иванов/)).toBeNull();
+    expect(prompt.getByRole('button', { name: 'Отправить на согласование' })).toHaveProperty('disabled', true);
+    expect(prompt.getByRole('button', { name: 'Завершить без согласования' })).toBeTruthy();
+    fireEvent.click(prompt.getByRole('button', { name: 'Проверить маршрут согласования ещё раз' }));
+    await prompt.findByText('Мария Котова (резервный согласующий)');
+    expect(prompt.getByLabelText('Результат')).toHaveProperty('value', 'Готовый отчёт');
+    expect(prompt.getByRole('button', { name: 'Отправить на согласование' })).toHaveProperty('disabled', false);
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'Готовый отчёт');
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+  });
+
+  it('ends a stalled preview and ignores a response after timeout', async () => {
+    let resolve!: (route: typeof unavailable) => void;
+    apiMock.getTaskCompletionRoute.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await renderJournal([delegated()], { settings: { completionApprovalMode: 'all' } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByTitle('Отправить на согласование'));
+      const prompt = within(screen.getByRole('dialog', { name: 'Отправка на согласование' }));
+      expect(prompt.getByRole('button', { name: 'Отправить на согласование' })).toHaveProperty('disabled', true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+      expect(apiMock.getTaskCompletionRoute.mock.calls[0][1].aborted).toBe(true);
+      await act(async () => resolve(unavailable));
+      expect(prompt.getByText(/Не удалось узнать согласующего/)).toBeTruthy();
+      expect(prompt.getByRole('button', { name: 'Отправить на согласование' })).toHaveProperty('disabled', false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const backupRoute = {
+    required: true, reviewerUserId: 20, reviewerName: 'Иван Серов', source: 'backup',
+    canCompleteWithoutApproval: false, message: null,
+  };
+
+  const openResultWithFile = async (surface: 'legacy' | 'modern' | 'list') => {
+    await renderJournal([delegated()], {
+      settings: { taskCardWindowMode: surface === 'list' ? 'legacy' : surface, completionApprovalMode: 'all' },
+    });
+    if (surface !== 'list') fireEvent.click(screen.getByTitle('Просмотр'));
+    const view = surface === 'list' ? screen : within(await screen.findByTestId(`task-${surface}-card-window`));
+    fireEvent.click(view.getAllByRole('button', { name: 'Отправить на согласование' })[0]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    await prompt.findByText('Иван Серов (резервный согласующий)');
+    const file = new File(['Текст'], 'Отчёт.txt');
+    fireEvent.change(prompt.getByTestId('task-completion-file-input'), { target: { files: [file] } });
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Готовый отчёт' } });
+    const send = prompt.getByRole('button', { name: 'Отправить на согласование' });
+    return { prompt, file, send };
+  };
+
+  it.each(['legacy', 'modern', 'list'] as const)('rechecks an unavailable backup before uploading a result in %s', async (surface) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(backupRoute).mockResolvedValueOnce(unavailable);
+    const { prompt, send } = await openResultWithFile(surface);
+    fireEvent.click(send);
+    await prompt.findByText(unavailable.message);
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(2);
+    expect(prompt.queryByText(/Иван Серов/)).toBeNull();
+    expect(prompt.getByRole('button', { name: 'Завершить без согласования' })).toBeTruthy();
+    expect(prompt.getByLabelText('Результат')).toHaveProperty('value', 'Готовый отчёт');
+    expect(prompt.getByTitle('Отчёт.txt')).toBeTruthy();
+    expect(send).toHaveProperty('disabled', true);
+    expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern', 'list'] as const)('requires confirmation if the reviewer ID changes under the same name in %s', async (surface) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(backupRoute).mockResolvedValue({ ...backupRoute, reviewerUserId: 21 });
+    const { prompt, send, file } = await openResultWithFile(surface);
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await prompt.findByText(/Согласующий изменился/);
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(2);
+    expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(prompt.getByLabelText('Результат')).toHaveProperty('value', 'Готовый отчёт');
+    expect(prompt.getByTitle(file.name)).toBeTruthy();
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'Готовый отчёт'));
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(3);
+    expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledExactlyOnceWith(101, file, undefined);
+    expect(apiMock.getTaskCompletionRoute.mock.invocationCallOrder[2]).toBeLessThan(apiMock.uploadTaskJournalFile.mock.invocationCallOrder[0]);
+    expect(apiMock.uploadTaskJournalFile.mock.invocationCallOrder[0]).toBeLessThan(apiMock.updateTaskJournalStatus.mock.invocationCallOrder[0]);
+  });
+
+  it('stops a file upload if the fresh reviewer lookup is denied', async () => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(backupRoute).mockRejectedValueOnce(new Error('HTTP 403'));
+    const { prompt, send } = await openResultWithFile('list');
+    fireEvent.click(send);
+    await prompt.findByText(/Не удалось проверить согласующего перед загрузкой/);
+    expect(prompt.queryByText(/Иван Серов/)).toBeNull();
+    expect(prompt.getByTitle('Отчёт.txt')).toBeTruthy();
+    expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern', 'list'] as const)('warns about published files and reuses them after a status failure in %s', async (surface) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValue(backupRoute);
+    apiMock.updateTaskJournalStatus.mockRejectedValueOnce(new Error('HTTP 409 - Не удалось сохранить результат.'));
+    const { prompt, send, file } = await openResultWithFile(surface);
+    fireEvent.click(send);
+    await prompt.findByText(/Вложения уже могли прикрепиться к задаче/);
+    expect(apiMock.deleteTaskJournalFile).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(1);
+    expect(prompt.getByTitle(file.name)).toBeTruthy();
+    apiMock.getTaskJournalFiles.mockResolvedValue([{ id: 601, taskJournalItemId: 101 }]);
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2));
+    expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledExactlyOnceWith(101, file, undefined);
+    expect(apiMock.deleteTaskJournalFile).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('previews the server reviewer only for the saved participants in the %s card', async (taskCardWindowMode) => {
     apiMock.getTaskCompletionRoute.mockResolvedValueOnce({
       required: true, reviewerName: 'Мария Котова', source: 'backup', canCompleteWithoutApproval: false, message: null,
@@ -90,6 +237,16 @@ describe('TaskJournal', () => {
     expect(preview.textContent).not.toContain('Мария Котова');
     expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(1);
     expect((apiMock.getTaskCompletionRoute.mock.calls[0][1] as AbortSignal).aborted).toBe(true);
+    fireEvent.click(card.getAllByRole('button', { name: 'Отправить на согласование' })[0]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    const file = new File(['Текст'], 'Правки.txt');
+    fireEvent.change(prompt.getByTestId('task-completion-file-input'), { target: { files: [file] } });
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Сделано' } });
+    fireEvent.click(prompt.getByRole('button', { name: 'Отправить на согласование' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101,
+      expect.objectContaining({ status: 'onApproval', result: 'Сделано', assigneeUserId: 9 })));
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(1);
+    expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledExactlyOnceWith(101, file, undefined);
   });
 
   it.each(['legacy', 'modern'] as const)('offers a reason before uploading and preserves the %s routed card result and files', async (taskCardWindowMode) => {
@@ -164,6 +321,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.completeTaskWithoutApproval).toHaveBeenCalledExactlyOnceWith(101, 'Проверил сам', 'Результат из списка'));
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledExactlyOnceWith(101, file, undefined);
     expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(1);
   });
 
   it('keeps sending available when the older API has no preview', async () => {
@@ -180,10 +338,11 @@ describe('TaskJournal', () => {
 
   it.each(['legacy', 'modern'] as const)('does not block saving edits after a denied preview in the %s card', async (taskCardWindowMode) => {
     apiMock.getTaskCompletionRoute.mockRejectedValueOnce(new Error('HTTP 403'));
-    await renderJournal([delegated()], { settings: { completionApprovalMode: 'all', taskCardWindowMode } });
+    await renderJournal([delegated()], { settings: { completionApprovalMode: 'all', taskCardWindowMode, canCompleteWithoutApproval: true } });
     await openFirstTaskForEdit();
     const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
     await card.findByText(/Система проверит маршрут при отправке/);
+    expect(card.queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
     fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Изменённая задача' } });
     fireEvent.click(card.getAllByRole('button', { name: 'Сохранить' }).at(-1)!);
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
@@ -193,16 +352,179 @@ describe('TaskJournal', () => {
     expect(toastMock.error).not.toHaveBeenCalled();
   });
 
-  it.each(['legacy', 'modern'] as const)('does not preview a new submission or allow self-approval for an existing queue in the %s card', async (taskCardWindowMode) => {
+  it.each(['legacy', 'modern'] as const)('checks the current step without offering resubmission or self-approval in the %s card', async (taskCardWindowMode) => {
     await renderJournal([createTask({ status: 'onApproval', assigneeUserId: 7,
       participants: [{ userId: 7, role: 'approver', displayName: 'Исполнитель', approvalStatus: 'pending' }],
     })], { settings: { completionApprovalMode: 'all', taskCardWindowMode, canCompleteWithoutApproval: true } });
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
     expect(card.queryByTestId('task-completion-route')).toBeNull();
+    expect(card.getByTestId('task-current-approval-step').textContent).toContain('Исполнитель');
     expect(card.queryByTestId('task-open-approval-decision')).toBeNull();
     expect(card.queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
-    expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledExactlyOnceWith(101, expect.anything());
+  });
+
+  it.each(['legacy', 'modern'] as const)('shows an empty active queue without an inert send action in the %s card', async (taskCardWindowMode) => {
+    await renderJournal([createTask({ status: 'overdueApproval', participants: [] })], {
+      settings: { completionApprovalMode: 'all', taskCardWindowMode },
+    });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByTestId('task-current-approval-step').textContent).toContain('В очереди нет согласующего');
+    expect(card.queryByRole('button', { name: 'Отправить на согласование' })).toBeNull();
+    expect(card.queryByTestId('task-open-approval-decision')).toBeNull();
+  });
+
+  const blockedStep = {
+    active: true, required: false, reviewerName: null, source: null, blockedParticipantId: 77,
+    canReturnForCorrection: true, canCompleteWithoutApproval: false, message: 'У согласующего больше нет доступа к задачам.',
+  };
+  const stalledTask = () => createTask({
+    status: 'onApproval', authorUserId: 7, assigneeUserId: 8, result: 'Работа сдана', updatedAt: '2026-12-01T00:00:00.1234567Z',
+    participants: [{ id: 77, userId: 9, role: 'approver', displayName: 'Ранее назначенный', approvalStatus: 'pending' }],
+  });
+
+  it.each(['legacy', 'modern'] as const)('discards a manual route preview after editing its approvers in %s', async (taskCardWindowMode) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({
+      ...unavailable, source: 'manual', reviewerName: 'Ранее назначенный', message: null,
+    });
+    await renderJournal([{ ...stalledTask(), status: 'inProgress' }], { settings: { taskCardWindowMode, completionApprovalMode: 'all' } });
+    await openFirstTaskForEdit();
+    const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+    const preview = within(card.getByTestId('task-completion-route'));
+    await preview.findByText('Согласующий по очереди');
+    expect(preview.getByText('Ранее назначенный (назначен вручную)')).toBeTruthy();
+    fireEvent.click(card.getByRole('button', { name: 'Удалить согласующего Ранее назначенный' }));
+    expect(preview.queryByText(/Ранее назначенный/)).toBeNull();
+    expect(preview.getByText(/Сохраните изменения/)).toBeTruthy();
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['legacy', 'modern'] as const)('does not silently return an already empty queue on an ordinary edit in %s', async (taskCardWindowMode) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({ ...blockedStep, blockedParticipantId: null });
+    await renderJournal([{ ...stalledTask(), participants: [] }], { settings: { taskCardWindowMode, completionApprovalMode: 'all' } });
+    await openFirstTaskForEdit();
+    const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+    await card.findByText(blockedStep.message);
+    fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Смена названия' } });
+    fireEvent.click(card.getAllByRole('button', { name: 'Сохранить' }).at(-1)!);
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+      title: 'Смена названия', status: 'onApproval',
+    })));
+    expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('returns a blocked route once with the original version and no automatic resubmission in %s', async (taskCardWindowMode) => {
+    const task = stalledTask();
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(blockedStep);
+    const recovered = { ...task, title: 'Задача после возврата', status: 'inProgress', approvalDueAt: null,
+      updatedAt: '2026-12-01T00:03:00.1234567Z' };
+    apiMock.returnTaskForApprovalCorrection.mockResolvedValueOnce(recovered);
+    await renderJournal([task], { settings: { taskCardWindowMode, completionApprovalMode: 'all' } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    await card.findByText(blockedStep.message);
+    fireEvent.click(card.getByRole('button', { name: 'Вернуть для исправления маршрута' }));
+    const reason = card.getByLabelText('Причина возврата на исправление');
+    const confirm = card.getByRole('button', { name: 'Подтвердить возврат' });
+    for (const value of ['  ', 'я'.repeat(1001)]) {
+      fireEvent.change(reason, { target: { value } });
+      fireEvent.click(confirm);
+      expect(card.getByText('Укажите причину возврата от 1 до 1000 символов.')).toBeTruthy();
+      expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+    }
+    fireEvent.change(reason, { target: { value: ' Смена сотрудника ' } });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await screen.findByText(/Задача возвращена в работу/);
+    const reopened = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(apiMock.returnTaskForApprovalCorrection).toHaveBeenCalledExactlyOnceWith(task.id, 'Смена сотрудника', task.updatedAt, 77);
+    expect(reopened.getByTestId('task-editor-status-select')).toHaveProperty('value', 'inProgress');
+    expect(reopened.getByTestId('task-title-input')).toHaveProperty('value', recovered.title);
+    expect(reopened.getByTestId('task-result-field')).toHaveProperty('value', task.result);
+    expect(reopened.queryByTestId('task-current-approval-step')).toBeNull();
+    expect(reopened.getAllByRole('button', { name: 'Отправить на согласование' }).length).toBeGreaterThan(0);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('only shows a blocked step diagnosis to a non-admin without edit access in %s', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskCanCompleteOthers = false;
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(blockedStep);
+    await renderJournal([stalledTask()], { settings: { taskCardWindowMode, completionApprovalMode: 'off' } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    await card.findByText(blockedStep.message);
+    expect(card.queryByRole('button', { name: 'Вернуть для исправления маршрута' })).toBeNull();
+    expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+  });
+
+  it('keeps a recovery reason on version conflict for an empty overdue approval and does not retry', async () => {
+    const task = { ...stalledTask(), status: 'overdueApproval' as const, participants: [] };
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({ ...blockedStep, blockedParticipantId: null });
+    apiMock.returnTaskForApprovalCorrection.mockRejectedValueOnce(new Error('HTTP 409 - Задача изменилась.'));
+    await renderJournal([task]);
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId('task-legacy-card-window'));
+    fireEvent.click(await card.findByRole('button', { name: 'Вернуть для исправления маршрута' }));
+    fireEvent.change(card.getByLabelText('Причина возврата на исправление'), { target: { value: 'Нет доступного сотрудника' } });
+    fireEvent.click(card.getByRole('button', { name: 'Подтвердить возврат' }));
+    await card.findByText('Задача изменилась.');
+    expect(apiMock.returnTaskForApprovalCorrection).toHaveBeenCalledExactlyOnceWith(101, 'Нет доступного сотрудника', task.updatedAt, null);
+    expect(card.getByLabelText('Причина возврата на исправление')).toHaveProperty('value', 'Нет доступного сотрудника');
+    expect(card.getByTestId('task-editor-status-select')).toHaveProperty('value', 'overdueApproval');
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
+  it('hides correction for a healthy manual route even for an administrator', async () => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({ ...blockedStep, reviewerName: 'Проверяющий', source: 'manual', message: null });
+    await renderJournal([stalledTask()]);
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const step = await screen.findByTestId('task-current-approval-step');
+    await within(step).findByText('Проверяющий');
+    expect(within(step).queryByRole('button', { name: 'Вернуть для исправления маршрута' })).toBeNull();
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps a server-authorized exception separate from blocked queue recovery in %s', async (taskCardWindowMode) => {
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({ ...blockedStep, canCompleteWithoutApproval: true });
+    await renderJournal([stalledTask()], { settings: { taskCardWindowMode, completionApprovalMode: 'all' } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    await card.findByText(blockedStep.message);
+    expect(card.getByRole('button', { name: 'Вернуть для исправления маршрута' })).toBeTruthy();
+    fireEvent.click(card.getByRole('button', { name: 'Завершить без согласования' }));
+    const prompt = within(await screen.findByRole('dialog', { name: 'Завершение без согласования' }));
+    expect(prompt.getByLabelText('Результат')).toHaveProperty('value', 'Работа сдана');
+    expect(prompt.getByLabelText('Причина завершения без согласования')).toBeTruthy();
+    expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+  });
+
+  it('does not replace another card with a delayed route recovery response', async () => {
+    const task = stalledTask();
+    const other = createTask({ id: 102, title: 'Следующая задача' });
+    let finish!: (task: TaskJournalItem) => void;
+    apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? other : task);
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(blockedStep);
+    apiMock.returnTaskForApprovalCorrection.mockImplementationOnce(() => new Promise((done) => { finish = done; }));
+    await renderJournal([task, other], { withRoute: true, nextRouteTaskId: other.id });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Вернуть для исправления маршрута' }));
+    fireEvent.change(screen.getByLabelText('Причина возврата на исправление'), { target: { value: 'Смена сотрудника' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить возврат' }));
+    expect(apiMock.returnTaskForApprovalCorrection).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+    await waitFor(() => expect(screen.getByTestId('task-title-input')).toHaveProperty('value', other.title));
+    await act(async () => finish({ ...task, status: 'inProgress' }));
+    expect(screen.getByTestId('task-title-input')).toHaveProperty('value', other.title);
+    expect(screen.queryByText(/Задача возвращена в работу/)).toBeNull();
   });
 
   it('asks for task result before quick completion sends a task to approval', async () => {
@@ -805,6 +1127,8 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     expect(within(card).queryByRole('button', { name: 'Отправить на согласование' })).toBeNull();
+    expect(within(card).queryByTestId('task-current-approval-step')).toBeNull();
+    expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
     expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
   });
 
@@ -1125,6 +1449,7 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2));
     expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, targetStatus, 'Работа выполнена.');
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
     expect(committedSubmissions).toBe(1);
     cleanup();
   });
