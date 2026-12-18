@@ -761,6 +761,53 @@ public class ContractsControllerTests
     }
 
     [Theory]
+    [InlineData(ContractStatus.Concluded)]
+    [InlineData(ContractStatus.Draft)]
+    public async Task ClientCardEdit_DoesNotRewriteCanonicalOnlyDocuments(string target)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var date = new DateTime(2026, 4, 20);
+        var input = new ClientCardContractRequest
+        {
+            Number = "CT-CANONICAL", Date = date, BillingMode = ContractBillingMode.Fixed, Amount = 9000m,
+            Status = ContractStatus.Concluded, Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
+        var dto = Assert.IsType<ContractDto>(created.Value);
+        var invoice = await CreateInvoicePaymentAsync(db, "CT-CANONICAL-INV", date, 6000m);
+        var payment = await CreateStandalonePaymentAsync(db, date, 2400m);
+        var indirect = await CreateStandalonePaymentAsync(db, date, 75m);
+        indirect.InvoiceId = invoice.InvoiceId;
+        invoice.ContractId = dto.Id;
+        payment.ContractId = dto.Id;
+        await db.SaveChangesAsync();
+
+        input.ClientCardBaseline = new() { Status = dto.Status, Version = dto.UpdatedAt ?? dto.CreatedAt };
+        input.Status = target;
+        input.Title = "Новое название";
+        input.Amount = 3000m;
+        // The canonical invoice must count even though the compact form sends no linked document IDs.
+        var rejected = Assert.IsType<ObjectResult>((await controller.UpdateFromClientCard(dto.Id, input, default)).Result);
+        var details = Assert.IsType<ValidationProblemDetails>(rejected.Value);
+        Assert.Contains("Сумма привязанных счетов превышает сумму договора.", details.Errors[nameof(input.Amount)]);
+        controller = new ContractsController(db, new NoopFormRequirementsService());
+        input.Amount = 9000m;
+        Assert.IsType<OkObjectResult>((await controller.UpdateFromClientCard(dto.Id, input, default)).Result);
+        Assert.Equal(dto.Id, await db.Payments.AsNoTracking().Where(row => row.Id == invoice.Id).Select(row => row.ContractId).SingleAsync());
+        Assert.Equal(dto.Id, await db.Payments.AsNoTracking().Where(row => row.Id == payment.Id).Select(row => row.ContractId).SingleAsync());
+        var storedIndirect = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == indirect.Id);
+        Assert.Null(storedIndirect.ContractId);
+        Assert.Equal(invoice.InvoiceId, storedIndirect.InvoiceId);
+        Assert.Empty(await db.ContractInvoices.Where(row => row.ContractId == dto.Id).ToListAsync());
+        Assert.Empty(await db.ContractPayments.Where(row => row.ContractId == dto.Id).ToListAsync());
+        var stored = await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == dto.Id);
+        Assert.Equal(target, stored.Status);
+        Assert.Equal(input.Title, stored.Title);
+    }
+
+    [Theory]
     [InlineData("no-baseline")]
     [InlineData("stale-status")]
     [InlineData("stale-version")]

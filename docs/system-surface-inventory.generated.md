@@ -851,8 +851,8 @@
 | POST | api/[controller] | ContractsController | Create | backend/Controllers/ContractsController.cs:1624 | [Authorize] | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
 | PUT | api/[controller]/{id:int}/client-card | ContractsController | UpdateFromClientCard | backend/Controllers/ContractsController.cs:1687 | [Authorize] | да | нет |
 | PUT | api/[controller]/{id:int} | ContractsController | Update | backend/Controllers/ContractsController.cs:1691 | [Authorize] | да | нет |
-| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1837 | [Authorize] | да | нет |
-| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2151 | [Authorize] | да | нет |
+| DELETE | api/[controller]/{id:int} | ContractsController | Delete | backend/Controllers/ContractsController.cs:1844 | [Authorize] | да | нет |
+| PUT | api/[controller]/{id:int}/seller | ContractsController | SetSeller | backend/Controllers/ContractsController.cs:2158 | [Authorize] | да | нет |
 | GET | {id:int}/termination-balance-credit | ContractsController | GetTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:30 | не задано | да | нет |
 | POST | {id:int}/termination-balance-credit | ContractsController | PrepareTerminationBalanceCredit | backend/Controllers/ContractsController.TerminationBalanceCredit.cs:95 | не задано | да | нет |
 | GET | {id:int}/termination-balance-credit/reconciliation.pdf | ContractsController | DownloadTerminationBalanceCreditReconciliation | backend/Controllers/ContractsController.TerminationBalanceCreditClosure.cs:139 | не задано | да | нет |

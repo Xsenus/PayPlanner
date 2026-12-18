@@ -1744,9 +1744,13 @@ public partial class ContractsController : ControllerBase
                 if (baseline.Version.Value.UtcDateTime != version || !string.Equals(baseline.Status, contract.Status, StringComparison.Ordinal))
                     return Conflict(new { message = "Договор изменился. Ваши правки не записаны. Скопируйте нужные изменения и откройте договор заново." });
 
-                request.ActIds = contract.ContractActs.Select(link => link.ActId).ToList();
-                request.InvoiceIds = contract.ContractInvoices.Select(link => link.InvoiceId).ToList();
-                request.PaymentIds = contract.ContractPayments.Select(link => link.PaymentId).ToList();
+                // Use the same canonical + legacy projection as the registry for validation only.
+                // A compact edit never reconciles or materializes financial associations.
+                var relations = new ContractDto { Id = contract.Id };
+                await ApplyFinancialSummariesAsync([relations], ct);
+                request.ActIds = relations.ActIds.ToList();
+                request.InvoiceIds = relations.InvoiceIds.ToList();
+                request.PaymentIds = relations.PaymentIds.ToList();
                 request.StartDate = contract.StartDate;
                 var keepStatus = (NormalizeContractStatusOrNull(request.Status) ?? contract.Status) == contract.Status;
                 request.TerminationDate = keepStatus ? contract.TerminationDate : null;
@@ -1817,10 +1821,13 @@ public partial class ContractsController : ControllerBase
 
             SyncClientLinks(contract, normalized.Clients);
             SyncLegalEntityLinks(contract, normalized.LegalEntities);
-            SyncLinks(contract.ContractActs, normalized.ActIds, id, actId => new ContractAct { ContractId = id, ActId = actId }, (l, v) => l.ActId == v);
-            SyncLinks(contract.ContractInvoices, normalized.InvoiceIds, id, invoiceId => new ContractInvoice { ContractId = id, InvoiceId = invoiceId }, (l, v) => l.InvoiceId == v);
-            SyncLinks(contract.ContractPayments, normalized.PaymentIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
-            await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            if (compact is null)
+            {
+                SyncLinks(contract.ContractActs, normalized.ActIds, id, actId => new ContractAct { ContractId = id, ActId = actId }, (l, v) => l.ActId == v);
+                SyncLinks(contract.ContractInvoices, normalized.InvoiceIds, id, invoiceId => new ContractInvoice { ContractId = id, InvoiceId = invoiceId }, (l, v) => l.InvoiceId == v);
+                SyncLinks(contract.ContractPayments, normalized.PaymentIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
+                await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            }
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             _db.ChangeTracker.Clear();
