@@ -73,11 +73,11 @@ public sealed class TaskPlanningFilterTextTests
         var tasks = Array.Empty<TaskJournalItem>();
         var stamp = new DateTime(2026, 6, 7, 18, 0, 0, DateTimeKind.Utc);
         var htmlBuilder = typeof(TasksController).GetMethod("BuildTaskPlanningReportHtml", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var html = (string)htmlBuilder.Invoke(null, new object[] { tasks, filter, stamp, TimeZoneInfo.Utc })!;
+        var html = (string)htmlBuilder.Invoke(null, new object[] { tasks, filter, stamp, TimeZoneInfo.Utc, true })!;
         Assert.Contains("иск <&😀 >", WebUtility.HtmlDecode(html));
         Assert.DoesNotContain("иск <&😀", html);
         var wordBuilder = typeof(TasksController).GetMethod("BuildTaskPlanningWordDocument", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var word = (byte[])wordBuilder.Invoke(null, new object[] { tasks, filter, stamp, TimeZoneInfo.Utc })!;
+        var word = (byte[])wordBuilder.Invoke(null, new object[] { tasks, filter, stamp, TimeZoneInfo.Utc, true })!;
         using var archive = new ZipArchive(new MemoryStream(word), ZipArchiveMode.Read);
         using var stream = archive.GetEntry("word/document.xml")!.Open();
         var xml = XDocument.Load(stream);

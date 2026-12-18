@@ -8,6 +8,7 @@ namespace PayPlanner.Api.Services;
 internal static class ReportDisplaySettings
 {
     internal const string CashBookVat = "cashBook.showVatSummary";
+    internal const string TaskPlanningGeneratedAt = "tasks.planning.showGeneratedAt";
     internal const string RegistryGeneratedAt = "cases.registry.showGeneratedAt";
 
     internal static IQueryable<SystemSetting> Hidden(PaymentContext db, string key)
