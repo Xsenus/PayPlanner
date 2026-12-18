@@ -180,17 +180,17 @@
     },
     {
       "Path": "backend/Controllers/V2/CasesV2Controller.CourtBinding.cs",
-      "SourceSha256": "30dbbd771ab41a0f2d401f9ec53a8f1f93d00474c3f8f6722e7c396a2209b5c5",
+      "SourceSha256": "53f4e2a018e9d54f80fa58a52687600a8e1cf8935998a4c9735cf995e3250f45",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "LoadCourtBindingInstanceAsync",
-          "Line": 30,
+          "Line": 47,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"ClientCaseId\\\" = {caseId} AND \\\"Instance\\\" = {instance} FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasCurrentCourtBindingInstanceAsync",
-          "Line": 41,
+          "Line": 58,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"Id\\\" = {expected.Id} AND \\\"ClientCaseId\\\" = {expected.CaseId} FOR UPDATE NOWAIT\", ct);"
         }
       ]
@@ -337,72 +337,72 @@
     },
     {
       "Path": "backend/Services/Cases/CaseEditTransaction.cs",
-      "SourceSha256": "64d80884aadb766b536e119bd3e904c38111bf385964b61bcf6952c35d4088c5",
+      "SourceSha256": "e09b5f7b4f73b46a13eef482021cc93c7e398501ba81551b872580c79cc47c3e",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "RunSingleAsync",
-          "Line": 46,
+          "Line": 49,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCases\\\" WHERE \\\"Id\\\" = {id} FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "RunSingleAsync",
-          "Line": 63,
+          "Line": 66,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Payments\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 102,
+          "Line": 105,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 103,
+          "Line": 106,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtComplaints\\\" WHERE \\\"CourtInstanceId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtInstances\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 104,
+          "Line": 107,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 105,
+          "Line": 108,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseHearingPreparations\\\" WHERE \\\"Id\\\" IN (SELECT \\\"ClientCaseHearingPreparationId\\\" FROM \\\"ClientCaseHearingPreparationDocuments\\\" WHERE \\\"ClientCaseDocumentId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id})) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 106,
+          "Line": 109,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"ClientCaseHearingPreparationId\\\", \\\"ClientCaseDocumentId\\\" FROM \\\"ClientCaseHearingPreparationDocuments\\\" WHERE \\\"ClientCaseDocumentId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"ClientCaseHearingPreparationId\\\", \\\"ClientCaseDocumentId\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 109,
+          "Line": 112,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEvents\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 110,
+          "Line": 113,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEventHistory\\\" WHERE \\\"ClientCaseCourtEventId\\\" IN (SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtEvents\\\" WHERE \\\"ClientCaseId\\\" = {id}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "HasForeignCourtDeletionReferencesAsync",
-          "Line": 111,
+          "Line": 114,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseProceduralDeadlines\\\" WHERE \\\"ClientCaseId\\\" = {id} ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 142,
+          "Line": 145,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Clients\\\" WHERE \\\"Id\\\" = {clientId} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 148,
+          "Line": 151,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"LegalEntities\\\" WHERE \\\"Id\\\" = {legalId} FOR SHARE NOWAIT\", ct);"
         },
         {
           "Method": "LockVisibleOwnersAsync",
-          "Line": 155,
+          "Line": 158,
           "Text": "await db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"Users\\\" WHERE \\\"Id\\\" = ANY ({ids}) ORDER BY \\\"Id\\\" FOR SHARE NOWAIT\", ct);"
         }
       ]
