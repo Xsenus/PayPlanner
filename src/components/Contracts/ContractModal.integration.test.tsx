@@ -104,8 +104,23 @@ describe('ContractModal', () => {
     expect(select.hasAttribute('aria-describedby')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
-    expect(onSubmit.mock.calls[0][0]).toMatchObject({ status,
-      ...(status === 'Terminated' ? details : { cancelledAt: '2026-06-09', cancelledReason: 'По заявлению' }) });
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ status, clientCardBaseline: { status, version: sample.createdAt } });
+    for (const field of ['startDate', 'terminationDate', 'terminationReason', 'terminationTerms', 'terminationFinancialTerms', 'cancelledAt', 'cancelledReason']) {
+      expect(onSubmit.mock.calls[0][0]).not.toHaveProperty(field);
+    }
+  });
+
+  it('после конфликта не сбрасывает введённые правки и не повторяет запрос', async () => {
+    const onSubmit = vi.fn().mockRejectedValue(new Error('Договор изменился. Ваши правки не записаны.'));
+    const onClose = vi.fn();
+    render(<ContractModal open mode="edit" contract={sample} onClose={onClose} onSubmit={onSubmit} submitting={false} />);
+    const title = screen.getByLabelText('Название') as HTMLInputElement;
+    fireEvent.change(title, { target: { value: 'Черновик сотрудника' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    await screen.findByText('Договор изменился. Ваши правки не записаны.');
+    expect(title.value).toBe('Черновик сотрудника');
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it.each(['stale', 'ordinary'])('caller ownership result: %s preserves correct error visibility', async kind => {

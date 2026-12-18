@@ -4230,7 +4230,8 @@ export class ApiService {
   }
 
   async updateContract(id: number, payload: ContractInput) {
-    return this.request<Contract>(`/contracts/${id}`, {
+    const path = payload.clientCardBaseline ? `/contracts/${id}/client-card` : `/contracts/${id}`;
+    return this.request<Contract>(path, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });

@@ -4545,6 +4545,8 @@ export interface ContractTerminationCase {
 
 
 export interface ContractInput extends DocumentSellerCreateSelection {
+  /** Only the compact client-card editor uses the version-checked endpoint. */
+  clientCardBaseline?: { status: ContractStatus; version: string };
   number: string;
   title?: string | null;
   date: string;

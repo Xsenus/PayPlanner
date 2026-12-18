@@ -70,6 +70,22 @@ public class UpsertContractRequest
     public List<int> PaymentIds { get; set; } = new();
 }
 
+/// <summary>Обычное редактирование из карточки клиента: версия сохранённого договора обязательна.</summary>
+public sealed class ClientCardContractRequest : UpsertContractRequest
+{
+    [Required]
+    public ClientCardContractBaseline? ClientCardBaseline { get; set; }
+}
+
+public sealed class ClientCardContractBaseline
+{
+    [Required, StringLength(32)]
+    public string? Status { get; set; }
+
+    [Required]
+    public DateTimeOffset? Version { get; set; }
+}
+
 public class UpsertContractClientRequest
 {
     public int ClientId { get; set; }

@@ -322,16 +322,9 @@ export function ContractModal({
       date: fromInputToApiDate(form.date) ?? form.date,
       billingMode: form.billingMode,
       status: form.status,
-      // PUT replaces these fields, although the compact editor does not show them.
-      ...(isEdit && contract ? {
-        startDate: contract.startDate,
-        terminationDate: contract.terminationDate,
-        terminationReason: contract.terminationReason,
-        terminationTerms: contract.terminationTerms,
-        terminationFinancialTerms: contract.terminationFinancialTerms,
-        cancelledAt: contract.cancelledAt,
-        cancelledReason: contract.cancelledReason,
-      } : {}),
+      ...(isEdit && contract ? { clientCardBaseline: {
+        status: contract.status ?? 'Draft', version: contract.updatedAt ?? contract.createdAt,
+      } } : {}),
       isOpenEnded: form.isOpenEnded,
       description: form.description.trim() ? form.description.trim() : undefined,
       amount: form.billingMode === 'Fixed' ? amountValue : undefined,
