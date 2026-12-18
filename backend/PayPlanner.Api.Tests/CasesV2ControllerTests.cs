@@ -4148,6 +4148,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateCourtSyncCaseNumber(
             clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
             { CourtCaseNumber = "2-101/2026", CourtUrl = "https://untrusted.example/case/42" }, CancellationToken.None));
+        // The transaction clears tracked entities. Verify the persisted state after each command.
+        var caseId = clientCase.Id;
+        Task<ClientCase> ReadCaseAsync() => db.ClientCases.AsNoTracking().SingleAsync(row => row.Id == caseId);
+
         const string oldSource = "https://example.sudrf.ru/case/41";
         Assert.IsType<ConflictObjectResult>(await controller.UpdateCourtSyncCaseNumber(
             clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
@@ -4155,18 +4159,23 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.IsType<ConflictObjectResult>(await controller.SetCourtSyncMonitoring(
             clientCase.Id, new CasesV2Controller.SetCourtSyncMonitoringRequest
             { Enabled = false, ExpectedCourtUrl = oldSource }, CancellationToken.None));
+        clientCase = await ReadCaseAsync();
         Assert.Equal("https://example.sudrf.ru/case/42", clientCase.CourtUrl);
         Assert.True(clientCase.CourtSyncMonitoringEnabled);
         Assert.IsType<OkObjectResult>(await controller.UpdateCourtSyncCaseNumber(
             clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
             { CourtCaseNumber = "2-101/2026", CourtUrl = "https://example.sudrf.ru/case/43" }, CancellationToken.None));
+        clientCase = await ReadCaseAsync();
         Assert.Equal("2-101/2026", clientCase.CourtCaseNumber);
+        Assert.Equal("https://example.sudrf.ru/case/43", clientCase.CourtUrl);
 
         Assert.IsType<OkObjectResult>(await controller.SetCourtSyncMonitoring(
             clientCase.Id, new CasesV2Controller.SetCourtSyncMonitoringRequest { Enabled = false }, CancellationToken.None));
+        clientCase = await ReadCaseAsync();
         Assert.False(clientCase.CourtSyncMonitoringEnabled);
         Assert.IsType<OkObjectResult>(await controller.SetCourtSyncMonitoring(
             clientCase.Id, new CasesV2Controller.SetCourtSyncMonitoringRequest { Enabled = true }, CancellationToken.None));
+        clientCase = await ReadCaseAsync();
         Assert.True(clientCase.CourtSyncMonitoringEnabled);
         Assert.Null(clientCase.CourtSyncFailureStartedAt);
         Assert.Empty(clientCase.CourtSyncLastError);
