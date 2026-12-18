@@ -4878,11 +4878,32 @@ function CaseDetailScreen({
     );
   }
 
-  const courtLinks = activeTab === 'court' && canEdit && courtSelectionReady
-    ? savedCourtLinks(caseItem, savedCourtInstance) : [];
+  const canShowCourtSources = activeTab === 'court' && canEdit && courtSelectionReady && caseReadConfirmed.current;
+  const courtLinks = canShowCourtSources ? savedCourtLinks(caseItem, savedCourtInstance) : [];
+  const courtSourceTabs = canShowCourtSources ? COURT_INSTANCE_TABS.filter(({ value }) => {
+    const matches = courtInstances.filter(row => row.instance === value);
+    return matches.length === 1 && matches[0].clientCaseId === caseId
+      && Number.isSafeInteger(matches[0].id) && matches[0].id > 0 && Boolean(matches[0].courtUrl?.trim());
+  }) : [];
   const courtMonitoringPaused = caseItem.courtSyncMonitoringEnabled === false;
-  const courtLinkActions = canEdit && (courtLinks.length > 0 || courtMonitoringPaused) ? (
-    <div className="mt-3 space-y-2 text-xs">
+  const courtLinkActions = canEdit && (courtLinks.length > 0 || courtSourceTabs.length > 0 || courtMonitoringPaused) ? (
+    <section aria-label="Ссылки на судебные источники" className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+      <h3 className="text-sm font-semibold text-slate-900">Ссылки на судебные источники</h3>
+      {courtLinks.length > 0 || courtSourceTabs.length > 0 ? (
+        <p className="text-slate-600">Здесь можно открепить неверную ссылку на внешний источник. Само дело и его история сохранятся.</p>
+      ) : null}
+      {courtSourceTabs.length > 0 ? (
+        <div role="group" aria-label="Инстанции с сохранёнными ссылками" className="flex flex-wrap gap-2">
+          {courtSourceTabs.map(({ value, label }) => (
+            <button type="button" key={value} disabled={childCaseOwner.busy || courtDetachDirty}
+              aria-label={`Показать ссылку: ${label}`} aria-current={activeCourtInstance === value ? 'true' : undefined}
+              className={`rounded-lg border px-3 py-2 font-semibold disabled:opacity-50 ${activeCourtInstance === value ? 'border-blue-300 bg-blue-50 text-blue-800' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'}`}
+              onClick={() => { if (courtDetachReady.current && caseReadConfirmed.current) changeCourtInstance(value); }}>
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {courtLinks.map(link => (
         <div key={link.instance?.id ?? 'case'} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2">
           <div className="min-w-0 flex-1 basis-40 text-slate-600">
@@ -4899,13 +4920,13 @@ function CaseDetailScreen({
           </button>
         </div>
       ))}
-      {courtLinks.length > 0 && courtDetachDirty ? (
+      {(courtLinks.length > 0 || courtSourceTabs.length > 0) && courtDetachDirty ? (
         <p className="text-amber-800">Перед откреплением сохраните или отмените изменения дела, инстанции или жалобы.</p>
       ) : null}
       {courtMonitoringPaused ? (
         <p className="text-amber-800">Мониторинг отключён. Новая привязка сама его не включит. Администратор может включить мониторинг для открытого дела в разделе «Суд» → «Синхронизация» → «Без мониторинга».</p>
       ) : null}
-    </div>
+    </section>
   ) : null;
 
   const progress = caseItem.taskSummaryVisibility === 'none' ? null : caseItem.taskProgressPercent ?? 0;
@@ -8978,6 +8999,7 @@ function CourtPanel({
         </section>
 
         {syncResultNotice}
+        {courtLinkActions}
 
         <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -9067,7 +9089,6 @@ function CourtPanel({
                 ) : null}
               </div>
               {overviewCourtUrl ? <a href={overviewCourtUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-blue-700 hover:underline"><ExternalLink className="h-4 w-4" /> Открыть официальную карточку суда</a> : null}
-              {courtLinkActions}
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -9269,6 +9290,7 @@ function CourtPanel({
         )
       ) : null}
 
+      {courtLinkActions}
       <section className="rounded-xl border border-slate-200 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -9286,7 +9308,6 @@ function CourtPanel({
         <p className="mt-2 text-xs text-slate-600">
           Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции. Поиск выполняется только на этом сайте.
         </p>
-        {courtLinkActions}
         {canEdit && !courtInstanceDraft.courtUrl.trim() && !courtInstanceDraft.courtId
           && !courtInstanceDraft.courtName.trim() && searchCourts.length > 0 ? (
           <label className="mt-2 block text-sm text-slate-700">

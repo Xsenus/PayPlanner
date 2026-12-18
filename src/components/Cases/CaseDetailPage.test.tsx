@@ -546,6 +546,54 @@ describe('CaseDetailPage', () => {
     }]);
   }
 
+  it('court detach: the overview reveals a source saved only on appeal without changing any link', async () => {
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    const first = (await apiService.getCaseCourtInstances(15))[0];
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      first,
+      { ...first, id: 82, instance: 'appeal', instanceLabel: 'Апелляция', courtUrl: otherInstanceUrl },
+      { ...first, id: 83, clientCaseId: 18, instance: 'cassation', courtUrl: 'https://court.example.test/other-case' },
+    ]);
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к обзору' }));
+    const sources = screen.getByRole('region', { name: 'Ссылки на судебные источники' });
+    expect(within(sources).getByRole('button', { name: 'Показать ссылку: 1-я инстанция' }).getAttribute('aria-current')).toBe('true');
+    expect(within(sources).queryByRole('button', { name: 'Показать ссылку: Кассация' })).toBeNull();
+    const appeal = within(sources).getByRole('button', { name: 'Показать ссылку: Апелляция' });
+    act(() => { appeal.focus(); fireEvent.click(appeal); });
+    expect(document.activeElement).toBe(appeal);
+    expect(appeal.getAttribute('aria-current')).toBe('true');
+    expect(within(sources).getByText(otherInstanceUrl)).toBeTruthy();
+    expect(within(sources).getByRole('button', { name: 'Открепить ссылку дела' })).toBeTruthy();
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(within(sources).getByRole('button', { name: 'Открепить ссылку инстанции' }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalled());
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('из инстанции «Апелляция»'),
+    }));
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+  });
+
+  it('court detach: a sole appeal link stays keyboard-focused and never offers a case detach', async () => {
+    prepareCourtLinks(81, null, null);
+    const first = (await apiService.getCaseCourtInstances(15))[0];
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      { ...first, id: 82, instance: 'appeal', instanceLabel: 'Апелляция', courtUrl: otherInstanceUrl },
+    ]);
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к обзору' }));
+    const sources = await screen.findByRole('region', { name: 'Ссылки на судебные источники' });
+    const action = within(sources).getByRole('button', { name: 'Показать ссылку: Апелляция' });
+    act(() => { action.focus(); fireEvent.click(action); });
+    expect(document.activeElement).toBe(action);
+    expect(action.getAttribute('aria-current')).toBe('true');
+    expect(within(sources).getByText(otherInstanceUrl)).toBeTruthy();
+    expect(within(sources).queryByRole('button', { name: 'Открепить ссылку дела' })).toBeNull();
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+  });
+
   it('court detach: closed case overview removes both matching links only after confirmation', async () => {
     prepareCourtLinks(81, ` ${linkedCaseUrl} `, linkedCaseUrl);
     vi.mocked(apiService.getCaseCourtDirectory).mockResolvedValue([{
