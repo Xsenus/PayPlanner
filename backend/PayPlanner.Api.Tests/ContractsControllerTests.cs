@@ -1307,26 +1307,31 @@ public class ContractsControllerTests
         await using var db = await CreateContextAsync();
         var controller = CreateAdminController(db);
 
-        var actionResult = await controller.UpsertDocumentTemplateSettings(
-            new InvoiceDocumentTemplateSettingsRequest
-            {
-                ActiveTemplateKey = "custom-contract",
-                Templates =
-                [
-                    new InvoiceDocumentTemplateRequest
-                    {
-                        Key = "custom-contract",
-                        Name = "Краткий договор",
-                        Html = "<html><body>Шаблон {{contract.number}} / {{customer.name}}</body></html>",
-                    },
-                ],
-            },
-            CancellationToken.None);
+        var request = new InvoiceDocumentTemplateSettingsRequest
+        {
+            ActiveTemplateKey = "custom-contract",
+            IncludeWorkOrderReference = true,
+            Templates =
+            [
+                new InvoiceDocumentTemplateRequest
+                {
+                    Key = "custom-contract",
+                    Name = "Краткий договор",
+                    Html = "<html><body>Шаблон {{contract.number}} / {{customer.name}}</body></html>",
+                },
+            ],
+        };
+        var actionResult = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(actionResult.Result);
         var settings = Assert.IsType<InvoiceDocumentTemplateSettingsDto>(ok.Value);
         Assert.Equal("custom-contract", settings.ActiveTemplateKey);
         Assert.Contains(settings.Tokens, token => token.Key == "contract.number");
+        Assert.True(settings.IncludeWorkOrderReference);
+        request.IncludeWorkOrderReference = null;
+        var legacySave = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(legacySave.Result).Value)
+            .IncludeWorkOrderReference);
 
         var stored = await db.SystemSettings.AsNoTracking().SingleAsync(setting => setting.Key == "contracts.documentTemplates");
         Assert.Contains("custom-contract", stored.Value);
@@ -1336,6 +1341,16 @@ public class ContractsControllerTests
         var history = Assert.IsAssignableFrom<IReadOnlyList<DocumentTemplateVersionDto>>(historyOk.Value);
         Assert.Equal(2, history.Count);
         Assert.Equal("contract", history[0].DocumentType);
+        var baseline = await controller.RestoreDocumentTemplateVersion(history.Single(row => row.Revision == 1).Id, CancellationToken.None);
+        Assert.False(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(baseline.Result).Value)
+            .IncludeWorkOrderReference);
+        var selected = await controller.RestoreDocumentTemplateVersion(history.Single(row => row.Revision == 2).Id, CancellationToken.None);
+        Assert.True(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(selected.Result).Value)
+            .IncludeWorkOrderReference);
+        request.IncludeWorkOrderReference = false;
+        var disabled = await controller.UpsertDocumentTemplateSettings(request, CancellationToken.None);
+        Assert.False(Assert.IsType<InvoiceDocumentTemplateSettingsDto>(Assert.IsType<OkObjectResult>(disabled.Result).Value)
+            .IncludeWorkOrderReference);
     }
 
     [Fact]

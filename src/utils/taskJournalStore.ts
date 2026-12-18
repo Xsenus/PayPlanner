@@ -158,7 +158,7 @@ export interface TaskJournalItem {
   participants?: TaskJournalParticipant[];
   activeDeadlineChangeRequests?: TaskJournalDeadlineChangeRequest[];
   createdAt: string;
-  updatedAt: string;
+  updatedAt: string | null;
 }
 
 export interface TaskJournalNotification {

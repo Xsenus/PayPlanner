@@ -70,6 +70,39 @@ public class CashOrdersController : ControllerBase
         Response.Headers.CacheControl = "no-store";
     }
 
+    public sealed record CashBookSettingsDto(bool ShowVatSummary);
+    public sealed record CashBookSettingsRequest(bool? ShowVatSummary);
+
+    private async Task<bool> CanManageCashBookSettingsAsync(CancellationToken ct)
+        => (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Payments, ct, requireApprovedUser: true))
+            ?.Visibility.IsAdmin == true;
+
+    // No stored preference means the existing breakdown remains visible.
+    private static IQueryable<SystemSetting> HiddenCashBookVatSetting(PaymentContext db)
+        => ReportDisplaySettings.Hidden(db, ReportDisplaySettings.CashBookVat);
+
+    [Authorize(Policy = "Admin")]
+    [HttpGet("cashbook/settings")]
+    public async Task<ActionResult<CashBookSettingsDto>> GetCashBookSettings(CancellationToken ct)
+    {
+        if (!await CanManageCashBookSettingsAsync(ct)) return Forbid();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new CashBookSettingsDto(!await HiddenCashBookVatSetting(_db).AnyAsync(ct)));
+    }
+
+    [Authorize(Policy = "Admin")]
+    [HttpPut("cashbook/settings")]
+    public async Task<ActionResult<CashBookSettingsDto>> UpdateCashBookSettings(
+        [FromBody] CashBookSettingsRequest request, CancellationToken ct)
+    {
+        if (!await CanManageCashBookSettingsAsync(ct)) return Forbid();
+        if (request?.ShowVatSummary is not bool showVatSummary)
+            return BadRequest("Укажите, показывать ли справочную разбивку НДС.");
+
+        await ReportDisplaySettings.SetAsync(_db, ReportDisplaySettings.CashBookVat, showVatSummary, ct);
+        return Ok(new CashBookSettingsDto(showVatSummary));
+    }
+
     [HttpGet("cashbook")]
     public async Task<ActionResult<CashBookResponseDto>> GetCashBook(
         [FromQuery] DateTime? from,
@@ -1589,10 +1622,26 @@ public class CashOrdersController : ControllerBase
         }
         postedOrders = ApplyCashBookFilters(postedOrders, counterpartyName, clientId, caseId, contractId, incomeTypeId);
 
-        var upperBound = toDate < DateTime.MaxValue.Date ? toDate.AddDays(1) : (DateTime?)null;
-        if (upperBound.HasValue)
-            postedOrders = postedOrders.Where(order => order.Date < upperBound.Value);
+        return await AggregateCashBookAsync(_db, postedOrders,
+            ApplyVisibleMoneyOperationForCashOrders(_db.MoneyOperations.AsNoTracking(), visibility),
+            _companyAccess, fromDate, toDate, accountFilter, moneyAccountId, ct);
+    }
 
+    // Both callers supply their own independently scoped orders and money operations.
+    // Use exactly the same period, currency checks and display setting for all outputs.
+    internal static async Task<CashBookResponseDto?> AggregateCashBookAsync(
+        PaymentContext db, IQueryable<CashOrder> postedOrders, IQueryable<MoneyOperation> visibleOperations,
+        BankStatementImportAccessContext? access, DateTime fromDate, DateTime toDate,
+        string? accountFilter, int? moneyAccountId, CancellationToken ct)
+    {
+        if (toDate < DateTime.MaxValue.Date)
+        {
+            var upperBound = toDate.AddDays(1);
+            postedOrders = postedOrders.Where(order => order.Date < upperBound);
+        }
+
+        // The uncorrelated EXISTS is part of the daily aggregate, not another round trip.
+        var hiddenVat = HiddenCashBookVatSetting(db);
         var aggregateGroups = await postedOrders
             .GroupBy(order => new
             {
@@ -1603,6 +1652,7 @@ public class CashOrdersController : ControllerBase
             {
                 group.Key.IsOpening,
                 group.Key.Date,
+                ShowVatSummary = !hiddenVat.Any(),
                 HasVatLinks = group.Any(order => order.MoneyOperationId.HasValue && order.MoneyAccountId.HasValue && order.CompanyId.HasValue),
                 BalanceChange = group.Sum(order => order.Type == CashOrderType.Incoming ? order.Amount : -order.Amount),
                 Income = group.Where(order => order.Type == CashOrderType.Incoming).Sum(order => order.Amount),
@@ -1627,9 +1677,11 @@ public class CashOrdersController : ControllerBase
         var periodGroupsByDate = periodGroups.ToDictionary(group => group.Date);
 
         var runningBalance = openingBalance;
-        var days = new List<CashBookDayDto>((toDate - fromDate).Days + 1);
-        for (var date = fromDate; date <= toDate; date = date.AddDays(1))
+        var dayCount = (toDate - fromDate).Days + 1;
+        var days = new List<CashBookDayDto>(dayCount);
+        for (var offset = 0; offset < dayCount; offset++)
         {
+            var date = fromDate.AddDays(offset);
             periodGroupsByDate.TryGetValue(date, out var group);
             var dayOpening = runningBalance;
             var dayIncome = group?.Income ?? 0m;
@@ -1665,17 +1717,17 @@ public class CashOrdersController : ControllerBase
             IncomingCount = periodGroups.Sum(group => group.IncomingCount),
             OutgoingCount = periodGroups.Sum(group => group.OutgoingCount),
             Days = days,
-            VatSummary = await BuildCashBookVatAsync(
-                _db, postedOrders.Where(order => order.Date >= fromDate),
-                ApplyVisibleMoneyOperationForCashOrders(_db.MoneyOperations.AsNoTracking(), visibility),
-                _companyAccess, currency, periodGroups.Sum(group => group.IncomingCount + group.OutgoingCount),
-                periodGroups.Any(group => group.HasVatLinks), ct),
+            VatSummary = periodGroups.Any(group => group.ShowVatSummary)
+                ? await BuildCashBookVatAsync(db, postedOrders.Where(order => order.Date >= fromDate),
+                    visibleOperations, access, currency, periodGroups.Sum(group => group.IncomingCount + group.OutgoingCount),
+                    periodGroups.Any(group => group.HasVatLinks), ct)
+                : null,
         };
     }
 
     // The totals above remain authoritative. Only corroborated links may contribute
     // to this informational breakdown, never a name, an invoice or a derived tax.
-    internal static async Task<CashBookVatSummaryDto?> BuildCashBookVatAsync(
+    private static async Task<CashBookVatSummaryDto?> BuildCashBookVatAsync(
         PaymentContext db, IQueryable<CashOrder> periodOrders, IQueryable<MoneyOperation> visibleOperations,
         BankStatementImportAccessContext? access, string? currency, int orderCount, bool hasLinks, CancellationToken ct)
     {

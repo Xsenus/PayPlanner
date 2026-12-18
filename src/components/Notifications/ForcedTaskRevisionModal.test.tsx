@@ -151,6 +151,8 @@ function createApprovalRequestNotification(overrides: Partial<UserNotificationDt
 function createApprovalTask(overrides: Record<string, unknown> = {}) {
   return {
     id: 404,
+    status: 'onApproval',
+    assigneeUserId: 9,
     title: 'Проверить иск',
     description: 'Проверить правовую позицию и документы.',
     assigneeName: 'Мария Юрист',
@@ -160,7 +162,7 @@ function createApprovalTask(overrides: Record<string, unknown> = {}) {
     participants: [
       {
         id: 701,
-        userId: 17,
+        userId: 7,
         role: 'approver',
         displayName: 'Анна Согласующая',
         sortOrder: 0,
@@ -1388,6 +1390,42 @@ describe('ForcedTaskRevisionModal', () => {
     expect(apiMock.markUserNotificationRead).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['approve', 'revision'] as const)('keeps the displayed result version for %s when a live update reuses a participant', async (action) => {
+    const old = '2026-12-18T01:00:00.1234567Z';
+    mockNotificationPages([], [], [], [createApprovalRequestNotification()]);
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({ updatedAt: old, result: 'Первый результат' }));
+    apiMock.updateTaskJournalApproval.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+    render(<ForcedTaskRevisionModal />);
+    const prompt = within(await screen.findByTestId('forced-task-approval-prompt'));
+    await prompt.findByText('Первый результат');
+    const comment = prompt.getByLabelText('Комментарий для возврата на доработку');
+    fireEvent.change(comment, { target: { value: 'Уточнить срок' } });
+    fireEvent.change(prompt.getByLabelText('Срок доработки'), { target: { value: '' } });
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({
+      updatedAt: '2026-12-18T01:00:00.1234568Z', result: 'Повторная сдача',
+    }));
+    if (action === 'approve') {
+      act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    } else {
+      mockNotificationPages([], [], [], [createApprovalRequestNotification({ eventKey: 'task:404:approval-request:701:again' })]);
+      act(() => window.dispatchEvent(new Event(USER_NOTIFICATIONS_EVENT)));
+    }
+    await waitFor(() => expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(2));
+    const submit = await prompt.findByRole('button', { name: action === 'approve' ? 'Согласовать и завершить' : 'Вернуть на доработку' });
+    await waitFor(() => expect(submit).toHaveProperty('disabled', false));
+    expect(apiMock.getTaskJournalFiles).toHaveBeenCalledTimes(1);
+    expect(prompt.getByText('Первый результат')).toBeTruthy();
+    fireEvent.click(submit);
+    await prompt.findByText(/перечитайте результат перед решением/);
+    expect(comment).toHaveProperty('value', 'Уточнить срок');
+    expect(submit).toHaveProperty('disabled', true);
+    fireEvent.click(submit);
+    expect(apiMock.updateTaskJournalApproval).toHaveBeenCalledExactlyOnceWith(404,
+      action === 'approve' ? 'approved' : 'revisionRequested', action === 'approve' ? 'Первый результат' : 'Уточнить срок',
+      701, action === 'approve' ? 'complete' : undefined, undefined, old);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('lets the approver approve and complete a task from the forced approval prompt', async () => {
     mockNotificationPages([], [], [], [createApprovalRequestNotification()]);
 
@@ -1408,6 +1446,8 @@ describe('ForcedTaskRevisionModal', () => {
       'Иск проверен, правки внесены, документы готовы.',
       701,
       'complete',
+      undefined,
+      null,
     ));
     await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(61));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -1515,7 +1555,50 @@ describe('ForcedTaskRevisionModal', () => {
     expect(snoozes[getForcedTaskApprovalSnoozeKey(404)]).toBeGreaterThan(Date.now());
   });
 
+  it.each(['primary', 'secondary'] as const)('prevents self-approval from a stale notification for a %s executor', async (role) => {
+    mockNotificationPages([], [], [], [createApprovalRequestNotification()]);
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask(role === 'primary'
+      ? { assigneeUserId: 7 }
+      : { participants: [
+        { id: 701, userId: 7, role: 'approver', sortOrder: 0, approvalStatus: 'pending' },
+        { id: 702, userId: 7, role: 'assignee' },
+      ] }));
+    const onOpenTask = vi.fn();
+    render(<ForcedTaskRevisionModal onOpenTask={onOpenTask} />);
+    await screen.findByText(/Вы входите в число исполнителей/);
+    for (const name of ['Согласовать и завершить', 'Согласовать и отправить исполнителю', 'Вернуть на доработку']) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveProperty('disabled', true);
+      fireEvent.click(button);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть задачу' }));
+    expect(onOpenTask).toHaveBeenCalledWith(404);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+  });
+
+  it('uses the live queue when a notification refers to a later stage or an already approved stage', async () => {
+    mockNotificationPages([], [], [], [createApprovalRequestNotification()]);
+    const first = { id: 702, userId: 8, role: 'approver', sortOrder: 0, approvalStatus: 'pending', displayName: 'Проверяющий' };
+    const second = { id: 701, userId: 7, role: 'approver', sortOrder: 1, approvalStatus: 'pending' };
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({ participants: [second, first] }));
+    render(<ForcedTaskRevisionModal />);
+    await screen.findByText(/Сейчас решение принимает другой согласующий/);
+    expect(screen.getByText('Проверяющий')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Согласовать' })).toHaveProperty('disabled', true);
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({
+      participants: [{ ...second, approvalStatus: 'approved' }, first],
+    }));
+    act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    const complete = await screen.findByRole('button', { name: 'Согласовать и завершить' });
+    expect(complete).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Вернуть на доработку' })).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('uses the current pending approver when the notification participant is stale', async () => {
+    authState.user = { id: 3 };
     mockNotificationPages([], [], [], [createApprovalRequestNotification({
       metadataJson: JSON.stringify({
         actorUserId: 8,
@@ -1550,6 +1633,8 @@ describe('ForcedTaskRevisionModal', () => {
       'Иск проверен, правки внесены, документы готовы.',
       1699,
       'complete',
+      undefined,
+      null,
     ));
   });
 
@@ -1580,6 +1665,7 @@ describe('ForcedTaskRevisionModal', () => {
       701,
       undefined,
       '2026-07-02T07:00:00.000Z',
+      null,
     ));
     await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(62));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

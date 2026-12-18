@@ -618,17 +618,71 @@ public partial class CasesV2ControllerTests
         static string Money(decimal value) => value.ToString("N2", CultureInfo.GetCultureInfo("ru-RU")) + " ₽";
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegistryPrintSettingsApplyToHtmlPdfAndExcelWithoutChangingVisibility(bool postgres)
+    {
+        await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using var db = database is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database.ConnectionString).Options);
+        var admin = await CreateUserAsync(db, "admin-print@example.test", "Администратор");
+        var viewer = await CreateUserAsync(db, "viewer-print@example.test", "Сотрудник");
+        admin.Role!.Name = "admin";
+        db.ClientCases.Add(new ClientCase
+        {
+            CaseNumber = "VISIBLE-123",
+            Title = "Дело",
+            ResponsibleUserId = viewer.Id,
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = viewer.Id },
+            Status = ClientCaseStatus.Open,
+        });
+        await db.SaveChangesAsync();
+        var editor = CreateController(db, admin, includeAdminRoleClaim: true);
+        var denied = CreateController(db, viewer, includeAdminRoleClaim: true);
+        Assert.IsType<ForbidResult>((await denied.GetRegistryPrintSettings(default)).Result);
+        Assert.IsType<ForbidResult>((await denied.UpdateRegistryPrintSettings(new(false), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await editor.UpdateRegistryPrintSettings(new(null), default)).Result);
+        var pdf = new FakeInvoiceDocumentPdfService("pdf");
+        using var server = CourtSearchServer(db, viewer, new CourtSearchProvider(() => Task.CompletedTask), pdf);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", viewer.Id.ToString(CultureInfo.InvariantCulture));
+        foreach (var setting in new bool?[] { null, false, true })
+        {
+            if (setting.HasValue)
+                Assert.IsType<OkObjectResult>((await editor.UpdateRegistryPrintSettings(new(setting), default)).Result);
+            var result = Assert.IsType<OkObjectResult>((await editor.GetRegistryPrintSettings(default)).Result);
+            Assert.Equal(setting ?? true, Assert.IsType<CasesV2Controller.RegistryPrintSettingsDto>(result.Value).ShowGeneratedAt);
+            var html = await client.GetStringAsync("/api/v2/cases/print");
+            var excel = await client.GetStringAsync("/api/v2/cases/export.xls");
+            using var response = await client.GetAsync("/api/v2/cases/export.pdf");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.NotNull(pdf.LastHtml);
+            foreach (var text in new[] { html, excel, pdf.LastHtml })
+            {
+                Assert.Contains("VISIBLE-123", text);
+                if (setting == false) Assert.DoesNotContain("Сформировано", text);
+                else Assert.Contains("Сформировано", text);
+            }
+        }
+        admin.IsApproved = false;
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>((await editor.UpdateRegistryPrintSettings(new(false), default)).Result);
+    }
+
     [Fact]
     public async Task RegistryExcelMovesOverflowRowsToANewWorksheet()
     {
         var method = typeof(CasesV2Controller).GetMethod("WriteRegistryExcelAsync", BindingFlags.Static | BindingFlags.NonPublic);
         Assert.NotNull(method);
         var write = method.CreateDelegate<Func<IAsyncEnumerable<ClientCase>, DataVisibilityAccess?, DateTime,
-            TimeZoneInfo, Stream, CancellationToken, bool, Task>>();
+            TimeZoneInfo, Stream, CancellationToken, bool, bool, Task>>();
         var path = Path.Combine(Path.GetTempPath(), $"pp_case_registry_test_{Guid.NewGuid():N}.xls");
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             bufferSize: 8192, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
-        await write(Cases(), null, new DateTime(2026, 12, 2), TimeZoneInfo.Utc, output, CancellationToken.None, false);
+        await write(Cases(), null, new DateTime(2026, 12, 2), TimeZoneInfo.Utc, output, CancellationToken.None, false, true);
         output.Position = 0;
 
         using var xml = XmlReader.Create(output);

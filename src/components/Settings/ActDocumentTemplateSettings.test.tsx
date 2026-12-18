@@ -43,7 +43,19 @@ describe('ActDocumentTemplateSettings', () => {
     await waitFor(() => expect(apiService.updateActDocumentTemplateSettings).toHaveBeenCalledWith({
       activeTemplateKey: 'act-standard',
       printWithSignatureAndSealByDefault: false,
+      includeWorkOrderReference: false,
       templates: [{ key: 'act-standard', name: 'Стандартный акт', description: 'Основной шаблон', html: '<html><body>Акт {{act.number}}</body></html>' }],
     }));
+  });
+
+  it('adds a work order reference only after opt-in and preserves the template', async () => {
+    render(<ActDocumentTemplateSettings />);
+    const option = await screen.findByRole('checkbox', { name: /номер заказ-наряда в комментарий нового акта/ });
+    expect(option).toHaveProperty('checked', false);
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiService.updateActDocumentTemplateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ includeWorkOrderReference: true, templates: fixture.templates }),
+    ));
   });
 });

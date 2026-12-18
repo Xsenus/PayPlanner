@@ -170,6 +170,53 @@ public class LineItemVatRenderingTests
     }
 
     [Fact]
+    public void Invoice_PartialExemptionDoesNotExemptMissingRatesInPrintOfferOrQrWhenOptedIn()
+    {
+        var seller = new LegalEntity
+        {
+            ShortName = "Учебная компания",
+            TaxSystem = "УСН",
+            Inn = "0000000000",
+            TreasuryBankName = "Учебный банк",
+            TreasuryBankBik = "000000000",
+            TreasuryAccountNumber = "00000000000000000000",
+        };
+        var payment = new Payment { Account = "Тест", Amount = 222m, Type = PaymentType.Income, Date = new DateTime(2026, 12, 18) };
+        string[] Render(string? first, string? second, bool enabled = true)
+        {
+            InvoiceLineItemDto[] lines =
+            [
+                new() { Name = "A", Price = 122m, Quantity = 1, VatRate = first },
+                new() { Name = "B", Price = 100m, Quantity = 1, VatRate = second },
+            ];
+            const string template = "{{invoice.vatText}}|{{invoice.orderVatValue}}|{{invoice.offerVatClause}}|{{invoice.total}}|"
+                + "{{#lineItems}}{{vat}};{{/lineItems}}|{{invoice.qrCodeHtml}}";
+            return Plain(InvoiceDocumentTemplateEngine.RenderForBuyer(template, payment, lines, seller, false, null, null,
+                includeBuyerPassport: false, useSellerVatWhenUnspecified: enabled)).Split('|');
+        }
+
+        var missing = Render(null, null);
+        var exempt = Render("none", "none");
+        var partial = Render("none", null);
+        Assert.Contains("data:image/png;base64,", partial[5]);
+        Assert.Equal("Ставка не указана", partial[0]);
+        Assert.Equal("Ставка не указана", partial[1]);
+        Assert.Equal("Ставка НДС не указана.", partial[2]);
+        Assert.Equal("222,00", partial[3]);
+        Assert.Equal("Без НДС;—;", partial[4]);
+        Assert.Equal(missing[5], partial[5]);
+        Assert.NotEqual(exempt[5], partial[5]);
+        Assert.Equal("Без НДС", exempt[0]);
+        Assert.Equal(exempt[5], Render("none", null, enabled: false)[5]);
+        Assert.Equal("В том числе НДС 0,00", Render("0", null)[0]);
+        Assert.Equal("В том числе НДС 22,00", Render("22", null)[0]);
+        seller.VatWithoutVat = true;
+        var sellerExempt = Render("none", null);
+        Assert.Equal("Без НДС", sellerExempt[0]);
+        Assert.Equal(exempt[5], sellerExempt[5]);
+    }
+
+    [Fact]
     public void Invoice_ZeroRateIsNotTreatedAsNoVat()
     {
         var html = RenderInvoice(null, new InvoiceLineItemDto { Name = "A", Quantity = 1, Price = 100m, VatRate = "0" });

@@ -174,11 +174,6 @@ function isFormerDeadlineReviewer(notifiedReviewerId: number | null, request: Ta
     && request.reviewerUserId !== userId;
 }
 
-function getApprovalParticipantId(notification: UserNotificationDto): number | null {
-  const metadata = getNotificationMetadata(notification);
-  return readPositiveInteger(metadata.currentApproverId);
-}
-
 function getDecisionKind(notification: UserNotificationDto): ForcedTaskDecisionKind | null {
   if (notification.type === 'courtHearing') {
     return notification.objectType === 'case' && (notification.objectId || readPositiveInteger(getNotificationMetadata(notification).clientCaseId))
@@ -339,17 +334,15 @@ function getOrderedApprovers(task: TaskJournalItem): TaskJournalParticipant[] {
     .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0) || (left.id ?? 0) - (right.id ?? 0));
 }
 
-function getCurrentApprovalParticipant(task: TaskJournalItem, notification: UserNotificationDto): TaskJournalParticipant | null {
-  const participantId = getApprovalParticipantId(notification);
-  const approvers = getOrderedApprovers(task);
-  if (participantId) {
-    const notificationParticipant = approvers.find((participant) => participant.id === participantId);
-    if (notificationParticipant) {
-      return notificationParticipant;
-    }
+function getApprovalRestriction(task: TaskJournalItem, participant: TaskJournalParticipant | null, userId: number) {
+  if (task.assigneeUserId === userId || task.participants?.some((item) => item.role === 'assignee' && item.userId === userId)) {
+    return 'Вы входите в число исполнителей. Решение должен принять другой сотрудник. Обратитесь к администратору для исправления маршрута.';
   }
-
-  return approvers.find((participant) => participant.approvalStatus !== 'approved') ?? null;
+  if (!participant?.id || !participant.userId) {
+    return 'Нет ожидающего согласующего. Обратитесь к администратору для исправления маршрута.';
+  }
+  if (participant.userId !== userId) return 'Сейчас решение принимает другой согласующий. Проверьте очередь в карточке задачи.';
+  return null;
 }
 
 function getParticipantDisplayName(participant?: TaskJournalParticipant | null): string {
@@ -435,6 +428,8 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const [deadlineChangeRequestLoading, setDeadlineChangeRequestLoading] = useState(false);
   const [deadlineChangeSaving, setDeadlineChangeSaving] = useState<'approve' | 'reject' | null>(null);
   const [approvalTask, setApprovalTask] = useState<TaskJournalItem | null>(null);
+  const [latestApprovalTask, setLatestApprovalTask] = useState<TaskJournalItem | null>(null);
+  const [approvalConflict, setApprovalConflict] = useState(false);
   const [approvalTaskLoading, setApprovalTaskLoading] = useState(false);
   const approvalReadVersionRef = useRef(0);
   const [approvalUnavailable, setApprovalUnavailable] = useState(false);
@@ -446,7 +441,20 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   const [approvalRevisionDueAt, setApprovalRevisionDueAt] = useState('');
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [approvalSaving, setApprovalSaving] = useState<'approve' | 'approveComplete' | 'approveReturn' | 'revision' | null>(null);
-  const approvalDraftRef = useRef<{ key: string; dueAtEdited: boolean } | null>(null);
+  const approvalDraftRef = useRef<{
+    key: string;
+    dueAtEdited: boolean;
+    presented?: TaskJournalItem;
+    filesLoaded?: boolean;
+  } | null>(null);
+  const presentApprovalTask = useCallback((task: TaskJournalItem) => {
+    const draft = approvalDraftRef.current;
+    if (!draft) return;
+    // A refresh can revoke the decision, but cannot rebind an open draft to a new submission.
+    draft.presented ??= task;
+    setApprovalTask(draft.presented);
+    setLatestApprovalTask(task);
+  }, []);
   const acknowledgedIdsRef = useRef<Set<number>>(new Set());
   const loadStateRef = useRef({ mounted: false, running: false, refreshRequested: false });
 
@@ -726,6 +734,8 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   useEffect(() => {
     if (!current || decisionKind !== 'approvalRequest' || !current.taskId) {
       approvalDraftRef.current = null;
+      setLatestApprovalTask(null);
+      setApprovalConflict(false);
       setApprovalTask(null);
       setApprovalTaskLoading(false);
       setApprovalUnavailable(false);
@@ -741,9 +751,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     }
 
     let cancelled = false;
-    const draftKey = `${current.id}:${current.taskId}:${current.eventKey}:${currentApprovalParticipantId ?? ''}`;
+    const draftKey = `${current.id}:${current.taskId}:${currentApprovalParticipantId ?? current.eventKey}`;
     if (approvalDraftRef.current?.key !== draftKey) {
       approvalDraftRef.current = { key: draftKey, dueAtEdited: false };
+      setApprovalConflict(false);
       setApprovalRevisionText('');
       setApprovalRevisionDueAt('');
       setApprovalSaving(null);
@@ -751,11 +762,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     const draft = approvalDraftRef.current;
     setApprovalTaskLoading(true);
     setApprovalUnavailable(false);
-    setApprovalFilesLoading(true);
     setApprovalTask(null);
-    setApprovalFiles([]);
-    setApprovalFilesError(null);
-    setApprovalFileDownloadingId(null);
     setApprovalError(null);
 
     const notificationId = current.id;
@@ -776,8 +783,8 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
           await closeStaleApproval('forced-task-approval-processed');
           return;
         }
-        setApprovalTask(task);
-        if (!draft.dueAtEdited) setApprovalRevisionDueAt(getDefaultRevisionDueAtInput(task, timeZoneId));
+        presentApprovalTask(task);
+        if (!draft.dueAtEdited) setApprovalRevisionDueAt(getDefaultRevisionDueAtInput(draft.presented ?? task, timeZoneId));
       })
       .catch(async (error) => {
         if (cancelled || readVersion !== approvalReadVersionRef.current) return;
@@ -789,15 +796,28 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       })
       .finally(() => { if (!cancelled && readVersion === approvalReadVersionRef.current) setApprovalTaskLoading(false); });
 
-    apiService.getTaskJournalFiles(current.taskId, { latestOnly: true })
-      .then((files) => { if (!cancelled) setApprovalFiles(files); })
-      .catch((error) => { if (!cancelled) setApprovalFilesError(extractDisplayErrorMessage(error, 'Не удалось загрузить вложения задачи.')); })
-      .finally(() => { if (!cancelled) setApprovalFilesLoading(false); });
+    // Keep the displayed files with their result when the notification list refreshes.
+    const needFiles = !draft.filesLoaded || !draft.presented;
+    setApprovalFilesLoading(needFiles);
+    if (needFiles) {
+      draft.filesLoaded = false;
+      setApprovalFiles([]);
+      setApprovalFilesError(null);
+      setApprovalFileDownloadingId(null);
+      apiService.getTaskJournalFiles(current.taskId, { latestOnly: true })
+        .then((files) => {
+          if (cancelled) return;
+          draft.filesLoaded = true;
+          setApprovalFiles(files);
+        })
+        .catch((error) => { if (!cancelled) setApprovalFilesError(extractDisplayErrorMessage(error, 'Не удалось загрузить вложения задачи.')); })
+        .finally(() => { if (!cancelled) setApprovalFilesLoading(false); });
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [current?.id, current?.taskId, current, currentApprovalParticipantId, decisionKind, finishNotificationById, timeZoneId]);
+  }, [current?.id, current?.taskId, current, currentApprovalParticipantId, decisionKind, finishNotificationById, timeZoneId, presentApprovalTask]);
 
   useEffect(() => {
     const notificationId = current?.id;
@@ -822,7 +842,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
           catch { if (!disposed) setApprovalError('Не удалось закрыть уведомление о неактуальной задаче. Повторите попытку.'); }
         } else {
           setApprovalUnavailable(false);
-          setApprovalTask(task);
+          presentApprovalTask(task);
         }
       } catch (error) {
         if (disposed || readVersion !== approvalReadVersionRef.current) return;
@@ -855,7 +875,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, schedule);
       window.removeEventListener(TASK_JOURNAL_EVENT, schedule);
     };
-  }, [current?.id, current?.taskId, decisionKind, approvalSaving, finishNotificationById]);
+  }, [current?.id, current?.taskId, decisionKind, approvalSaving, finishNotificationById, presentApprovalTask]);
 
   const finishCurrentNotification = async (reason: string) => {
     if (!current) return false;
@@ -1017,8 +1037,22 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
     }
   };
 
+  // The notification can refer to a previous order or to a participant replaced during revision.
+  const approvalParticipant = approvalTask
+    ? getOrderedApprovers(approvalTask).find((item) => item.approvalStatus !== 'approved') ?? null : null;
+  const latestParticipant = latestApprovalTask
+    ? getOrderedApprovers(latestApprovalTask).find((item) => item.approvalStatus !== 'approved') ?? null : null;
+  const approvalRestriction = approvalTask && latestApprovalTask
+    ? getApprovalRestriction(latestApprovalTask, latestParticipant, userId)
+      ?? getApprovalRestriction(approvalTask, approvalParticipant, userId)
+      ?? (approvalParticipant?.id !== latestParticipant?.id ? 'Этап согласования изменился. Откройте задачу и перечитайте результат.' : null)
+    : null;
+  const approvalDecisionDisabled = Boolean(approvalSaving || approvalTaskLoading || approvalFilesLoading || approvalUnavailable
+    || !approvalTask || !latestApprovalTask || approvalTask.id !== current?.taskId || isResolvedApprovalTask(approvalTask)
+    || approvalRestriction || approvalConflict);
+
   const approveTaskApprovalRequest = async (finalAction?: 'complete' | 'returnToAssignee') => {
-    if (!current || approvalSaving) return;
+    if (!current || !approvalTask || approvalDecisionDisabled || !approvalParticipant?.id) return;
 
     const taskId = current.taskId;
     if (!taskId) {
@@ -1026,7 +1060,6 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       return;
     }
 
-    const participantId = approvalTask ? getCurrentApprovalParticipant(approvalTask, current)?.id : getApprovalParticipantId(current) ?? undefined;
     const savingKey = finalAction === 'complete'
       ? 'approveComplete'
       : finalAction === 'returnToAssignee'
@@ -1039,19 +1072,22 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         taskId,
         'approved',
         approvalTask?.result?.trim() || undefined,
-        participantId ?? undefined,
+        approvalParticipant.id,
         finalAction,
+        undefined,
+        approvalTask.updatedAt ?? null,
       );
       await finishCurrentNotification('forced-task-approval-approved');
     } catch (error) {
-      setApprovalError(extractDisplayErrorMessage(error, 'Не удалось согласовать задачу.'));
+      if (isHttpErrorStatus(error, 409)) setApprovalConflict(true);
+      else setApprovalError(extractDisplayErrorMessage(error, 'Не удалось согласовать задачу.'));
     } finally {
       setApprovalSaving(null);
     }
   };
 
   const returnTaskApprovalToRevision = async () => {
-    if (!current || approvalSaving) return;
+    if (!current || !approvalTask || approvalDecisionDisabled || !approvalParticipant?.id) return;
 
     const taskId = current.taskId;
     if (!taskId) {
@@ -1065,7 +1101,6 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
       return;
     }
 
-    const participantId = approvalTask ? getCurrentApprovalParticipant(approvalTask, current)?.id : getApprovalParticipantId(current) ?? undefined;
     const revisionDueAt = approvalRevisionDueAt ? fromTimeZoneDateTimeInput(approvalRevisionDueAt, timeZoneId) : undefined;
     setApprovalSaving('revision');
     setApprovalError(null);
@@ -1074,13 +1109,15 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
         taskId,
         'revisionRequested',
         resolution,
-        participantId ?? undefined,
+        approvalParticipant.id,
         undefined,
         revisionDueAt,
+        approvalTask.updatedAt ?? null,
       );
       await finishCurrentNotification('forced-task-approval-revision');
     } catch (error) {
-      setApprovalError(extractDisplayErrorMessage(error, 'Не удалось вернуть задачу на доработку.'));
+      if (isHttpErrorStatus(error, 409)) setApprovalConflict(true);
+      else setApprovalError(extractDisplayErrorMessage(error, 'Не удалось вернуть задачу на доработку.'));
     } finally {
       setApprovalSaving(null);
     }
@@ -1166,9 +1203,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
   }
 
   if (currentItem?.rule.action === 'approvalDecision') {
-    const participant = approvalTask ? getCurrentApprovalParticipant(approvalTask, current) : null;
+    const participant = approvalParticipant;
     const resultText = approvalTask?.result?.trim() || current.bodyPreview || 'Результат по задаче не заполнен.';
-    const isFinalApprover = approvalTask ? isFinalApprovalParticipant(approvalTask, participant) : false;
+    const isFinalApprover = Boolean(approvalTask && (approvalRestriction && latestApprovalTask
+      ? isFinalApprovalParticipant(latestApprovalTask, latestParticipant)
+      : isFinalApprovalParticipant(approvalTask, participant)));
     const queueCountText = items.length > 1 ? `Еще обязательных уведомлений: ${items.length - 1}` : null;
     const isSaving = Boolean(approvalSaving);
 
@@ -1191,7 +1230,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
               <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Требует решения
+                {approvalRestriction || approvalConflict ? 'Решение недоступно' : 'Требует решения'}
               </span>
               <SnoozeMenu disabled={isSaving || approvalTaskLoading} onSnooze={snoozeCurrent} />
               {snoozeError ? <p role="alert" className="text-sm text-red-700">{snoozeError}</p> : null}
@@ -1224,6 +1263,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             </div>
           ) : null}
 
+          {approvalRestriction && !approvalTaskLoading && !approvalUnavailable ? (
+            <p role="status" className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              {approvalRestriction}
+            </p>
+          ) : null}
           {approvalTask?.description ? (
             <div className="mt-4 rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm leading-6 text-slate-700">
               <div className="mb-1 text-xs font-semibold uppercase text-slate-400">Описание задачи</div>
@@ -1300,7 +1344,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
               if (approvalError) setApprovalError(null);
             }}
             className="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50"
-            disabled={isSaving || approvalTaskLoading}
+            disabled={isSaving || approvalTaskLoading || Boolean(approvalRestriction)}
             aria-label="Срок доработки"
           />
           <p className="mt-2 text-sm text-slate-500">
@@ -1320,8 +1364,11 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             className="mt-2 block w-full min-h-[104px] resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50"
             rows={4}
             placeholder="Если задача требует правок, укажите что именно нужно исправить."
-            disabled={isSaving || approvalTaskLoading}
+            disabled={isSaving || approvalTaskLoading || Boolean(approvalRestriction)}
           />
+          {approvalConflict ? <p role="alert" className="mt-2 text-sm font-semibold text-rose-600">
+            Задача изменилась. Откройте её заново и перечитайте результат перед решением.
+          </p> : null}
           {approvalError ? <p className="mt-2 text-sm font-semibold text-rose-600">{approvalError}</p> : null}
           {approvalUnavailable && approvalError ? <button type="button" disabled={Boolean(acknowledgingId)} onClick={() => void acknowledge()} className="mt-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-60">Повторить закрытие уведомления</button> : null}
 
@@ -1340,7 +1387,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
             <button
               type="button"
               onClick={() => void returnTaskApprovalToRevision()}
-              disabled={isSaving || approvalTaskLoading || approvalFilesLoading || approvalUnavailable || !approvalTask}
+              disabled={approvalDecisionDisabled}
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-orange-200 bg-white px-4 py-2.5 text-sm font-semibold text-orange-700 transition hover:bg-orange-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
               {approvalSaving === 'revision' ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
@@ -1351,7 +1398,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
                 <button
                   type="button"
                   onClick={() => void approveTaskApprovalRequest('returnToAssignee')}
-                  disabled={isSaving || approvalTaskLoading || approvalFilesLoading || approvalUnavailable || !approvalTask}
+                  disabled={approvalDecisionDisabled}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
                 >
                   {approvalSaving === 'approveReturn' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
@@ -1360,7 +1407,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
                 <button
                   type="button"
                   onClick={() => void approveTaskApprovalRequest('complete')}
-                  disabled={isSaving || approvalTaskLoading || approvalFilesLoading || approvalUnavailable || !approvalTask}
+                  disabled={approvalDecisionDisabled}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
                 >
                   {approvalSaving === 'approveComplete' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
@@ -1371,7 +1418,7 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
               <button
                 type="button"
                 onClick={() => void approveTaskApprovalRequest()}
-                disabled={isSaving || approvalTaskLoading || approvalFilesLoading || approvalUnavailable || !approvalTask}
+                disabled={approvalDecisionDisabled}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
               >
                 {approvalSaving === 'approve' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}

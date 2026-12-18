@@ -1,13 +1,33 @@
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Acts;
 using PayPlanner.Api.Services.Companies;
+using PayPlanner.Api.Services.Contracts;
 using PayPlanner.Api.Services.Storage;
 
 namespace PayPlanner.Api.Controllers.V2;
 
 public partial class CasesV2Controller
 {
+    // Read only when composing a new default. Replays retain their frozen text and bytes.
+    private async Task<string?> GetWorkOrderReferenceAsync(
+        int workOrderId, GeneratedFinancialDocumentKind kind, CancellationToken ct)
+    {
+        var key = kind switch
+        {
+            GeneratedFinancialDocumentKind.Act => ActDocumentPrint.SettingsKey,
+            GeneratedFinancialDocumentKind.Contract => ContractDocumentTemplateEngine.SettingsKey,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        var raw = await _db.SystemSettings.AsNoTracking().Where(setting => setting.Key == key)
+            .Select(setting => setting.Value).FirstOrDefaultAsync(ct);
+        var enabled = kind == GeneratedFinancialDocumentKind.Act
+            ? ActDocumentTemplateEngine.Deserialize(raw)?.IncludeWorkOrderReference
+            : ContractDocumentTemplateEngine.Deserialize(raw)?.IncludeWorkOrderReference;
+        return enabled == true ? $"По заказ-наряду №{workOrderId}." : null;
+    }
+
     // Called by the trusted registry callback under its case/order/number locks.
     // These detached print models never become ledger rows before the copy gate.
     private async Task<GeneratedFinancialDocumentCapture> BuildFinancialCaptureAsync(
@@ -64,8 +84,10 @@ public partial class CasesV2Controller
         var description = kind switch
         {
             GeneratedFinancialDocumentKind.Invoice => NormalizeOptional(invoiceRequest?.Description) ?? $"Счет по заказ-наряду «{order.Title}»",
-            GeneratedFinancialDocumentKind.Act => NormalizeOptional(actRequest?.Comment),
-            _ => NormalizeOptional(contractRequest?.Description) ?? BuildWorkOrderContractDescription(clientCase, order, items, amount)
+            GeneratedFinancialDocumentKind.Act => NormalizeOptional(actRequest?.Comment)
+                ?? await GetWorkOrderReferenceAsync(order.Id, kind, ct),
+            _ => NormalizeOptional(contractRequest?.Description) ?? BuildWorkOrderContractDescription(
+                clientCase, order, items, await GetWorkOrderReferenceAsync(order.Id, kind, ct), amount)
         };
         var domain = new GeneratedFinancialDomainSnapshot(1, clientCase.Id, order.Id,
             User.GetUserId() ?? throw new InvalidOperationException("Financial capture requires an actor."), User.GetDisplayName(),

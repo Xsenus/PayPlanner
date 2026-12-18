@@ -1,3 +1,13 @@
+## 1.14.989 — настройка согласования и кассовой книги
+
+Состав 250 пакетных операций и условия блокировок не изменились. Новые настройки используют штатные записи настроек.
+
+Удержание компании, денежного счёта, операции и ордера при изменении кассы — `backend/Controllers/CashOrdersController.cs:611`, `backend/Controllers/CashOrdersController.cs:615`, `backend/Controllers/CashOrdersController.cs:861`, `backend/Controllers/CashOrdersController.cs:865`, `backend/Controllers/CashOrdersController.cs:874`, `backend/Controllers/CashOrdersController.cs:961`, `backend/Controllers/CashOrdersController.cs:964`, `backend/Controllers/CashOrdersController.cs:1162`, `backend/Controllers/CashOrdersController.cs:1165`, `backend/Controllers/CashOrdersController.cs:1170`, `backend/Controllers/CashOrdersController.cs:1268`, `backend/Controllers/CashOrdersController.cs:1272`, `backend/Controllers/CashOrdersController.cs:1277`.
+
+Удержание задачи и правила договора при изменении расчёта и удалении задач или файлов — `backend/Controllers/TasksController.cs:3791`, `backend/Controllers/TasksController.cs:5780`, `backend/Controllers/TasksController.cs:6011`, `backend/Controllers/TasksController.cs:6177`, `backend/Controllers/TasksController.cs:6495`.
+
+Удержание дела и публикации при сохранении документов — `backend/Controllers/V2/CasesV2Controller.cs:5595`, `backend/Controllers/V2/CasesV2Controller.cs:5835`, `backend/Controllers/V2/CasesV2Controller.cs:6004`.
+
 ## 1.14.988 — восстановление очереди согласования
 
 Из 250 пакетных операций сместились пять ссылок. Условия и состав обновлений сохранены. Возврат задачи выполняется через обычное сохранение с проверкой версии.

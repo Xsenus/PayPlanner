@@ -7,6 +7,62 @@ import { FORCED_TASK_SNOOZE_STORAGE_KEY, getForcedTaskApprovalSnoozeKey, getForc
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  const reviewedTask = () => createTask({
+    status: 'onApproval', assigneeUserId: 9, result: 'Первая сдача', updatedAt: '2026-12-18T01:00:00.1234567Z',
+    participants: [{ id: 77, userId: 7, role: 'approver', displayName: 'Проверяющий', approvalStatus: 'pending' }],
+  });
+
+  it.each([
+    ['legacy', 'complete'], ['modern', 'complete'], ['legacy', 'revision'], ['modern', 'revision'],
+    ['legacy', 'prompt'], ['modern', 'prompt'],
+  ] as const)('pins the displayed version across a billing refresh and keeps the %s %s decision on conflict', async (taskCardWindowMode, action) => {
+    const task = reviewedTask();
+    apiMock.updateTaskJournalApproval.mockRejectedValueOnce(new Error('HTTP 409 - Изменено'));
+    await renderJournal([task], { settings: { taskCardWindowMode } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    if (action === 'complete') fireEvent.click(card.getByRole('button', { name: 'Согласовать' }));
+    if (action === 'revision') {
+      fireEvent.click(card.getByRole('button', { name: 'На доработку' }));
+      fireEvent.change(screen.getByLabelText('Комментарий для исполнителя'), { target: { value: 'Поправить сумму' } });
+    }
+    apiMock.getTaskJournalItem.mockResolvedValue({ ...task, updatedAt: '2026-12-18T01:00:00.1234568Z', result: 'Повторная сдача' });
+    act(() => window.dispatchEvent(new CustomEvent('pp.task_journal.changed', { detail: { bulkBillingIds: [task.id] } })));
+    await waitFor(() => expect(apiMock.getTaskJournalItem).toHaveBeenCalledWith(task.id));
+    if (action === 'prompt') {
+      fireEvent.click(card.getByTestId('task-open-approval-decision'));
+      expect(within(await screen.findByTestId('task-approval-decision-prompt')).getByText('Первая сдача')).toBeTruthy();
+    }
+    const submit = screen.getByRole('button', { name: action === 'revision' ? 'Отправить на доработку с поправками'
+      : action === 'prompt' ? 'Согласовать и завершить' : /Согласовать и завершить задачу/ });
+    fireEvent.click(submit);
+    await screen.findByText(/перечитайте результат перед решением/);
+    expect(submit).toHaveProperty('disabled', true);
+    if (action === 'revision') expect(screen.getByLabelText('Комментарий для исполнителя')).toHaveProperty('value', 'Поправить сумму');
+    fireEvent.click(submit);
+    expect(apiMock.updateTaskJournalApproval).toHaveBeenCalledExactlyOnceWith(task.id,
+      action === 'revision' ? 'revisionRequested' : 'approved', action === 'revision' ? 'Поправить сумму' : task.result, 77,
+      action === 'revision' ? undefined : 'complete', undefined, task.updatedAt);
+  });
+
+  it('keeps a revision comment and a null task version on a conflict from the journal', async () => {
+    apiMock.updateTaskJournalApproval.mockRejectedValueOnce(new Error('HTTP 409 Conflict'));
+    const task = { ...reviewedTask(), updatedAt: null };
+    await renderJournal([task]);
+    fireEvent.click(screen.getByRole('button', { name: 'Действие по согласованию' }));
+    const prompt = within(await screen.findByTestId('task-approval-decision-prompt'));
+    const comment = prompt.getByLabelText('Комментарий для возврата на доработку');
+    fireEvent.change(comment, { target: { value: 'Уточнить срок' } });
+    const submit = prompt.getByRole('button', { name: 'Вернуть на доработку' });
+    fireEvent.click(submit);
+    await prompt.findByText(/перечитайте результат перед решением/);
+    expect(comment).toHaveProperty('value', 'Уточнить срок');
+    expect(submit).toHaveProperty('disabled', true);
+    expect(prompt.getByRole('button', { name: 'Согласовать и завершить' })).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalApproval).toHaveBeenCalledExactlyOnceWith(101, 'revisionRequested', 'Уточнить срок', 77,
+      undefined, undefined, null);
+  });
+
 
   it('shows only tasks that reached the current approver in approvals mode', async () => {
     authState.isAdmin = false;
@@ -260,7 +316,7 @@ describe('TaskJournal', () => {
       expect(screen.getByTestId(`task-${mode}-card-window`)).toBeTruthy();
       fireEvent.click(within(prompt).getByRole('button', { name: 'Согласовать и завершить' }));
       await screen.findByTestId('returned-to-case');
-      expect(apiMock.updateTaskJournalApproval).toHaveBeenCalledWith(101, 'approved', 'Работа выполнена', 77, 'complete');
+      expect(apiMock.updateTaskJournalApproval).toHaveBeenCalledWith(101, 'approved', 'Работа выполнена', 77, 'complete', undefined, todayAt(9));
     });
   });
 
@@ -473,6 +529,7 @@ describe('TaskJournal', () => {
     await renderJournal([
       createTask({
         status: 'onApproval',
+        assigneeUserId: 10, assigneeName: 'Исполнитель',
         participants: [
           { userId: 9, role: 'approver', displayName: 'Первый согласующий', sortOrder: 0, approvalStatus: 'pending' },
           { userId: 7, role: 'approver', displayName: 'Администратор', sortOrder: 1, approvalStatus: 'pending' },
@@ -486,11 +543,42 @@ describe('TaskJournal', () => {
     expect(screen.queryByRole('button', { name: 'На доработку' })).toBeNull();
   });
 
+  it.each([
+    ['legacy', false, 'completionButton'], ['modern', false, 'separateButton'],
+    ['legacy', true, 'separateButton'], ['modern', true, 'completionButton'],
+  ] as const)('blocks self-approval from the journal and %s card in a manual queue (admin %s, %s)', async (taskCardWindowMode, admin, approvalQuickActionMode) => {
+    authState.isAdmin = admin;
+    const task = createTask({
+      status: 'onApproval', authorUserId: 8, assigneeUserId: admin ? 7 : 9,
+      participants: [
+        { id: 76, userId: 7, role: 'assignee', displayName: 'Исполнитель' },
+        { id: 77, userId: 7, role: 'approver', displayName: 'Исполнитель', approvalStatus: 'pending' },
+      ],
+    });
+    await renderJournal([task], {
+      mode: 'approvals', settings: { taskCardWindowMode, approvalQuickActionMode, completionApprovalMode: 'off' },
+    });
+    expect(screen.queryByTestId('task-approval-decision-prompt')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Действие по согласованию' })).toHaveProperty('disabled', true);
+    if (approvalQuickActionMode === 'separateButton') {
+      expect(screen.getByRole('button', { name: 'Рассмотреть согласование' })).toHaveProperty('disabled', true);
+    }
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.queryByTestId('task-open-approval-decision')).toBeNull();
+    expect(card.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'На доработку' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
   it('opens the work approval window from a journal row without entering the task', async () => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Согласующий', email: 'approver@example.com' };
     permissionsState.taskCanEdit = false;
     const task = createTask({
+      assigneeUserId: 9, assigneeName: 'Исполнитель',
       status: 'onApproval',
       result: 'Работа сдана исполнителем.',
       participants: [
@@ -514,6 +602,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         result: 'Исполнитель подготовил документы и приложил результат.',
         participants: [
@@ -536,6 +625,8 @@ describe('TaskJournal', () => {
       'Исполнитель подготовил документы и приложил результат.',
       77,
       undefined,
+      undefined,
+      todayAt(9),
     ));
   });
 
@@ -549,6 +640,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -562,7 +654,8 @@ describe('TaskJournal', () => {
 
   describe.each(['legacy', 'modern'] as const)('employee-scoped snoozes: %s', (mode) => {
     const approvalTask = (userId: number) => createTask({
-      status: 'onApproval', authorUserId: 8, assigneeUserId: 7, result: 'Результат ожидает согласования',
+      assigneeUserId: 9, assigneeName: 'Исполнитель',
+      status: 'onApproval', authorUserId: 8, result: 'Результат ожидает согласования',
       participants: [{ id: 77, userId, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' }],
     });
 
@@ -658,6 +751,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -683,6 +777,7 @@ describe('TaskJournal', () => {
     await renderJournal([
       createTask({
         title: 'Task for another approver',
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         result: 'Work result is ready.',
         participants: [
@@ -701,6 +796,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         result: 'Результат на проверку.',
         participants: [
@@ -730,6 +826,7 @@ describe('TaskJournal', () => {
       77,
       undefined,
       expect.any(String),
+      todayAt(9),
     ));
   });
 
@@ -740,6 +837,7 @@ describe('TaskJournal', () => {
 
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         result: 'Все работы выполнены.',
         participants: [
@@ -757,6 +855,8 @@ describe('TaskJournal', () => {
       'Все работы выполнены.',
       77,
       'complete',
+      undefined,
+      todayAt(9),
     ));
   });
 
@@ -766,6 +866,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         result: 'Итог работы передан на проверку.',
         participants: [
@@ -789,9 +890,9 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = true;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
-        assigneeUserId: 7,
-        assigneeName: 'Согласующий',
+        authorUserId: 7,
         result: 'Готово к согласованию.',
         participants: [
           { id: 79, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -821,6 +922,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -841,6 +943,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -863,6 +966,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -884,6 +988,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -904,6 +1009,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -928,6 +1034,8 @@ describe('TaskJournal', () => {
       '',
       77,
       'complete',
+      undefined,
+      todayAt(9),
     ));
   });
 
@@ -937,6 +1045,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -956,6 +1065,8 @@ describe('TaskJournal', () => {
       '',
       77,
       'returnToAssignee',
+      undefined,
+      todayAt(9),
     ));
   });
 
@@ -965,6 +1076,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -997,6 +1109,7 @@ describe('TaskJournal', () => {
       77,
       undefined,
       undefined,
+      todayAt(9),
     ));
   });
 
@@ -1006,6 +1119,7 @@ describe('TaskJournal', () => {
     permissionsState.taskCanEdit = false;
     await renderJournal([
       createTask({
+        assigneeUserId: 9, assigneeName: 'Исполнитель',
         status: 'onApproval',
         participants: [
           { id: 77, userId: 7, role: 'approver', displayName: 'Согласующий', sortOrder: 0, approvalStatus: 'pending' },
@@ -1032,6 +1146,7 @@ describe('TaskJournal', () => {
       77,
       undefined,
       expect.any(String),
+      todayAt(9),
     ));
   });
 

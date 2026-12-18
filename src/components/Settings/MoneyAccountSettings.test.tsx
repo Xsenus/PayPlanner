@@ -12,6 +12,13 @@ const getMainCompanySettingsMock = vi.hoisted(() => vi.fn());
 const toastErrorMock = vi.hoisted(() => vi.fn());
 const toastSuccessMock = vi.hoisted(() => vi.fn());
 const updateMoneyAccountMock = vi.hoisted(() => vi.fn());
+const getCashBookSettingsMock = vi.hoisted(() => vi.fn());
+const updateCashBookSettingsMock = vi.hoisted(() => vi.fn());
+const isAdminMock = vi.hoisted(() => vi.fn());
+
+vi.mock('../../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 30 }, isAdmin: isAdminMock }),
+}));
 
 vi.mock('../../hooks/useDialog', () => ({
   useDialog: () => ({
@@ -31,6 +38,8 @@ vi.mock('../../services/api', () => ({
     createMoneyAccount: createMoneyAccountMock,
     deleteMoneyAccount: deleteMoneyAccountMock,
     getMoneyAccounts: getMoneyAccountsMock,
+    getCashBookSettings: getCashBookSettingsMock,
+    updateCashBookSettings: updateCashBookSettingsMock,
     getMainCompanySettings: getMainCompanySettingsMock,
     updateMoneyAccount: updateMoneyAccountMock,
   },
@@ -45,6 +54,9 @@ describe('MoneyAccountSettings', () => {
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
     updateMoneyAccountMock.mockReset();
+    isAdminMock.mockReset().mockReturnValue(false);
+    getCashBookSettingsMock.mockReset().mockResolvedValue({ showVatSummary: true });
+    updateCashBookSettingsMock.mockReset().mockImplementation(async (payload: { showVatSummary: boolean }) => payload);
 
     getMoneyAccountsMock.mockResolvedValue([]);
     getMainCompanySettingsMock.mockResolvedValue({ defaultCompanyId: 1, companies: [
@@ -56,6 +68,55 @@ describe('MoneyAccountSettings', () => {
       createdAt: '2026-05-01T10:00:00Z',
       updatedAt: null,
     }));
+  });
+
+  it('loads and saves the global VAT breakdown only for an administrator', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<MoneyAccountSettings />);
+    expect(screen.queryByRole('region', { name: 'Кассовая книга' })).toBeNull();
+    expect(getCashBookSettingsMock).not.toHaveBeenCalled();
+
+    isAdminMock.mockReturnValue(true);
+    rerender(<MoneyAccountSettings />);
+    const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', { name: /разбивку НДС по ставкам/ });
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить настройку' });
+    expect(checkbox.checked).toBe(true);
+    expect(save.disabled).toBe(true);
+    await user.click(checkbox);
+    expect(updateCashBookSettingsMock).not.toHaveBeenCalled();
+    await user.click(save);
+    expect(updateCashBookSettingsMock).toHaveBeenCalledWith({ showVatSummary: false });
+    expect(await screen.findByText(/Настройка сохранена/)).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    expect(updateMoneyAccountMock).not.toHaveBeenCalled();
+
+    isAdminMock.mockReturnValue(false);
+    rerender(<MoneyAccountSettings />);
+    expect(screen.queryByRole('region', { name: 'Кассовая книга' })).toBeNull();
+    expect(getCashBookSettingsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot overwrite the global setting when loading fails and retries from the actual value', async () => {
+    const user = userEvent.setup();
+    isAdminMock.mockReturnValue(true);
+    getCashBookSettingsMock.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ showVatSummary: false });
+    render(<MoneyAccountSettings />);
+    expect(await screen.findByText(/Не удалось загрузить настройку кассовой книги/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Сохранить настройку' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    const checkbox = await screen.findByRole<HTMLInputElement>('checkbox', { name: /разбивку НДС по ставкам/ });
+    expect(checkbox.checked).toBe(false);
+    expect(updateCashBookSettingsMock).not.toHaveBeenCalled();
+    await user.click(checkbox);
+    updateCashBookSettingsMock.mockRejectedValueOnce(new Error('denied'));
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить настройку' });
+    await user.click(save);
+    expect(await screen.findByText(/Не удалось сохранить настройку кассовой книги/)).toBeTruthy();
+    expect(save.disabled).toBe(false);
+    expect(screen.queryByText(/Настройка сохранена/)).toBeNull();
+    await user.click(save);
+    expect(updateCashBookSettingsMock).toHaveBeenLastCalledWith({ showVatSummary: true });
+    expect(await screen.findByText(/Настройка сохранена/)).toBeTruthy();
   });
 
   it('closes the editor after creating a money account', async () => {

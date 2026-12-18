@@ -355,6 +355,8 @@ public class TaskJournalSettingsDto
     public int? CompletionApprovalReviewerUserId { get; set; }
     public int? CompletionApprovalBackupUserId { get; set; }
     public string CompletionApprovalOrder { get; set; } = "authorFirst";
+    public string CompletionApprovalOnRevision { get; set; } = "resume";
+    public string CompletionApprovalStageOrder { get; set; } = "keepOrder";
     public bool RequireCompletionResult { get; set; } = true;
     public TaskOverdueEscalationSettingsDto? OverdueEscalation { get; set; }
     public List<int>? ObserverManagerRoleIds { get; set; }

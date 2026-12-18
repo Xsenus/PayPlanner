@@ -74,6 +74,96 @@ public partial class MoneyOperationsControllerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CashBookVat_IncludesTheWholeLastDayButNotTheFollowingMidnight(bool postgres)
+    {
+        await using var fixture = await CreateModelDatabaseAsync(postgres);
+        var db = fixture.Db;
+        var seed = await SeedAccountScopeAsync(db, admin: false);
+        await GrantCashVatExportAsync(db, seed);
+        var cash = await AddVatCashAccountAsync(db, seed.Company.Id);
+        var last = VatOrder(seed, cash, "ПОЗДНИЙ", 610m, 22m, 110m);
+        last.MoneyOperation!.Date = last.Date = BankScopeDate.AddDays(1).AddSeconds(-1);
+        db.CashOrders.AddRange(last, VatOrder(seed, cash, "ПОЛНОЧЬ", 120m, 20m, 20m, dayOffset: 1));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CompanyCashController(db, seed.Actor.Id);
+        var result = await controller.GetCashBook(BankScopeDate, BankScopeDate, cash.Name);
+        var book = Assert.IsType<CashBookResponseDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(610m, Assert.Single(book.Days).Income);
+        Assert.Equal(610m, book.ClosingBalance);
+        Assert.Equal(110m, Assert.Single(Assert.IsType<CashBookVatSummaryDto>(book.VatSummary).Rates).IncomeVat);
+        var html = Assert.IsType<ContentResult>(await controller.PrintCashBook(BankScopeDate, BankScopeDate, cash.Name)).Content;
+        Assert.Contains("610,00 руб.", html);
+        Assert.Contains("110,00 руб.", html);
+        Assert.DoesNotContain(">20%<", html);
+        var csv = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(await CashVatCsvAsync(db, controller)).FileContents);
+        Assert.Contains("610.00", csv);
+        Assert.Contains("110.00", csv);
+        Assert.DoesNotContain("20%", csv);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CashBookVat_OnlyAnApprovedAdminControlsTheOptionalBreakdown(bool postgres)
+    {
+        await using var fixture = await CreateModelDatabaseAsync(postgres);
+        var db = fixture.Db;
+        var seed = await SeedAccountScopeAsync(db, admin: false);
+        await GrantCashVatExportAsync(db, seed);
+        var cash = await AddVatCashAccountAsync(db, seed.Company.Id);
+        db.CashOrders.AddRange(VatOrder(seed, cash, "СТАВКА"), VatOrder(seed, cash, "ПУСТО", 100, null, null));
+        await db.SaveChangesAsync();
+        var admin = await CreateUserAsync(db, "cash-book-admin@example.test", "Администратор кассовой книги", roleName: "admin");
+        db.ChangeTracker.Clear();
+        var controller = CompanyCashController(db, admin.Id);
+        // The reader also has an admin claim, but the database role is not admin.
+        var reader = CompanyCashController(db, seed.Actor.Id);
+        Assert.IsType<ForbidResult>((await reader.GetCashBookSettings(default)).Result);
+        Assert.IsType<ForbidResult>((await reader.UpdateCashBookSettings(new(false), default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.UpdateCashBookSettings(new(ShowVatSummary: null), default)).Result);
+
+        async Task<bool> ReadSettingAsync()
+            => Assert.IsType<CashOrdersController.CashBookSettingsDto>(
+                Assert.IsType<OkObjectResult>((await controller.GetCashBookSettings(default)).Result).Value).ShowVatSummary;
+        async Task<CashBookResponseDto> ReadBookAsync()
+            => Assert.IsType<CashBookResponseDto>(Assert.IsType<OkObjectResult>(
+                (await reader.GetCashBook(BankScopeDate, BankScopeDate, cash.Name)).Result).Value);
+
+        Assert.True(await ReadSettingAsync());
+        var before = await ReadBookAsync();
+        Assert.Equal(22m, Assert.Single(Assert.IsType<CashBookVatSummaryDto>(before.VatSummary).Rates).IncomeVat);
+        Assert.IsType<OkObjectResult>((await controller.UpdateCashBookSettings(new(false), default)).Result);
+        Assert.False(await ReadSettingAsync());
+        var after = await ReadBookAsync();
+        Assert.Null(after.VatSummary);
+        Assert.Equal(before.Income, after.Income);
+        Assert.Equal(before.ClosingBalance, after.ClosingBalance);
+        Assert.Equal(2, Assert.Single(after.Days).IncomingCount);
+        var html = Assert.IsType<ContentResult>(await reader.PrintCashBook(BankScopeDate, BankScopeDate, cash.Name)).Content;
+        Assert.Contains("222,00 руб.", html);
+        Assert.DoesNotContain("НДС по ставкам", html);
+        Assert.DoesNotContain("Ордеров без НДС", html);
+        Assert.DoesNotContain(">22%<", html);
+        var csv = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(await CashVatCsvAsync(db, reader)).FileContents);
+        Assert.Contains("222.00", csv);
+        Assert.DoesNotContain("НДС по ставкам", csv);
+        Assert.DoesNotContain("Ордера вне разбивки", csv);
+        Assert.DoesNotContain("22%", csv);
+
+        Assert.IsType<OkObjectResult>((await controller.UpdateCashBookSettings(new(true), default)).Result);
+        Assert.True(await ReadSettingAsync());
+        Assert.Equal(22m, Assert.Single(Assert.IsType<CashBookVatSummaryDto>((await ReadBookAsync()).VatSummary).Rates).IncomeVat);
+        await db.Users.Where(user => user.Id == admin.Id).ExecuteUpdateAsync(setters => setters.SetProperty(user => user.IsApproved, false));
+        Assert.IsType<ForbidResult>((await controller.GetCashBookSettings(default)).Result);
+        Assert.IsType<ForbidResult>((await controller.UpdateCashBookSettings(new(false), default)).Result);
+        Assert.NotNull((await ReadBookAsync()).VatSummary);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task CashBookVat_UsesOnlyPostedPeriodRowsInGetPrintAndExport(bool postgres)
     {
         await using var fixture = await CreateModelDatabaseAsync(postgres);

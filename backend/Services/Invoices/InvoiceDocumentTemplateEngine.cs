@@ -316,7 +316,10 @@ public static class InvoiceDocumentTemplateEngine
         var chiefAccountantPosition = !string.IsNullOrWhiteSpace(chiefAccountant?.Position)
             ? chiefAccountant!.Position!
             : "Главный (старший) бухгалтер";
-        var unspecifiedVat = useSellerVatWhenUnspecified && !vatTotals.HasRates && !seller.IsVatExempt;
+        // AllWithoutVat describes only the lines that have a rate. A missing rate on another
+        // line must not turn an explicit exemption for one item into an invoice-wide exemption.
+        var unspecifiedVat = useSellerVatWhenUnspecified && !seller.IsVatExempt
+            && (!vatTotals.HasRates || (vatTotals.AllWithoutVat && normalizedLineItems.Any(item => item.VatRate is null)));
         var qrCodeHtml = BuildInvoiceQrCodeHtml(seller, total, invoiceDate, number, vatTotals, unspecifiedVat);
         var hasInstallmentSchedule = !string.IsNullOrWhiteSpace(installmentScheduleHtml);
         var vatText = unspecifiedVat ? "Ставка не указана" : ResolveVatText(seller);
@@ -327,7 +330,7 @@ public static class InvoiceDocumentTemplateEngine
         var withoutVat = vatTotals.HasRates ? vatTotals.AllWithoutVat : seller.IsVatExempt;
         var orderVatLabel = unspecifiedVat ? "НДС:" : withoutVat ? "Без налога (НДС):" : "В том числе НДС:";
         var orderVatValue = unspecifiedVat ? vatText : withoutVat ? "-" : (vatTotals.HasRates ? FormatMoney(vatTotals.Vat) : "0,00");
-        if (vatTotals.HasRates)
+        if (vatTotals.HasRates && !unspecifiedVat)
         {
             vatText = vatTotals.AllWithoutVat ? "Без НДС" : $"В том числе НДС {FormatMoney(vatTotals.Vat)}";
         }
@@ -1253,10 +1256,11 @@ public static class InvoiceDocumentTemplateEngine
     private static string OfferVatClause(
         IEnumerable<InvoiceLineItemDto> items, VatTotals totals, SellerInfo seller, bool unspecifiedVat)
     {
+        if (unspecifiedVat) return "Ставка НДС не указана.";
         if (!totals.HasRates)
         {
             if (seller.IsVatExempt) return "Без НДС.";
-            return unspecifiedVat ? "Ставка НДС не указана." : "Условия по НДС указаны в счете.";
+            return "Условия по НДС указаны в счете.";
         }
 
         if (totals.AllWithoutVat) return "Без НДС.";
@@ -1270,7 +1274,7 @@ public static class InvoiceDocumentTemplateEngine
         decimal total, DateTime invoiceDate, string invoiceNumber, VatTotals vatTotals, bool unspecifiedVat = false)
     {
         var purpose = $"Оплата счета №{invoiceNumber} от {FormatDate(invoiceDate)} на сумму {FormatMoney(total)} руб.";
-        if (unspecifiedVat && !vatTotals.HasRates) return purpose;
+        if (unspecifiedVat && (!vatTotals.HasRates || vatTotals.AllWithoutVat)) return purpose;
         var vat = vatTotals.HasRates && !vatTotals.AllWithoutVat
             ? $"в том числе НДС {FormatMoney(vatTotals.Vat)} руб."
             : "без НДС";

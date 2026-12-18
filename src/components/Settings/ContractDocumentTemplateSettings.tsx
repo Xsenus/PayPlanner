@@ -5,6 +5,7 @@ import { apiService, type InvoiceDocumentTemplateDto, type InvoiceDocumentTempla
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { useToast } from '../../hooks/useToast';
 import { DocumentTemplateHistoryPanel } from './DocumentTemplateHistoryPanel';
+import { WorkOrderReferenceSetting } from './WorkOrderReferenceSetting';
 
 function createEmptySettings(): InvoiceDocumentTemplateSettingsDto {
   return {
@@ -85,6 +86,7 @@ export function ContractDocumentTemplateSettings() {
       const response = ensureStandardTemplate(await apiService.updateContractDocumentTemplateSettings({
         activeTemplateKey: selectedKey,
         printWithSignatureAndSealByDefault: false,
+        includeWorkOrderReference: settings.includeWorkOrderReference ?? false,
         templates: settings.templates,
       }));
       setSettings(response);
@@ -152,6 +154,10 @@ export function ContractDocumentTemplateSettings() {
       ) : activeTemplate ? (
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_280px]">
           <div className="space-y-4">
+            <WorkOrderReferenceSetting
+              kind="contract" checked={settings.includeWorkOrderReference ?? false} disabled={saving}
+              onChange={checked => setSettings(current => ({ ...current, includeWorkOrderReference: checked }))}
+            />
             <div className="grid gap-4 md:grid-cols-2">
               <label className="block">
                 <span className="text-sm font-medium text-gray-700">Активный шаблон</span>

@@ -67,6 +67,41 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
   });
 
+  it('lets an executor submit to the author from the list without granting direct completion', async () => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanCompleteOthers = false;
+    await renderJournal([createTask({ status: 'inProgress', assigneeUserId: 7, authorUserId: 8, participants: [] })], {
+      settings: { completionApprovalMode: 'off', executorCompletionAllowedUserIds: [] },
+    });
+    expect(screen.queryByTitle('Завершить')).toBeNull();
+    fireEvent.click(screen.getByTitle('Отправить на согласование'));
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Сдаю результат' } });
+    fireEvent.click(prompt.getByRole('button', { name: 'Отправить на согласование' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'Сдаю результат'));
+    expect(apiMock.getTaskCompletionRoute).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern', 'list'] as const)('never offers an administrative exception to a regular user in %s', async (surface) => {
+    authState.isAdmin = false;
+    apiMock.getTaskCompletionRoute.mockResolvedValue(unavailable);
+    await renderJournal([delegated()], { settings: {
+      taskCardWindowMode: surface === 'list' ? 'legacy' : surface, completionApprovalMode: 'all', canCompleteWithoutApproval: true,
+    } });
+    if (surface !== 'list') fireEvent.click(screen.getByTitle('Просмотр'));
+    const view = surface === 'list' ? screen : within(await screen.findByTestId(`task-${surface}-card-window`));
+    fireEvent.click(view.getAllByRole('button', { name: 'Отправить на согласование' })[0]);
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    await prompt.findByText(unavailable.message);
+    expect(view.queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
+    expect(prompt.queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
+    expect(prompt.getByRole('button', { name: 'Отправить на согласование' })).toHaveProperty('disabled', true);
+    expect(apiMock.completeTaskWithoutApproval).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern', 'list'] as const)('uses the current executor flag when selected users and the task rule are omitted in %s', async (surface) => {
     await renderJournal([{ ...selfAssignedReadOnly(), completionApprovalRequired: null }], { settings: {
       taskCardWindowMode: surface === 'list' ? 'legacy' : surface, completionApprovalMode: 'selected',
@@ -133,6 +168,30 @@ describe('TaskJournal', () => {
     required: true, reviewerUserId: 20, reviewerName: 'Иван Серов', source: 'backup',
     canCompleteWithoutApproval: false, message: null,
   };
+
+  it.each([
+    ['legacy', 'requiredFirst', 'restart'], ['modern', 'requiredFirst', 'restart'], ['list', 'requiredFirst', 'restart'],
+    ['legacy', 'keepOrder', 'resume'], ['modern', 'keepOrder', 'resume'], ['list', 'keepOrder', 'resume'],
+  ] as const)('explains the live recipient in %s with %s and %s after revision', async (surface, stageOrder, onRevision) => {
+    const task = createTask({ ...delegated(), status: 'revision', participants: [
+      { id: 77, userId: 20, role: 'approver', displayName: 'Иван Серов', sortOrder: 0, approvalStatus: 'approved' },
+      { id: 78, userId: 21, role: 'approver', displayName: 'Юрист', sortOrder: 1, approvalStatus: 'revisionRequested' },
+    ] });
+    apiMock.getTaskCompletionRoute.mockResolvedValue(onRevision === 'restart' ? backupRoute
+      : { ...backupRoute, reviewerUserId: 21, reviewerName: 'Юрист', source: 'manual' });
+    await renderJournal([task], { settings: {
+      completionApprovalMode: 'all', taskCardWindowMode: surface === 'list' ? 'legacy' : surface,
+      completionApprovalStageOrder: stageOrder, completionApprovalOnRevision: onRevision,
+    } });
+    fireEvent.click(screen.getByTitle(surface === 'list' ? 'Отправить на согласование' : 'Просмотр'));
+    const preview = await screen.findByTestId('task-completion-route');
+    await within(preview).findByText(onRevision === 'restart' ? 'Иван Серов (резервный согласующий)' : 'Юрист (назначен вручную)');
+    expect(preview.textContent).toContain('Завершить задачу напрямую нельзя.');
+    expect(preview.textContent).toContain(stageOrder === 'requiredFirst' ? 'Обязательный этап стоит первым' : 'его место сохранится');
+    expect(preview.textContent).toContain(onRevision === 'restart' ? 'все этапы согласования начнутся заново' : 'с первого непройденного этапа');
+    expect(apiMock.getTaskCompletionRoute).toHaveBeenCalledOnce();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
 
   const openResultWithFile = async (surface: 'legacy' | 'modern' | 'list') => {
     await renderJournal([delegated()], {
@@ -541,7 +600,7 @@ describe('TaskJournal', () => {
       }),
     ], { settings: { executorCompletionAllowedUserIds: [7] } });
 
-    fireEvent.click(screen.getAllByTitle('Завершить')[0]);
+    fireEvent.click(screen.getByTitle('Отправить на согласование'));
 
     expect(await screen.findByRole('heading', { name: 'Добавить результат по задаче' })).toBeTruthy();
     expect(screen.getByText('Отправка на согласование')).toBeTruthy();
@@ -932,7 +991,7 @@ describe('TaskJournal', () => {
 
     await openFirstTaskForEdit();
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
-    expect(within(card).queryByRole('option', { name: 'Готово' })).toBeNull();
+    expect(within(within(card).getByTestId('task-editor-status-select')).queryByText('Готово')).toBeNull();
     const send = within(card).getAllByRole('button', { name: 'Отправить на согласование' })[0];
     fireEvent.click(send);
 
@@ -983,7 +1042,7 @@ describe('TaskJournal', () => {
     await within(card).findByText(unavailable.message);
     expect(within(card).queryByRole('button', { name: 'Завершить без согласования' })).toBeNull();
     expect(within(card).getAllByRole('button', { name: 'Отправить на согласование' }).length).toBeGreaterThan(0);
-    expect(within(card).queryByRole('option', { name: 'Готово' })).toBeNull();
+    expect(within(within(card).getByTestId('task-editor-status-select')).queryByText('Готово')).toBeNull();
   });
 
   it('sends a self-assigned task to approval from the journal despite direct completion permission', async () => {

@@ -5,6 +5,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { DocumentTemplateHistoryPanel } from './DocumentTemplateHistoryPanel';
+import { WorkOrderReferenceSetting } from './WorkOrderReferenceSetting';
 import { SystemSelect } from '../ui/SystemSelect';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 
@@ -115,6 +116,7 @@ export function ActDocumentTemplateSettings() {
       const response = await apiService.updateActDocumentTemplateSettings({
         activeTemplateKey: selectedKey,
         printWithSignatureAndSealByDefault: settings.printWithSignatureAndSealByDefault,
+        includeWorkOrderReference: settings.includeWorkOrderReference ?? false,
         templates: settings.templates,
       });
       setSettings(response);
@@ -155,6 +157,10 @@ export function ActDocumentTemplateSettings() {
           </div>
           <label className="mt-3 block"><span className="text-sm font-medium text-gray-700">Описание</span><input value={activeTemplate.description ?? ''} onChange={(event) => updateTemplate({ description: event.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" /></label>
 
+          <WorkOrderReferenceSetting
+            kind="act" checked={settings.includeWorkOrderReference ?? false} disabled={saving}
+            onChange={checked => setSettings(current => current ? { ...current, includeWorkOrderReference: checked } : current)}
+          />
           <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.9fr)]">
             <div>
               <div className="mb-2 flex items-center justify-between gap-2"><span className="text-sm font-semibold text-gray-900">HTML шаблона</span><button type="button" onClick={() => updateTemplate({ html: settings.defaultTemplateHtml })} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50"><RotateCcw className="h-3.5 w-3.5" />Стандартный HTML</button></div>

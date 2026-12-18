@@ -287,7 +287,13 @@ public partial class TasksControllerTests
         Assert.True(active.Active);
         Assert.False(active.CanReturnForCorrection);
         Assert.Equal("Заместитель", active.ReviewerName);
-        var decision = new UpdateTaskJournalApprovalRequest { ParticipantId = reviewer.Id, Decision = "approved", FinalAction = "complete" };
+        var decision = new UpdateTaskJournalApprovalRequest
+        {
+            ParticipantId = reviewer.Id,
+            Decision = "approved",
+            FinalAction = "complete",
+            ExpectedUpdatedAt = ApprovalOk(await controller.GetTask(task.Id, default)).UpdatedAt,
+        };
         Assert.IsType<ForbidResult>((await controller.UpdateApproval(task.Id, decision, default)).Result);
         Assert.Equal("done", ApprovalOk(await CreateController(db, notifications, backup).UpdateApproval(task.Id, decision, default)).Status);
     }
@@ -552,12 +558,20 @@ public partial class TasksControllerTests
 
         var leader = CreateController(db, notifications, reviewer);
         decision.Decision = "revisionRequested";
+        decision.ExpectedUpdatedAt = ApprovalOk(await leader.GetTask(task.Id, default)).UpdatedAt;
         decision.Resolution = "Уточнить результат";
         Assert.Equal("revision", ApprovalOk(await leader.UpdateApproval(task.Id, decision, default)).Status);
         draft.Result = "Уточнённый результат";
         Assert.IsType<OkObjectResult>((await controller.UpdateStatus(task.Id, draft, default)).Result);
         decision.Decision = "approved";
         decision.Resolution = null;
+        var previousVersion = decision.ExpectedUpdatedAt;
+        Assert.IsType<ConflictObjectResult>((await leader.UpdateApproval(task.Id, decision, default)).Result);
+        var reloaded = ApprovalOk(await leader.GetTask(task.Id, default));
+        Assert.Equal("onApproval", reloaded.Status);
+        Assert.Equal(draft.Result, reloaded.Result);
+        Assert.NotEqual(previousVersion, reloaded.UpdatedAt);
+        decision.ExpectedUpdatedAt = reloaded.UpdatedAt;
         Assert.Equal("done", ApprovalOk(await leader.UpdateApproval(task.Id, decision, default)).Status);
     }
 

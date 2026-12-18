@@ -124,11 +124,13 @@ public partial class CasesV2Controller
                     await WriteRegistryCsvAsync(rows, paymentsVisibility, clock.TimeZone, output, ct, contractLinks is not null);
                     break;
                 case RegistryReportFormat.Excel:
-                    await WriteRegistryExcelAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct, contractLinks is not null);
+                    await WriteRegistryExcelAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct,
+                        contractLinks is not null, await ShowRegistryGeneratedAtAsync(ct));
                     break;
                 case RegistryReportFormat.Print:
                     var columns = ResolveRegistryPrintColumns(printColumns, paymentsVisibility, contractLinks is not null);
-                    await WriteRegistryPrintHtmlAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct, columns: columns);
+                    await WriteRegistryPrintHtmlAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct,
+                        await ShowRegistryGeneratedAtAsync(ct), columns: columns);
                     break;
             }
 

@@ -6,6 +6,7 @@ public class InvoiceDocumentTemplateSettingsDto
     public bool PrintWithSignatureAndSealByDefault { get; set; }
     public bool UseSellerVatWhenUnspecified { get; set; }
     public bool PrintNotForAccountingMark { get; set; }
+    public bool IncludeWorkOrderReference { get; set; }
     public List<InvoiceDocumentTemplateDto> Templates { get; set; } = new();
     public List<InvoiceDocumentTemplateTokenDto> Tokens { get; set; } = new();
     public string DefaultTemplateHtml { get; set; } = string.Empty;

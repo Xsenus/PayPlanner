@@ -63,6 +63,14 @@ vi.mock('./BankDirectorySettings', () => ({
   BankDirectorySettings: () => <div>Банки</div>,
 }));
 
+vi.mock('./CaseDocumentTemplateSettings', () => ({
+  CaseDocumentTemplateSettings: () => <div>Редактор шаблонов дел</div>,
+}));
+
+vi.mock('./ProceduralDeadlineCalendarSettings', () => ({
+  ProceduralDeadlineCalendarSettings: () => <div>Календарь процессуальных сроков</div>,
+}));
+
 vi.mock('./NotificationSettings', () => ({
   NotificationSettings: ({ canEdit }: { canEdit: boolean }) => <div data-can-edit={String(canEdit)}>Настройки уведомлений mock</div>,
 }));
@@ -139,6 +147,23 @@ describe('AppSettings', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
+  });
+
+  it('loads registry print settings only in case documents and removes them on losing the administrator role', async () => {
+    const load = vi.spyOn(apiService, 'getCasesRegistryPrintSettings').mockResolvedValue({ showGeneratedAt: true });
+    try {
+      const view = render(<AppSettings initialSection="general" />);
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Документы дел' }));
+      expect(await screen.findByRole('checkbox', { name: /Показывать строку «Сформировано»/ })).toBeTruthy();
+      expect(screen.getByText('Редактор шаблонов дел')).toBeTruthy();
+      authMockState.isAdmin = false;
+      view.rerender(<AppSettings initialSection="general" />);
+      expect(screen.queryByRole('region', { name: 'Печать реестра дел' })).toBeNull();
+      expect(load).toHaveBeenCalledOnce();
+    } finally {
+      load.mockRestore();
+    }
   });
 
   it('retries an unavailable rule read without writing the default payment options', async () => {

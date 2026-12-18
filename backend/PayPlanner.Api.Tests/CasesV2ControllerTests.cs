@@ -25,6 +25,8 @@ using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Acts;
+using PayPlanner.Api.Services.Contracts;
+using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
@@ -14254,11 +14256,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.")]
-    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly(string? comment)
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.", false)]
+    [InlineData("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.", true)]
+    public async Task WorkOrder_CreateActCreatesDraftActForUnactedItemsOnly(string? comment, bool reference)
     {
         await using var db = await CreateContextAsync();
+        if (reference)
+        {
+            var settings = ActDocumentTemplateEngine.CreateDefaultSettings();
+            settings.IncludeWorkOrderReference = true;
+            db.SystemSettings.Add(new() { Key = "acts.documentTemplates", Value = DocumentTemplateHistoryService.SerializeSettings(settings) });
+        }
         var owner = await CreateUserAsync(db, "work-order-act-owner@example.com", "Владелец акта");
         var executor = await CreateUserAsync(db, "work-order-act-executor@example.com", "Исполнитель акта");
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Acts);
@@ -14368,14 +14378,18 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(ActWorkflowStatus.Draft, act.WorkflowStatus);
         Assert.Equal(client.Id, act.ClientId);
         Assert.Equal(executor.Id, act.ResponsibleId);
-        Assert.Equal(comment, act.Comment);
+        var expectedComment = comment ?? (reference ? $"По заказ-наряду №{workOrder.Id}." : null);
+        Assert.Equal(expectedComment, act.Comment);
         Assert.Equal("Сформирован из заказ-наряда «Расчет для акта» по делу Дело для акта.",
             await db.Acts.AsNoTracking().Where(item => item.Number == "ACT-OLD").Select(item => item.Comment).SingleAsync());
         var print = ActDocumentTemplateEngine.RenderHtml(act, act.LineItems.ToList(), null, includeSignatureAndSeal: false);
-        if (comment is null)
+        if (expectedComment is null)
+        {
             Assert.DoesNotContain("Сформирован из заказ-наряда", print);
+            Assert.DoesNotContain("По заказ-наряду №", print);
+        }
         else
-            Assert.Contains(WebUtility.HtmlEncode(comment), print);
+            Assert.Contains(WebUtility.HtmlEncode(expectedComment), print);
         Assert.Single(act.LineItems);
         Assert.Contains(act.LineItems, item =>
             item.Name == "Новая услуга для акта"
@@ -14400,11 +14414,19 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("Договор сформирован из заказ-наряда «Расчет договора» по делу Дело для договора.")]
-    public async Task WorkOrder_CreateContractCreatesDraftContractWithOwnerLinksAndServices(string? description)
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("Договор сформирован из заказ-наряда «Расчет договора» по делу Дело для договора.", false)]
+    [InlineData("Договор сформирован из заказ-наряда «Расчет договора» по делу Дело для договора.", true)]
+    public async Task WorkOrder_CreateContractCreatesDraftContractWithOwnerLinksAndServices(string? description, bool reference)
     {
         await using var db = await CreateContextAsync();
+        if (reference)
+        {
+            var settings = ContractDocumentTemplateEngine.CreateDefaultSettings();
+            settings.IncludeWorkOrderReference = true;
+            db.SystemSettings.Add(new() { Key = "contracts.documentTemplates", Value = DocumentTemplateHistoryService.SerializeSettings(settings) });
+        }
         var owner = await CreateUserAsync(db, "work-order-contract-owner@example.com", "Владелец договора");
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts);
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.All);
@@ -14487,6 +14509,12 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         if (description is null)
         {
             Assert.DoesNotContain("Договор сформирован из заказ-наряда", contract.Description);
+            Assert.DoesNotContain(workOrder.Title, contract.Description);
+            Assert.DoesNotContain(clientCase.Title, contract.Description);
+            if (reference)
+                Assert.StartsWith($"По заказ-наряду №{workOrder.Id}.", contract.Description);
+            else
+                Assert.DoesNotContain("По заказ-наряду №", contract.Description);
             Assert.Contains("Номер дела: CONTRACT-77.", contract.Description);
             Assert.Contains("Подготовка договора", contract.Description);
             Assert.Contains("Юридическое сопровождение", contract.Description);
@@ -14505,6 +14533,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var contractHtml = await AssertWorkOrderDocumentDatesAsync(root, contractDocument.StoragePath, "04.06.2026");
         Assert.Contains("Основание", contractHtml);
         Assert.Contains(workOrder.Title, contractHtml);
+        if (reference && description is null)
+            Assert.Contains($"По заказ-наряду №{workOrder.Id}.", contractHtml);
+        else
+            Assert.DoesNotContain("По заказ-наряду №", contractHtml);
         if (description is null)
             Assert.DoesNotContain("Договор сформирован из заказ-наряда", contractHtml);
         else

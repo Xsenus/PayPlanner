@@ -13,6 +13,7 @@ namespace PayPlanner.Api.Services.Contracts;
 
 public static class ContractDocumentTemplateEngine
 {
+    internal const string SettingsKey = "contracts.documentTemplates";
     public const string DefaultTemplateKey = "contract-standard";
     private static readonly CultureInfo RuCulture = CultureInfo.GetCultureInfo("ru-RU");
     private static readonly Regex TokenRegex = new("""\{\{\s*([a-zA-Z0-9\._]+)\s*\}\}""", RegexOptions.Compiled);
@@ -63,6 +64,7 @@ public static class ContractDocumentTemplateEngine
         {
             ActiveTemplateKey = activeTemplateKey,
             PrintWithSignatureAndSealByDefault = false,
+            IncludeWorkOrderReference = storage.IncludeWorkOrderReference,
             Templates = templates,
             Tokens = GetAvailableTokens(),
             DefaultTemplateHtml = DefaultTemplateHtml,
@@ -73,6 +75,7 @@ public static class ContractDocumentTemplateEngine
         => new()
         {
             ActiveTemplateKey = request.ActiveTemplateKey.Trim(),
+            IncludeWorkOrderReference = request.IncludeWorkOrderReference ?? false,
             Templates = request.Templates
                 .Where(static item => !string.IsNullOrWhiteSpace(item.Key) || !string.IsNullOrWhiteSpace(item.Name) || !string.IsNullOrWhiteSpace(item.Html))
                 .Select(item => new ContractDocumentTemplateStorageItem
@@ -343,6 +346,7 @@ public static class ContractDocumentTemplateEngine
 
     public sealed class ContractDocumentTemplateSettingsStorage
     {
+        public bool IncludeWorkOrderReference { get; set; }
         public string ActiveTemplateKey { get; set; } = string.Empty;
         public List<ContractDocumentTemplateStorageItem> Templates { get; set; } = new();
     }

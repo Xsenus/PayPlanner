@@ -36,7 +36,7 @@ public partial class ContractsController : ControllerBase
     private const string ContractNumberTemplateSettingKey = "contracts.numbering.template";
     private const string ContractAutoGenerateNumberSettingKey = "contracts.rules.autoGenerateWhenEmpty";
     private const string ContractAllowManualNumberEditSettingKey = "contracts.rules.allowManualNumberEdit";
-    private const string ContractDocumentTemplatesSettingKey = "contracts.documentTemplates";
+    private const string ContractDocumentTemplatesSettingKey = ContractDocumentTemplateEngine.SettingsKey;
     private const int ContractDocumentTemplateHistoryObjectId = 2;
     private const string LegacyMainCompanySettingKey = "legalEntities.mainCompanyId";
     private const string MainCompanyIdsSettingKey = "legalEntities.mainCompanyIds";
@@ -757,6 +757,8 @@ public partial class ContractsController : ControllerBase
         }
 
         var storage = ContractDocumentTemplateEngine.NormalizeRequest(request);
+        if (!request.IncludeWorkOrderReference.HasValue)
+            storage.IncludeWorkOrderReference = (await GetContractDocumentTemplateSettingsAsync(ct)).IncludeWorkOrderReference;
         var validationError = ValidateContractDocumentTemplateSettings(storage);
         if (validationError is not null)
         {

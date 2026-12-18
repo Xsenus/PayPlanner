@@ -19,6 +19,18 @@ const labels: Record<DocumentTemplateKind, string> = {
   act: 'акта',
 };
 
+function versionOptions(kind: DocumentTemplateKind, settings?: InvoiceDocumentTemplateSettingsDto | null) {
+  if (kind === 'invoice') {
+    if (!settings) return 'Будут восстановлены также параметры НДС и пометки «Счет не для бухгалтерии». Их можно проверить в предпросмотре версии.';
+    const mark = settings.printNotForAccountingMark ? 'включена' : 'выключена';
+    const vat = settings.useSellerVatWhenUnspecified ? 'включена' : 'выключена';
+    return `Пометка «Счет не для бухгалтерии» в печати ${mark}. Проверка реквизитов продавца при пустой ставке НДС ${vat}.`;
+  }
+  const target = kind === 'act' ? 'новых актов' : 'новых договоров';
+  if (!settings) return `Будет восстановлена также настройка добавления номера заказ-наряда для ${target}. Проверьте её в предпросмотре версии.`;
+  return `Добавление номера заказ-наряда для ${target} ${settings.includeWorkOrderReference ? 'включено' : 'выключено'}.`;
+}
+
 export function DocumentTemplateHistoryPanel({ kind, refreshKey, onRestored }: DocumentTemplateHistoryPanelProps) {
   const { confirm } = useDialog();
   const toast = useToast();
@@ -76,7 +88,8 @@ export function DocumentTemplateHistoryPanel({ kind, refreshKey, onRestored }: D
   const restore = async (version: DocumentTemplateVersionDto) => {
     const approved = await confirm({
       title: `Восстановить версию №${version.revision}`,
-      description: 'Текущие шаблоны останутся в истории, а выбранная версия станет новой актуальной версией.',
+      description: 'Текущие шаблоны останутся в истории, а выбранная версия станет актуальной. '
+        + versionOptions(kind, previewVersion?.id === version.id ? preview : null),
       confirmLabel: 'Восстановить',
       cancelLabel: 'Отмена',
     });
@@ -179,6 +192,7 @@ export function DocumentTemplateHistoryPanel({ kind, refreshKey, onRestored }: D
               <X className="h-4 w-4" />
             </button>
           </div>
+          <p className="mt-2 text-sm text-gray-700">{versionOptions(kind, preview)}</p>
           {preview.templates.length > 1 ? (
             <select
               value={previewTemplate.key}

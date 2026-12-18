@@ -1243,6 +1243,37 @@ public partial class CasesV2Controller : ControllerBase
             ct), ct, GetRegistryPaymentFilter(refinements, sortBy, sortDir));
     }
 
+    public sealed record RegistryPrintSettingsDto(bool ShowGeneratedAt);
+    public sealed record RegistryPrintSettingsRequest(bool? ShowGeneratedAt);
+
+    private async Task<bool> CanManageRegistryPrintAsync(CancellationToken ct)
+        => (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct, requireApprovedUser: true))
+            ?.Visibility.IsAdmin == true;
+
+    private async Task<bool> ShowRegistryGeneratedAtAsync(CancellationToken ct)
+        => !await ReportDisplaySettings.Hidden(_db, ReportDisplaySettings.RegistryGeneratedAt).AnyAsync(ct);
+
+    [Authorize(Policy = "Admin")]
+    [HttpGet("print/settings")]
+    public async Task<ActionResult<RegistryPrintSettingsDto>> GetRegistryPrintSettings(CancellationToken ct)
+    {
+        if (!await CanManageRegistryPrintAsync(ct)) return Forbid();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new RegistryPrintSettingsDto(await ShowRegistryGeneratedAtAsync(ct)));
+    }
+
+    [Authorize(Policy = "Admin")]
+    [HttpPut("print/settings")]
+    public async Task<ActionResult<RegistryPrintSettingsDto>> UpdateRegistryPrintSettings(
+        [FromBody] RegistryPrintSettingsRequest request, CancellationToken ct)
+    {
+        if (!await CanManageRegistryPrintAsync(ct)) return Forbid();
+        if (request?.ShowGeneratedAt is not bool show)
+            return BadRequest("Укажите, выводить ли дату и время формирования реестра.");
+        await ReportDisplaySettings.SetAsync(_db, ReportDisplaySettings.RegistryGeneratedAt, show, ct);
+        return Ok(new RegistryPrintSettingsDto(show));
+    }
+
     [HttpGet("print")]
     public async Task<IActionResult> PrintRegistry(
         [FromQuery] int? clientId,
@@ -8129,7 +8160,8 @@ public partial class CasesV2Controller : ControllerBase
             ClientId = clientCase.ClientId,
             LegalEntityId = clientCase.LegalEntityId,
             ResponsibleId = actItems.FirstOrDefault(item => item.ExecutorUserId.HasValue)?.ExecutorUserId,
-            Comment = NormalizeOptional(request?.Comment),
+            Comment = NormalizeOptional(request?.Comment)
+                ?? await GetWorkOrderReferenceAsync(workOrder.Id, GeneratedFinancialDocumentKind.Act, ct),
             CreatedAt = now,
         };
 
@@ -8232,7 +8264,8 @@ public partial class CasesV2Controller : ControllerBase
             .ThenBy(item => item.Id)
             .ToList();
         var description = NormalizeOptional(request?.Description)
-            ?? BuildWorkOrderContractDescription(clientCase, workOrder, items);
+            ?? BuildWorkOrderContractDescription(clientCase, workOrder, items,
+                await GetWorkOrderReferenceAsync(workOrder.Id, GeneratedFinancialDocumentKind.Contract, ct));
         var now = DateTime.UtcNow;
         var isOpenEnded = request?.IsOpenEnded ?? (request?.ValidUntil is null);
         var contract = new Contract
@@ -13616,9 +13649,11 @@ public partial class CasesV2Controller : ControllerBase
     private static string BuildWorkOrderContractDescription(
         ClientCase clientCase,
         ClientCaseWorkOrder workOrder,
-        IReadOnlyCollection<ClientCaseWorkOrderItem> items, decimal? totalAmount = null)
+        IReadOnlyCollection<ClientCaseWorkOrderItem> items, string? workOrderReference, decimal? totalAmount = null)
     {
         var builder = new StringBuilder();
+        if (workOrderReference is not null)
+            builder.AppendLine(workOrderReference);
         if (!string.IsNullOrWhiteSpace(clientCase.CaseNumber))
         {
             builder.AppendLine($"Номер дела: {clientCase.CaseNumber}.");
