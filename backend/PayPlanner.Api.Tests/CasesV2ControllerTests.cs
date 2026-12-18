@@ -4148,6 +4148,15 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateCourtSyncCaseNumber(
             clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
             { CourtCaseNumber = "2-101/2026", CourtUrl = "https://untrusted.example/case/42" }, CancellationToken.None));
+        const string oldSource = "https://example.sudrf.ru/case/41";
+        Assert.IsType<ConflictObjectResult>(await controller.UpdateCourtSyncCaseNumber(
+            clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
+            { CourtCaseNumber = "2-101/2026", CourtUrl = oldSource, ExpectedCourtUrl = oldSource }, CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.SetCourtSyncMonitoring(
+            clientCase.Id, new CasesV2Controller.SetCourtSyncMonitoringRequest
+            { Enabled = false, ExpectedCourtUrl = oldSource }, CancellationToken.None));
+        Assert.Equal("https://example.sudrf.ru/case/42", clientCase.CourtUrl);
+        Assert.True(clientCase.CourtSyncMonitoringEnabled);
         Assert.IsType<OkObjectResult>(await controller.UpdateCourtSyncCaseNumber(
             clientCase.Id, new CasesV2Controller.UpdateCourtSyncCaseNumberRequest
             { CourtCaseNumber = "2-101/2026", CourtUrl = "https://example.sudrf.ru/case/43" }, CancellationToken.None));

@@ -144,6 +144,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     runCaseCourtSync: vi.fn(),
     searchCaseCourtSyncCases: vi.fn(),
     bindCaseCourtSyncCase: vi.fn(),
+    detachCaseCourtSyncCase: vi.fn(),
     getCaseCourtSyncLogs: vi.fn(),
     getCaseCourtDirectory: vi.fn(),
     getCaseCourtInstances: vi.fn(),
@@ -532,8 +533,210 @@ describe('CaseDetailPage', () => {
   });
 
 
+  const linkedCaseUrl = 'https://court.example.test/case/1';
+  const otherInstanceUrl = 'https://court.example.test/case/2';
+  function prepareCourtLinks(id: number, courtUrl: string | null, caseUrl: string | null) {
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({
+      status: 'Closed', courtUrl: caseUrl, courtSyncMonitoringEnabled: true,
+    }));
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([{
+      id, clientCaseId: 15, instance: 'first', instanceLabel: 'Первая инстанция',
+      courtId: 17, courtName: 'Тестовый суд', courtCaseNumber: 'TEST-1', judicialUid: 'TEST-UID',
+      courtUrl, createdAt: '2026-05-21T00:00:00Z', complaints: [],
+    }]);
+  }
+
+  it('court detach: closed case overview removes both matching links only after confirmation', async () => {
+    prepareCourtLinks(81, ` ${linkedCaseUrl} `, linkedCaseUrl);
+    vi.mocked(apiService.getCaseCourtDirectory).mockResolvedValue([{
+      id: 71, name: 'Другой суд', instance: 'first', instanceLabel: 'Первая инстанция',
+      url: 'https://court.example.test/', isActive: true, sortOrder: 1, createdAt: '2026-05-21T00:00:00Z',
+    }]);
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockResolvedValue({
+      caseId: 15, instanceId: 81, instanceDetached: true, caseDetached: true, monitoringEnabled: false,
+    });
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуться к обзору' }));
+    const button = screen.getByRole('button', { name: 'Открепить ссылку' });
+    let finish!: (value: boolean) => void;
+    dialogMock.confirm.mockReturnValue(new Promise<boolean>(resolve => { finish = resolve; }));
+    act(() => { fireEvent.click(button); fireEvent.click(button); });
+    expect(dialogMock.confirm).toHaveBeenCalledOnce();
+    expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('Мониторинг дела отключится'),
+      confirmLabel: 'Открепить',
+    }));
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+    await act(async () => { finish(true); });
+    expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledOnce();
+    expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledWith(15, {
+      expectedCaseUrl: linkedCaseUrl, instanceId: 81, instanceType: 'first', expectedInstanceUrl: linkedCaseUrl,
+    });
+    expect(await screen.findByText(/Администратор может включить мониторинг для открытого дела/u)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Открепить ссылку/u })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Открыть официальную карточку суда' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать данные' }));
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', '');
+    expect(screen.getByRole('textbox', { name: 'Номер дела в суде' })).toHaveProperty('value', 'TEST-1');
+    expect(screen.getAllByDisplayValue('TEST-UID').length).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText(/Справочник суда/u, { selector: 'select' }), { target: { value: '71' } });
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', '');
+    expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
+    expect(apiService.runCaseCourtSync).not.toHaveBeenCalled();
+  });
+
+  it.each([linkedCaseUrl, null])('court detach: instance-only action preserves a different or absent case link %s', async caseUrl => {
+    prepareCourtLinks(81, otherInstanceUrl, caseUrl);
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockResolvedValue({
+      caseId: 15, instanceId: 81, instanceDetached: true, caseDetached: false, monitoringEnabled: true,
+    });
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Открепить ссылку инстанции' }));
+    await screen.findByText('Ссылка инстанции откреплена.');
+    expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledWith(15, {
+      expectedCaseUrl: caseUrl ?? '', instanceId: 81, instanceType: 'first', expectedInstanceUrl: otherInstanceUrl,
+    });
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', '');
+    expect(Boolean(screen.queryByRole('button', { name: 'Открепить ссылку дела' }))).toBe(Boolean(caseUrl));
+    expect(screen.queryByText(/Администратор может включить мониторинг/u)).toBeNull();
+  });
+
+  it.each([0, 81])('court detach: case-only action clears a virtual mirror and preserves a distinct saved instance %s', async id => {
+    prepareCourtLinks(id, id === 0 ? linkedCaseUrl : otherInstanceUrl, linkedCaseUrl);
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockResolvedValue({
+      caseId: 15, instanceId: null, instanceDetached: false, caseDetached: true, monitoringEnabled: false,
+    });
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Открепить ссылку дела' }));
+    await screen.findByText('Ссылка откреплена. Мониторинг дела отключён.');
+    expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledWith(15, {
+      expectedCaseUrl: linkedCaseUrl, instanceId: null, instanceType: null, expectedInstanceUrl: null,
+    });
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', id === 0 ? '' : otherInstanceUrl);
+    expect(screen.queryByRole('button', { name: 'Открепить ссылку дела' })).toBeNull();
+    expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
+  });
+
+  it('court detach: cancellation and a login replacement while confirming never write', async () => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    await openCourtCommands();
+    const button = screen.getByRole('button', { name: 'Открепить ссылку' });
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', linkedCaseUrl);
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+    let finish!: (value: boolean) => void;
+    dialogMock.confirm.mockReturnValue(new Promise<boolean>(resolve => { finish = resolve; }));
+    fireEvent.click(button);
+    session.replace();
+    await act(async () => { finish(true); });
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+  });
+
+  it('court detach: a draft or edited complaint blocks detachment, including a cached click', async () => {
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    await openCourtCommands();
+    const button = screen.getByRole('button', { name: 'Открепить ссылку' });
+    const source = screen.getByLabelText('Ссылка на источник');
+    act(() => {
+      fireEvent.change(source, { target: { value: otherInstanceUrl } });
+      fireEvent.click(button);
+    });
+    expect(button.matches(':disabled')).toBe(true);
+    expect(source).toHaveProperty('value', otherInstanceUrl);
+    fireEvent.change(source, { target: { value: linkedCaseUrl } });
+    expect(button.matches(':disabled')).toBe(false);
+    const form = within(screen.getByRole('heading', { name: 'Жалобы и частные жалобы' }).closest('section')!);
+    fireEvent.change(form.getByLabelText('Название'), { target: { value: 'Не сохранено' } });
+    expect(button.matches(':disabled')).toBe(true);
+    fireEvent.click(button);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+    expect(form.getByLabelText('Название')).toHaveProperty('value', 'Не сохранено');
+  });
+
+  it('court detach: a missing link stays hidden and a known monitoring pause is explained on open', async () => {
+    prepareCourtLinks(81, null, null);
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ courtUrl: null, courtSyncMonitoringEnabled: false }));
+    await openCourtCommands();
+    expect(screen.queryByRole('button', { name: /Открепить ссылку/u })).toBeNull();
+    expect(screen.getByText(/Без мониторинга/u)).toBeTruthy();
+  });
+
+  it('court detach: conflict or a mismatched response keeps the original URL', async () => {
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    vi.mocked(apiService.detachCaseCourtSyncCase)
+      .mockRejectedValueOnce(new Error('Ссылка уже изменена. Обновите карточку.'))
+      .mockResolvedValueOnce({ caseId: 15, instanceId: 82, instanceDetached: true, caseDetached: true, monitoringEnabled: false });
+    await openCourtCommands();
+    const button = screen.getByRole('button', { name: 'Открепить ссылку' });
+    fireEvent.click(button);
+    await screen.findByText('Ссылка уже изменена. Обновите карточку.');
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', linkedCaseUrl);
+    fireEvent.click(button);
+    await screen.findByText('Не удалось подтвердить открепление ссылки. Обновите карточку дела.');
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', linkedCaseUrl);
+    expect(screen.queryByText(/Ссылка откреплена/u)).toBeNull();
+  });
+
+  it('court detach: selecting an appeal sends only its saved ID and type, preserving the first instance', async () => {
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    const [first] = await apiService.getCaseCourtInstances(15);
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+      first, { ...first, id: 82, instance: 'appeal', instanceLabel: 'Апелляция', courtUrl: otherInstanceUrl },
+    ]);
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockResolvedValue({
+      caseId: 15, instanceId: 82, instanceDetached: true, caseDetached: false, monitoringEnabled: true,
+    });
+    await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: /^Апелляция/u }));
+    fireEvent.click(screen.getByRole('button', { name: 'Открепить ссылку инстанции' }));
+    await screen.findByText('Ссылка инстанции откреплена.');
+    expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledWith(15, {
+      expectedCaseUrl: linkedCaseUrl, instanceId: 82, instanceType: 'appeal', expectedInstanceUrl: otherInstanceUrl,
+    });
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', '');
+    fireEvent.click(screen.getByRole('button', { name: /^1-я инстанция/u }));
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', linkedCaseUrl);
+  });
+
+  it('court detach: a late success after revoking edit access cannot change the current view', async () => {
+    prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+    let finish!: () => void;
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockReturnValue(new Promise(resolve => {
+      finish = () => resolve({ caseId: 15, instanceId: 81, instanceDetached: true, caseDetached: true, monitoringEnabled: false });
+    }));
+    const view = await openCourtCommands();
+    fireEvent.click(screen.getByRole('button', { name: 'Открепить ссылку' }));
+    await waitFor(() => expect(apiService.detachCaseCourtSyncCase).toHaveBeenCalledOnce());
+    view.rerender(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={false} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    await act(async () => { finish(); });
+    expect(screen.queryByText(/Ссылка откреплена/u)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Открепить ссылку/u })).toBeNull();
+    expect(screen.getByLabelText('Ссылка на источник')).toHaveProperty('value', linkedCaseUrl);
+  });
+
+  it.each([
+    { id: 0, original: linkedCaseUrl }, { id: 81, original: ` ${linkedCaseUrl} ` }, { id: 81, original: null },
+  ])(
+    'court detach: save uses original instance $id and original URL $original, not the draft', async ({ id, original }) => {
+      prepareCourtLinks(id, original, linkedCaseUrl);
+      await openCourtCommands();
+      fireEvent.change(screen.getByLabelText('Ссылка на источник'), { target: { value: otherInstanceUrl } });
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить инстанцию' }));
+      await waitFor(() => expect(apiService.updateCaseCourtInstance).toHaveBeenCalledWith(15, 'first', expect.objectContaining({
+        expectedInstanceId: id, expectedCourtUrl: original?.trim() ?? '', courtUrl: otherInstanceUrl,
+      })));
+      expect(apiService.detachCaseCourtSyncCase).not.toHaveBeenCalled();
+    },
+  );
+
   it('court read-only details: recorded fields and instance browsing remain available without mutation', async () => {
     await openCourtCommands(false);
+    expect(screen.queryByRole('button', { name: /Открепить ссылку/u })).toBeNull();
     const save = screen.getByRole('button', { name: 'Сохранить инстанцию' });
     expect(save.matches(':disabled')).toBe(true);
     expect(screen.getByRole('button', { name: 'Проверить суд по делу' }).matches(':disabled')).toBe(true);
@@ -1811,6 +2014,7 @@ describe('CaseDetailPage', () => {
     vi.mocked(apiService.searchCaseCourtSyncCases).mockReset();
     vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValue([]);
     vi.mocked(apiService.bindCaseCourtSyncCase).mockReset();
+    vi.mocked(apiService.detachCaseCourtSyncCase).mockReset();
     vi.mocked(apiService.bindCaseCourtSyncCase).mockResolvedValue({
       clientCaseId: 15,
       instance: 'first',

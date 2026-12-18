@@ -42,7 +42,7 @@ describe('CourtSyncHealthDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Снять с мониторинга' }));
     expect(apiService.setCourtSyncMonitoring).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }));
-    await waitFor(() => expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(42, false));
+    await waitFor(() => expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(42, false, failedCase.courtUrl));
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
   });
 
@@ -51,7 +51,7 @@ describe('CourtSyncHealthDialog', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Указать новый номер' }));
     fireEvent.change(screen.getByLabelText('Новый номер дела'), { target: { value: '2-101/2026' } });
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить и проверить' }));
-    await waitFor(() => expect(apiService.updateCourtSyncCaseNumber).toHaveBeenCalledWith(42, '2-101/2026', failedCase.courtUrl));
+    await waitFor(() => expect(apiService.updateCourtSyncCaseNumber).toHaveBeenCalledWith(42, '2-101/2026', failedCase.courtUrl, failedCase.courtUrl));
     await waitFor(() => expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(42));
   });
 
@@ -59,7 +59,7 @@ describe('CourtSyncHealthDialog', () => {
     render(<CourtSyncHealthDialog open onClose={vi.fn()} onOpenCase={vi.fn()} onChanged={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: 'Без мониторинга' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Возобновить мониторинг' }));
-    await waitFor(() => expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(42, true));
+    await waitFor(() => expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(42, true, failedCase.courtUrl));
     await waitFor(() => expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(42));
   });
 });

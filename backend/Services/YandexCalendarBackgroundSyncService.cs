@@ -55,11 +55,7 @@ public sealed class YandexCalendarBackgroundSyncService : BackgroundService
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogWarning(ex, "Yandex Calendar background sync failed.");
-                    await NotifyWarningAsync(
-                        "Фоновая синхронизация",
-                        "Фоновая синхронизация Яндекс Календаря завершилась ошибкой.",
-                        ex.Message,
-                        stoppingToken);
+                    await NotifyWarningAsync(null, stoppingToken);
                 }
             }
 
@@ -89,21 +85,38 @@ public sealed class YandexCalendarBackgroundSyncService : BackgroundService
         var result = await yandexCalendarSync.SyncDueConnectionsAsync(ResolveBatchSize(), cancellationToken);
         if (result.ErrorCount > 0)
         {
-            await NotifyWarningAsync(
-                "Фоновая синхронизация",
-                $"Синхронизация завершилась с ошибками: {result.ErrorCount}.",
-                $"Подключений обработано: {result.ProcessedConnections}; задач: {result.ProcessedTasks}; импортировано событий: {result.ImportedEvents}.",
-                cancellationToken);
+            await NotifyWarningAsync(result, cancellationToken);
         }
 
         return result;
     }
 
-    private async Task NotifyWarningAsync(
-        string operation,
-        string summary,
-        string? details,
-        CancellationToken cancellationToken)
+    internal static (string Summary, string Details) BuildWarning(YandexCalendarSchedulerRunResult? result)
+    {
+        const string retry = "Если синхронизация включена, CRM повторит попытку по расписанию.";
+        const string guidance = "Если ошибка повторяется, откройте «Настройки» → «Ключи интеграций» → «Календари» → «Полный журнал синхронизации». "
+            + "Выберите Яндекс Календарь и проверьте, есть ли после ошибки запись «Синхронизация восстановлена» для того же подключения.";
+        if (result is null)
+        {
+            return ($"Фоновый запуск прерван. {retry}", guidance);
+        }
+
+        var summary = result switch
+        {
+            { PreparationGatewayErrorCount: > 0 } => "При подготовке подключения произошла ошибка шлюза.",
+            { PreparationErrorCount: > 0 } => "Не удалось подготовить одно или несколько подключений.",
+            _ => "Синхронизация завершилась с ошибками.",
+        };
+        var counts = $"За этот запуск обработано подключений — {result.ProcessedConnections}, задач — {result.ProcessedTasks}, "
+            + $"импортировано событий — {result.ImportedEvents}. Всего ошибок — {result.ErrorCount}.";
+        if (result.PreparationErrorCount > 0)
+        {
+            counts += $" На этапе «Подготовка подключения» — {result.PreparationErrorCount}.";
+        }
+        return ($"{summary} {retry}", $"{guidance}\n{counts}");
+    }
+
+    private async Task NotifyWarningAsync(YandexCalendarSchedulerRunResult? result, CancellationToken cancellationToken)
     {
         try
         {
@@ -114,9 +127,10 @@ public sealed class YandexCalendarBackgroundSyncService : BackgroundService
                 return;
             }
 
+            var (summary, details) = BuildWarning(result);
             await notificationService.NotifyExternalCalendarSyncWarningAsync(
                 "Яндекс Календарь",
-                operation,
+                "Фоновая синхронизация",
                 summary,
                 details,
                 cancellationToken);

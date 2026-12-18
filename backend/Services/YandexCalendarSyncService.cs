@@ -361,6 +361,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var processedTasks = 0;
         var importedEvents = 0;
         var errors = 0;
+        var preparationErrors = 0;
+        var preparationGatewayErrors = 0;
         foreach (var userId in userIds)
         {
             try
@@ -369,6 +371,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 processedTasks += result.ProcessedTasks;
                 importedEvents += result.ImportedEvents;
                 errors += result.ErrorCount;
+                preparationErrors += result.PreparationErrorCount;
+                preparationGatewayErrors += result.PreparationGatewayErrorCount;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -377,7 +381,11 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             }
         }
 
-        return new YandexCalendarSchedulerRunResult(userIds.Count, processedTasks, importedEvents, errors);
+        return new YandexCalendarSchedulerRunResult(userIds.Count, processedTasks, importedEvents, errors)
+        {
+            PreparationErrorCount = preparationErrors,
+            PreparationGatewayErrorCount = preparationGatewayErrors,
+        };
     }
 
     private async Task EnsureManualFullSyncAllowedAsync(
@@ -576,7 +584,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             // Don't fan a connection-wide failure out into one error per task.
             connection.UpdatedAt = DateTime.UtcNow;
             await SaveYandexConnectionBatchAsync(connection.Id, cancellationToken);
-            return new ConnectionSyncResult(0, 0, errors);
+            // Only typed responses can identify a gateway error. Never parse or forward provider text.
+            var gateway = ex is CalendarProviderHttpException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout }
+                or HttpRequestException { StatusCode: HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout };
+            return new ConnectionSyncResult(0, 0, errors, PreparationErrorCount: 1, PreparationGatewayErrorCount: gateway ? 1 : 0);
         }
 
         DateTime? syncFromUtc;
@@ -3326,5 +3337,6 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         public bool IsSuccessStatusCode => (int)StatusCode is >= 200 and <= 299;
     }
     private sealed record YandexEventItem(string Id, string EventUrl, string? Etag, bool Deleted, string? Summary, YandexEventDate? Start, YandexEventDate? End, int? PayPlannerTaskId, string? PayPlannerHash, string? Description, string? RawIcs = null);
-    private sealed record ConnectionSyncResult(int ProcessedTasks, int ImportedEvents, int ErrorCount);
+    private sealed record ConnectionSyncResult(int ProcessedTasks, int ImportedEvents, int ErrorCount,
+        int PreparationErrorCount = 0, int PreparationGatewayErrorCount = 0);
 }

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -129,6 +130,68 @@ public partial class GoogleCalendarSyncServiceTests
 
 public partial class YandexCalendarSyncServiceTests
 {
+    [Theory]
+    [InlineData(HttpStatusCode.BadGateway, true)]
+    [InlineData(HttpStatusCode.GatewayTimeout, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task BackgroundWarning_UsesOnlyConfirmedPreparationFailuresAndSafeCounts(HttpStatusCode code, bool gateway)
+    {
+        await using var db = await CreateContextAsync();
+        await EnableYandexSettingsAsync(db);
+        var user = await CreateUserAsync(db, "calendar-test@example.local", "user");
+        var connection = await CreateConnectionAsync(db, user.Id);
+        connection.AccessTokenExpiresAt = DateTime.UtcNow.AddHours(-1);
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, new FakeHttpClientFactory(new PreparationFailureHandler(code)));
+        var result = await service.SyncDueConnectionsAsync(10, CancellationToken.None);
+        Assert.Equal(1, result.ErrorCount);
+        Assert.Equal(1, result.PreparationErrorCount);
+        Assert.Equal(gateway ? 1 : 0, result.PreparationGatewayErrorCount);
+        var (summary, details) = YandexCalendarBackgroundSyncService.BuildWarning(result);
+        Assert.Equal(gateway, summary.Contains("шлюза", StringComparison.Ordinal));
+        Assert.Contains("повторит попытку по расписанию", summary);
+        Assert.Contains("Полный журнал синхронизации", details);
+        Assert.Contains("Подготовка подключения", details);
+        Assert.Contains("Синхронизация восстановлена", details);
+        Assert.DoesNotContain("example.", summary + details);
+        Assert.DoesNotContain("synthetic-secret", summary + details);
+        Assert.DoesNotContain("gateway", summary + details);
+
+        db.ChangeTracker.Clear();
+        service = CreateService(db, new FakeHttpClientFactory(new TokenRecoveryYandexHandler()));
+        var next = await service.SyncDueConnectionsAsync(10, CancellationToken.None);
+        Assert.Equal(0, next.ErrorCount);
+        Assert.Equal(0, next.PreparationErrorCount);
+        Assert.Equal(0, next.PreparationGatewayErrorCount);
+        Assert.Single(await db.YandexCalendarSyncLogs.Where(log => log.Operation == "connection-recovered").ToListAsync());
+    }
+
+    [Fact]
+    public void BackgroundWarning_DoesNotGuessTheCauseOfOtherErrorsOrAnInterruptedRun()
+    {
+        var result = new YandexCalendarSchedulerRunResult(3, 21, 4, 2);
+        var (summary, details) = YandexCalendarBackgroundSyncService.BuildWarning(result);
+        Assert.DoesNotContain("шлюза", summary);
+        Assert.DoesNotContain("Подготовка подключения", details);
+        Assert.Contains("Всего ошибок — 2", details);
+        Assert.Contains("задач — 21", details);
+        var interrupted = YandexCalendarBackgroundSyncService.BuildWarning(null);
+        Assert.Contains("запуск прерван", interrupted.Summary);
+        Assert.Contains("повторит попытку по расписанию", interrupted.Summary);
+        Assert.DoesNotContain("шлюза", interrupted.Summary);
+        Assert.DoesNotContain("Всего ошибок", interrupted.Details);
+    }
+
+    private sealed class PreparationFailureHandler(HttpStatusCode code) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(new HttpResponseMessage(code)
+            {
+                Content = new StringContent("""{"error_description":"gateway calendar-test@example.local synthetic-secret"}"""),
+            });
+    }
+
     private static async Task EnableYandexSettingsAsync(PaymentContext db)
     {
         db.SystemSettings.AddRange(

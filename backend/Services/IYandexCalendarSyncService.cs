@@ -30,4 +30,8 @@ public sealed class YandexCalendarReviewUnavailableException(Exception? inner = 
 {
 }
 
-public sealed record YandexCalendarSchedulerRunResult(int ProcessedConnections, int ProcessedTasks, int ImportedEvents, int ErrorCount);
+public sealed record YandexCalendarSchedulerRunResult(int ProcessedConnections, int ProcessedTasks, int ImportedEvents, int ErrorCount)
+{
+    internal int PreparationErrorCount { get; init; }
+    internal int PreparationGatewayErrorCount { get; init; }
+}

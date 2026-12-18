@@ -367,6 +367,29 @@ describe('CalendarSyncProviderSettings', () => {
     expect(await screen.findByText('Задача: Вторая страница')).toBeTruthy();
   });
 
+  it.each([
+    ['ensure-calendars', 'Подготовка подключения', 'error'],
+    ['connection-recovered', 'Синхронизация восстановлена', 'success'],
+    ['upsert', 'Создание или обновление события', 'error'],
+  ])('filters Yandex diagnostics by %s and resets without changing sync settings', async (operation, label, status) => {
+    render(<CalendarSyncProviderSettings />);
+    await screen.findByText('Событие создано.');
+    const action = screen.getByLabelText('Действие');
+    fireEvent.change(screen.getByLabelText('Провайдер'), { target: { value: 'yandex-calendar' } });
+    fireEvent.change(action, { target: { value: operation } });
+    expect(action.querySelector('option:checked')?.textContent).toBe(label);
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: status } });
+    fireEvent.click(screen.getByRole('button', { name: 'Применить фильтры' }));
+    await waitFor(() => expect(apiMock.getCalendarSyncLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+      provider: 'yandex-calendar', operation, status, page: 1, pageSize: 25,
+    })));
+    await screen.findByText('Событие создано.');
+    fireEvent.click(screen.getByRole('button', { name: 'Сбросить' }));
+    await waitFor(() => expect(apiMock.getCalendarSyncLogs).toHaveBeenLastCalledWith({ page: 1, pageSize: 25 }));
+    expect(action).toHaveProperty('value', '');
+    expect(apiMock.updateCalendarSyncSettings).not.toHaveBeenCalled();
+  });
+
   it('loads calendar sync logs with selected filters', async () => {
     render(<CalendarSyncProviderSettings />);
 

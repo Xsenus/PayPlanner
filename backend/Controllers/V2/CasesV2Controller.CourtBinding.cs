@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Models;
 
@@ -5,6 +7,21 @@ namespace PayPlanner.Api.Controllers.V2;
 
 public partial class CasesV2Controller
 {
+    public sealed class ClientCaseCourtSyncDetachRequest
+    {
+        public string? ExpectedCaseUrl { get; init; }
+        public int? InstanceId { get; init; }
+        public string? InstanceType { get; init; }
+        public string? ExpectedInstanceUrl { get; init; }
+    }
+
+    public sealed record ClientCaseCourtSyncDetachResultDto(
+        int CaseId, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] int? InstanceId,
+        bool CaseDetached, bool InstanceDetached, bool MonitoringEnabled);
+
+    private ConflictObjectResult CourtLinkChanged()
+        => Conflict(new { message = "Судебная ссылка или инстанция изменилась. Обновите дело и проверьте ссылку ещё раз." });
+
     private sealed class CourtBindingPlan(ClientCase clientCase, ClientCaseCourtInstance? instance)
     {
         public ClientCase Case { get; } = clientCase;

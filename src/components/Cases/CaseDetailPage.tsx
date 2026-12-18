@@ -47,6 +47,7 @@ import {
   FileText,
   Gavel,
   Landmark,
+  Link2Off,
   Loader2,
   ListFilter,
   ClipboardCheck,
@@ -1414,6 +1415,26 @@ function caseSourceMatchesCourtInstance(caseItem: ClientCase, instance?: ClientC
   return Boolean(caseUrl && instanceUrl && caseUrl === instanceUrl);
 }
 
+type CourtLinkTarget = {
+  instance: ClientCaseCourtInstance | null;
+  url: string;
+  includesCase: boolean;
+};
+
+function savedCourtLinks(caseItem: ClientCase, selected?: ClientCaseCourtInstance): CourtLinkTarget[] {
+  const links: CourtLinkTarget[] = [];
+  const caseUrl = caseItem.courtUrl?.trim();
+  const instanceUrl = selected?.courtUrl?.trim();
+  // A virtual row (id = 0) may mirror the case URL, but has no saved instance to detach.
+  if (selected && selected.id > 0 && instanceUrl) {
+    links.push({ instance: selected, url: instanceUrl, includesCase: caseSourceMatchesCourtInstance(caseItem, selected) });
+  }
+  if (caseUrl && !links.some(link => link.includesCase)) {
+    links.push({ instance: null, url: caseUrl, includesCase: true });
+  }
+  return links;
+}
+
 function buildCourtInstanceDraft(instance?: ClientCaseCourtInstance | null): CourtInstanceDraft {
   return {
     courtId: instance?.courtId ? String(instance.courtId) : '',
@@ -2071,6 +2092,20 @@ function CaseDetailScreen({
   currentCourtRows.current = { instance: activeCourtInstance, courtInstances, courtEvents, courtParties, proceduralDeadlines, searchResults: courtSyncSearchResults };
   const courtContextIsCurrent = () => !!courtOwner.capture() && currentCourtRows.current.instance === activeCourtInstance;
   const beginCourtCommand = (kind: string) => canEdit && courtContextIsCurrent() ? courtOwner.begin(kind) : null;
+  const savedCourtInstance = courtInstances.find(row => row.instance === activeCourtInstance);
+  const courtSelectionReady = !courtInstancesLoading && !courtInstancesError
+    && (!savedCourtInstance || (savedCourtInstance.clientCaseId === caseId
+      && Number.isSafeInteger(savedCourtInstance.id) && savedCourtInstance.id >= 0));
+  const courtDetachDirty = activeTab === 'court' && (Boolean(editingCourtComplaint)
+    || !matchesCourtDraft(courtInstanceDraft, buildCourtInstanceDraft(savedCourtInstance))
+    || !matchesCourtDraft(courtComplaintDraft, buildCourtComplaintDraft(activeCourtInstance))
+    || Boolean(caseItem && (statusDraft !== (caseItem.status || 'Open') || priorityDraft !== (caseItem.priority || 'normal')
+      || stageDraft !== (caseItem.stage || '') || responsibleDraft !== (caseItem.responsibleUserId ? String(caseItem.responsibleUserId) : '')
+      || hiddenFromExecutorDraft !== Boolean(caseItem.isHiddenFromExecutor)
+      || inactivityRemindersDraft !== (caseItem.inactivityRemindersEnabled !== false)
+      || inactivityRemindersDisabledReasonDraft !== (caseItem.inactivityRemindersDisabledReason ?? ''))));
+  const courtDetachReady = useRef(false);
+  courtDetachReady.current = activeTab === 'court' && canEdit && courtSelectionReady && !courtDetachDirty;
   const updateCourtSearchResults = (results: ClientCaseCourtSyncSearchResult[]) => {
     currentCourtRows.current.searchResults = results;
     setCourtSyncSearchResults(results);
@@ -3781,8 +3816,82 @@ function CaseDetailScreen({
     }
   };
 
+  const detachCourtLink = async (target: CourtLinkTarget) => {
+    if (!caseItem || caseItem.id !== caseId || !courtDetachReady.current) return;
+    const operation = beginCourtCommand('court:detach-source');
+    if (!operation) return;
+    const controller = new AbortController();
+    courtPrompt.current = controller;
+    const isCurrent = () => operation.isCurrent() && !controller.signal.aborted
+      && caseReadConfirmed.current && courtDetachReady.current && currentCase.current === caseItem
+      && currentCourtRows.current.courtInstances === courtInstances;
+    const instanceId = target.instance?.id ?? null;
+    const scope = target.instance
+      ? `Ссылка исчезнет из инстанции «${target.instance.instanceLabel}»${target.includesCase ? ' и из карточки дела' : ''}. `
+      : 'Ссылка исчезнет только из карточки дела. Ссылки инстанций сохранятся. ';
+    try {
+      const approved = await awaitOwnedUiResult(() => confirm({
+        signal: controller.signal,
+        title: 'Открепить ссылку суда?',
+        description: `${scope}${target.includesCase
+          ? 'Мониторинг дела отключится. Новая привязка сама его не включит.'
+          : 'Ссылка дела и настройки мониторинга не изменятся.'} Номер, УИД и история сохранятся. ${target.url}`,
+        confirmLabel: 'Открепить',
+        cancelLabel: 'Отмена',
+        variant: 'danger',
+      }), isCurrent);
+      if (!approved) return;
+      setError(null);
+      setNotice(null);
+      const result = await awaitOwnedUiResult(() => apiService.detachCaseCourtSyncCase(caseId, {
+        expectedCaseUrl: caseItem.courtUrl?.trim() ?? '',
+        instanceId,
+        instanceType: target.instance?.instance ?? null,
+        expectedInstanceUrl: target.instance ? target.url : null,
+      }), isCurrent);
+      if (!result || result.caseId !== caseId || result.instanceId !== instanceId
+        || result.caseDetached !== target.includesCase || result.instanceDetached !== Boolean(target.instance)
+        || typeof result.monitoringEnabled !== 'boolean' || (target.includesCase && result.monitoringEnabled)) {
+        throw new Error('Не удалось подтвердить открепление ссылки. Обновите карточку дела.');
+      }
+
+      // Only update the confirmed links. A full reload would discard unrelated drafts.
+      const nextRows = courtInstances.map(row => {
+        const virtualMirror = result.caseDetached && row.id === 0 && row.courtUrl?.trim() === target.url;
+        return row.clientCaseId === caseId && (row === target.instance || virtualMirror)
+          ? { ...row, courtUrl: null } : row;
+      });
+      const nextCase = {
+        ...caseItem,
+        courtUrl: result.caseDetached ? null : caseItem.courtUrl,
+        courtSyncMonitoringEnabled: result.monitoringEnabled,
+        hasStoredCourtInstanceBinding: hasStoredCourtInstanceBinding(nextRows, caseId),
+      };
+      courtDetachReady.current = false;
+      pendingCourtSearch.current = null;
+      updateCourtSearchResults([]);
+      currentCourtRows.current.courtInstances = nextRows;
+      setCourtInstances(nextRows);
+      setCourtInstanceDraft(buildCourtInstanceDraft(nextRows.find(row => row.instance === activeCourtInstance)));
+      currentCase.current = nextCase;
+      setCaseItem(nextCase);
+      setLastCourtSyncResult(null);
+      setCourtSyncLogRevision(value => value + 1);
+      setNotice(result.caseDetached ? 'Ссылка откреплена. Мониторинг дела отключён.' : 'Ссылка инстанции откреплена.');
+    } catch (err) {
+      if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
+        reportCaseError(err, 'Не удалось открепить ссылку суда.');
+      }
+    } finally {
+      if (courtPrompt.current === controller) courtPrompt.current = null;
+      controller.abort();
+      operation.finish();
+    }
+  };
+
   const saveCourtInstance = async () => {
-    if (!caseItem || !canEdit || !courtContextIsCurrent()) return;
+    if (!caseItem || !canEdit || !courtContextIsCurrent() || !courtSelectionReady
+      || currentCourtRows.current.courtInstances !== courtInstances) return;
 
     const operation = beginCourtCommand('court:instance'); if (!operation) return;
     setSavingCourtInstance(true);
@@ -3790,6 +3899,8 @@ function CaseDetailScreen({
     setNotice(null);
     try {
       const item = await awaitOwnedUiResult(() => apiService.updateCaseCourtInstance(caseItem.id, activeCourtInstance, {
+        expectedInstanceId: savedCourtInstance?.id ?? 0,
+        expectedCourtUrl: savedCourtInstance?.courtUrl?.trim() ?? '',
         courtId: courtInstanceDraft.courtId ? Number(courtInstanceDraft.courtId) : null,
         courtName: courtInstanceDraft.courtName.trim(),
         courtCaseNumber: courtInstanceDraft.courtCaseNumber.trim(),
@@ -3880,6 +3991,7 @@ function CaseDetailScreen({
 
   const startEditCourtComplaint = (complaint: ClientCaseCourtComplaint) => {
     if (!canEdit || !courtContextIsCurrent() || childCaseOwner.busy || !currentCourtRows.current.courtInstances.find(row => row.instance === activeCourtInstance)?.complaints.includes(complaint)) return;
+    courtDetachReady.current = false;
     setEditingCourtComplaint(complaint);
     setCourtComplaintDraft(buildCourtComplaintDraft(activeCourtInstance, complaint));
   };
@@ -4766,6 +4878,36 @@ function CaseDetailScreen({
     );
   }
 
+  const courtLinks = activeTab === 'court' && canEdit && courtSelectionReady
+    ? savedCourtLinks(caseItem, savedCourtInstance) : [];
+  const courtMonitoringPaused = caseItem.courtSyncMonitoringEnabled === false;
+  const courtLinkActions = canEdit && (courtLinks.length > 0 || courtMonitoringPaused) ? (
+    <div className="mt-3 space-y-2 text-xs">
+      {courtLinks.map(link => (
+        <div key={link.instance?.id ?? 'case'} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2">
+          <div className="min-w-0 flex-1 basis-40 text-slate-600">
+            <div className="font-semibold">
+              {link.instance ? `${link.includesCase ? 'Дело и инстанция' : 'Инстанция'} «${link.instance.instanceLabel}»` : 'Ссылка дела'}
+            </div>
+            <div className="break-all" dir="ltr">{link.url}</div>
+          </div>
+          <button type="button" disabled={childCaseOwner.busy || !caseReadConfirmed.current || courtDetachDirty}
+            className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+            onClick={() => void detachCourtLink(link)}>
+            <Link2Off className="h-4 w-4" aria-hidden="true" />
+            {link.instance ? (link.includesCase ? 'Открепить ссылку' : 'Открепить ссылку инстанции') : 'Открепить ссылку дела'}
+          </button>
+        </div>
+      ))}
+      {courtLinks.length > 0 && courtDetachDirty ? (
+        <p className="text-amber-800">Перед откреплением сохраните или отмените изменения дела, инстанции или жалобы.</p>
+      ) : null}
+      {courtMonitoringPaused ? (
+        <p className="text-amber-800">Мониторинг отключён. Новая привязка сама его не включит. Администратор может включить мониторинг для открытого дела в разделе «Суд» → «Синхронизация» → «Без мониторинга».</p>
+      ) : null}
+    </div>
+  ) : null;
+
   const progress = caseItem.taskSummaryVisibility === 'none' ? null : caseItem.taskProgressPercent ?? 0;
   const riskSummary = proceduralDeadlinesLoading
     ? { value: 'Проверяем сроки', tone: 'slate' as SummaryTone }
@@ -5427,6 +5569,7 @@ function CaseDetailScreen({
               courtSyncSearchResults={courtSyncSearchResults}
               lastCourtSyncResult={lastCourtSyncResult}
               savingCourtInstance={savingCourtInstance}
+              courtSelectionReady={courtSelectionReady}
               savingCourtComplaint={savingCourtComplaint}
               archivingCourtComplaintId={archivingCourtComplaintId}
               savingCourtEvent={savingCourtEvent}
@@ -5441,11 +5584,12 @@ function CaseDetailScreen({
               syncingCourt={syncingCourt}
               searchingCourtSync={searchingCourtSync}
               bindingCourtSyncSource={bindingCourtSyncSource}
+              courtLinkActions={courtLinkActions}
               onActiveCourtInstanceChange={changeCourtInstance}
-              onCourtInstanceDraftChange={(value) => { if (courtContextIsCurrent() && !childCaseOwner.busy) { updateCourtSearchResults([]); setCourtInstanceDraft(value); } }}
+              onCourtInstanceDraftChange={(value) => { if (courtContextIsCurrent() && !childCaseOwner.busy) { courtDetachReady.current = false; updateCourtSearchResults([]); setCourtInstanceDraft(value); } }}
               onSearchCourtSyncCases={() => void searchCourtSyncCases()}
               onBindCourtSyncCase={(result) => void bindCourtSyncCase(result)}
-              onCourtComplaintDraftChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtComplaintDraft(value); }}
+              onCourtComplaintDraftChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) { courtDetachReady.current = false; setCourtComplaintDraft(value); } }}
               onSaveCourtInstance={() => void saveCourtInstance()}
               onSaveCourtComplaint={() => void saveCourtComplaint()}
               onEditCourtComplaint={startEditCourtComplaint}
@@ -8454,6 +8598,7 @@ function CourtPanel({
   courtSyncSearchResults,
   lastCourtSyncResult,
   savingCourtInstance,
+  courtSelectionReady,
   savingCourtComplaint,
   archivingCourtComplaintId,
   savingCourtEvent,
@@ -8468,6 +8613,7 @@ function CourtPanel({
   syncingCourt,
   searchingCourtSync,
   bindingCourtSyncSource,
+  courtLinkActions,
   onActiveCourtInstanceChange,
   onCourtInstanceDraftChange,
   onSearchCourtSyncCases,
@@ -8564,6 +8710,7 @@ function CourtPanel({
   courtSyncSearchResults: ClientCaseCourtSyncSearchResult[];
   lastCourtSyncResult: ClientCaseCourtSyncRun | null;
   savingCourtInstance: boolean;
+  courtSelectionReady: boolean;
   savingCourtComplaint: boolean;
   archivingCourtComplaintId: number | null;
   savingCourtEvent: boolean;
@@ -8578,6 +8725,7 @@ function CourtPanel({
   syncingCourt: boolean;
   searchingCourtSync: boolean;
   bindingCourtSyncSource: boolean;
+  courtLinkActions: ReactNode;
   onActiveCourtInstanceChange: (value: string, result?: ClientCaseCourtSyncSearchResult) => void;
   onCourtInstanceDraftChange: (draft: CourtInstanceDraft) => void;
   onSearchCourtSyncCases: () => void;
@@ -8919,6 +9067,7 @@ function CourtPanel({
                 ) : null}
               </div>
               {overviewCourtUrl ? <a href={overviewCourtUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 text-sm font-semibold text-blue-700 hover:underline"><ExternalLink className="h-4 w-4" /> Открыть официальную карточку суда</a> : null}
+              {courtLinkActions}
             </section>
 
             <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -9137,6 +9286,7 @@ function CourtPanel({
         <p className="mt-2 text-xs text-slate-600">
           Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции. Поиск выполняется только на этом сайте.
         </p>
+        {courtLinkActions}
         {canEdit && !courtInstanceDraft.courtUrl.trim() && !courtInstanceDraft.courtId
           && !courtInstanceDraft.courtName.trim() && searchCourts.length > 0 ? (
           <label className="mt-2 block text-sm text-slate-700">
@@ -9338,7 +9488,7 @@ function CourtPanel({
                   <ExternalLink className="h-4 w-4" /> Открыть источник
                 </a>
               ) : <span className="text-sm text-slate-500">Ссылка на эту инстанцию пока не указана.</span>}
-              <button type="button" onClick={() => void onSaveCourtInstance()} disabled={!canEdit || (savingCourtInstance)} className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+              <button type="button" onClick={() => void onSaveCourtInstance()} disabled={!canEdit || savingCourtInstance || !courtSelectionReady} className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
                 {savingCourtInstance ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Сохранить инстанцию
               </button>
             </div>
