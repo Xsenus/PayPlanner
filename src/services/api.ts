@@ -8683,6 +8683,24 @@ export class ApiService {
     });
   }
 
+  async detachCaseCourtSyncCase(caseId: number, payload: {
+    expectedCaseUrl: string;
+    instanceId: number | null;
+    instanceType: string | null;
+    expectedInstanceUrl: string | null;
+  }) {
+    return this.request<{
+      caseId: number;
+      instanceId: number | null;
+      caseDetached: boolean;
+      instanceDetached: boolean;
+      monitoringEnabled: boolean;
+    }>(`/v2/cases/${caseId}/court-sync/detach`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async getCaseCourtSyncLogs(caseId: number, options?: { signal?: AbortSignal }) {
     options?.signal?.throwIfAborted();
     return this.request<ClientCaseCourtSyncLog[]>(`/v2/cases/${caseId}/court-sync/logs`, { signal: options?.signal, cache: 'no-store' });
@@ -8692,15 +8710,15 @@ export class ApiService {
     return this.request<CourtSyncHealthPage>(`/v2/cases/court-sync/health?status=${status}&page=${page}`, { signal: options?.signal });
   }
 
-  async setCourtSyncMonitoring(caseId: number, enabled: boolean) {
+  async setCourtSyncMonitoring(caseId: number, enabled: boolean, expectedCourtUrl: string) {
     return this.request<{ caseId: number; monitoringEnabled: boolean }>(`/v2/cases/${caseId}/court-sync/monitoring`, {
-      method: 'PATCH', body: JSON.stringify({ enabled }),
+      method: 'PATCH', body: JSON.stringify({ enabled, expectedCourtUrl }),
     });
   }
 
-  async updateCourtSyncCaseNumber(caseId: number, courtCaseNumber: string, courtUrl: string) {
+  async updateCourtSyncCaseNumber(caseId: number, courtCaseNumber: string, courtUrl: string, expectedCourtUrl: string) {
     return this.request<{ caseId: number; courtCaseNumber: string; courtUrl: string }>(`/v2/cases/${caseId}/court-sync/case-number`, {
-      method: 'PATCH', body: JSON.stringify({ courtCaseNumber, courtUrl }),
+      method: 'PATCH', body: JSON.stringify({ courtCaseNumber, courtUrl, expectedCourtUrl }),
     });
   }
 

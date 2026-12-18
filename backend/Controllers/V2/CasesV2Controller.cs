@@ -3581,6 +3581,20 @@ public partial class CasesV2Controller : ControllerBase
             var inheritCaseFields = normalizedInstance != "first" || courtInstance is null
                 && !await _db.ClientCaseCourtInstances.AsNoTracking()
                     .AnyAsync(item => item.ClientCaseId == id && item.Instance != "first", ct);
+            if (request is { ExpectedInstanceId: not null } or { ExpectedCourtUrl: not null })
+            {
+                var displayedUrl = courtInstance?.CourtUrl
+                    ?? (normalizedInstance == "first" && inheritCaseFields ? clientCase.CourtUrl : string.Empty);
+                if (request.ExpectedInstanceId != (courtInstance?.Id ?? 0)
+                    || !string.Equals(request.ExpectedCourtUrl?.Trim(), displayedUrl.Trim(), StringComparison.Ordinal))
+                    return CourtLinkChanged();
+            }
+            else if (courtInstance is not null && string.IsNullOrWhiteSpace(courtInstance.CourtUrl)
+                && !string.IsNullOrWhiteSpace(request?.CourtUrl))
+            {
+                // An editor loaded before the detach command cannot silently bring a removed link back.
+                return CourtLinkChanged();
+            }
             var validation = ValidateCourtInstanceRequest(
                 request, clientCase, normalizedInstance, court, courtInstance, inheritCaseFields);
             if (validation.Error is not null)
@@ -8562,105 +8576,92 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     [HttpPatch("{id:int}/court-sync/monitoring")]
-    public async Task<IActionResult> SetCourtSyncMonitoring(
+    public Task<IActionResult> SetCourtSyncMonitoring(
         int id, [FromBody] SetCourtSyncMonitoringRequest request, CancellationToken ct)
-    {
-        var access = await ResolveCasesAccessAsync(ct);
-        if (access?.Permission?.CanEdit != true || !access.Visibility.SeesAll)
+        => WithCurrentCourtHealthCaseAsync(id, request.ExpectedCourtUrl, async clientCase =>
         {
-            return Forbid();
-        }
-
-        var clientCase = await ApplyCourtRegistryFilters(
-                _db.ClientCases.ApplyClientCaseVisibility(access.Visibility)
-                    .Where(item => item.Id == id && item.Status == ClientCaseStatus.Open),
-                courtOnly: true, courtState: null, courtInstance: null, DateTime.UtcNow)
-            .FirstOrDefaultAsync(ct);
-        if (clientCase is null)
-        {
-            return NotFound();
-        }
-        if (request.Enabled && (string.IsNullOrWhiteSpace(clientCase.CourtUrl)
-            || ResolveCourtSyncProvider(clientCase.CourtUrl) is null))
-        {
-            return BadRequest("Для возобновления мониторинга укажите поддерживаемую ссылку на судебный источник.");
-        }
-
-        if (clientCase.CourtSyncMonitoringEnabled != request.Enabled)
-        {
-            clientCase.CourtSyncMonitoringEnabled = request.Enabled;
-            if (request.Enabled)
+            if (request.Enabled && (string.IsNullOrWhiteSpace(clientCase.CourtUrl)
+                || ResolveCourtSyncProvider(clientCase.CourtUrl) is null))
             {
-                clientCase.CourtSyncFailureStartedAt = null;
-                clientCase.CourtSyncLastError = string.Empty;
+                return BadRequest("Для возобновления мониторинга укажите поддерживаемую ссылку на судебный источник.");
             }
-            AppendCaseEvent(clientCase, request.Enabled
-                ? $"Автоматический мониторинг судебного дела возобновлен. Изменил: {User.GetDisplayName()}."
-                : $"Автоматический мониторинг судебного дела остановлен. Изменил: {User.GetDisplayName()}.");
-            _db.SetAuditReason(request.Enabled
-                ? $"Возобновлен судебный мониторинг дела #{id}."
-                : $"Остановлен судебный мониторинг дела #{id}.");
-            await _db.SaveChangesAsync(ct);
-        }
-        return Ok(new { caseId = id, monitoringEnabled = clientCase.CourtSyncMonitoringEnabled });
-    }
+
+            if (clientCase.CourtSyncMonitoringEnabled != request.Enabled)
+            {
+                clientCase.CourtSyncMonitoringEnabled = request.Enabled;
+                if (request.Enabled)
+                {
+                    clientCase.CourtSyncFailureStartedAt = null;
+                    clientCase.CourtSyncLastError = string.Empty;
+                }
+                AppendCaseEvent(clientCase, request.Enabled
+                    ? $"Автоматический мониторинг судебного дела возобновлен. Изменил: {User.GetDisplayName()}."
+                    : $"Автоматический мониторинг судебного дела остановлен. Изменил: {User.GetDisplayName()}.");
+                _db.SetAuditReason(request.Enabled
+                    ? $"Возобновлен судебный мониторинг дела #{id}."
+                    : $"Остановлен судебный мониторинг дела #{id}.");
+                await _db.SaveChangesAsync(ct);
+            }
+            return Ok(new { caseId = id, monitoringEnabled = clientCase.CourtSyncMonitoringEnabled });
+        }, ct);
 
     [HttpPatch("{id:int}/court-sync/case-number")]
-    public async Task<IActionResult> UpdateCourtSyncCaseNumber(
+    public Task<IActionResult> UpdateCourtSyncCaseNumber(
         int id, [FromBody] UpdateCourtSyncCaseNumberRequest request, CancellationToken ct)
-    {
-        var access = await ResolveCasesAccessAsync(ct);
-        if (access?.Permission?.CanEdit != true || !access.Visibility.SeesAll)
+        => WithCurrentCourtHealthCaseAsync(id, request.ExpectedCourtUrl, async clientCase =>
         {
-            return Forbid();
-        }
-
-        var clientCase = await ApplyCourtRegistryFilters(
-                _db.ClientCases.ApplyClientCaseVisibility(access.Visibility)
-                    .Where(item => item.Id == id && item.Status == ClientCaseStatus.Open),
-                courtOnly: true, courtState: null, courtInstance: null, DateTime.UtcNow)
-            .FirstOrDefaultAsync(ct);
-        if (clientCase is null)
-        {
-            return NotFound();
-        }
-
-        var number = NormalizeHistoryText(request.CourtCaseNumber ?? string.Empty);
-        if (string.IsNullOrWhiteSpace(number) || number.Length > 100)
-        {
-            return BadRequest("Укажите номер судебного дела длиной до 100 символов.");
-        }
-        var sourceUrl = request.CourtUrl is null ? clientCase.CourtUrl : request.CourtUrl.Trim();
-        if (string.IsNullOrWhiteSpace(sourceUrl) || sourceUrl.Length > 1000 || ResolveCourtSyncProvider(sourceUrl) is null)
-        {
-            return BadRequest("Укажите поддерживаемую ссылку на карточку дела в судебном источнике.");
-        }
-
-        var previousNumber = clientCase.CourtCaseNumber;
-        var previousUrl = clientCase.CourtUrl;
-        if (previousNumber != number || previousUrl != sourceUrl)
-        {
-            var matchingInstance = await _db.ClientCaseCourtInstances
-                .Where(item => item.ClientCaseId == id
-                    && item.CourtCaseNumber == previousNumber && item.CourtUrl == previousUrl)
-                .OrderByDescending(item => item.UpdatedAt ?? item.CreatedAt)
-                .FirstOrDefaultAsync(ct);
-            clientCase.CourtCaseNumber = number;
-            clientCase.CourtUrl = sourceUrl;
-            if (matchingInstance is not null)
+            var number = NormalizeHistoryText(request.CourtCaseNumber ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(number) || number.Length > 100)
             {
-                matchingInstance.CourtCaseNumber = number;
-                matchingInstance.CourtUrl = sourceUrl;
-                matchingInstance.UpdatedAt = DateTime.UtcNow;
-                matchingInstance.UpdatedByUserId = User.GetUserId();
-                matchingInstance.UpdatedByUserName = Truncate(User.GetDisplayName(), 256);
+                return BadRequest("Укажите номер судебного дела длиной до 100 символов.");
             }
-            AppendCaseEvent(clientCase, $"Номер судебного дела для синхронизации исправлен: {number}. Изменил: {User.GetDisplayName()}.");
-            _db.SetAuditReason($"Исправлен номер судебного дела #{id} для синхронизации.");
-            await _db.SaveChangesAsync(ct);
-        }
-        return Ok(new { caseId = id, courtCaseNumber = clientCase.CourtCaseNumber, courtUrl = clientCase.CourtUrl });
-    }
+            if (string.IsNullOrWhiteSpace(clientCase.CourtUrl)) return CourtLinkChanged();
+            var sourceUrl = request.CourtUrl is null ? clientCase.CourtUrl : request.CourtUrl.Trim();
+            if (string.IsNullOrWhiteSpace(sourceUrl) || sourceUrl.Length > 1000 || ResolveCourtSyncProvider(sourceUrl) is null)
+            {
+                return BadRequest("Укажите поддерживаемую ссылку на карточку дела в судебном источнике.");
+            }
+
+            var previousNumber = clientCase.CourtCaseNumber;
+            var previousUrl = clientCase.CourtUrl;
+            if (previousNumber != number || previousUrl != sourceUrl)
+            {
+                var matchingInstance = await _db.ClientCaseCourtInstances
+                    .Where(item => item.ClientCaseId == id
+                        && item.CourtCaseNumber == previousNumber && item.CourtUrl == previousUrl)
+                    .OrderByDescending(item => item.UpdatedAt ?? item.CreatedAt)
+                    .FirstOrDefaultAsync(ct);
+                clientCase.CourtCaseNumber = number;
+                clientCase.CourtUrl = sourceUrl;
+                if (matchingInstance is not null)
+                {
+                    matchingInstance.CourtCaseNumber = number;
+                    matchingInstance.CourtUrl = sourceUrl;
+                    matchingInstance.UpdatedAt = DateTime.UtcNow;
+                    matchingInstance.UpdatedByUserId = User.GetUserId();
+                    matchingInstance.UpdatedByUserName = Truncate(User.GetDisplayName(), 256);
+                }
+                AppendCaseEvent(clientCase, $"Номер судебного дела для синхронизации исправлен: {number}. Изменил: {User.GetDisplayName()}.");
+                _db.SetAuditReason($"Исправлен номер судебного дела #{id} для синхронизации.");
+                await _db.SaveChangesAsync(ct);
+            }
+            return Ok(new { caseId = id, courtCaseNumber = clientCase.CourtCaseNumber, courtUrl = clientCase.CourtUrl });
+        }, ct);
+
+    private Task<IActionResult> WithCurrentCourtHealthCaseAsync(int id, string? expectedCourtUrl,
+        Func<ClientCase, Task<IActionResult>> write, CancellationToken ct)
+        => CaseEditTransaction.RunRelatedAsync(_db, User, id, async (clientCase, _) =>
+        {
+            if (!await HasCurrentCourtCheckActorAsync(ct)) return Unauthorized();
+            if (expectedCourtUrl is not null
+                && !string.Equals(expectedCourtUrl.Trim(), clientCase.CourtUrl.Trim(), StringComparison.Ordinal))
+                return CourtLinkChanged();
+            if (clientCase.Status != ClientCaseStatus.Open || !await ApplyCourtRegistryFilters(
+                _db.ClientCases.AsNoTracking().Where(item => item.Id == id),
+                courtOnly: true, courtState: null, courtInstance: null, DateTime.UtcNow).AnyAsync(ct))
+                return NotFound();
+            return await write(clientCase);
+        }, ct, requireFullVisibility: true);
 
     public sealed class CourtSyncHealthPageDto
     {
@@ -8686,11 +8687,13 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class SetCourtSyncMonitoringRequest
     {
+        public string? ExpectedCourtUrl { get; set; }
         public bool Enabled { get; set; }
     }
 
     public sealed class UpdateCourtSyncCaseNumberRequest
     {
+        public string? ExpectedCourtUrl { get; set; }
         public string? CourtCaseNumber { get; set; }
         public string? CourtUrl { get; set; }
     }
@@ -8917,6 +8920,65 @@ public partial class CasesV2Controller : ControllerBase
             return Ok(results!.Select(item => MapCourtSyncSearchResult(clientCase, currentCourtInstance, item)).ToList());
         });
         return (ActionResult)response;
+    }
+
+    [HttpPost("{id:int}/court-sync/detach")]
+    public async Task<ActionResult<ClientCaseCourtSyncDetachResultDto>> DetachCourtSyncCase(
+        int id, [FromBody] ClientCaseCourtSyncDetachRequest? request, CancellationToken ct = default)
+    {
+        var result = await WithCurrentCourtWriteAsync(id, async clientCase =>
+        {
+            if (request?.ExpectedCaseUrl is null)
+                return BadRequest(new { message = "Укажите текущую ссылку дела." });
+            var caseOnly = request.InstanceId is null && request.InstanceType is null && request.ExpectedInstanceUrl is null;
+            if (caseOnly ? string.IsNullOrWhiteSpace(request.ExpectedCaseUrl)
+                : request.InstanceId is not > 0 || !CourtInstanceOrder.Contains(request.InstanceType, StringComparer.Ordinal)
+                    || string.IsNullOrWhiteSpace(request.ExpectedInstanceUrl))
+                return BadRequest(new { message = "Укажите сохранённую ссылку и цель открепления." });
+
+            var currentUrl = clientCase.CourtUrl.Trim();
+            if (!string.Equals(currentUrl, request.ExpectedCaseUrl.Trim(), StringComparison.Ordinal))
+                return CourtLinkChanged();
+
+            var actorName = User.GetDisplayName();
+            ClientCaseCourtInstance? instance = null;
+            if (!caseOnly)
+            {
+                instance = await LoadCourtBindingInstanceAsync(id, request.InstanceType!, ct);
+                if (instance is null || instance.Id != request.InstanceId
+                    || !string.Equals(instance.CourtUrl.Trim(), request.ExpectedInstanceUrl!.Trim(), StringComparison.Ordinal))
+                    return CourtLinkChanged();
+            }
+
+            var detachCase = instance is null || string.Equals(instance.CourtUrl.Trim(), currentUrl, StringComparison.Ordinal);
+            if (instance is not null)
+            {
+                instance.CourtUrl = string.Empty;
+                instance.UpdatedAt = DateTime.UtcNow;
+                instance.UpdatedByUserId = User.GetUserId();
+                instance.UpdatedByUserName = Truncate(actorName, 256);
+            }
+            if (detachCase)
+            {
+                clientCase.CourtUrl = string.Empty;
+                clientCase.CourtSyncMonitoringEnabled = false;
+                // These fields describe the active source. Its historical checks stay in the log.
+                clientCase.CourtSyncLastAttemptAt = null;
+                clientCase.CourtSyncLastSuccessAt = null;
+                clientCase.CourtSyncFailureStartedAt = null;
+                clientCase.CourtSyncLastError = string.Empty;
+            }
+            var target = instance is null ? "от дела"
+                : $"{(detachCase ? "от дела и " : "")}от инстанции «{ResolveCourtInstanceLabel(instance.Instance)}»";
+            var reason = $"Судебный источник откреплён {target}. "
+                + (detachCase ? "Мониторинг дела отключён." : "Источник дела не изменён.");
+            AppendCaseEvent(clientCase, $"{reason} Инициатор: {actorName}.");
+            _db.SetAuditReason(reason);
+            await _db.SaveChangesAsync(ct);
+            return Ok(new ClientCaseCourtSyncDetachResultDto(id, instance?.Id, detachCase,
+                instance is not null, clientCase.CourtSyncMonitoringEnabled));
+        }, ct);
+        return (ActionResult)result;
     }
 
     [HttpPost("{id:int}/court-sync/bind")]
@@ -14180,7 +14242,8 @@ public partial class CasesV2Controller : ControllerBase
             Truncate(NormalizeOptional(request.CourtName) ?? NormalizeOptional(court?.Name) ?? defaults.CourtName, 200),
             Truncate(NormalizeOptional(request.CourtCaseNumber) ?? defaults.CourtCaseNumber, 100),
             Truncate(NormalizeOptional(request.JudicialUid) ?? defaults.JudicialUid, 120),
-            Truncate(NormalizeOptional(request.CourtUrl) ?? NormalizeOptional(court?.Url) ?? defaults.CourtUrl, 1000),
+            Truncate(NormalizeOptional(request.CourtUrl)
+                ?? (existing is null ? NormalizeOptional(court?.Url) : null) ?? defaults.CourtUrl, 1000),
             Truncate(NormalizeOptional(request.JudgeName) ?? defaults.JudgeName, 200),
             Truncate(NormalizeOptional(request.Courtroom) ?? defaults.Courtroom, 120),
             Truncate(NormalizeOptional(request.SecretaryName) ?? defaults.SecretaryName, 200),
@@ -15821,6 +15884,8 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class UpsertClientCaseCourtInstanceRequest
     {
+        public int? ExpectedInstanceId { get; set; }
+        public string? ExpectedCourtUrl { get; set; }
         public int? CourtId { get; set; }
         public string? CourtName { get; set; }
         public string? CourtCaseNumber { get; set; }

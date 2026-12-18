@@ -23,6 +23,21 @@ const reads: { name: string; path: string; call: (options?: ReadOptions) => Prom
   { name: 'court parties', path: '/v2/cases/15/court-parties', call: options => apiService.getCaseCourtParties(15, false, options) },
 ];
 
+describe('court link transport', () => {
+  it('posts the exact source snapshot in the body and preserves the case-only null target', async () => {
+    const result = { caseId: 15, instanceId: null, caseDetached: true, instanceDetached: false, monitoringEnabled: false };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(result));
+    vi.stubGlobal('fetch', fetch);
+    const payload = { expectedCaseUrl: 'https://court.test/show?id=AbC', instanceId: null, instanceType: null, expectedInstanceUrl: null };
+    expect(await apiService.detachCaseCourtSyncCase(15, payload)).toEqual(result);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0];
+    expect(String(url)).toMatch(/\/v2\/cases\/15\/court-sync\/detach$/);
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual(payload);
+  });
+});
+
 describe('case detail read transport', () => {
   it.each(reads)('$name preserves legacy URL and JSON while forwarding a current signal without caching', async ({ path, call }) => {
     const body = { source: 'synthetic response' };

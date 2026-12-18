@@ -19,12 +19,14 @@ internal static partial class CaseEditTransaction
         => RunSingleAsync(db, actor, id, write, ct, deleting: true);
 
     public static Task<IActionResult> RunRelatedAsync(PaymentContext db, ClaimsPrincipal actor, int id,
-        Func<ClientCase, SectionAccessContext, Task<IActionResult>> write, CancellationToken ct)
-        => RunSingleAsync(db, actor, id, write, ct, deleting: false, related: true);
+        Func<ClientCase, SectionAccessContext, Task<IActionResult>> write, CancellationToken ct,
+        bool requireFullVisibility = false)
+        => RunSingleAsync(db, actor, id, write, ct, deleting: false, related: true,
+            requireFullVisibility: requireFullVisibility);
 
     private static async Task<IActionResult> RunSingleAsync(PaymentContext db, ClaimsPrincipal actor, int id,
         Func<ClientCase, SectionAccessContext, Task<IActionResult>> write, CancellationToken ct, bool deleting,
-        Action? beforeCommit = null, bool related = false)
+        Action? beforeCommit = null, bool related = false, bool requireFullVisibility = false)
     {
         var actorId = actor.GetUserId();
         if (actor.Identity?.IsAuthenticated != true || actorId is not > 0) return new UnauthorizedResult();
@@ -38,7 +40,8 @@ internal static partial class CaseEditTransaction
                 return new UnauthorizedResult();
             var access = await db.ResolveSectionAccessAsync(actor, RolePermissionCatalog.Cases, ct, requireApprovedUser: true);
             if (access?.Permission is not { CanView: true } permission
-                || !(deleting ? permission.CanDelete : permission.CanEdit)) return new ForbidResult();
+                || !(deleting ? permission.CanDelete : permission.CanEdit)
+                || (requireFullVisibility && !access.Visibility.SeesAll)) return new ForbidResult();
             var clientCase = await db.ClientCases.ApplyClientCaseVisibility(access.Visibility).FirstOrDefaultAsync(row => row.Id == id, ct);
             if (clientCase is null) return new NotFoundResult();
             if (db.Database.IsNpgsql())

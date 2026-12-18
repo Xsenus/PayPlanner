@@ -840,6 +840,7 @@ export interface ClientCase {
   courtCaseNumber?: string | null;
   judicialUid?: string | null;
   courtUrl?: string | null;
+  courtSyncMonitoringEnabled?: boolean;
   nextHearingAt?: string | null;
   nextHearingConfirmedForAt?: string | null;
   nextHearingConfirmedAt?: string | null;
@@ -1292,6 +1293,8 @@ export interface ClientCaseCourtInstance {
 }
 
 export interface UpsertClientCaseCourtInstancePayload {
+  expectedInstanceId?: number;
+  expectedCourtUrl?: string;
   courtId?: number | null;
   courtName?: string;
   courtCaseNumber?: string;

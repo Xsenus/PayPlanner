@@ -192,7 +192,7 @@ function CalendarSettingsScreen() {
 
   useEffect(() => {
     void loadCalendarSyncState();
-    return () => { journalRevision.current++; };
+    return () => { journalRevision.current += 1; };
   }, [loadCalendarSyncState]);
 
   const updateDraft = (patch: Partial<CalendarSyncSettingsDto>) => {
@@ -853,6 +853,9 @@ const inactiveUserActionOptions = [
 ];
 
 const calendarLogOperationOptions = [
+  { value: 'ensure-calendars', label: 'Подготовка подключения' },
+  { value: 'connection-recovered', label: 'Синхронизация восстановлена' },
+  { value: 'upsert', label: 'Создание или обновление события' },
   { value: 'create-event', label: 'Создание события' },
   { value: 'update-event', label: 'Обновление события' },
   { value: 'update-task', label: 'Обновление задачи в CRM' },
@@ -1341,6 +1344,8 @@ function getCalendarLogOperationLabel(operation: string) {
     'update-task': 'Обновление задачи в CRM',
     detach: 'Отвязка удаленного события',
     skip: 'Изменение пропущено по правилу конфликтов',
+    'ensure-calendars': 'Подготовка подключения',
+    'connection-recovered': 'Синхронизация восстановлена',
     upsert: 'Создание или обновление события',
     'create-calendar': 'Создание календаря',
     'delete-calendar': 'Удаление календаря',
