@@ -367,10 +367,54 @@ describe('CalendarSyncProviderSettings', () => {
     expect(await screen.findByText('Задача: Вторая страница')).toBeTruthy();
   });
 
+  it('uses the matching journal label when a row arrives without a server caption', async () => {
+    const page = await apiMock.getCalendarSyncLogs();
+    const items = [
+      ['oauth-connected', ''],
+      ['upsert', ''],
+      ['future-operation', ''],
+      ['sync-now', 'Название от сервера'],
+    ].map(([operation, operationLabel], index) => ({
+      ...page.items[0], id: index + 1, operation, operationLabel,
+      status: operation === 'upsert' ? 'error' : 'success',
+      statusLabel: operation === 'upsert' ? 'Ошибка' : 'Успешно',
+    }));
+    apiMock.getCalendarSyncLogs.mockResolvedValue({ ...page, items, total: items.length });
+    render(<CalendarSyncProviderSettings />);
+    expect(await screen.findByText('Календарь подключен', { selector: 'td div' })).toBeTruthy();
+    expect(screen.getByText('Создание или обновление события', { selector: 'td div' })).toBeTruthy();
+    expect(screen.getByText('future-operation')).toBeTruthy();
+    expect(screen.getByText('Название от сервера')).toBeTruthy();
+  });
+
+  it.each(['google-calendar', 'yandex-calendar'])('distinguishes write failures from successful events for %s', async provider => {
+    render(<CalendarSyncProviderSettings />);
+    await screen.findByText('Событие создано.');
+    const action = screen.getByLabelText('Действие');
+    fireEvent.change(screen.getByLabelText('Провайдер'), { target: { value: provider } });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'success' } });
+    fireEvent.change(action, { target: { value: 'upsert' } });
+    expect(action.querySelector('option:checked')?.textContent).toBe('Ошибка создания или обновления события');
+    expect(screen.getByText(/Для успешных операций выберите «Создание события» или «Обновление события»/)).toBeTruthy();
+    for (const operation of ['create-event', 'update-event']) {
+      fireEvent.change(action, { target: { value: operation } });
+      expect(screen.queryByText(/Для успешных операций выберите/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Применить фильтры' }));
+      await waitFor(() => expect(apiMock.getCalendarSyncLogs).toHaveBeenLastCalledWith(expect.objectContaining({
+        provider, operation, status: 'success', page: 1,
+      })));
+      await screen.findByText('Событие создано.');
+    }
+    expect(apiMock.updateCalendarSyncSettings).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['ensure-calendars', 'Подготовка подключения', 'error'],
     ['connection-recovered', 'Синхронизация восстановлена', 'success'],
-    ['upsert', 'Создание или обновление события', 'error'],
+    ['upsert', 'Ошибка создания или обновления события', 'error'],
+    ['delete-calendar-missing', 'Календарь уже отсутствует', 'success'],
+    ['cleanup-user-calendars', 'Очистка календарей сотрудника', 'error'],
+    ['disable-sync', 'Синхронизация отключена', 'success'],
   ])('filters Yandex diagnostics by %s and resets without changing sync settings', async (operation, label, status) => {
     render(<CalendarSyncProviderSettings />);
     await screen.findByText('Событие создано.');

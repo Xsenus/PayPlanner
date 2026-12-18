@@ -720,6 +720,11 @@ function CalendarSettingsScreen() {
               />
             </label>
           </div>
+          {logFilters.operation === 'upsert' && (
+            <p role="status" className="mt-2 text-xs text-slate-600">
+              Этот фильтр показывает только ошибки. Для успешных операций выберите «Создание события» или «Обновление события».
+            </p>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
@@ -855,20 +860,27 @@ const inactiveUserActionOptions = [
 const calendarLogOperationOptions = [
   { value: 'ensure-calendars', label: 'Подготовка подключения' },
   { value: 'connection-recovered', label: 'Синхронизация восстановлена' },
-  { value: 'upsert', label: 'Создание или обновление события' },
+  { value: 'upsert', label: 'Ошибка создания или обновления события', rowLabel: 'Создание или обновление события' },
   { value: 'create-event', label: 'Создание события' },
   { value: 'update-event', label: 'Обновление события' },
   { value: 'update-task', label: 'Обновление задачи в CRM' },
   { value: 'delete-event', label: 'Удаление события' },
   { value: 'create-calendar', label: 'Создание календаря сотрудника' },
   { value: 'delete-calendar', label: 'Удаление календаря сотрудника' },
+  { value: 'delete-calendar-missing', label: 'Календарь уже отсутствует' },
+  { value: 'cleanup-user-calendars', label: 'Очистка календарей сотрудника' },
+  { value: 'disable-sync', label: 'Синхронизация отключена' },
   { value: 'settings-updated', label: 'Настройки изменены' },
   { value: 'sync-now', label: 'Ручной запуск синхронизации' },
   { value: 'import', label: 'Чтение изменений календаря' },
-  { value: 'skip', label: 'Пропуск по правилу конфликтов' },
+  { value: 'skip', label: 'Пропуск по правилу конфликтов', rowLabel: 'Изменение пропущено по правилу конфликтов' },
   { value: 'detach', label: 'Отвязка удаленного события' },
   { value: 'oauth-connected', label: 'Календарь подключен' },
 ];
+
+const calendarLogOperationLabels = new Map(
+  calendarLogOperationOptions.map(({ value, label, rowLabel }) => [value, rowLabel ?? label]),
+);
 
 function Capability({ enabled, label }: { enabled: boolean; label: string }) {
   return (
@@ -1337,26 +1349,7 @@ function getCalendarLogStatusClass(status: string) {
 }
 
 function getCalendarLogOperationLabel(operation: string) {
-  const labels: Record<string, string> = {
-    'create-event': 'Создание события',
-    'update-event': 'Обновление события',
-    'delete-event': 'Удаление события',
-    'update-task': 'Обновление задачи в CRM',
-    detach: 'Отвязка удаленного события',
-    skip: 'Изменение пропущено по правилу конфликтов',
-    'ensure-calendars': 'Подготовка подключения',
-    'connection-recovered': 'Синхронизация восстановлена',
-    upsert: 'Создание или обновление события',
-    'create-calendar': 'Создание календаря',
-    'delete-calendar': 'Удаление календаря',
-    'delete-calendar-missing': 'Календарь уже отсутствует',
-    'cleanup-user-calendars': 'Очистка календарей сотрудника',
-    'settings-updated': 'Настройки изменены',
-    'disable-sync': 'Синхронизация отключена',
-    'sync-now': 'Ручной запуск',
-    import: 'Импорт события',
-  };
-  return labels[operation] ?? operation;
+  return calendarLogOperationLabels.get(operation) ?? operation;
 }
 
 function getCalendarLogDirectionLabel(item: CalendarSyncLogEntryDto) {

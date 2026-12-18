@@ -88,6 +88,7 @@ if current_baseline:
         'f0a996a5b2e683998ca6f358fd0fa63ff7209d41':'5004244882f481122fb6ccd7680a7de9784343dd9942df6080f1ba74f42d7d72',
         'f337f41e23368ac423eadbe6d196bfcc183748cb':'e64deaa3b51412019157e6ff6d70e4d61eaedcc38eb7acf88b86f7f82113ccb1',
         '169662a38ed735e0ba558228165a4453b68e199b':'cc573da98a8af20632278767802a05084d0a26d677f242e3feb927cb51feb12a',
+        '738954ecf0baa2a78277e3680e1a4716668ceb75':'4d2a400daa1608e2f16c589c9788285b6366056ef318039fe7ea8c349b96c962',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
