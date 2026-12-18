@@ -9,7 +9,7 @@ import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFoll
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -638,6 +638,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.987', release987InstalledRevision, '1.14.988', '2026-12-18-payplanner-approval-recovery', 3, 274],
   ['1.14.988', release988InstalledRevision, '1.14.989', '2026-12-18-payplanner-configurable-approval', 3, 274],
   ['1.14.989', release989InstalledRevision, '1.14.990', '2026-12-18-payplanner-court-calendar', 3, 274],
+  ['1.14.990', release990InstalledRevision, '1.14.991', '2026-12-18-payplanner-calendar-filter', 1, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -878,8 +879,13 @@ test('1.14.989 preserves the installed migration rows and appends only the confi
 });
 
 test('1.14.990 preserves the installed migration rows and appends only the court and calendar release', () => {
-  checkReleaseWithoutMigration('1.14.989', '1.14.988', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.989', '1.14.988', catalogStartingAt('2026-12-18-payplanner-court-calendar'),
     catalogStartingAt('2026-12-18-payplanner-configurable-approval'));
+});
+
+test('1.14.991 preserves the installed migration rows and appends only the calendar filter release', () => {
+  checkReleaseWithoutMigration('1.14.990', '1.14.989', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-18-payplanner-court-calendar'));
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {
