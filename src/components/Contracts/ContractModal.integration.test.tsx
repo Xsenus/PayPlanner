@@ -1,7 +1,8 @@
 import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Contract } from '../../types';
 import { ContractModal } from './ContractModal';
 import { apiService } from '../../services/api';
 
@@ -64,6 +65,48 @@ describe('ContractModal', () => {
     vi.clearAllMocks();
   });
 
+
+  const sample: Contract = {
+    id: 41, number: 'Д-ТЕСТ', title: 'Тест', date: '2026-06-01', billingMode: 'Actual',
+    status: 'Concluded', isOpenEnded: true, createdAt: '2026-06-01',
+    invoiceAmountTotal: 0, actAmountTotal: 0, paymentAmountTotal: 0, clients: [{ id: 51, name: 'Контрагент' }],
+  };
+
+  it('не предлагает запрещённый переход, объясняет путь и сохраняет введённые правки', async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    render(<ContractModal open mode="edit" contract={sample} onClose={onClose} onSubmit={onSubmit} submitting={false} />);
+    const title = screen.getByLabelText('Название');
+    fireEvent.change(title, { target: { value: 'Новый заголовок' } });
+    const status = within(screen.getByText('Статус документа').closest('label')!).getByRole('combobox');
+    fireEvent.click(status);
+    const list = await screen.findByRole('listbox');
+    expect(within(list).queryByRole('option', { name: 'Расторгнут' })).toBeNull();
+    const hint = document.getElementById(status.getAttribute('aria-describedby') ?? '');
+    expect(hint?.textContent).toMatch(/разделе «Договоры».*«Расторгнуть»/);
+    fireEvent.click(within(list).getByRole('option', { name: 'На согласовании' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect((title as HTMLInputElement).value).toBe('Новый заголовок');
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ title: 'Новый заголовок', status: 'OnApproval' });
+  });
+
+  it.each(['Terminated', 'Cancelled'] as const)('для закрытого договора %s не обещает повторное расторжение и сохраняет реквизиты', async status => {
+    const details = { startDate: '2026-06-01', terminationDate: '2026-06-08', terminationReason: 'По соглашению',
+      terminationTerms: 'Согласованные условия', terminationFinancialTerms: 'Без доплаты' };
+    const contract: Contract = { ...sample, status, ...(status === 'Terminated' ? details : { cancelledAt: '2026-06-09', cancelledReason: 'По заявлению' }) };
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<ContractModal open mode="edit" contract={contract} onClose={vi.fn()} onSubmit={onSubmit} submitting={false} />);
+    const select = within(screen.getByText('Статус документа').closest('label')!).getByRole('combobox');
+    expect((select as HTMLButtonElement).value).toBe(status);
+    expect(select.hasAttribute('aria-describedby')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ status,
+      ...(status === 'Terminated' ? details : { cancelledAt: '2026-06-09', cancelledReason: 'По заявлению' }) });
+  });
 
   it.each(['stale', 'ordinary'])('caller ownership result: %s preserves correct error visibility', async kind => {
     const error = kind === 'stale' ? new StaleUiOperationError() : new Error('Обычная ошибка документа');
