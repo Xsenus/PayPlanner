@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContactMergeModal } from './ContactMergeModal';
@@ -129,6 +130,53 @@ describe('Contact merge operation owner', () => {
       expect(apiService.getContacts).toHaveBeenCalledTimes(1); expect(apiService.previewContactMerge).toHaveBeenCalledTimes(1);
       expect((screen.getByRole('combobox', { name: 'Дубль в архив' }) as HTMLSelectElement).value).toBe('external:2');
     } finally { session.restore(); }
+  });
+  it('merge close: aborts a pending contacts search and the reopened dialog only shows its own result', async () => {
+    const old = deferred<ContactDirectoryItemDto[]>();
+    const next = deferred<ContactDirectoryItemDto[]>();
+    const getContacts = vi.mocked(apiService.getContacts);
+    getContacts.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const p = props();
+
+    function Host() {
+      const [open, setOpen] = useState(false);
+      return open
+        ? <ContactMergeModal {...p} onClose={() => setOpen(false)} />
+        : <button type="button" onClick={() => setOpen(true)}>Объединить дубли</button>;
+    }
+
+    render(<Host />);
+    expect(getContacts).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить дубли' }));
+    expect(await screen.findByText('Ищем возможные дубли…')).toBeTruthy();
+    expect(getContacts).toHaveBeenCalledTimes(1);
+    const oldSignal = getContacts.mock.calls[0][1]?.signal;
+    expect(oldSignal?.aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть объединение' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(oldSignal?.aborted).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить дубли' }));
+    expect(await screen.findByText('Ищем возможные дубли…')).toBeTruthy();
+    expect(getContacts).toHaveBeenCalledTimes(2);
+    const nextSignal = getContacts.mock.calls[1][1]?.signal;
+    expect(nextSignal).not.toBe(oldSignal);
+
+    // Мок может ответить после отмены. Новый поиск всё ещё должен ждать своего ответа.
+    await act(async () => old.resolve([contact(1)]));
+    expect(screen.getByText('Ищем возможные дубли…')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Контакт 1/ })).toBeNull();
+    expect(nextSignal?.aborted).toBe(false);
+
+    const emails = ['current-duplicate@contacts.test'];
+    await act(async () => next.resolve([{ ...contact(2), emails }, { ...contact(3), emails }]));
+    expect(screen.getByRole('button', { name: /Основная — Контакт 2 · Дубль — Контакт 3/ })).toBeTruthy();
+    expect(screen.queryByText('Ищем возможные дубли…')).toBeNull();
+    expect(screen.queryByRole('option', { name: /Контакт 1/ })).toBeNull();
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+    expect(p.onMerged).not.toHaveBeenCalled();
   });
   it('merge close: closing aborts a pending preview and suppresses its late error in a mounted host', async () => {
     const pending = deferred<ContactMergePreviewDto>(); vi.mocked(apiService.previewContactMerge).mockReturnValueOnce(pending.promise);

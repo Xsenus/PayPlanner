@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Claims;
 using System.Text.Json;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -12,6 +14,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
+using PayPlanner.Api.Services.Invoices;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -236,6 +239,66 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
             Assert.Empty(await db.MoneyOperations.ToListAsync());
         });
 
+    [Fact]
+    public Task SavedCashOrder_DownloadsKeepItsNumberAndDateInsteadOfPaymentDate()
+        => WithDatabaseAsync(postgres: false, async db =>
+        {
+            var (payment, userId) = await SeedAsync(db, "Asia/Novosibirsk");
+            const string orderNumber = "ПКО-2080-0042";
+            var order = new CashOrder
+            {
+                Number = orderNumber,
+                Date = new DateTime(2080, 1, 2),
+                Type = CashOrderType.Incoming,
+                Status = CashOrderStatus.Posted,
+                Amount = 37m,
+                PaymentId = payment.Id,
+                Basis = "Синтетическое сохранённое основание",
+                CreatedAt = new DateTime(2080, 1, 2, 10, 0, 0, DateTimeKind.Utc),
+            };
+            db.CashOrders.Add(order);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var storedOrder = await db.CashOrders.SingleAsync();
+            var orderBefore = ScalarSnapshot(db, storedOrder);
+            var paymentBefore = await PaymentSnapshotAsync(db, payment.Id);
+
+            var renderer = new RecordingCashOrderPdfService();
+            var controller = CreateController(db, userId, renderer);
+            var print = Assert.IsType<ContentResult>(await controller.Print(order.Id, CancellationToken.None));
+            var pdf = Assert.IsType<FileContentResult>(await controller.DownloadPdf(order.Id, CancellationToken.None));
+            Assert.Equal($"cash-order-{orderNumber}.pdf", pdf.FileDownloadName);
+            Assert.Equal("application/pdf", pdf.ContentType);
+            Assert.Equal(RecordingCashOrderPdfService.Bytes, pdf.FileContents);
+            // Проверяем переданный PDF-рендереру HTML, а не утверждаем, что заглушка проверяет вид PDF.
+            var pdfHtml = Assert.Single(renderer.Inputs);
+            Assert.Equal(print.Content, pdfHtml);
+            Assert.Contains($"""<td class="value">{orderNumber}</td><td class="value">02.01.2080</td>""", pdfHtml);
+            Assert.Contains($"""<div class="receipt-subtitle receipt-number"><span>к приходному кассовому ордеру №</span><div class="line">{orderNumber}</div></div>""", pdfHtml);
+            Assert.Contains("""<div class="receipt-date receipt-date-main"><span>от</span><span>"</span><div class="line">2</div><span>" января</span><div class="line">2080</div>""", pdfHtml);
+            Assert.DoesNotContain("01.01.2099", pdfHtml);
+
+            var word = Assert.IsType<FileContentResult>(await controller.DownloadWord(order.Id, CancellationToken.None));
+            Assert.Equal($"cash-order-{orderNumber}.docx", word.FileDownloadName);
+            using var archive = new ZipArchive(new MemoryStream(word.FileContents), ZipArchiveMode.Read);
+            using var part = Assert.IsType<ZipArchiveEntry>(archive.GetEntry("word/document.xml")).Open();
+            var document = XDocument.Load(part);
+            XNamespace w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+            var cells = document.Descendants(w + "tr")
+                .Select(row => row.Elements(w + "tc")
+                    .Select(cell => string.Concat(cell.Descendants(w + "t").Select(run => run.Value))).ToArray())
+                .ToArray();
+            Assert.Contains(cells, row => row.SequenceEqual(new[] { orderNumber, "02.01.2080" }));
+            Assert.Contains(cells, row => row.SequenceEqual(new[] { "к приходному кассовому ордеру №", orderNumber }));
+            Assert.Contains(cells, row => row.SequenceEqual(new[] { "от", "\"", "2", "\" января", "2080", "г." }));
+            Assert.DoesNotContain("01.01.2099", cells.SelectMany(row => row));
+
+            db.ChangeTracker.Clear();
+            Assert.Equal(orderBefore, ScalarSnapshot(db, await db.CashOrders.SingleAsync()));
+            Assert.Equal(paymentBefore, await PaymentSnapshotAsync(db, payment.Id));
+            Assert.Empty(await db.MoneyOperations.ToListAsync());
+        });
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -392,17 +455,30 @@ public sealed class CashOrderDocumentDateTests(PostgreSqlModelTemplate databases
         return (payment, user.Id);
     }
 
-    private static CashOrdersController CreateController(PaymentContext db, int userId) => new(db)
-    {
-        ControllerContext = new ControllerContext
+    private static CashOrdersController CreateController(PaymentContext db, int userId, IInvoiceDocumentPdfService? pdfService = null)
+        => new(db, pdfService)
         {
-            HttpContext = new DefaultHttpContext
+            ControllerContext = new ControllerContext
             {
-                User = new ClaimsPrincipal(new ClaimsIdentity(
-                    [new Claim(ClaimTypes.NameIdentifier, userId.ToString(CultureInfo.InvariantCulture)), new Claim(ClaimTypes.Role, "admin")], "Test")),
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, userId.ToString(CultureInfo.InvariantCulture)), new Claim(ClaimTypes.Role, "admin")], "Test")),
+                },
             },
-        },
-    };
+        };
+
+    private sealed class RecordingCashOrderPdfService : IInvoiceDocumentPdfService
+    {
+        public static byte[] Bytes => "%PDF-test"u8.ToArray();
+        public List<string> Inputs { get; } = [];
+
+        public Task<byte[]> RenderAsync(string html, CancellationToken ct = default)
+        {
+            Inputs.Add(html);
+            return Task.FromResult(Bytes);
+        }
+    }
 
     private static CashOrderDto CreatedOrder(IActionResult result) => Assert.IsType<CashOrderDto>(Assert.IsType<CreatedResult>(result).Value);
 
