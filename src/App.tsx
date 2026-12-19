@@ -1363,6 +1363,7 @@ function AppContent() {
       case 'notifications':
         return (
           <NotificationCenter
+            onOpenChat={(threadId) => handleOpenUnreadRecord('messages', threadId)}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'notifications' }) : undefined}
             onOpenCase={permissions.cases.canView ? openRelatedCase : undefined}
             onOpenCaseDocument={permissions.cases.canView ? (caseId) => openCaseDetailSection(caseId, 'documents') : undefined}

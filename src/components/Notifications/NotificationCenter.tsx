@@ -79,6 +79,7 @@ type NotificationDomainFilter = 'all' | 'task' | 'calendar' | 'note' | 'finance'
 
 type NotificationCenterProps = {
   onOpenTask?: (taskId: number) => void;
+  onOpenChat?: (threadId: number) => void;
   onOpenCase?: (caseId: number) => void;
   onOpenCaseDocument?: (caseId: number, documentId?: number) => void;
   onOpenCasePostal?: (caseId: number) => void;
@@ -182,6 +183,7 @@ function formatDateTime(value?: string | null, timeZoneId?: string | null) {
 
 export function NotificationCenter({
   onOpenTask,
+  onOpenChat,
   onOpenCase,
   onOpenCaseDocument,
   onOpenCasePostal,
@@ -518,6 +520,16 @@ export function NotificationCenter({
         .catch((error) => {
           toast.error(error instanceof Error ? error.message : 'Не удалось отметить уведомление прочитанным.');
         });
+    }
+  };
+
+  const handleOpenChat = (item: UserNotificationDto, threadId: number) => {
+    onOpenChat?.(threadId);
+
+    if (!item.isRead) {
+      void apiService
+        .markUserNotificationRead(item.id, { suppressAuthSessionExpired: true })
+        .catch(() => { toast.error('Не удалось отметить уведомление прочитанным.'); });
     }
   };
 
@@ -1373,6 +1385,8 @@ export function NotificationCenter({
               <div className="divide-y divide-slate-100">
                 {notificationsWithDateGroups.map(({ item, showDateSeparator, dateLabel }) => {
                   const itemBusy = busyId === item.id;
+                  const chatThreadId = item.objectType === 'internalChat' && typeof item.objectId === 'number'
+                    && Number.isSafeInteger(item.objectId) && item.objectId > 0 ? item.objectId : null;
                   const linkedObjectLabel = item.objectId ? openLinkedObjectLabels[item.objectType] : undefined;
                   const canOpenLinkedObject = Boolean(
                     linkedObjectLabel &&
@@ -1457,6 +1471,24 @@ export function NotificationCenter({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-start gap-2 xl:justify-end">
+                    {chatThreadId !== null && onOpenChat ? (
+                      <button
+                        type="button"
+                        disabled={itemBusy}
+                        onKeyDown={(event) => {
+                          // Не отдаём активацию кнопки строке уведомления.
+                          if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+                        }}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleOpenChat(item, chatThreadId);
+                        }}
+                        className="inline-flex h-9 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-sm font-medium text-blue-700 transition hover:bg-blue-100 disabled:cursor-wait disabled:opacity-60"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        К чату
+                      </button>
+                    ) : null}
                     {item.taskId ? (
                       <button
                         type="button"
