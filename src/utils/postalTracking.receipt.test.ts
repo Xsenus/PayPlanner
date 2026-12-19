@@ -34,6 +34,38 @@ describe('предпросмотр строки из почтового чека
     expect(previewPostalReceiptTracking('РПО: 00123456789012\n' + 'х'.repeat(2000))).toEqual({ state: 'tooLong' });
   });
 
+  it.each(['\n', '\r', '\r\n', '\v', '\f', '\u0085', '\u2028', '\u2029'])(
+    'разделяет строки и игнорирует пустое обрамление: %j',
+    newline => {
+      expect(previewPostalReceiptTracking('0012345' + newline + '6789012')).toEqual({ state: 'unrecognized' });
+      expect(previewPostalReceiptTracking('РПО: 0012345' + newline + '6789012')).toEqual({ state: 'unrecognized' });
+      expect(previewPostalReceiptTracking('00123456789012' + newline)).toEqual({ state: 'ready', trackingNumber: '00123456789012' });
+      expect(previewPostalReceiptTracking(' \t' + newline + '00123456789012' + newline + ' \t' + newline))
+        .toEqual({ state: 'ready', trackingNumber: '00123456789012' });
+      expect(previewPostalReceiptTracking('РПО: 00123456789012' + newline + 'Трек-номер: RA123456789RU'))
+        .toEqual({ state: 'ambiguous' });
+    },
+  );
+
+  it('не отбрасывает непустые строки, чтобы принять неподписанный номер', () => {
+    expect(previewPostalReceiptTracking('00123456789012\nФД: 12345678901234\n')).toEqual({ state: 'unrecognized' });
+    expect(previewPostalReceiptTracking('\nРПО:\n00123456789012\n')).toEqual({ state: 'unrecognized' });
+  });
+
+  it.each(['%0A', '%0D%0A', '%0B', '%0C', '%C2%85', '%E2%80%A8', '%E2%80%A9'])(
+    'не склеивает фрагменты после декодирования ссылки: %s',
+    encoded => {
+      const link = 'https://www.pochta.ru/tracking#0012345' + encoded + '6789012';
+      expect(previewPostalReceiptTracking(link)).toEqual({ state: 'unrecognized' });
+      expect(previewPostalReceiptTracking('РПО: ' + link)).toEqual({ state: 'unrecognized' });
+    },
+  );
+
+  it('разрешает обычную ссылку с переносом снаружи', () => {
+    expect(previewPostalReceiptTracking(' \nhttps://www.pochta.ru/tracking#ra123456789ru\n'))
+      .toEqual({ state: 'ready', trackingNumber: 'RA123456789RU' });
+  });
+
   it('не расширяет правила прямого ввода', () => {
     expect(previewPostalReceiptTracking(' \r\n\t')).toEqual({ state: 'empty' });
     expect(parsePostalTracking('РПО: 00123456789012')).toBeNull();

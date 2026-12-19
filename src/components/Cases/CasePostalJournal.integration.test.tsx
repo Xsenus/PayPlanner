@@ -167,6 +167,32 @@ describe('Почтовый журнал и API', () => {
     });
   });
 
+  it('не склеивает номер из двух строк и подставляет одиночный номер с пустым обрамлением', async () => {
+    request.mockResolvedValueOnce(page(false));
+    await enterLink();
+    const number = screen.getByLabelText('Трек-номер или ссылка');
+    const original = (number as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: 'Тема остаётся' } });
+    fireEvent.click(button('Вставить строку из чека'));
+    const receipt = screen.getByLabelText('Строка из чека');
+    for (const separator of ['\u2028', '\u2029']) {
+      fireEvent.change(receipt, { target: { value: '0012345' + separator + '6789012' } });
+      await screen.findByText(/Не удалось однозначно найти трек-номер/);
+      expect(button('Подставить в черновик')).toHaveProperty('disabled', true);
+      expect(number).toHaveProperty('value', original);
+      expect(request).toHaveBeenCalledOnce();
+    }
+    fireEvent.change(receipt, { target: { value: '00123456789012\n' } });
+    await screen.findByText('Найден трек-номер: 00123456789012');
+    fireEvent.submit(screen.getByRole('form', { name: 'Добавить по трек-номеру' }));
+    expect(request).toHaveBeenCalledOnce();
+    fireEvent.click(button('Подставить в черновик'));
+    expect(number).toHaveProperty('value', '00123456789012');
+    expect(screen.getByLabelText('Тема или содержание')).toHaveProperty('value', 'Тема остаётся');
+    expect(screen.queryByLabelText('Строка из чека')).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it('не заменяет ручной номер при неоднозначном чеке и очищает текст после закрытия', async () => {
     request.mockResolvedValueOnce(page(false));
     await enterLink();
