@@ -29,3 +29,31 @@ export function parsePostalTracking(input: string): string | null {
   const number = value.replace(/\s/g, '');
   return /^(?:[0-9]{14}|[A-Za-z]{2}[0-9]{9}[A-Za-z]{2})$/.test(number) ? number.toUpperCase() : null;
 }
+
+const receiptTrackLabel = /^[ \t]*(?:рпо|трек[- \t]+номер)[ \t]*:[ \t]*(.*)$/iu;
+const maxReceiptTextLength = 2000;
+
+export type PostalReceiptPreview =
+  | { state: 'empty' | 'unrecognized' | 'ambiguous' | 'tooLong' }
+  | { state: 'ready'; trackingNumber: string };
+
+export function previewPostalReceiptTracking(input: string): PostalReceiptPreview {
+  // Read only a whole number/link or an explicitly labelled line, not other numbers from a receipt.
+  if (input.length > maxReceiptTextLength) return { state: 'tooLong' };
+  if (!input.trim()) return { state: 'empty' };
+  const direct = !/[\r\n]/.test(input) && parsePostalTracking(input);
+  if (direct) return { state: 'ready', trackingNumber: direct };
+
+  const numbers = new Set<string>();
+  let invalidLabel = false;
+  for (const line of input.split(/\r\n|\n|\r/)) {
+    const match = receiptTrackLabel.exec(line);
+    if (!match) continue;
+    const trackingNumber = parsePostalTracking(match[1]);
+    if (trackingNumber) numbers.add(trackingNumber);
+    else invalidLabel = true;
+  }
+  if (numbers.size > 1) return { state: 'ambiguous' };
+  const [trackingNumber] = numbers;
+  return !invalidLabel && trackingNumber ? { state: 'ready', trackingNumber } : { state: 'unrecognized' };
+}
