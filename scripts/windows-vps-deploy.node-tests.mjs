@@ -316,10 +316,13 @@ test('verifies the pinned reference before stopping, reconstructs a full TAR and
 test('refuses escaped paths, unrelated revisions and changed archive contents before stopping', async t => {
   const { config } = fixture(t);
   const { adapter, operator, reference, options, calls } = referencedDelivery(config);
+  const transferred = { ...operator, historyProfile: 'offsite-manual-20260922-v1' };
+  assert.equal(archiveReference(transferred, adapter).sha256, operator.stoppedArchive.sha256);
   assert.equal(archiveReference({}, adapter), undefined);
   assert.throws(() => archiveReference({ ...operator, expectedPreviousRevision: sha }, adapter));
   assert.throws(() => archiveReference({ ...operator, stoppedArchive: { ...operator.stoppedArchive, directory: '../other' } }, adapter));
   writeFileSync(reference, Buffer.alloc(24));
+  assert.throws(() => archiveReference(transferred, adapter), /Independent rollback archive changed/);
   await assert.rejects(deploy(config, options), /Previous recovery archive differs/);
   assert.ok(!calls.some(c => c.args.at(-1).includes('--execute ')));
 });

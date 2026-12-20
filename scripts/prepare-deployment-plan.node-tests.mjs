@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
-import { andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
+import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -14,6 +14,23 @@ import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
 const revision = 'a'.repeat(40);
+test('manual transfer never activates implicitly or accepts a substituted inventory', () => {
+  const profile = 'offsite-manual-20260922-v1';
+  const manifestSha256 = 'a'.repeat(64);
+  const operator = { historyProfile: profile, historyManifestSha256: manifestSha256 };
+  const history = { status: 'verified-complete-base-plus-two-deltas-history', qualifiedReleaseSha: revision,
+    authorisedCandidate: revision, fullDiskReadbackVerifiedInClosedClient: true, sourceHardlinkRecords: [],
+    manualTransfer: { profile, manifestSha256, originalManifestBase64: Buffer.from('substitute').toString('base64') } };
+  const check = (op, receipt) => validateManualTransfer(op, receipt, revision, release991InstalledRevision);
+  assert.equal(check({}, {}), undefined);
+  assert.throws(() => check({}, history), /Explicit operator selection required/);
+  assert.throws(() => check({ historyProfile: 'auto' }, history), /Explicit operator selection required/);
+  assert.throws(() => check(operator, {}));
+  assert.throws(() => check(operator, { ...history, qualifiedReleaseSha: 'b'.repeat(40) }));
+  assert.throws(() => check(operator, { ...history, fullDiskReadbackVerifiedInClosedClient: false }));
+  assert.throws(() => check(operator, { ...history, sourceHardlinkRecords: ['other'] }));
+  assert.throws(() => check(operator, history), /7b9dddf2/);
+});
 test('admits only the replayed unified migration sources and catalog', () => {
   const root = resolve('.');
   const baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-unified.json'), 'utf8'));
