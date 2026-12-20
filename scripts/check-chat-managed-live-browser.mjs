@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
+import { checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
 assert.equal(api.hostname, '127.0.0.1');
@@ -111,14 +111,14 @@ try {
     const firstAccepted = new Promise(resolve => { completeFirst = resolve; });
     page.setDefaultTimeout(20000);
     await page.setViewportSize({ width: 1440, height: 900 });
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', () => errors.push('page'));
     page.on('console', entry => {
       if (entry.type() !== 'error') return;
       const location = entry.location().url;
       const expectedLoss = settings.lostAcknowledgement && entry.text().includes('net::ERR_FAILED')
         && (location === settings.api + prefix + '/messages'
           || location === settings.api + prefix + '/sends/' + key);
-      if (!expectedLoss) errors.push(entry.text());
+      if (!expectedLoss) errors.push(entry.text().includes('net::ERR_') ? 'network' : 'console');
     });
     await page.context().route('**/*', async route => {
       const url = new URL(route.request().url());
@@ -213,7 +213,7 @@ try {
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Pending UI overflows the mobile viewport');
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-pending-mobile.png' });
     await page.setViewportSize({ width: 1440, height: 900 });
-    check(outside.length === 0 && errors.length === 0 && sends === (settings.lostAcknowledgement ? 2 : 1) && resumes === 0, 'Pending browser traffic or console errors');
+    (${checkChatBrowserTraffic.toString()})('pending', outside, errors, sends, resumes, settings.lostAcknowledgement);
     await drainNavigationReads(); recordReads('pending');
     check(reads.snapshot().failed === 0, 'An owned chat status read failed before continuation.');
     await page.evaluate(proof => { window.__ownedChatProof = proof; }, { api: settings.api, ui: settings.ui,
@@ -229,8 +229,8 @@ try {
     const settings = await page.evaluate(() => window.__ownedChatProof);
     const errors = []; const outside = []; let resumes = 0; let sends = 0;
     const check = (value, message) => { if (!value) throw new Error(message); };
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', entry => { if (entry.type() === 'error') errors.push(entry.text()); });
+    page.on('pageerror', () => errors.push('page'));
+    page.on('console', entry => { if (entry.type() === 'error') errors.push(entry.text().includes('net::ERR_') ? 'network' : 'console'); });
     page.on('request', request => {
       const url = new URL(request.url());
       if (![settings.api, settings.ui].includes(url.origin)) outside.push(url.origin);
@@ -248,8 +248,8 @@ try {
     await page.getByLabel('Сообщения чата', { exact: true }).getByText('Frozen browser chat message', { exact: true }).waitFor();
     check(await page.getByPlaceholder('Напишите сообщение…').inputValue() === 'Новый черновик после прежней отправки', 'Publication erased the new draft');
     check(await page.locator('input[type="file"]').evaluate(input => input.files.length) === 0, 'Recovery required browser originals');
-    check([1, 2].includes(settings.sends) && sends === 0 && resumes === 1, 'Recovery submitted another message');
-    check(outside.length === 0 && errors.length === 0, 'Browser network or console errors: ' + errors.join('; '));
+    check([1, 2].includes(settings.sends), 'Unexpected original submission count');
+    (${checkChatBrowserTraffic.toString()})('published', outside, errors, sends, resumes);
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-published.png' });
     await settleReads();
     check(page.__ownedChatReads.snapshot().failed === 0, 'An owned chat status read failed after continuation.');
