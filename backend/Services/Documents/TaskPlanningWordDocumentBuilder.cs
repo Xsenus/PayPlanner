@@ -29,11 +29,11 @@ internal static class TaskPlanningWordDocumentBuilder
 
     internal static byte[] Build(
         IReadOnlyList<TaskPlanningWordItem> items,
-        string generatedAt,
+        string? generatedAt,
         string filterText)
     {
         ArgumentNullException.ThrowIfNull(items);
-        ArgumentException.ThrowIfNullOrWhiteSpace(generatedAt);
+        if (generatedAt is not null) ArgumentException.ThrowIfNullOrWhiteSpace(generatedAt);
         ArgumentException.ThrowIfNullOrWhiteSpace(filterText);
 
         var packageBytes = HtmlWordDocumentBuilder.Build("<html><body><p></p></body></html>");
@@ -53,13 +53,14 @@ internal static class TaskPlanningWordDocumentBuilder
 
     private static string BuildDocumentXml(
         IReadOnlyList<TaskPlanningWordItem> items,
-        string generatedAt,
+        string? generatedAt,
         string filterText)
     {
         var body = new StringBuilder();
         body.Append(Paragraph("ПЛАНИНГ ПО КЛИЕНТАМ", 20, bold: true, alignment: "center", after: 100));
+        var generatedLabel = generatedAt is null ? string.Empty : $"Сформировано: {generatedAt}. ";
         body.Append(Paragraph(
-            $"Сформировано: {generatedAt}. Фильтр: {filterText}. Задач: {items.Count}.",
+            $"{generatedLabel}Фильтр: {filterText}. Задач: {items.Count}.",
             10,
             color: "475569",
             alignment: "center",

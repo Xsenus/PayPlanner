@@ -585,6 +585,37 @@ public class TasksController : ControllerBase
         return Ok(await SettingsForViewerAsync(settings, access, ct));
     }
 
+    public sealed record PlanningPrintSettingsDto(bool ShowGeneratedAt);
+    public sealed record PlanningPrintSettingsRequest(bool? ShowGeneratedAt);
+
+    private async Task<bool> CanManagePlanningPrintAsync(CancellationToken ct)
+        => (await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true))
+            ?.Visibility.IsAdmin == true;
+
+    private async Task<bool> ShowPlanningGeneratedAtAsync(CancellationToken ct)
+        => !await ReportDisplaySettings.Hidden(_db, ReportDisplaySettings.TaskPlanningGeneratedAt).AnyAsync(ct);
+
+    [Authorize(Policy = "Admin")]
+    [HttpGet("planning/print/settings")]
+    public async Task<ActionResult<PlanningPrintSettingsDto>> GetPlanningPrintSettings(CancellationToken ct)
+    {
+        if (!await CanManagePlanningPrintAsync(ct)) return Forbid();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(new PlanningPrintSettingsDto(await ShowPlanningGeneratedAtAsync(ct)));
+    }
+
+    [Authorize(Policy = "Admin")]
+    [HttpPut("planning/print/settings")]
+    public async Task<ActionResult<PlanningPrintSettingsDto>> UpdatePlanningPrintSettings(
+        [FromBody] PlanningPrintSettingsRequest request, CancellationToken ct)
+    {
+        if (!await CanManagePlanningPrintAsync(ct)) return Forbid();
+        if (request?.ShowGeneratedAt is not bool show)
+            return BadRequest("Укажите, показывать ли дату формирования планинга.");
+        await ReportDisplaySettings.SetAsync(_db, ReportDisplaySettings.TaskPlanningGeneratedAt, show, ct);
+        return Ok(new PlanningPrintSettingsDto(show));
+    }
+
     [HttpPut("settings")]
     public async Task<ActionResult<TaskJournalSettingsDto>> UpdateSettings(
         [FromBody] TaskJournalSettingsRequest request,
@@ -1657,6 +1688,7 @@ public class TasksController : ControllerBase
             filterText += $" · Выбранные календари сотрудников: {assigneeUserIds.Distinct().Count()}";
         }
         var fileStamp = generatedAtLocal.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
+        var showGeneratedAt = await ShowPlanningGeneratedAtAsync(ct);
 
         if (normalizedFormat == "pdf")
         {
@@ -1665,21 +1697,21 @@ public class TasksController : ControllerBase
                 return Problem("Сервис формирования PDF недоступен.");
             }
 
-            var html = BuildTaskPlanningReportHtml(tasks, filterText, generatedAtUtc, timeZone);
+            var html = BuildTaskPlanningReportHtml(tasks, filterText, generatedAtUtc, timeZone, showGeneratedAt);
             var pdfBytes = await _pdfService.RenderAsync(html, ct);
             return File(pdfBytes, "application/pdf", $"task-planning-report-{fileStamp}.pdf");
         }
 
         if (normalizedFormat == "word")
         {
-            var document = BuildTaskPlanningWordDocument(tasks, filterText, generatedAtUtc, timeZone);
+            var document = BuildTaskPlanningWordDocument(tasks, filterText, generatedAtUtc, timeZone, showGeneratedAt);
             return File(
                 document,
                 HtmlWordDocumentBuilder.ContentType,
                 $"task-planning-report-{fileStamp}.docx");
         }
 
-        var htmlBytes = Encoding.UTF8.GetBytes(BuildTaskPlanningReportHtml(tasks, filterText, generatedAtUtc, timeZone));
+        var htmlBytes = Encoding.UTF8.GetBytes(BuildTaskPlanningReportHtml(tasks, filterText, generatedAtUtc, timeZone, showGeneratedAt));
         return File(htmlBytes, "text/html; charset=utf-8", $"task-planning-report-{fileStamp}.html");
     }
 
@@ -7220,7 +7252,8 @@ public class TasksController : ControllerBase
         IReadOnlyList<TaskJournalItem> tasks,
         string filterText,
         DateTime generatedAtUtc,
-        TimeZoneInfo timeZone)
+        TimeZoneInfo timeZone,
+        bool showGeneratedAt)
     {
         var html = new StringBuilder();
         html.AppendLine("<!doctype html>");
@@ -7253,7 +7286,8 @@ public class TasksController : ControllerBase
         html.AppendLine("</head>");
         html.AppendLine("<body>");
         html.AppendLine("<h1>ПЛАНИНГ ПО КЛИЕНТАМ</h1>");
-        html.AppendLine($"<p class=\"meta\">Сформировано: {Html(FormatPlanningDate(generatedAtUtc, timeZone))}. Фильтр: {Html(filterText)}. Задач: {tasks.Count}.</p>");
+        var generatedLabel = showGeneratedAt ? $"Сформировано: {Html(FormatPlanningDate(generatedAtUtc, timeZone))}. " : string.Empty;
+        html.AppendLine($"<p class=\"meta\">{generatedLabel}Фильтр: {Html(filterText)}. Задач: {tasks.Count}.</p>");
         if (tasks.Count == 0)
         {
             html.AppendLine("<table><tbody><tr class=\"empty-row\"><td colspan=\"7\">По выбранным фильтрам задач нет.</td></tr></tbody></table>");
@@ -7315,7 +7349,8 @@ public class TasksController : ControllerBase
         IReadOnlyList<TaskJournalItem> tasks,
         string filterText,
         DateTime generatedAtUtc,
-        TimeZoneInfo timeZone)
+        TimeZoneInfo timeZone,
+        bool showGeneratedAt)
     {
         var items = tasks.Select(task => new TaskPlanningWordItem(
             GetPlanningClientName(task),
@@ -7331,7 +7366,7 @@ public class TasksController : ControllerBase
 
         return TaskPlanningWordDocumentBuilder.Build(
             items,
-            FormatPlanningDate(generatedAtUtc, timeZone),
+            showGeneratedAt ? FormatPlanningDate(generatedAtUtc, timeZone) : null,
             filterText);
     }
 

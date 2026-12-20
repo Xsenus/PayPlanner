@@ -8099,6 +8099,20 @@ export class ApiService {
     };
   }
 
+  async getTaskPlanningPrintSettings(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ showGeneratedAt: boolean }>('/tasks/planning/print/settings', {
+      signal: options?.signal,
+      cache: 'no-store',
+    });
+  }
+
+  async updateTaskPlanningPrintSettings(payload: { showGeneratedAt: boolean }) {
+    return this.request<{ showGeneratedAt: boolean }>('/tasks/planning/print/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
   async getCasesRegistryPrintSettings(options?: Pick<RequestInit, 'signal'>) {
     return this.request<{ showGeneratedAt: boolean }>('/v2/cases/print/settings', {
       signal: options?.signal,
