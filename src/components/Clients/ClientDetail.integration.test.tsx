@@ -721,7 +721,10 @@ describe('ClientDetail integration', () => {
   it.each((['act', 'contract'] as const).flatMap(kind => (['create', 'edit'] as const).map(mode => ({ kind, mode }))))(
     'related document caller matrix: current $kind $mode preserves fields and independent permissions', async ({ kind, mode }) => {
       const { modal, writes } = await setupRelatedCaller(kind, mode); permissionsResult.clients.canCreate = false; permissionsResult.clients.canEdit = false;
-      const body = relatedPayload(kind); await act(async () => modal.onSubmit(body as never));
+      const body = kind === 'contract' && mode === 'edit'
+        ? { ...relatedPayload(kind), clientCardBaseline: { status: 'Concluded', version: '2026-11-02T00:00:00.123456Z' } }
+        : relatedPayload(kind);
+      await act(async () => modal.onSubmit(body as never));
       const write = writes[mode]; expect(write).toHaveBeenCalledOnce();
       expect(write.mock.calls[0][mode === 'create' ? 0 : 1]).toEqual(body); expect(write.mock.calls[0].at(-1)).toBeTypeOf('function');
       expect(relatedModal(kind).open).toBe(false);
