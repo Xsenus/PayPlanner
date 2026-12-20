@@ -87,7 +87,7 @@
 | SessionBoundary | src/components/Auth/SessionBoundary.tsx | 103 | да | нет |
 | PaymentModal | src/components/Calendar/PaymentModal.tsx | 3370 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/advance-allocation-recovery-checkpoint-2026-10-31.md, docs/balance-application-durable-flow-checkpoint-2026-10-31.md, docs/balance-application-recovery-ui-checkpoint-2026-10-31.md, docs/company-automatic-read-ownership-checkpoint-2026-10-31.md, docs/company-payment-write-ownership-checkpoint-2026-10-31.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-related-read-ownership-checkpoint-2026-10-31.md, docs/company-related-write-ownership-checkpoint-2026-10-31.md, docs/date-time-inventory.md, docs/full-project-audit-2026-06-10.md, docs/max-latest-reply-drafts-2026-10-15.md, docs/max-review-and-replies-2026-10-16.md, docs/payment-balance-ownership-checkpoint-2026-10-31.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-financial-documents-roadmap-2026-10-14.md, docs/technical-stabilization-log.md |
 | CaseEnforcementJournal | src/components/Cases/CaseEnforcementJournal.tsx | 104 | да | docs/case-journals-2026-12-12.md |
-| CasePostalJournal | src/components/Cases/CasePostalJournal.tsx | 154 | да | docs/case-journals-2026-12-12.md |
+| CasePostalJournal | src/components/Cases/CasePostalJournal.tsx | 187 | да | docs/case-journals-2026-12-12.md |
 | CaseTaskConversation | src/components/Cases/CaseTaskConversation.tsx | 421 | да | нет |
 | CaseYandexFolderBindingForm | src/components/Cases/CaseYandexFolderBindingForm.tsx | 110 | нет | нет |
 | CaseYandexFolderPanel | src/components/Cases/CaseYandexFolderPanel.tsx | 74 | нет | нет |

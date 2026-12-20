@@ -129,4 +129,106 @@ describe('Почтовый журнал и API', () => {
     await screen.findByText('Трек-номер: RA123456789RU');
     expect(request).toHaveBeenCalledTimes(4);
   });
+
+  it('подтверждает номер из чека только в черновике, не передавая текст чека или тему провайдеру', async () => {
+    const result = { ...saved, trackingNumber: '00123456789012', subject: 'Тема остаётся' };
+    request.mockResolvedValueOnce(page(false))
+      .mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(page(false, [result]));
+    await enterLink();
+    const number = screen.getByLabelText('Трек-номер или ссылка');
+    const original = (number as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: 'Тема остаётся' } });
+    fireEvent.click(button('Вставить строку из чека'));
+    fireEvent.change(screen.getByLabelText('Строка из чека'), {
+      target: { value: 'РПО: 00 123456 789012\r\nФД: 12345678901234' },
+    });
+    await screen.findByText('Найден трек-номер: 00123456789012');
+    expect(number).toHaveProperty('value', original);
+    expect(button('Сохранить отправление')).toHaveProperty('disabled', true);
+    fireEvent.submit(screen.getByRole('form', { name: 'Добавить по трек-номеру' }));
+    expect(request).toHaveBeenCalledOnce();
+
+    fireEvent.click(button('Подставить в черновик'));
+    expect(number).toHaveProperty('value', '00123456789012');
+    expect(document.activeElement).toBe(number);
+    expect(screen.getByLabelText('Тема или содержание')).toHaveProperty('value', 'Тема остаётся');
+    expect(screen.queryByLabelText('Строка из чека')).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+
+    fireEvent.click(button('Сохранить отправление'));
+    await screen.findByText('Отправление сохранено.');
+    const posts = request.mock.calls.filter(([, opts]) => opts?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    const [target, opts] = posts[0];
+    expect(String(target)).toMatch(/\/v2\/cases\/15\/journals\/postal$/);
+    expect(String(opts?.body)).not.toContain('12345678901234');
+    expect(JSON.parse(String(opts?.body))).toMatchObject({
+      trackingNumber: '00123456789012', subject: 'Тема остаётся', documentId: null, status: 'tracking',
+    });
+  });
+
+  it('не склеивает номер из двух строк и подставляет одиночный номер с пустым обрамлением', async () => {
+    request.mockResolvedValueOnce(page(false));
+    await enterLink();
+    const number = screen.getByLabelText('Трек-номер или ссылка');
+    const original = (number as HTMLInputElement).value;
+    fireEvent.change(screen.getByLabelText('Тема или содержание'), { target: { value: 'Тема остаётся' } });
+    fireEvent.click(button('Вставить строку из чека'));
+    const receipt = screen.getByLabelText('Строка из чека');
+    for (const separator of ['\u2028', '\u2029']) {
+      fireEvent.change(receipt, { target: { value: '0012345' + separator + '6789012' } });
+      await screen.findByText(/Не удалось однозначно найти трек-номер/);
+      expect(button('Подставить в черновик')).toHaveProperty('disabled', true);
+      expect(number).toHaveProperty('value', original);
+      expect(request).toHaveBeenCalledOnce();
+    }
+    fireEvent.change(receipt, { target: { value: '00123456789012\n' } });
+    await screen.findByText('Найден трек-номер: 00123456789012');
+    fireEvent.submit(screen.getByRole('form', { name: 'Добавить по трек-номеру' }));
+    expect(request).toHaveBeenCalledOnce();
+    fireEvent.click(button('Подставить в черновик'));
+    expect(number).toHaveProperty('value', '00123456789012');
+    expect(screen.getByLabelText('Тема или содержание')).toHaveProperty('value', 'Тема остаётся');
+    expect(screen.queryByLabelText('Строка из чека')).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('не заменяет ручной номер при неоднозначном чеке и очищает текст после закрытия', async () => {
+    request.mockResolvedValueOnce(page(false));
+    await enterLink();
+    const number = screen.getByLabelText('Трек-номер или ссылка');
+    const original = (number as HTMLInputElement).value;
+    fireEvent.click(button('Вставить строку из чека'));
+    fireEvent.change(screen.getByLabelText('Строка из чека'), {
+      target: { value: 'РПО: 00123456789012\nТрек-номер: RA123456789RU' },
+    });
+    await screen.findByText(/Найдено несколько трек-номеров/);
+    expect(button('Подставить в черновик')).toHaveProperty('disabled', true);
+    fireEvent.click(button('Закрыть ввод из чека'));
+    expect(number).toHaveProperty('value', original);
+    fireEvent.click(button('Вставить строку из чека'));
+    expect(screen.getByLabelText('Строка из чека')).toHaveProperty('value', '');
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('не переносит введённую строку в другое дело и не предлагает ввод пользователю без права', async () => {
+    request.mockResolvedValueOnce(page(false)).mockResolvedValueOnce(page(false)).mockResolvedValueOnce(page(false));
+    const timeZoneId = 'Asia/Novosibirsk';
+    const view = render(<CasePostalJournal caseId={15} timeZoneId={timeZoneId} canEdit />);
+    await screen.findByText('По делу пока нет почтовых отправлений.');
+    fireEvent.click(button('Добавить по трек-номеру'));
+    fireEvent.click(button('Вставить строку из чека'));
+    fireEvent.change(screen.getByLabelText('Строка из чека'), { target: { value: 'РПО: 00123456789012' } });
+    view.rerender(<CasePostalJournal caseId={16} timeZoneId={timeZoneId} canEdit />);
+    await screen.findByText('По делу пока нет почтовых отправлений.');
+    fireEvent.click(button('Добавить по трек-номеру'));
+    fireEvent.click(button('Вставить строку из чека'));
+    expect(screen.getByLabelText('Строка из чека')).toHaveProperty('value', '');
+    expect(screen.getByLabelText('Трек-номер или ссылка')).toHaveProperty('value', '');
+    view.rerender(<CasePostalJournal caseId={16} timeZoneId={timeZoneId} canEdit={false} />);
+    await screen.findByText('По делу пока нет почтовых отправлений.');
+    expect(screen.queryByRole('button', { name: 'Добавить по трек-номеру' })).toBeNull();
+    expect(request.mock.calls.some(([, opts]) => opts?.method === 'POST')).toBe(false);
+  });
+
 });
