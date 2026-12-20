@@ -155,6 +155,9 @@ export function archiveReference(operator, adapter) {
   assert.equal(previous.offsitePgRestoreListExitCode, 0);
   assert.equal(previous.archive.sha256, sha256);
   assert.equal(previous.archive.bytes, lstatSync(path).size);
+  if (operator.historyProfile !== undefined) {
+    assert.equal(fileHash(path), sha256, 'Independent rollback archive changed');
+  }
   return { path, sha256 };
 }
 
@@ -174,8 +177,10 @@ export function prepareDelivery(config) {
     return ancestors(path);
   }))];
   validatePrivateRecovery(adapter.inspect(paths), paths, resolve(operator.offsiteRoot));
-  return { ...createPlan({ root: config.root, archive: config.archive, revision: config.sha, operator, env: config.childEnv }),
-    offsiteRoot: resolve(operator.offsiteRoot), reference: archiveReference(operator, adapter) };
+  const reference = archiveReference(operator, adapter);
+  const prepared = createPlan({ root: config.root, archive: config.archive, revision: config.sha, operator, env: config.childEnv });
+  if (prepared.plan.historyTransfer) assert.equal(reference?.sha256, prepared.plan.historyTransfer.rollbackSha256);
+  return { ...prepared, offsiteRoot: resolve(operator.offsiteRoot), reference };
 }
 
 export function validatePrivateRecovery(report, paths, root) {

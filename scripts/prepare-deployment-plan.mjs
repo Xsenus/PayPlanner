@@ -262,6 +262,40 @@ export function qualifiedContext(env, revision, platform = process.platform) {
     needs, backendArtifactId, frontendArtifactId, backendManifestSha256 };
 }
 
+const offsiteProfile = 'offsite-manual-20260922-v1';
+
+// The original inventory contains nanosecond timestamps. Hash its exact bytes,
+// never a JSON round-trip through JavaScript numbers.
+export function validateManualTransfer(operator, history, revision, baselineRevision) {
+  if (!Object.hasOwn(operator, 'historyProfile') && !Object.hasOwn(history, 'manualTransfer')) return undefined;
+  assert.equal(operator.historyProfile, offsiteProfile, 'Explicit operator selection required');
+  assert.equal(history.status, 'verified-complete-base-plus-two-deltas-history');
+  assert.equal(history.qualifiedReleaseSha, revision);
+  assert.equal(history.authorisedCandidate, revision);
+  assert.equal(history.fullDiskReadbackVerifiedInClosedClient, true);
+  assert.deepEqual(history.sourceHardlinkRecords, []);
+  const transfer = history.manualTransfer;
+  assert.equal(transfer.profile, offsiteProfile);
+  assert.equal(transfer.manifestSha256, operator.historyManifestSha256);
+  const original = Buffer.from(transfer.originalManifestBase64, 'base64');
+  assert.equal(original.toString('base64'), transfer.originalManifestBase64);
+  assert.equal(sha256(original), '7b9dddf2b27f55a430e48ab0e895b74947f3863a14179280ee761b84df9beb98');
+  assert.equal(transfer.manualEntriesSha256, '4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654');
+  assert.equal(transfer.archiveSha256, 'af4065316e53683467949f0767612594f84811c46fcc6ba0c6e2b9b403a20205');
+  assert.equal(history.archiveReferences[0].sha256, transfer.archiveSha256);
+  assert.equal(history.previousRecoveryReceipt.sha256, '2702b23997286c896864c652ba61750e1e4821112e06b8dc6ed021e45aaf306c');
+  assert.equal(operator.expectedPreviousRevision, baselineRevision);
+  const stopped = operator.stoppedArchive;
+  assert.match(stopped?.directory ?? '', /^payplanner-deploy-[A-Za-z0-9]{6}$/u, 'Independent rollback archive required');
+  assert.match(stopped.sha256, /^[a-f0-9]{64}$/u);
+  assert.ok(history.archiveReferences.every(row => row.sha256 !== stopped.sha256));
+  if (baselineRevision === release991InstalledRevision) {
+    assert.equal(stopped.sha256, 'fea1a5f836f7aed2f114001b48f4945fe5700ee3a2285d6dac083e13d4fd3872');
+  }
+  return { profile: offsiteProfile, rollbackSha256: stopped.sha256, previousRevision: baselineRevision,
+    manifestSha256: transfer.manifestSha256, releaseSha: revision };
+}
+
 export function createPlan({ root, archive, revision, operator, env = process.env, now = new Date(), platform = process.platform }) {
   const context = qualifiedContext(env, revision, platform);
   assert.equal(operator.authoriseAutomaticMainDelivery, true, 'Private operator authorisation is required');
@@ -321,6 +355,7 @@ export function createPlan({ root, archive, revision, operator, env = process.en
   const history = JSON.parse(historyRaw);
   assert.ok(history.schemaVersion === 2 && history.rootAccepted === true && history.verifiedOutsideVps === true);
   assert.equal(history.currentManifestSha256, operator.historyManifestSha256);
+  const historyTransfer = validateManualTransfer(operator, history, revision, baseline.previousRevision);
   const incremental = history.status === 'verified-complete-base-plus-two-deltas-history';
   assert.equal(history.archiveReferences.length, incremental ? 3 : 2, 'Wrong recovery archive count');
   if (incremental) {
@@ -335,6 +370,16 @@ export function createPlan({ root, archive, revision, operator, env = process.en
     assert.equal(previous.baseManifestSha256, history.baseManifestSha256);
     assert.equal(previous.coverageSha256, history.previousCoverageSha256);
     assert.deepEqual(previous.archiveReferences, history.archiveReferences.slice(0, 2), 'Previous archives differ');
+    if (Object.hasOwn(history, 'retainedDeltaCoverage')) {
+      assert.ok(historyTransfer, 'Retained schedule requires the explicit manual transfer proof');
+      const retained = Object.keys(history.retainedDeltaCoverage).sort();
+      assert.equal(sha256(Buffer.from(JSON.stringify(retained) + '\n')), 'c266ec05a031f3523ac25629b3b498de03acbe17d2244c2706461d35867437e8');
+      for (const name of retained) {
+        assert.equal(history.retainedDeltaCoverage[name], 1);
+        assert.equal(previous.coverage[name], 1);
+        assert.equal(Object.hasOwn(history.coverage, name), false);
+      }
+    }
     for (const [name, index] of Object.entries(history.coverage)) {
       if (index !== 2) assert.equal(previous.coverage[name], index, 'Reused history coverage differs');
     }
@@ -346,7 +391,7 @@ export function createPlan({ root, archive, revision, operator, env = process.en
     assert.equal(fileHash(reference.path), reference.sha256, 'Recovery archive content differs');
   }
   const backupUtc = now.toISOString().slice(0, 19).replaceAll(/[-:]/g, '') + 'Z';
-  const plan = { ...baseline, rootAccepted: true, runAuthorised: true, phase: 'backup',
+  const plan = { ...baseline, ...(historyTransfer ? { historyTransfer } : {}), rootAccepted: true, runAuthorised: true, phase: 'backup',
     status: 'ROOT_ADOPTED_FINAL_DELIVERY', quietWindowAccepted: true,
     releaseSha: revision, backupUtc,
     archive: { sha256: fileHash(archive), bytes: lstatSync(archive).size },
