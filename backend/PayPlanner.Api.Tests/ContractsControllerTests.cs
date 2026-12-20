@@ -724,8 +724,12 @@ public class ContractsControllerTests
         var closedAt = start.AddDays(18);
         var input = new ClientCardContractRequest
         {
-            Number = "CT-CARD", Date = start, StartDate = start, BillingMode = ContractBillingMode.Actual,
-            Status = original, Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            Number = "CT-CARD",
+            Date = start,
+            StartDate = start,
+            BillingMode = ContractBillingMode.Actual,
+            Status = original,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
             TerminationDate = original == ContractStatus.Terminated ? closedAt : null,
             TerminationReason = original == ContractStatus.Terminated ? "Основание" : null,
             TerminationTerms = original == ContractStatus.Terminated ? "Условия" : null,
@@ -771,8 +775,12 @@ public class ContractsControllerTests
         var date = new DateTime(2026, 4, 20);
         var input = new ClientCardContractRequest
         {
-            Number = "CT-CANONICAL", Date = date, BillingMode = ContractBillingMode.Fixed, Amount = 9000m,
-            Status = ContractStatus.Concluded, Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            Number = "CT-CANONICAL",
+            Date = date,
+            BillingMode = ContractBillingMode.Fixed,
+            Amount = 9000m,
+            Status = ContractStatus.Concluded,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
         };
         var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
         var dto = Assert.IsType<ContractDto>(created.Value);
@@ -820,8 +828,11 @@ public class ContractsControllerTests
         var controller = new ContractsController(db, new NoopFormRequirementsService());
         var input = new ClientCardContractRequest
         {
-            Number = "CT-STALE", Title = "Сохранённый", Date = new DateTime(2026, 4, 1),
-            BillingMode = ContractBillingMode.Actual, Status = ContractStatus.Concluded,
+            Number = "CT-STALE",
+            Title = "Сохранённый",
+            Date = new DateTime(2026, 4, 1),
+            BillingMode = ContractBillingMode.Actual,
+            Status = ContractStatus.Concluded,
             Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
         };
         var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
