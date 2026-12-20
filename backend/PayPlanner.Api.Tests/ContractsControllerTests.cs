@@ -679,6 +679,179 @@ public class ContractsControllerTests
     }
 
     [Fact]
+    public async Task Update_RejectsTerminationFromGeneralEditorWithoutWritingOtherEdits()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var request = new UpsertContractRequest
+        {
+            Number = "CT-EDIT-GUARD",
+            Title = "Исходный договор",
+            Date = new DateTime(2026, 4, 20),
+            BillingMode = ContractBillingMode.Fixed,
+            Amount = 25000m,
+            Status = ContractStatus.Concluded,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var id = Assert.IsType<ContractDto>(created.Value).Id;
+
+        request.Title = "Не должно сохраниться";
+        request.Status = ContractStatus.Terminated;
+        var rejected = Assert.IsType<BadRequestObjectResult>((await controller.Update(id, request, default)).Result);
+        Assert.Contains("Расторгнуть", Assert.IsType<string>(rejected.Value));
+
+        var stored = await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == id);
+        Assert.Equal(ContractStatus.Concluded, stored.Status);
+        Assert.Equal("Исходный договор", stored.Title);
+        Assert.Null(stored.TerminationDate);
+        Assert.Null(stored.TerminationTerms);
+    }
+
+    [Theory]
+    [InlineData(ContractStatus.Terminated, ContractStatus.Terminated, true, false)]
+    [InlineData(ContractStatus.Cancelled, ContractStatus.Cancelled, false, true)]
+    [InlineData(ContractStatus.Terminated, ContractStatus.Draft, false, false)]
+    [InlineData(ContractStatus.Cancelled, ContractStatus.Concluded, false, false)]
+    public async Task ClientCardEdit_PreservesOnlyCurrentClosure(
+        string original, string target, bool keepTermination, bool keepCancellation)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var start = new DateTime(2026, 4, 1);
+        var closedAt = start.AddDays(18);
+        var input = new ClientCardContractRequest
+        {
+            Number = "CT-CARD", Date = start, StartDate = start, BillingMode = ContractBillingMode.Actual,
+            Status = original, Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            TerminationDate = original == ContractStatus.Terminated ? closedAt : null,
+            TerminationReason = original == ContractStatus.Terminated ? "Основание" : null,
+            TerminationTerms = original == ContractStatus.Terminated ? "Условия" : null,
+            TerminationFinancialTerms = original == ContractStatus.Terminated ? "Без доплаты" : null,
+            CancelledAt = original == ContractStatus.Cancelled ? closedAt : null,
+            CancelledReason = original == ContractStatus.Cancelled ? "Аннулирован по заявлению" : null,
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
+        var dto = Assert.IsType<ContractDto>(created.Value);
+        input.ClientCardBaseline = new() { Status = original, Version = dto.UpdatedAt ?? dto.CreatedAt };
+        input.Status = target;
+        input.Title = "Изменено";
+        // A forged or stale snapshot of hidden links must not turn this into a financial link edit.
+        input.InvoiceIds = [123456];
+        input.ActIds = [123456];
+        input.PaymentIds = [123456];
+        input.StartDate = null;
+        input.TerminationTerms = "Не заменять сохранённые условия";
+        input.CancelledReason = "Не заменять сохранённое основание";
+        Assert.IsType<OkObjectResult>((await controller.UpdateFromClientCard(dto.Id, input, default)).Result);
+        var stored = await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == dto.Id);
+        Assert.Empty(await db.ContractActs.Where(link => link.ContractId == dto.Id).ToListAsync());
+        Assert.Empty(await db.ContractInvoices.Where(link => link.ContractId == dto.Id).ToListAsync());
+        Assert.Empty(await db.ContractPayments.Where(link => link.ContractId == dto.Id).ToListAsync());
+        Assert.Equal(target, stored.Status);
+        Assert.Equal(start, stored.StartDate);
+        Assert.Equal(keepTermination ? closedAt : (DateTime?)null, stored.TerminationDate);
+        Assert.Equal(keepTermination ? "Основание" : null, stored.TerminationReason);
+        Assert.Equal(keepTermination ? "Условия" : null, stored.TerminationTerms);
+        Assert.Equal(keepTermination ? "Без доплаты" : null, stored.TerminationFinancialTerms);
+        Assert.Equal(keepCancellation ? closedAt : (DateTime?)null, stored.CancelledAt);
+        Assert.Equal(keepCancellation ? "Аннулирован по заявлению" : null, stored.CancelledReason);
+    }
+
+    [Theory]
+    [InlineData(ContractStatus.Concluded)]
+    [InlineData(ContractStatus.Draft)]
+    public async Task ClientCardEdit_DoesNotRewriteCanonicalOnlyDocuments(string target)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var date = new DateTime(2026, 4, 20);
+        var input = new ClientCardContractRequest
+        {
+            Number = "CT-CANONICAL", Date = date, BillingMode = ContractBillingMode.Fixed, Amount = 9000m,
+            Status = ContractStatus.Concluded, Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
+        var dto = Assert.IsType<ContractDto>(created.Value);
+        var invoice = await CreateInvoicePaymentAsync(db, "CT-CANONICAL-INV", date, 6000m);
+        var payment = await CreateStandalonePaymentAsync(db, date, 2400m);
+        var indirect = await CreateStandalonePaymentAsync(db, date, 75m);
+        indirect.InvoiceId = invoice.InvoiceId;
+        invoice.ContractId = dto.Id;
+        payment.ContractId = dto.Id;
+        await db.SaveChangesAsync();
+
+        input.ClientCardBaseline = new() { Status = dto.Status, Version = dto.UpdatedAt ?? dto.CreatedAt };
+        input.Status = target;
+        input.Title = "Новое название";
+        input.Amount = 3000m;
+        // The canonical invoice must count even though the compact form sends no linked document IDs.
+        var rejected = Assert.IsType<ObjectResult>((await controller.UpdateFromClientCard(dto.Id, input, default)).Result);
+        var details = Assert.IsType<ValidationProblemDetails>(rejected.Value);
+        Assert.Contains("Сумма привязанных счетов превышает сумму договора.", details.Errors[nameof(input.Amount)]);
+        controller = new ContractsController(db, new NoopFormRequirementsService());
+        input.Amount = 9000m;
+        Assert.IsType<OkObjectResult>((await controller.UpdateFromClientCard(dto.Id, input, default)).Result);
+        Assert.Equal(dto.Id, await db.Payments.AsNoTracking().Where(row => row.Id == invoice.Id).Select(row => row.ContractId).SingleAsync());
+        Assert.Equal(dto.Id, await db.Payments.AsNoTracking().Where(row => row.Id == payment.Id).Select(row => row.ContractId).SingleAsync());
+        var storedIndirect = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == indirect.Id);
+        Assert.Null(storedIndirect.ContractId);
+        Assert.Equal(invoice.InvoiceId, storedIndirect.InvoiceId);
+        Assert.Empty(await db.ContractInvoices.Where(row => row.ContractId == dto.Id).ToListAsync());
+        Assert.Empty(await db.ContractPayments.Where(row => row.ContractId == dto.Id).ToListAsync());
+        var stored = await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == dto.Id);
+        Assert.Equal(target, stored.Status);
+        Assert.Equal(input.Title, stored.Title);
+    }
+
+    [Theory]
+    [InlineData("no-baseline")]
+    [InlineData("stale-status")]
+    [InlineData("stale-version")]
+    [InlineData("direct-termination")]
+    [InlineData("concurrent-termination")]
+    public async Task ClientCardEdit_RejectsInvalidOrStaleRequestBeforeWriting(string reason)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var input = new ClientCardContractRequest
+        {
+            Number = "CT-STALE", Title = "Сохранённый", Date = new DateTime(2026, 4, 1),
+            BillingMode = ContractBillingMode.Actual, Status = ContractStatus.Concluded,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(input, default)).Result);
+        var dto = Assert.IsType<ContractDto>(created.Value);
+        var version = dto.UpdatedAt ?? dto.CreatedAt;
+        input.ClientCardBaseline = reason == "no-baseline" ? null : new()
+        {
+            Status = reason == "stale-status" ? ContractStatus.Draft : ContractStatus.Concluded,
+            Version = reason == "stale-version" ? version.AddMinutes(-1) : version,
+        };
+        if (reason == "concurrent-termination")
+        {
+            // A second editor finished the workflow after this form opened.
+            await db.Contracts.Where(row => row.Id == dto.Id).ExecuteUpdateAsync(update => update
+                .SetProperty(row => row.Status, ContractStatus.Terminated)
+                .SetProperty(row => row.TerminationTerms, "Новое соглашение")
+                .SetProperty(row => row.UpdatedAt, version.AddMinutes(1)));
+        }
+        input.Title = "Устаревшая форма";
+        input.Status = reason == "direct-termination" ? ContractStatus.Terminated : ContractStatus.Draft;
+        var response = (await controller.UpdateFromClientCard(dto.Id, input, default)).Result;
+        if (reason is "no-baseline" or "direct-termination") Assert.IsType<BadRequestObjectResult>(response);
+        else Assert.IsType<ConflictObjectResult>(response);
+        var stored = await db.Contracts.AsNoTracking().SingleAsync(row => row.Id == dto.Id);
+        Assert.Equal("Сохранённый", stored.Title);
+        Assert.Equal(reason == "concurrent-termination" ? ContractStatus.Terminated : ContractStatus.Concluded, stored.Status);
+        Assert.Equal(reason == "concurrent-termination" ? "Новое соглашение" : null, stored.TerminationTerms);
+    }
+
+    [Fact]
     public async Task Terminate_StoresTermsAndUpdatesStatus()
     {
         await using var db = await CreateContextAsync();

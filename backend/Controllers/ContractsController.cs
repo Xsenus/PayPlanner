@@ -1684,11 +1684,27 @@ public partial class ContractsController : ControllerBase
         }, ct);
     }
 
+    [HttpPut("{id:int}/client-card")]
+    public Task<ActionResult<ContractDto>> UpdateFromClientCard(int id, [FromBody] ClientCardContractRequest request, CancellationToken ct)
+        => Update(id, request, ct);
+
     [HttpPut("{id:int}")]
     public async Task<ActionResult<ContractDto>> Update(int id, [FromBody] UpsertContractRequest request, CancellationToken ct)
     {
-        var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
-        if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
+        var compact = request as ClientCardContractRequest;
+        if (compact is not null)
+        {
+            // The compact form does not edit document links. Lock and read them from this contract,
+            // not from a previously loaded client list or arbitrary IDs in the submitted payload.
+            request.ActIds = [];
+            request.InvoiceIds = [];
+            request.PaymentIds = [];
+        }
+        if (compact is null)
+        {
+            var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
+            if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
+        }
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
 
         var visibility = await ResolveContractsVisibilityAsync(ct);
@@ -1718,6 +1734,34 @@ public partial class ContractsController : ControllerBase
                 .Include(c => c.ContractActs).Include(c => c.ContractInvoices).Include(c => c.ContractPayments)
                 .FirstOrDefaultAsync(c => c.Id == id, ct);
             if (contract is null) return NotFound();
+
+            if (compact is not null)
+            {
+                var baseline = compact.ClientCardBaseline;
+                if (baseline?.Version is null || !ContractStatus.IsValid(baseline.Status))
+                    return BadRequest(new { message = "Не удалось подтвердить исходную версию договора. Откройте его заново." });
+                var version = ContractDomainService.NormalizeUtcInstant(contract.UpdatedAt ?? contract.CreatedAt);
+                if (baseline.Version.Value.UtcDateTime != version || !string.Equals(baseline.Status, contract.Status, StringComparison.Ordinal))
+                    return Conflict(new { message = "Договор изменился. Ваши правки не записаны. Скопируйте нужные изменения и откройте договор заново." });
+
+                // Use the same canonical + legacy projection as the registry for validation only.
+                // A compact edit never reconciles or materializes financial associations.
+                var relations = new ContractDto { Id = contract.Id };
+                await ApplyFinancialSummariesAsync([relations], ct);
+                request.ActIds = relations.ActIds.ToList();
+                request.InvoiceIds = relations.InvoiceIds.ToList();
+                request.PaymentIds = relations.PaymentIds.ToList();
+                request.StartDate = contract.StartDate;
+                var keepStatus = (NormalizeContractStatusOrNull(request.Status) ?? contract.Status) == contract.Status;
+                request.TerminationDate = keepStatus ? contract.TerminationDate : null;
+                request.TerminationTerms = keepStatus ? contract.TerminationTerms : null;
+                request.TerminationReason = keepStatus ? contract.TerminationReason : null;
+                request.TerminationFinancialTerms = keepStatus ? contract.TerminationFinancialTerms : null;
+                request.CancelledAt = keepStatus ? contract.CancelledAt : null;
+                request.CancelledReason = keepStatus ? contract.CancelledReason : null;
+                var missingUpdate = await _formRequirements.GetMissingFieldsAsync("contracts", request, ct);
+                if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
+            }
 
             var originalStatus = contract.Status;
             var originalValidUntil = contract.ValidUntil;
@@ -1765,8 +1809,8 @@ public partial class ContractsController : ControllerBase
             contract.IsOpenEnded = normalized.IsOpenEnded;
             contract.Amount = normalized.Amount;
             contract.Date = ContractDomainService.NormalizeLocalDate(request.Date);
-            contract.StartDate = ContractDomainService.NormalizeLocalDate(request.StartDate);
             contract.ValidUntil = normalized.ValidUntil;
+            contract.StartDate = ContractDomainService.NormalizeLocalDate(request.StartDate);
             contract.TerminationDate = ContractDomainService.NormalizeLocalDate(request.TerminationDate);
             contract.TerminationReason = Normalize(request.TerminationReason);
             contract.TerminationTerms = Normalize(request.TerminationTerms);
@@ -1777,10 +1821,13 @@ public partial class ContractsController : ControllerBase
 
             SyncClientLinks(contract, normalized.Clients);
             SyncLegalEntityLinks(contract, normalized.LegalEntities);
-            SyncLinks(contract.ContractActs, normalized.ActIds, id, actId => new ContractAct { ContractId = id, ActId = actId }, (l, v) => l.ActId == v);
-            SyncLinks(contract.ContractInvoices, normalized.InvoiceIds, id, invoiceId => new ContractInvoice { ContractId = id, InvoiceId = invoiceId }, (l, v) => l.InvoiceId == v);
-            SyncLinks(contract.ContractPayments, normalized.PaymentIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
-            await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            if (compact is null)
+            {
+                SyncLinks(contract.ContractActs, normalized.ActIds, id, actId => new ContractAct { ContractId = id, ActId = actId }, (l, v) => l.ActId == v);
+                SyncLinks(contract.ContractInvoices, normalized.InvoiceIds, id, invoiceId => new ContractInvoice { ContractId = id, InvoiceId = invoiceId }, (l, v) => l.InvoiceId == v);
+                SyncLinks(contract.ContractPayments, normalized.PaymentIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
+                await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            }
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             _db.ChangeTracker.Clear();
