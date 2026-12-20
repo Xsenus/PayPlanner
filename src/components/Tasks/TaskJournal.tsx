@@ -6641,28 +6641,62 @@ export function TaskJournal({
   };
 
   const handleCalendarTaskResize = async (task: TaskJournalItem, deltaMinutes: -15 | 15) => {
-    if (calendarMovingTaskId !== null) return;
+    if (!taskSettingsReady || offlineCalendarSnapshot || calendarMovingTaskId !== null) return;
+    const heading = 'Календарь задач';
     if (isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)) {
-      toast.error('Исполнитель не может менять длительность задачи напрямую.', 'Календарь задач');
+      toast.error('Исполнитель не может менять длительность задачи напрямую.', heading);
       openTaskEditor(task, { syncRoute: true });
       return;
     }
 
-    const nextDuration = normalizeTaskDuration((task.plannedDurationMinutes ?? 60) + deltaMinutes);
-    if (nextDuration === normalizeTaskDuration(task.plannedDurationMinutes)) {
+    const currentDuration = normalizeTaskDuration(task.plannedDurationMinutes);
+    const nextDuration = normalizeTaskDuration(currentDuration + deltaMinutes);
+    if (nextDuration === currentDuration) return;
+    const revision = permissionSnapshotRef.current.revision;
+    if (revision !== permissionSnapshotRef.current.applied) {
+      toast.error('Обновляются права доступа. Повторите изменение после обновления календаря.', heading);
       return;
     }
 
+    // Перенос и изменение длительности используют одного владельца: два клика не отправят две записи.
+    const resize = beginCalendarMove(String(task.id));
+    if (!resize) return;
+    const read = new AbortController();
+    const isCurrent = () => resize.isCurrent() && permissionSnapshotRef.current.revision === revision;
     setCalendarResizingTaskId(task.id);
     try {
+      let conflict: TaskJournalItem | null = null;
+      if (nextDuration > currentDuration) {
+        calendarMoveRead.current = read;
+        conflict = await findTaskScheduleConflict({ ...task, plannedDurationMinutes: nextDuration },
+          task.dueAt, shouldUseCalendarVisibility, read.signal);
+        if (!isCurrent() || read.signal.aborted) return;
+        calendarMoveRead.current = null;
+      }
+      const namedConflict = conflict && calendarTasks.some(item => item.id === conflict.id);
+      if (conflict && calendarConflictPolicy === 'block') {
+        toast.error(namedConflict
+          ? `Увеличение длительности заблокировано: задача пересекается с "${conflict.title}".`
+          : 'Увеличение длительности заблокировано: в это время исполнитель занят.', heading);
+        return;
+      }
+
       await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { plannedDurationMinutes: nextDuration }));
-      toast.success('Длительность задачи обновлена.', 'Календарь задач');
+      if (!isCurrent()) return;
+      toast.success(!conflict ? 'Длительность задачи обновлена.' : namedConflict
+        ? `Длительность обновлена, но задача пересекается с "${conflict.title}".`
+        : 'Длительность обновлена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
-      emitTaskChange();
+      if (isCurrent()) emitTaskChange();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось изменить длительность задачи.'), 'Календарь задач');
+      if (!isCurrent() || read.signal.aborted) return;
+      toast.error(calendarMoveRead.current === read
+        ? 'Не удалось проверить занятость исполнителей. Длительность не изменена. Повторите попытку.'
+        : extractDisplayErrorMessage(error, 'Не удалось изменить длительность задачи.'), heading);
     } finally {
+      if (calendarMoveRead.current === read) calendarMoveRead.current = null;
       setCalendarResizingTaskId(null);
+      resize.finish();
     }
   };
 

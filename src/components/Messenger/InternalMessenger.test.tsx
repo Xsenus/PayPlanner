@@ -107,6 +107,32 @@ describe('InternalMessenger', () => {
     chatApiMock.getSendStatus.mockRejectedValue(new Error('Отправка не найдена.'));
   });
 
+
+  it('opens the requested chat from the current accessible list, not the first one', async () => {
+    const other = { ...thread, id: 33, name: 'Другой доступный чат' };
+    chatApiMock.getThreads.mockResolvedValue([other, thread]);
+
+    render(<InternalMessenger initialThreadId={thread.id} />);
+    await screen.findByText('документ');
+    expect(chatApiMock.getMessages.mock.calls.map(([id]) => id)).toEqual([thread.id]);
+    const refresh = connectionMock.on.mock.calls.find(([event]) => event === 'taskJournalChanged')?.[1];
+    expect(refresh).toBeTypeOf('function');
+    chatApiMock.getThreads.mockResolvedValue([other]);
+    await act(async () => { refresh?.(); });
+    await waitFor(() => expect(screen.queryByText('документ')).toBeNull());
+    expect(chatApiMock.getMessages.mock.calls.map(([id]) => id)).toEqual([thread.id]);
+    expect(screen.getByText('Выберите чат или создайте новый')).toBeTruthy();
+  });
+
+  it('does not load any conversation when an explicitly requested chat is missing from the accessible list', async () => {
+    render(<InternalMessenger initialThreadId={33} />);
+    await screen.findByText(thread.name, { exact: true });
+
+    expect(chatApiMock.getMessages).not.toHaveBeenCalled();
+    expect(chatApiMock.getHistoryVisibility).not.toHaveBeenCalled();
+    expect(screen.queryByText('документ')).toBeNull();
+  });
+
   it.each(['confirmed', 'wrong-key', 'legacy'] as const)('keeps lost-response identity only after owned status confirmation: %s', async (outcome) => {
     const key = '9914bb8f-e85a-4cc8-a4a1-b6d8eef2cc1c';
     sessionStorage.setItem('payplanner.chatDraft.v1.7.12', 'Сохранённый ответ');

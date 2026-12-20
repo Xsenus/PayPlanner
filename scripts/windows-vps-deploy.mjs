@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
-  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
+  release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
 
 export const linuxFiles = Object.freeze([
@@ -43,6 +43,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.988-installed.json',
   'deployment-baseline-1.14.989-installed.json',
   'deployment-baseline-1.14.990-installed.json',
+  'deployment-baseline-1.14.991-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-stopped-delta.py', 'deploy-stopped-delta.test.py',
@@ -154,6 +155,9 @@ export function archiveReference(operator, adapter) {
   assert.equal(previous.offsitePgRestoreListExitCode, 0);
   assert.equal(previous.archive.sha256, sha256);
   assert.equal(previous.archive.bytes, lstatSync(path).size);
+  if (operator.historyProfile !== undefined) {
+    assert.equal(fileHash(path), sha256, 'Independent rollback archive changed');
+  }
   return { path, sha256 };
 }
 
@@ -173,8 +177,10 @@ export function prepareDelivery(config) {
     return ancestors(path);
   }))];
   validatePrivateRecovery(adapter.inspect(paths), paths, resolve(operator.offsiteRoot));
-  return { ...createPlan({ root: config.root, archive: config.archive, revision: config.sha, operator, env: config.childEnv }),
-    offsiteRoot: resolve(operator.offsiteRoot), reference: archiveReference(operator, adapter) };
+  const reference = archiveReference(operator, adapter);
+  const prepared = createPlan({ root: config.root, archive: config.archive, revision: config.sha, operator, env: config.childEnv });
+  if (prepared.plan.historyTransfer) assert.equal(reference?.sha256, prepared.plan.historyTransfer.rollbackSha256);
+  return { ...prepared, offsiteRoot: resolve(operator.offsiteRoot), reference };
 }
 
 export function validatePrivateRecovery(report, paths, root) {
@@ -349,7 +355,7 @@ export async function deploy(config, options = {}) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
       const securityInstalled = [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
-        release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision].includes(prepared.plan.previousRevision);
+        release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
           prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
         controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');

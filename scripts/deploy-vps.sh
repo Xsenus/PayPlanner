@@ -89,6 +89,7 @@ if current_baseline:
         'f337f41e23368ac423eadbe6d196bfcc183748cb':'e64deaa3b51412019157e6ff6d70e4d61eaedcc38eb7acf88b86f7f82113ccb1',
         '169662a38ed735e0ba558228165a4453b68e199b':'cc573da98a8af20632278767802a05084d0a26d677f242e3feb927cb51feb12a',
         '738954ecf0baa2a78277e3680e1a4716668ceb75':'4d2a400daa1608e2f16c589c9788285b6366056ef318039fe7ea8c349b96c962',
+        'e9fbf827844451d0f3cbafc27d3f4e59ee1ad080':'6fb04e50a13ebc442a8bd494f7ba165a4dac3ffafcfd5c333fb8b253b436b36e',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -124,10 +125,34 @@ need(len(hm['entries'])==h['sourceEntryCount'] and sum(e['kind']=='file' for e i
 need(set(h['coverage'])=={e['path'] for e in hm['entries']} and all(type(v) is int and 0<=v<len(refs) for v in h['coverage'].values()),'History coverage differs')
 if incremental:
     need(h['qualifiedReleaseSha']==rev and h['authorisedCandidate']==rev,'Incremental recovery release differs')
-    need(len({a['sha256'] for a in refs})==3 and set(h['coverage'].values())=={0,1,2},'All three independent archives required')
+    indices=set(h['coverage'].values())
+    need(len({a['sha256'] for a in refs})==3,'All three independent archives required')
     need(all(h['coverage'][e['path']]==2 for e in hm['entries'] if e['kind']=='directory'),'Directory metadata must be refreshed')
     need(all(re.fullmatch('[a-f0-9]{64}',v) for v in [h['baseManifestSha256'],h['previousManifestSha256'],h['previousCoverageSha256'],h['previousRecoveryReceipt']['sha256']]),'Missing previous recovery proof')
     need(len(h['archives'])==3 and all(all(ref[k]==info[k] for k in ('sha256','bytes','entryCount')) for ref,info in zip(refs,h['archives'])),'Archive evidence differs')
+profile='legacy'
+if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in h:
+    import base64,runpy
+    rules=runpy.run_path(history_path)
+    profile=rules['PROFILE']
+    check=c['historyTransfer']
+    transfer=h['manualTransfer']
+    need(incremental and transfer['profile']==check['profile']==profile,'Explicit transfer profile required')
+    need(check['previousRevision']==old and check['releaseSha']==rev,'Transfer revision mismatch')
+    need(transfer['manifestSha256']==check['manifestSha256']==h['currentManifestSha256'],'Unreviewed transfer source')
+    need(h['previousRecoveryReceipt']['sha256']=='2702b23997286c896864c652ba61750e1e4821112e06b8dc6ed021e45aaf306c','Wrong prior recovery point')
+    need(transfer['archiveSha256']==refs[0]['sha256']==rules['BASE_TAR'],'Wrong manual backup archive')
+    need(transfer['manualEntriesSha256']==rules['MANUAL_DIGEST'] and h['sourceHardlinkRecords']==[],'Manual transfer differs')
+    need(re.fullmatch('[a-f0-9]{64}',check['rollbackSha256']) and all(check['rollbackSha256']!=a['sha256'] for a in refs),'Separate rollback required')
+    if old=='e9fbf827844451d0f3cbafc27d3f4e59ee1ad080':
+        need(check['rollbackSha256']=='fea1a5f836f7aed2f114001b48f4945fe5700ee3a2285d6dac083e13d4fd3872','Wrong 991 rollback archive')
+    rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
+    if 'retainedDeltaCoverage' in h:
+        need(indices=={0,2},'Unexpected extra coverage')
+        retained=h['retainedDeltaCoverage']
+        rules['validate_retained_delta'](retained,{row['path']:row for row in hm['entries']},h['previousManifestSha256'],refs[1]['sha256'])
+        indices.update(retained.values())
+if incremental:need(indices=={0,1,2},'All three archives must be covered')
 coverage=(json.dumps(h['coverage'],ensure_ascii=True,sort_keys=True,separators=(',',':'))+'\n').encode('ascii')
 need(hashlib.sha256(coverage).hexdigest()==h['coverageSha256'],'History coverage checksum differs')
 q=read(pin(c['qualificationReceipt']))
@@ -145,10 +170,10 @@ need(q['expectedReleaseSeeds']==c['expectedReleaseSeeds'],'Only the reviewed new
 if len(admitted_ids)==18 or current_baseline:
     need(q.get('activeReleaseJsonSha256')==c['expectedReleaseCatalogSha256'] and q['backendPackageFiles'].get('AppReleases/releases.json')==c['expectedReleaseCatalogSha256'],'Qualified candidate catalog binding differs')
 if phase=='install':pin(c['offsiteReceipt'])
-print('|'.join([rev,old,c['backupUtc'],c['archive']['sha256'],str(c['archive']['bytes']),c['expectedApiSha256'],c['expectedPreviousApiSha256'],c['expectedMigrationsSha256'],str(c['minimumRemainingBytes']),c['expectedPreviousMigrationsSha256']]))
+print('|'.join([rev,old,c['backupUtc'],c['archive']['sha256'],str(c['archive']['bytes']),c['expectedApiSha256'],c['expectedPreviousApiSha256'],c['expectedMigrationsSha256'],str(c['minimumRemainingBytes']),c['expectedPreviousMigrationsSha256'],profile]))
 PY
 )" || exit 65
-IFS='|' read -r REV OLD BACKUP_UTC ARCHIVE_SHA ARCHIVE_BYTES API_SHA OLD_API_SHA MIGRATIONS_SHA RESERVE OLD_MIGRATIONS_SHA <<< "$CONFIG_VALUES"
+IFS='|' read -r REV OLD BACKUP_UTC ARCHIVE_SHA ARCHIVE_BYTES API_SHA OLD_API_SHA MIGRATIONS_SHA RESERVE OLD_MIGRATIONS_SHA HISTORY_PROFILE <<< "$CONFIG_VALUES"
 SERVICE=payplanner.service
 APP=/opt/payplanner/app
 BE=/opt/payplanner/app/backend
@@ -388,7 +413,13 @@ PY
 }
 history_check() {
   # The exact pinned helper owns canonical encoding/metadata semantics.
-  python3 "$HISTORY_PROOF" "$1" && cmp -s "$HERE/history-manifest.json" "$1"
+  local args=()
+  case "$HISTORY_PROFILE" in
+    legacy) ;;
+    offsite-manual-20260922-v1) args+=("--$HISTORY_PROFILE") ;;
+    *) return 1 ;;
+  esac
+  python3 "$HISTORY_PROOF" "$1" "${args[@]}" && cmp -s "$HERE/history-manifest.json" "$1"
 }
 public_check() {
   # Reuse the existing verifier HTTP/hash checks while the existing startup ERR/HUP HALT stays armed.

@@ -1,5 +1,6 @@
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 let sharedTimezoneTestSession: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { sharedTimezoneTestSession = documentCopyTestSession(); });
@@ -113,6 +114,121 @@ describe('NotificationCenter', () => {
     apiMock.snoozeUserNotification.mockImplementation(async (id: number) =>
       createNotification({ id, snoozedUntil: '2026-06-07T10:30:00Z' }));
     apiMock.markCaseActivity.mockResolvedValue({});
+  });
+
+
+  it.each([
+    { type: 'chatMessage', taskId: null },
+    { type: 'chatMention', taskId: 81 },
+    { type: 'chatReply', taskId: 81 },
+    { type: 'chatNoReplyReminder', taskId: null },
+  ])('opens the exact internal thread for $type without changing the task action', async ({ type, taskId }) => {
+    const item = createNotification({
+      type,
+      title: 'Уведомление из чата',
+      objectType: 'internalChat',
+      objectId: 12,
+      taskId,
+      metadataJson: JSON.stringify({ threadId: 900, messageId: 22 }),
+    });
+    const onOpenChat = vi.fn();
+    const onOpenTask = vi.fn();
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenChat={onOpenChat} onOpenTask={onOpenTask} />);
+
+    await screen.findByText(item.title);
+    fireEvent.click(screen.getByRole('button', { name: 'К чату' }));
+    expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(12);
+    expect(onOpenTask).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(item.id, { suppressAuthSessionExpired: true });
+
+    if (taskId !== null) {
+      fireEvent.click(screen.getByRole('button', { name: 'К задаче' }));
+      expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(taskId);
+    } else {
+      expect(screen.queryByRole('button', { name: 'К задаче' })).toBeNull();
+    }
+  });
+
+  it.each([
+    { objectType: 'task', objectId: 12 },
+    { objectType: 'internalChat', objectId: null },
+    { objectType: 'internalChat', objectId: 0 },
+    { objectType: 'internalChat', objectId: 1.5 },
+  ])('does not open a chat from an unrelated or invalid object: $objectType/$objectId', async ({ objectType, objectId }) => {
+    const item = createNotification({
+      type: 'chatMessage',
+      objectType,
+      objectId,
+      taskId: null,
+      metadataJson: JSON.stringify({ threadId: 12 }),
+    });
+    const onOpenChat = vi.fn();
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenChat={onOpenChat} />);
+
+    await screen.findByText(item.title);
+    expect(screen.queryByRole('button', { name: 'К чату' })).toBeNull();
+    expect(onOpenChat).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
+  it('opens a read chat notification without acknowledging it again', async () => {
+    const item = createNotification({ type: 'chatReply', objectType: 'internalChat', objectId: 12, taskId: null, isRead: true });
+    const onOpenChat = vi.fn();
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenChat={onOpenChat} />);
+
+    await screen.findByText(item.title);
+    fireEvent.click(screen.getByRole('button', { name: 'К чату' }));
+    expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(12);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
+
+  it.each([
+    ['Enter', '{Enter}'],
+    ['Space', '[Space]'],
+  ])('opens the chat exactly once when its own button has focus and receives %s', async (_label, key) => {
+    const item = createNotification({
+      type: 'chatMention', title: 'Упоминание для клавиатуры', objectType: 'internalChat', objectId: 12, taskId: 81,
+    });
+    const onOpenChat = vi.fn();
+    const onOpenTask = vi.fn();
+    const user = userEvent.setup();
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenChat={onOpenChat} onOpenTask={onOpenTask} />);
+
+    const chat = await screen.findByRole('button', { name: 'К чату' });
+    chat.focus();
+    expect(document.activeElement).toBe(chat);
+    await user.keyboard(key);
+    expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(12);
+    expect(onOpenTask).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(item.id, { suppressAuthSessionExpired: true });
+  });
+
+  it.each([
+    ['Enter', '{Enter}'],
+    ['Space', '[Space]'],
+  ])('marks a notification read without navigating when its row has focus and receives %s', async (_label, key) => {
+    const item = createNotification({
+      type: 'chatReply', title: 'Ответ для клавиатуры', objectType: 'internalChat', objectId: 12, taskId: 81,
+    });
+    const onOpenChat = vi.fn();
+    const onOpenTask = vi.fn();
+    const user = userEvent.setup();
+    apiMock.getUserNotifications.mockResolvedValue(createPage([item]));
+    render(<NotificationCenter onOpenChat={onOpenChat} onOpenTask={onOpenTask} />);
+
+    const row = (await screen.findByText(item.title)).closest('article');
+    expect(row).not.toBeNull();
+    row?.focus();
+    expect(document.activeElement).toBe(row);
+    await user.keyboard(key);
+    expect(onOpenChat).not.toHaveBeenCalled();
+    expect(onOpenTask).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(item.id);
   });
 
   it('lists SMS and MAX among channels affected by personal quiet hours', async () => {

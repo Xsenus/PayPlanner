@@ -78,6 +78,15 @@ class DeliveryAdmissionTests(unittest.TestCase):
     def test_actual_admission_body_accepts_a_complete_synthetic_ci_delivery(self):
         self.assertTrue(self.admission().stdout.startswith(self.revision+'|'))
 
+    def test_transfer_cannot_be_inferred_from_a_receipt_or_plan_alone(self):
+        self.assertTrue(self.admission().stdout.rstrip().endswith('|legacy'))
+        self.history['manualTransfer'] = {'profile': 'offsite-manual-20260922-v1'}
+        self.admission(1)
+        self.plan['historyTransfer'] = self.history.pop('manualTransfer')
+        self.admission(1)
+        self.history['manualTransfer'] = self.plan['historyTransfer']
+        self.admission(1)
+
     def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
         self.history_manifest['entries'].append(dict(path='new.backup', kind='file'))
         self.history['currentManifestSha256'] = self.write('history-manifest.json', self.history_manifest)
@@ -537,6 +546,11 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         self.check_installed_admits_reviewed_catalog('1.14.990', '1.14.991', 1, migration_count=274)
+
+    def test_calendar_filter_installation_admits_only_the_992_catalog_and_seed(self):
+        for name in ('deploy-security-center-review.json', 'deploy-security-center-delta.json'):
+            (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        self.check_installed_admits_reviewed_catalog('1.14.991', '1.14.992', 2, migration_count=274)
 
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.982', '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50', '1.14.981')

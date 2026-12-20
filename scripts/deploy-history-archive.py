@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import stat
 import tarfile
 
@@ -28,7 +29,7 @@ def canonical(value):
     return (json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
 
 
-def parse_manifest(raw):
+def parse_manifest(raw, *, transfer_anchor=None):
     manifest = json.loads(raw)
     require(canonical(manifest) == raw and set(manifest) == {'schemaVersion', 'root', 'entries'}, 'Noncanonical history manifest')
     require(type(manifest['schemaVersion']) is int and manifest['schemaVersion'] == 1 and manifest['root'] == ROOT, 'Wrong history root/schema')
@@ -52,15 +53,20 @@ def parse_manifest(raw):
             require(isinstance(entry['sha256'], str) and re.fullmatch('[a-f0-9]{64}', entry['sha256']), 'History file hash')
         found[name] = entry
     require(found.get('.', {}).get('kind') == 'directory', 'Missing history root')
-    require(found.get(KNOWN_HARDLINK, {}).get('nlink') == 3, 'Missing known historical hardlink record')
+    if transfer_anchor is None:
+        require(found.get(KNOWN_HARDLINK, {}).get('nlink') == 3, 'Missing known historical hardlink record')
+    else:
+        helper = runpy.run_path(str(Path(__file__).with_name('deploy-history-source-proof.py')))
+        helper['validate_transfer'](transfer_anchor, entries)
     for name in found:
         parent = name.rpartition('/')[0] or '.'
         require(name == '.' or found.get(parent, {}).get('kind') == 'directory', 'Missing history parent directory')
     return found
 
 
-def plan_history(base_raw, current_raw):
-    base, current = parse_manifest(base_raw), parse_manifest(current_raw)
+def plan_history(base_raw, current_raw, *, transfer_anchor=None):
+    base = parse_manifest(base_raw)
+    current = parse_manifest(current_raw, transfer_anchor=transfer_anchor)
     # Every current directory is transferred again, including changed timestamps
     # and ACLs. Only byte- AND metadata-identical ordinary files may be reused.
     reused = {name for name, entry in current.items() if entry['kind'] == 'file' and base.get(name) == entry}
@@ -195,15 +201,32 @@ def verify_complete_history(base_raw, current_raw, after_raw, base_archive, delt
 def verify_incremental_history(base_raw, previous_raw, previous_after, current_raw, after_raw,
                                base_archive, previous_archive, delta_archive,
                                expected_base_sha, expected_previous_sha, expected_delta_sha,
-                               reviewed_previous, reviewed_changes):
+                               reviewed_previous, reviewed_changes, *, transfer_anchor=None):
     """Extend one fully reverified two-archive recovery point by one native TAR."""
     require(current_raw == after_raw, 'Source history changed during transfer')
-    plan = plan_history(previous_raw, current_raw)
+    plan = plan_history(previous_raw, current_raw, transfer_anchor=transfer_anchor)
     require(reviewed_changes == plan['currentManifestSha256'], 'Exact current manifest review required')
     require(reviewed_previous == plan['baseManifestSha256'], 'Exact previous manifest review required')
     prior = verify_complete_history(base_raw, previous_raw, previous_after, base_archive, previous_archive,
                                     expected_base_sha, expected_previous_sha, reviewed_previous)
-    current = parse_manifest(current_raw)
+    current = parse_manifest(current_raw, transfer_anchor=transfer_anchor)
+    transfer = {}
+    if transfer_anchor is not None:
+        helper = runpy.run_path(str(Path(__file__).with_name('deploy-history-source-proof.py')))
+        require(prior['archives'][0]['sha256'] == helper['BASE_TAR'], 'Unreviewed manual archive')
+        # verify_complete_history has re-read both TARs and matched every entry, including xattrs.
+        base = parse_manifest(base_raw)
+        manual = [row for name, row in base.items() if helper['manual_member'](name)]
+        require(hashlib.sha256(canonical(manual)).hexdigest() == helper['MANUAL_DIGEST']
+                and all(prior['coverage'].get(row['path']) == 0 for row in manual if row['kind'] == 'file'),
+                'Manual backup differs from verified base')
+        transfer = dict(sourceHardlinkRecords=[], manualTransfer={
+            'profile': helper['PROFILE'],
+            'originalManifestBase64': base64.b64encode(transfer_anchor).decode('ascii'),
+            'manualEntriesSha256': helper['MANUAL_DIGEST'],
+            'archiveSha256': helper['BASE_TAR'],
+            'manifestSha256': plan['currentManifestSha256'],
+        })
     delta = verify_archive(delta_archive, {name: current[name] for name in plan['deltaPaths']})
     require(delta['sha256'] == expected_delta_sha, 'Native delta archive hash differs')
     archives = [*prior['archives'], delta]
@@ -214,10 +237,18 @@ def verify_incremental_history(base_raw, previous_raw, previous_after, current_r
     for name in plan['deltaPaths']:
         require(name not in coverage, 'Overlapping history coverage')
         coverage[name] = 2
-    require(set(coverage) == set(current) and set(coverage.values()) == {0, 1, 2},
+    indices = set(coverage.values())
+    if transfer_anchor is not None and indices == {0, 2}:
+        previous = parse_manifest(previous_raw)
+        retained = {name: index for name, index in prior['coverage'].items()
+                    if index == 1 and previous[name]['kind'] == 'file'}
+        helper['validate_retained_delta'](retained, current, prior['currentManifestSha256'], expected_previous_sha)
+        transfer['retainedDeltaCoverage'] = retained
+        indices.update(retained.values())
+    require(set(coverage) == set(current) and indices == {0, 1, 2},
             'Incomplete incremental coverage or redundant archive')
     return {
-        **prior, 'status': 'verified-complete-base-plus-two-deltas-history',
+        **prior, **transfer, 'status': 'verified-complete-base-plus-two-deltas-history',
         'previousManifestSha256': prior['currentManifestSha256'],
         'previousCoverageSha256': prior['coverageSha256'],
         'currentManifestSha256': plan['currentManifestSha256'],
