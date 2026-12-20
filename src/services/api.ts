@@ -4230,7 +4230,8 @@ export class ApiService {
   }
 
   async updateContract(id: number, payload: ContractInput) {
-    return this.request<Contract>(`/contracts/${id}`, {
+    const path = payload.clientCardBaseline ? `/contracts/${id}/client-card` : `/contracts/${id}`;
+    return this.request<Contract>(path, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
@@ -8096,6 +8097,20 @@ export class ApiService {
       fileName: parseContentDispositionFileName(response.headers.get('content-disposition')) ??
         `cases-registry${selectedIds ? '-selected' : ''}.${extension}`,
     };
+  }
+
+  async getTaskPlanningPrintSettings(options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ showGeneratedAt: boolean }>('/tasks/planning/print/settings', {
+      signal: options?.signal,
+      cache: 'no-store',
+    });
+  }
+
+  async updateTaskPlanningPrintSettings(payload: { showGeneratedAt: boolean }) {
+    return this.request<{ showGeneratedAt: boolean }>('/tasks/planning/print/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   }
 
   async getCasesRegistryPrintSettings(options?: Pick<RequestInit, 'signal'>) {

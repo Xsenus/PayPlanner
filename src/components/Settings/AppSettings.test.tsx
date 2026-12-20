@@ -127,6 +127,13 @@ describe('AppSettings', () => {
     permissionsMockState.permissions = defaultRolePermissions;
 
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('/tasks/settings')) {
+        return Response.json({ executorCompletionAllowedUserIds: [], completionApprovalRequiredUserIds: [] });
+      }
+      if (String(input).includes('/tasks/automation/case-control/diagnostics')) return Response.json(null);
+      if (String(input).includes('/tasks/assignees') || String(input).includes('/tasks/observer-manager-roles')) {
+        return Response.json([]);
+      }
       if (String(input).includes('/invoices/document-template-settings')) {
       return Response.json(String(input).includes('/history') ? [] : { activeTemplateKey: '', templates: [] });
     }
@@ -147,6 +154,26 @@ describe('AppSettings', () => {
         headers: { 'content-type': 'application/json' },
       });
     }));
+  });
+
+  it('loads planning print preferences only for an administrator opening the task journal', async () => {
+    const load = vi.spyOn(apiService, 'getTaskPlanningPrintSettings').mockResolvedValue({ showGeneratedAt: false });
+    const registry = vi.spyOn(apiService, 'getCasesRegistryPrintSettings').mockResolvedValue({ showGeneratedAt: true });
+    try {
+      const view = render(<AppSettings initialSection="general" />);
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /Журнал задач/ }));
+      const toggle = await screen.findByRole('checkbox', { name: 'Показывать дату и время формирования в планинге' });
+      expect(toggle).toHaveProperty('checked', false);
+      expect(registry).not.toHaveBeenCalled();
+      authMockState.isAdmin = false;
+      view.rerender(<AppSettings initialSection="tasks" />);
+      expect(screen.queryByRole('region', { name: 'Печать планинга задач' })).toBeNull();
+      expect(load).toHaveBeenCalledOnce();
+    } finally {
+      registry.mockRestore();
+      load.mockRestore();
+    }
   });
 
   it('loads registry print settings only in case documents and removes them on losing the administrator role', async () => {

@@ -29,12 +29,12 @@
 
 | Утверждение | Источник текущего кода |
 | --- | --- |
-| Раздел доступен по просмотру «Платежей» | [маршрут](../src/appRouting.ts#L73), [пункт «Банк»](../src/components/Navigation/Navigation.tsx#L377) |
-| Файл отправляется с выбранными компанией и счётом | [обработчик](../src/components/Money/MoneyOperations.tsx#L3800), [FormData](../src/services/api.ts#L9236) |
-| Компания и счёт обязательны до чтения файла | [контракт загрузки](../backend/Controllers/MoneyOperationsController.cs#L1413), [PrepareFileAsync](../backend/Services/Banking/BankStatementImportService.cs#L36), [назначения компаний и свежие права](../backend/Services/Banking/BankStatementImportAccess.cs#L94) |
-| Форматы, размер, кодировка, автоматические колонки | [предел размера](../backend/Controllers/MoneyOperationsController.cs#L30), [расширения](../backend/Controllers/MoneyOperationsController.cs#L2802), [декодирование](../backend/Services/Banking/BankStatementImportRules.cs#L351), [заголовки](../backend/Services/Banking/BankStatementImportRules.cs#L468) |
-| Создание факта, уточнение дубля и немедленный зачёт | [импорт строк](../backend/Services/Banking/BankStatementImportService.cs#L211), [выбор счёта и ApplyAsync](../backend/Services/Banking/BankStatementImportService.cs#L289), [дополнительные права](../backend/Services/Banking/BankStatementImportService.cs#L423), [изменение оплаты](../backend/Services/MoneyOperationInvoiceAllocationService.cs#L14) |
-| Итог, журнал, повтор и ограничения отката | [итог загрузки](../src/components/Money/MoneyOperations.tsx#L4921), [карточка](../src/components/Money/MoneyOperations.tsx#L5862), [серверный откат](../backend/Controllers/MoneyOperationsController.cs#L1721) |
+| Раздел доступен по просмотру «Платежей» | [маршрут](../src/appRouting.ts#L94), [пункт «Банк»](../src/components/Navigation/Navigation.tsx#L452) |
+| Файл отправляется с выбранными компанией и счётом | [обработчик](../src/components/Money/MoneyOperations.tsx#L4333), [FormData](../src/services/api.ts#L10783-L10787) |
+| Компания и счёт обязательны до чтения файла | [контракт загрузки](../backend/Controllers/MoneyOperationsController.cs#L1646-L1651), [PrepareFileAsync](../backend/Services/Banking/BankStatementImportService.cs#L37-L45), [назначения компаний и свежие права](../backend/Services/Banking/BankStatementImportAccess.cs#L99-L109) |
+| Форматы, размер, кодировка, автоматические колонки | [предел размера](../backend/Controllers/MoneyOperationsController.cs#L33), [расширения](../backend/Controllers/MoneyOperationsController.cs#L3167), [декодирование](../backend/Services/Banking/BankStatementImportRules.cs#L359), [заголовки](../backend/Services/Banking/BankStatementImportRules.cs#L476) |
+| Создание факта, уточнение дубля и немедленный зачёт | [импорт строк](../backend/Services/Banking/BankStatementImportService.cs#L168), [выбор счёта и ApplyAsync](../backend/Services/Banking/BankStatementImportService.cs#L342-L389), [дополнительные права](../backend/Services/Banking/BankStatementImportService.cs#L525-L527), [изменение оплаты](../backend/Services/MoneyOperationInvoiceAllocationService.cs#L99) |
+| Итог, журнал, повтор и ограничения отката | [итог загрузки](../src/components/Money/MoneyOperations.tsx#L5801), [карточка](../src/components/Money/MoneyOperations.tsx#L6750-L6784), [серверный откат](../backend/Controllers/MoneyOperationsController.cs#L2111-L2135) |
 
 ## Конкретный остаток и порядок продолжения
 
@@ -48,4 +48,4 @@
 
 **BANK-04:** нужен сохраняемый мастер с просмотром до проведения, выбором контекста, ручным уточнением и возвращением к пакету. Текущее окно показывает результат уже выполненного импорта; оно не является таким мастером.
 
-Статусы остаются по [активному банковскому плану](payplanner-bank-roadmap-2026-10-14.md#bank-02--общий-сохраняемый-пакет-и-происхождение-операции): BANK-02 `[~]`, BANK-03/04 `[ ]`, **банк 0/12 (0%)**. Подготовка текста не закрывает [MSG-08](payplanner-messenger-roadmap-2026-10-14.md#msg-08--пользовательский-мануал-и-настройки) или [этап 4 рабочей очереди](payplanner-work-order-2026-10-21.md). Общий прогресс **9/167 (5.4%)** после документального завершения VIS-00. Перед отправкой требуется пройти разрешённый путь под рабочими ролями и отдельно получить разрешение на публикацию; старое сообщение Елене не дублировать.
+Статусы остаются по [активному банковскому плану](payplanner-bank-roadmap-2026-10-14.md#bank-02--общий-сохраняемый-пакет-и-происхождение-операции): BANK-02 и BANK-04 `[~]`, BANK-03 `[ ]`. Подготовка текста не закрывает [MSG-08](payplanner-messenger-roadmap-2026-10-14.md#msg-08--пользовательский-мануал-и-настройки) или [этап 4 рабочей очереди](payplanner-work-order-2026-10-21.md). Общий прогресс указан в [сводной дорожной карте](payplanner-unified-roadmap-2026-10-14.md). Перед отправкой требуется пройти разрешённый путь под рабочими ролями и отдельно получить разрешение на публикацию; старое сообщение Елене не дублировать.

@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronRight, ExternalLink, History, Mail, Package, Pause, Pencil, Play, Plus, RefreshCw, Search, Truck } from 'lucide-react';
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import type { CaseJournalDraft, CaseJournalRow } from '../../services/api';
-import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
+import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracking, previewPostalReceiptTracking } from '../../utils/postalTracking';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, parseInstant, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
 import { SystemDateInput } from '../ui/SystemDateInput';
@@ -86,6 +86,35 @@ function prepareDraft(draft: PostalDraft, previous: PostalRow | null, timeZoneId
   return { ...draft, correspondent, subject, occurredAt, note, trackingNumber: tracking };
 }
 
+function PostalReceiptDraft({ text, onTextChange, onApply, disabled, panelId }: {
+  text: string; onTextChange: (value: string) => void;
+  onApply: (trackingNumber: string) => void; disabled: boolean; panelId: string;
+}) {
+  const preview = previewPostalReceiptTracking(text);
+  const instructions = 'Вставьте строку «Трек-номер: …» или «РПО: …», без остальных данных чека.';
+  const message = preview.state === 'ready' ? `Найден трек-номер: ${preview.trackingNumber}`
+    : preview.state === 'ambiguous' ? 'Найдено несколько трек-номеров. Оставьте строку с нужным номером.'
+    : preview.state === 'unrecognized' ? 'Не удалось однозначно найти трек-номер. Уточните строку или введите номер вручную.'
+    : preview.state === 'tooLong' ? 'Текст слишком длинный. Вставьте только нужную строку.'
+    : '';
+
+  return (
+    <div id={panelId} className="space-y-2 rounded-lg border border-slate-200 p-2.5">
+      <div className="space-y-1">
+        <label htmlFor={panelId + '-text'} className="block">Строка из чека</label>
+        <span id={panelId + '-help'} className="block text-xs text-slate-600">{instructions}</span>
+        <textarea id={panelId + '-text'} className={control} aria-describedby={panelId + '-help'} rows={2} value={text} disabled={disabled}
+          autoComplete="off" spellCheck={false} onChange={event => onTextChange(event.target.value)} />
+      </div>
+      <p role="status" className="break-words text-xs text-slate-700">{message}</p>
+      <button type="button" className={secondary} disabled={disabled || preview.state !== 'ready'}
+        onClick={() => { if (preview.state === 'ready') onApply(preview.trackingNumber); }}>
+        Подставить в черновик
+      </button>
+    </div>
+  );
+}
+
 function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, onSaved }: {
   caseId: number;
   timeZoneId: string;
@@ -97,6 +126,10 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
 }) {
   const [draft, setDraft] = useState(() => initialDraft(previous, timeZoneId, quick));
   const [error, setError] = useState<string | null>(null);
+  // The pasted receipt line is temporary and never part of the journal draft or API payload.
+  const [receiptText, setReceiptText] = useState<string | null>(null);
+  const receiptPanelId = useId();
+  const trackingInput = useRef<HTMLInputElement>(null);
   const zoneHelp = useId();
   const zoneLabel = USER_TIME_ZONE_OPTIONS.find(option => option.value === timeZoneId)?.label ?? timeZoneId;
   const { saving, saveError, clearSaveError } = journal;
@@ -124,7 +157,7 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || changed) return;
+    if (saving || changed || receiptText !== null) return;
     const payload = prepareDraft({ ...draft, occurredAt }, previous, timeZoneId);
     if (typeof payload === 'string') {
       setError(payload);
@@ -138,7 +171,7 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
   const trackingField = (
     <label className="min-w-0 space-y-1">
       <span>{trackingLabel}{tracked ? ' *' : ''}</span>
-      <input aria-label={trackingLabel} className={control} placeholder="Номер или ссылка с pochta.ru" spellCheck={false}
+      <input ref={trackingInput} aria-label={trackingLabel} className={control} placeholder="Номер или ссылка с pochta.ru" spellCheck={false}
         value={draft.trackingNumber ?? ''} disabled={saving || !!previous?.trackingNumber} required={tracked}
         onChange={e => update({ trackingNumber: e.target.value })} />
     </label>
@@ -232,6 +265,22 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
           </label>
         </div>
       )}
+
+      {quick && (
+        <div className="space-y-2">
+          <button type="button" className={secondary} aria-expanded={receiptText !== null}
+            aria-controls={receiptText === null ? undefined : receiptPanelId} disabled={saving}
+            onClick={() => setReceiptText(current => current === null ? '' : null)}>
+            {receiptText === null ? 'Вставить строку из чека' : 'Закрыть ввод из чека'}
+          </button>
+          {receiptText !== null && <PostalReceiptDraft text={receiptText} onTextChange={setReceiptText}
+            disabled={saving} panelId={receiptPanelId} onApply={trackingNumber => {
+              update({ trackingNumber });
+              setReceiptText(null);
+              trackingInput.current?.focus();
+            }} />}
+        </div>
+      )}
       {!quick && <JournalDocumentPicker caseId={caseId} value={draft.documentId} documentName={previous?.documentName}
         disabled={saving} onChange={documentId => update({ documentId })} />}
       {error || saveError || changed ? (
@@ -241,7 +290,7 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" disabled={saving} className={secondary} onClick={onClose}>Отмена</button>
-        <button type="submit" disabled={saving || !!changed} className={primary}>
+        <button type="submit" disabled={saving || !!changed || receiptText !== null} className={primary}>
           {saving ? 'Сохранение…' : action}
         </button>
       </div>

@@ -2,10 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiService } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import { CasesRegistryPrintSettings } from './CasesRegistryPrintSettings';
+import { CasesRegistryPrintSettings, TaskPlanningPrintSettings } from './CasesRegistryPrintSettings';
 
 vi.mock('../../services/api', () => ({
-  apiService: { getCasesRegistryPrintSettings: vi.fn(), updateCasesRegistryPrintSettings: vi.fn() },
+  apiService: { getCasesRegistryPrintSettings: vi.fn(), updateCasesRegistryPrintSettings: vi.fn(),
+    getTaskPlanningPrintSettings: vi.fn(), updateTaskPlanningPrintSettings: vi.fn() },
 }));
 
 const load = vi.mocked(apiService.getCasesRegistryPrintSettings);
@@ -36,6 +37,23 @@ describe('CasesRegistryPrintSettings', () => {
     expect(await screen.findByRole('status')).toHaveProperty('textContent', 'Настройка печати реестра сохранена.');
     expect(save).toHaveBeenCalledExactlyOnceWith({ showGeneratedAt: !initial });
     expect(saveButton()).toHaveProperty('disabled', true);
+  });
+
+  it('keeps the task-plan setting separate, explains its scope and writes only on explicit save', async () => {
+    const planLoad = vi.mocked(apiService.getTaskPlanningPrintSettings).mockResolvedValue({ showGeneratedAt: true });
+    const planSave = vi.mocked(apiService.updateTaskPlanningPrintSettings).mockImplementation(async payload => payload);
+    render(<TaskPlanningPrintSettings />);
+    const checkbox = await screen.findByRole('checkbox', { name: 'Показывать дату и время формирования в планинге' });
+    expect(checkbox).toHaveProperty('checked', true);
+    expect(planLoad).toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(screen.getByText(/Она действует только на новые планы/).textContent).toContain('HTML, PDF и Word');
+    fireEvent.click(checkbox);
+    expect(planSave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить настройку планинга' }));
+    await screen.findByText('Настройка печати планинга сохранена.');
+    expect(planSave).toHaveBeenCalledExactlyOnceWith({ showGeneratedAt: false });
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('does not submit defaults when the read failed or a legacy response is incomplete', async () => {

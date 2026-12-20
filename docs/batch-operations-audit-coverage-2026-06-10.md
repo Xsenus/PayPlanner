@@ -1,3 +1,11 @@
+## 1.14.993 — настройка печати планинга
+
+После добавления настройки печати изменились номера строк. Состав 250 пакетных операций и условия блокировок сохранены.
+
+- `backend/Controllers/TasksController.cs:3823` удерживает задачу при удалении файла.
+- `backend/Controllers/TasksController.cs:5812` и `backend/Controllers/TasksController.cs:6043` удерживают задачу и правило договора при изменении расчёта.
+- `backend/Controllers/TasksController.cs:6209` и `backend/Controllers/TasksController.cs:6527` удерживают задачи при групповом и одиночном удалении.
+
 ## 1.14.990 — судебные ссылки и журнал календаря
 
 Новых пакетных записей нет. При сохранении документов условия удержания дела и публикации не изменились. Актуальные позиции — `backend/Controllers/V2/CasesV2Controller.cs:5609`, `backend/Controllers/V2/CasesV2Controller.cs:5849`, `backend/Controllers/V2/CasesV2Controller.cs:6018`.

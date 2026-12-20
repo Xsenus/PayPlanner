@@ -18,7 +18,7 @@ import { DatabaseMaintenanceSettings } from './DatabaseMaintenanceSettings';
 import { StorageCapacityRecoverySettings } from './StorageCapacityRecoverySettings';
 import { StorageCasePublicationQueueSettings } from './StorageCasePublicationQueueSettings';
 import { CaseDocumentTemplateSettings } from './CaseDocumentTemplateSettings';
-import { CasesRegistryPrintSettings } from './CasesRegistryPrintSettings';
+import { CasesRegistryPrintSettings, TaskPlanningPrintSettings } from './CasesRegistryPrintSettings';
 import { CalendarSyncProviderSettings } from './CalendarSyncProviderSettings';
 import { ContractDocumentTemplateSettings } from './ContractDocumentTemplateSettings';
 import { ActDocumentTemplateSettings } from './ActDocumentTemplateSettings';
@@ -1104,6 +1104,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
             {activeSection === 'tasks' && (
               <div className="space-y-6">
                 <TaskJournalSettings onOpenCase={onOpenCase} />
+                {isAdminRole && <TaskPlanningPrintSettings />}
               </div>
             )}
 

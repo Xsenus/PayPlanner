@@ -2,7 +2,7 @@ import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, X } from 'lucide-react';
 import { apiService, type ContractRulesSettingsDto } from '../../services/api';
 import type { Contract, ContractBillingMode, ContractClient, ContractInput, ContractLegalEntity, ContractStatus } from '../../types';
@@ -111,6 +111,8 @@ export function ContractModal({
   const profileTimeZoneIdRef = useRef(profileTimeZoneId);
   profileTimeZoneIdRef.current = profileTimeZoneId;
   const isEdit = mode === 'edit';
+  const terminationHintId = useId();
+  const explainTermination = isEdit && contract != null && contract.status !== 'Terminated' && contract.status !== 'Cancelled';
   const defaultDate = todayYMDInTimeZone(profileTimeZoneId);
   const defaultDateRef = useRef(defaultDate);
   const [form, setForm] = useState<FormState>(() => normalizeContractToForm(contract, profileTimeZoneId));
@@ -320,6 +322,9 @@ export function ContractModal({
       date: fromInputToApiDate(form.date) ?? form.date,
       billingMode: form.billingMode,
       status: form.status,
+      ...(isEdit && contract ? { clientCardBaseline: {
+        status: contract.status ?? 'Draft', version: contract.updatedAt ?? contract.createdAt,
+      } } : {}),
       isOpenEnded: form.isOpenEnded,
       description: form.description.trim() ? form.description.trim() : undefined,
       amount: form.billingMode === 'Fixed' ? amountValue : undefined,
@@ -441,6 +446,8 @@ export function ContractModal({
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">Статус документа</span>
               <SystemSelect
+                aria-label="Статус документа"
+                aria-describedby={explainTermination ? terminationHintId : undefined}
                 value={form.status}
                 onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value as ContractStatus }))}
                 className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
@@ -454,9 +461,14 @@ export function ContractModal({
                 <option value="NeedsCorrection">Требует исправления</option>
                 <option value="OnSigning">На подписании</option>
                 <option value="Concluded">Подписан клиентом</option>
-                <option value="Terminated">Расторгнут</option>
+                {(!isEdit || contract?.status === 'Terminated') && <option value="Terminated">Расторгнут</option>}
                 <option value="Cancelled">Аннулирован</option>
               </SystemSelect>
+              {explainTermination && (
+                <span id={terminationHintId} className="text-xs text-slate-600">
+                  Чтобы расторгнуть договор, сначала сохраните нужные изменения. Затем в разделе «Договоры» откройте карточку этого договора и нажмите «Расторгнуть».
+                </span>
+              )}
             </label>
             <label className="flex flex-col gap-1 text-sm">
               <span className="font-medium text-slate-700">{t('contractAmount') ?? 'Сумма договора'}</span>

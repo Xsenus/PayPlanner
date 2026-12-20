@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { afterEach, test, vi } from 'vitest';
-import { createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
+import { checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 test('navigation waits for an unfinished notification response even when chat reads are idle', async () => {
   const page = new EventEmitter();
@@ -237,4 +237,20 @@ test('serialized POST telemetry runs without performance and clamps a backward w
       + ' elapsedMs=\\d+ apiReadsStarted=3 apiReadsFinished=2 apiReadsFailed=0 apiReadsPending=1$'));
   const backward = runInNewContext('let clock = 1000; Date.now = () => clock -= 100;\n' + body);
   assert.equal(backward.every(line => line.includes(' elapsedMs=0 ')), true);
+});
+
+test('serialized chat traffic guard reports each mismatch without printing locations or console content', () => {
+  const check = runInNewContext('(' + checkChatBrowserTraffic.toString() + ')');
+  check('pending', [], [], 1, 0, false);
+  check('pending', [], [], 2, 0, true);
+  check('published', [], [], 0, 1);
+  assert.throws(() => check('pending', [], [], 2, 0, false), /sends=2\/1/);
+  assert.throws(() => check('pending', [], [], 1, 0, true), /sends=1\/2/);
+  assert.throws(() => check('pending', [], [], 1, 1, false), /resumes=1\/0/);
+  assert.throws(() => check('published', [], [], 1, 1), /sends=1\/0/);
+  assert.throws(() => check('published', [], [], 0, 0), /resumes=0\/1/);
+  assert.throws(() => check('pending', ['private-origin'], [], 1, 0, false), /outside=1/);
+  assert.throws(() => check('published', [], ['page', 'network', 'private-text'], 0, 1), {
+    message: 'Chat browser traffic phase=published outside=0 pageErrors=1 networkErrors=1 consoleErrors=1 sends=0/0 resumes=1/1',
+  });
 });

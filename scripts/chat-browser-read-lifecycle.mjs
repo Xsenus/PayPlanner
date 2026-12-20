@@ -98,3 +98,17 @@ export function redactChatBrowserDiagnostic(value, secrets = []) {
     safe = safe.replaceAll(secret, '<redacted>');
   return safe;
 }
+
+// Serialized by the CLI. Only counters may leave the browser, never URLs or console text.
+export function checkChatBrowserTraffic(phase, outside, errors, sends, resumes, lostAcknowledgement) {
+  const pending = phase === 'pending';
+  const expectedSends = pending ? (lostAcknowledgement ? 2 : 1) : 0;
+  const expectedResumes = pending ? 0 : 1;
+  if (outside.length === 0 && errors.length === 0 && sends === expectedSends && resumes === expectedResumes) return;
+  const pages = errors.filter(kind => kind === 'page').length;
+  const network = errors.filter(kind => kind === 'network').length;
+  throw new Error('Chat browser traffic phase=' + (pending ? 'pending' : 'published')
+    + ' outside=' + outside.length + ' pageErrors=' + pages + ' networkErrors=' + network
+    + ' consoleErrors=' + (errors.length - pages - network)
+    + ' sends=' + sends + '/' + expectedSends + ' resumes=' + resumes + '/' + expectedResumes);
+}
