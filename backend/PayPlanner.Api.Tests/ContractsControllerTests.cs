@@ -3475,6 +3475,64 @@ public class ContractsControllerTests
         Assert.Equal("Иванов Иван Иванович", Assert.Single(item.Clients).Name);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Update_PreservesCanonicalInvoiceAndPaymentWhenRenaming(bool useClientCard)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var contract = new Contract
+        {
+            Number = "CT-SYNTHETIC-LINKS",
+            Date = new DateTime(2026, 4, 21),
+            BillingMode = ContractBillingMode.Actual,
+            Status = ContractStatus.Concluded,
+            IsOpenEnded = true,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-SYNTHETIC-LINKS", contract.Date, 1000m);
+        var payment = await CreateStandalonePaymentAsync(db, contract.Date, 500m);
+        invoice.ContractId = contract.Id;
+        payment.ContractId = contract.Id;
+        await db.SaveChangesAsync();
+        Assert.Empty(await db.ContractInvoices.ToListAsync());
+        Assert.Empty(await db.ContractPayments.ToListAsync());
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var read = Assert.IsType<OkObjectResult>((await controller.GetById(contract.Id, default)).Result);
+        var dto = Assert.IsType<ContractDto>(read.Value);
+        Assert.Contains(invoice.Id, dto.InvoiceIds);
+        Assert.Contains(payment.Id, dto.PaymentIds);
+        UpsertContractRequest request = useClientCard
+            ? new ClientCardContractRequest { ClientCardBaseline = new() { Status = dto.Status, Version = dto.UpdatedAt ?? dto.CreatedAt } }
+            : new UpsertContractRequest();
+        request.Number = dto.Number;
+        request.Title = "Только новое название";
+        request.Status = dto.Status;
+        request.Date = dto.Date;
+        request.BillingMode = dto.BillingMode;
+        request.IsOpenEnded = dto.IsOpenEnded;
+        request.Clients = [new UpsertContractClientRequest { ClientId = client.Id }];
+        request.ActIds = [.. dto.ActIds];
+        request.InvoiceIds = [.. dto.InvoiceIds];
+        request.PaymentIds = [.. dto.PaymentIds];
+        if (request is ClientCardContractRequest compact)
+            Assert.IsType<OkObjectResult>((await controller.UpdateFromClientCard(contract.Id, compact, default)).Result);
+        else
+            Assert.IsType<OkObjectResult>((await controller.Update(contract.Id, request, default)).Result);
+
+        var saved = await db.Contracts.AsNoTracking().SingleAsync(x => x.Id == contract.Id);
+        Assert.Equal("Только новое название", saved.Title);
+        var observed = await db.Payments.AsNoTracking()
+            .Where(x => x.Id == invoice.Id || x.Id == payment.Id)
+            .OrderBy(x => x.Id).Select(x => x.ContractId).ToArrayAsync();
+        Assert.Equal(new int?[] { contract.Id, contract.Id }, observed);
+    }
+
     [Fact]
     public async Task Update_ClearsCanonicalContractId_WhenInvoiceIsRemovedFromContract()
     {
