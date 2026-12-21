@@ -178,12 +178,18 @@ sha256sum() { [[ "$1" == --check && "$4" == SHA256SUMS ]]; }
 history_check() {
   if [[ "$SYNTHETIC_FAILURE" == active-history && "$1" == */history-active.private.json ]]; then return 45; fi
   if [[ "$SYNTHETIC_FAILURE" == stopped-history && "$1" == */history-stopped.private.json ]]; then return 46; fi
+  printf 'proof' > "$1"
 }
 preserved_tree() { :; }
-db_proof() { :; }
+db_proof() {
+  printf 'database' > "$1"
+  if [[ "$SYNTHETIC_FAILURE" == missing-summary ]]; then return 0; fi
+  printf 'summary' > "$1.summary.private.json"
+  if [[ "$SYNTHETIC_FAILURE" == empty-summary ]]; then : > "$1.summary.private.json"; fi
+}
 space_at_least() {
   if [[ "$CHECKPOINT" == active-disk-reserve ]]; then
-    [[ "$1" == "$((3 + 1420 + (200 - 100) * 1024 + 2 * 356))" ]] || return 105
+    [[ "$1" == "$((3 + 1420 + (200 - 100) * 1024 + 2 * 356 + 3 * (8 + 7) + 2 * 5 + 33554432))" ]] || return 105
     if [[ "$SYNTHETIC_FAILURE" == low-disk ]]; then return 49; fi
   fi
 }
@@ -211,6 +217,8 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                                           ('bad-stage', 'prepare-stage', 44),
                                           ('changed-stage', 'stage-before-stop', 48),
                                           ('low-disk', 'active-disk-reserve', 49),
+                                          ('missing-summary', 'active-disk-reserve', 1),
+                                          ('empty-summary', 'active-disk-reserve', 1),
                                           ('active-history', 'active-history-proof', 45)]:
             with self.subTest(failure=failure):
                 result = self.exercise_backup_checkpoint(failure)
@@ -219,6 +227,21 @@ old_restart_if_safe() { printf '%s %s\n' 'SYNTHETIC: guarded restart' "$1"; }
                 self.assertNotIn('SYNTHETIC:', result.stdout)
                 self.assertNotIn(str(self.root), result.stderr)
                 self.assertNotIn('private.json', result.stderr)
+
+    def test_disk_space_check_rejects_unavailable_or_invalid_measurements(self):
+        source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        check = source[source.index('space_at_least() {'):source.index('file_sha() {')]
+        bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+        for value, status, allowed in [(' 100 ', 0, True), ('101', 0, True), ('99', 0, False),
+                                       ('', 0, False), ('NA', 0, False), ('150', 1, False)]:
+            with self.subTest(value=value, status=status):
+                shell = 'set -euo pipefail\nAPP=fixture\ndf() { printf "Avail\\n%s\\n" "$FAKE_BYTES"; return "$FAKE_STATUS"; }\n'
+                result = subprocess.run([bash, '-c', shell + check + '\nspace_at_least 100'],
+                                        env={**os.environ, 'FAKE_BYTES': value, 'FAKE_STATUS': str(status)},
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                if value == '99':
+                    self.assertIn('available_bytes=99 required_bytes=100', result.stderr)
 
     def test_stage_precedes_stop_and_is_pinned_again_immediately_before_switch(self):
         src = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')

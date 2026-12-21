@@ -213,7 +213,16 @@ revision_is() {
     [[ -f "$p" && ! -L "$p" && "$(tr -d '\r\n' < "$p")" == "$1" ]] || return 1
   done
 }
-space_at_least() { [[ "$(df --output=avail -B1 "$APP" | tail -n 1)" -ge "$1" ]]; }
+space_at_least() {
+  local available
+  available="$(df --output=avail -B1 "$APP" | tail -n 1)" || return "$?"
+  [[ "$available" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
+  available="${BASH_REMATCH[1]}"
+  if (( available < $1 )); then
+    printf 'Insufficient disk reserve: available_bytes=%s required_bytes=%s\n' "$available" "$1" >&2
+    return 1
+  fi
+}
 file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 db_proof() {
   if [[ "$1" == "$BACKUP/database-before.json" || "$1" == "$BACKUP/database-active.json" ]]; then
@@ -528,6 +537,16 @@ measure_backup_size() {
   [[ "$unpacked_bytes" =~ ^[0-9]+$ ]]
   need="$((RESERVE + db_bytes + tree_kib * 1024 + unpacked_bytes * 2))"
 }
+reserve_stopped_proofs() {
+  local snapshot summary history
+  snapshot="$(stat -c %s -- "$BACKUP/database-active.json" 2>/dev/null)" || return 1
+  summary="$(stat -c %s -- "$BACKUP/database-active.json.summary.private.json" 2>/dev/null)" || return 1
+  history="$(stat -c %s -- "$BACKUP/history-active.private.json" 2>/dev/null)" || return 1
+  [[ "$snapshot" =~ ^[1-9][0-9]*$ && "$summary" =~ ^[1-9][0-9]*$ && "$history" =~ ^[1-9][0-9]*$ ]] || return 1
+  # Pre-dump, post-dump and guarded restart DB proofs, two history proofs,
+  # plus 32 MiB for manifests, checksums, allocation overhead and growth.
+  need="$((need + 3 * (snapshot + summary) + 2 * history + 32 * 1024 * 1024))"
+}
 old_restart_if_safe() {
   local label="$1"
   [[ -f "$BACKUP/database-before.json" && -f "$BACKUP/preserved-before.private.json" ]] || return 1
@@ -650,6 +669,7 @@ PY
   # Recalculate after the write fence in case DB or file usage has grown.
   CHECKPOINT=active-disk-reserve
   measure_backup_size
+  reserve_stopped_proofs
   space_at_least "$need"
   CHECKPOINT=stop-service
   systemctl stop "$SERVICE"
