@@ -473,6 +473,28 @@ describe('CalendarSyncProviderSettings', () => {
     },
   );
 
+  it('keeps a reopened journal denied if the closed screen later receives a success', async () => {
+    const first = render(<CalendarSyncProviderSettings />);
+    await screen.findByText('Событие создано.');
+    const previous = await apiMock.getCalendarSyncLogs.mock.results.at(-1)?.value;
+    const calls = apiMock.getCalendarSyncLogs.mock.calls.length;
+    let finish!: (value: unknown) => void;
+    apiMock.getCalendarSyncLogs.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Применить фильтры' }));
+    await waitFor(() => expect(apiMock.getCalendarSyncLogs).toHaveBeenCalledTimes(calls + 1));
+    first.unmount();
+    apiMock.getCalendarSyncLogs.mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    render(<CalendarSyncProviderSettings />);
+    await screen.findByText('Нет доступа к журналу синхронизации.');
+    await act(async () => finish(previous));
+    expect(screen.queryByText('Событие создано.')).toBeNull();
+    expect(screen.queryByText(/Параметры: Синхронизация/)).toBeNull();
+    expect(screen.queryByText('Событий на странице')).toBeNull();
+    expect(screen.getByText('Нет доступа к журналу синхронизации.')).toBeTruthy();
+    expect(apiMock.getCalendarSyncLogs).toHaveBeenCalledTimes(calls + 2);
+    expect(apiMock.updateCalendarSyncSettings).not.toHaveBeenCalled();
+  });
+
   it('discards a late journal success after a refusal on the general reload', async () => {
     render(<CalendarSyncProviderSettings />);
     await screen.findByText('Событие создано.');

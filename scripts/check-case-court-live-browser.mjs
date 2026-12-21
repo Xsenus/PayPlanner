@@ -121,7 +121,6 @@ try {
     const isRead = (request, path) => request.method() === 'GET' && request.url() === settings.api + path;
     const outside = []; const errors = []; const results = [];
     let otherWrites = 0; let authorization;
-    let firstBindingRefresh;
     page.setDefaultTimeout(20000);
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -132,15 +131,6 @@ try {
         && !isSessionActivity(request)
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read', '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
         if (url.pathname !== path && !url.pathname.startsWith('/hubs/')) otherWrites++;
-      }
-      if (request.method() === 'GET' && firstBindingRefresh?.urls.delete(request.url())) {
-        // This fixture's first check updates both the case court name and the
-        // instance binding. Let each real response trigger a log read in turn.
-        const log = firstBindingRefresh.log.then(() =>
-          Promise.all([completeRead(courtLogsPath), route.continue()]));
-        firstBindingRefresh.log = log;
-        await log;
-        return;
       }
       if (url.pathname !== path || request.method() !== 'POST') return route.continue();
       authorization = request.headers().authorization;
@@ -166,16 +156,16 @@ try {
     };
     const checkCourtSource = async (sync, firstCheck = false) => {
       await caseReads.drain('court-source-check');
-      const log = page.waitForResponse(response => response.url() === settings.api + path
-        && response.request().method() === 'POST').then(() => completeRead(courtLogsPath));
-      const bindingPaths = firstCheck ? [casePath, casePath + '/court-instances'] : [];
-      if (firstCheck) firstBindingRefresh = { urls: new Set(bindingPaths.map(path => settings.api + path)), log };
-      try {
-        const bindingReads = bindingPaths.map(ownedPath => page.waitForRequest(request => isRead(request, ownedPath)));
-        await Promise.all([log, ...bindingReads, sync.click()]);
-        await caseReads.drain('court-source-check');
-        if (firstBindingRefresh) await firstBindingRefresh.log;
-      } finally { firstBindingRefresh = null; }
+      // A successful sync increments reloadToken. The journal effect depends on the
+      // presence of a source, not on each binding object returned by this reload.
+      // Observe the actual concurrent reads without delaying either binding response.
+      const refresh = page.waitForResponse(response => response.url() === settings.api + path
+        && response.request().method() === 'POST').then(() => {
+        const paths = firstCheck ? [courtLogsPath, casePath, casePath + '/court-instances'] : [courtLogsPath];
+        return Promise.all(paths.map(ownedPath => completeRead(ownedPath)));
+      });
+      await Promise.all([refresh, sync.click()]);
+      await caseReads.drain('court-source-check');
     };
     try {
       await checkpoint('login');
