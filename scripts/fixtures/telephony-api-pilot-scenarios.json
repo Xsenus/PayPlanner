@@ -1,0 +1,136 @@
+{
+  "fixture": "payplanner-telephony-one-line",
+  "version": 1,
+  "purpose": "Normalized synthetic inputs and expected results only. This is not a provider payload or an authentication contract.",
+  "pilot": { "account": "synthetic-a", "line": "line-1", "company": "company-a" },
+  "cases": [
+    {
+      "id": "group-first-no-answer-second-accepted",
+      "checkpoints": [
+        {"after": 1, "calls": [["group-1", "inbound", "pending", null, null]]},
+        {"after": 4, "calls": [["group-1", "inbound", "answered", "ext-102", null]]},
+        {"after": 8, "calls": [["group-1", "inbound", "answered", "ext-102", 41]]}
+      ],
+      "events": [
+        {"id":"g-leg-a-end","call":"group-1","leg":"a","direction":"inbound","kind":"leg-no-answer","at":13,"extension":"ext-101"},
+        {"id":"g-leg-b-answer","call":"group-1","leg":"b","direction":"inbound","kind":"leg-answered","at":16,"extension":"ext-102"},
+        {"id":"g-start","call":"group-1","external":"+70000000001","direction":"inbound","kind":"call-start","at":0},
+        {"id":"g-leg-b-answer","extension":"ext-102","at":16,"kind":"leg-answered","direction":"inbound","leg":"b","call":"group-1"},
+        {"id":"g-leg-a-ring","call":"group-1","leg":"a","direction":"inbound","kind":"leg-ringing","at":1,"extension":"ext-101"},
+        {"id":"g-leg-b-ring","call":"group-1","leg":"b","direction":"inbound","kind":"leg-ringing","at":14,"extension":"ext-102"},
+        {"id":"g-final","call":"group-1","source":"journal","direction":"inbound","kind":"confirmed-answer","at":57,"extension":"ext-102","talkSeconds":41},
+        {"id":"g-a-late","call":"group-1","leg":"a","direction":"inbound","kind":"leg-no-answer","at":13,"extension":"ext-101"}
+      ],
+      "uniqueEvents": 7
+    },
+    {
+      "id": "outbound-same-number-two-distinct-calls",
+      "checkpoints": [
+        {"after": 4, "calls": [["dial-1", "outbound", "answered", "ext-101", 12], ["dial-2", "outbound", "unanswered", "ext-101", 0]]}
+      ],
+      "events": [
+        {"id":"out-final","call":"dial-1","external":"8 (000) 000-00-01","source":"journal","direction":"outbound","kind":"confirmed-answer","at":22,"extension":"ext-101","talkSeconds":12},
+        {"id":"out-start","call":"dial-1","direction":"outbound","kind":"call-start","at":0},
+        {"id":"out-other","call":"dial-2","external":"+70000000001","direction":"outbound","kind":"call-start","at":1},
+        {"id":"out-other-final","call":"dial-2","source":"journal","direction":"outbound","kind":"confirmed-no-answer","at":23,"extension":"ext-101","talkSeconds":0}
+      ],
+      "uniqueEvents": 4
+    },
+    {
+      "id": "missed-only-after-confirmed-call-end",
+      "checkpoints": [
+        {"after": 2, "calls": [["miss-1", "inbound", "pending", null, null]]},
+        {"after": 3, "calls": [["miss-1", "inbound", "missed", null, 0]]}
+      ],
+      "events": [
+        {"id":"m-start","call":"miss-1","external":"+70000000003","direction":"inbound","kind":"call-start","at":0},
+        {"id":"m-leg","call":"miss-1","leg":"a","direction":"inbound","kind":"leg-no-answer","at":18,"extension":"ext-101"},
+        {"id":"m-final","call":"miss-1","source":"journal","direction":"inbound","kind":"confirmed-no-answer","at":19,"talkSeconds":0}
+      ],
+      "uniqueEvents": 3
+    },
+    {
+      "id": "transfer-missing-shared-identity",
+      "checkpoints": [{"after": 2, "calls": []}],
+      "events": [
+        {"id":"t-first","call":null,"sourceSession":"session-x","leg":"a","external":"+70000000001","direction":"inbound","kind":"leg-no-answer","at":22,"extension":"ext-101"},
+        {"id":"t-second","call":null,"sourceSession":"session-y","leg":"b","external":"+70000000001","direction":"inbound","kind":"leg-answered","at":22,"extension":"ext-102"}
+      ],
+      "unresolvedSessions": 2,
+      "uniqueEvents": 2
+    },
+    {
+      "id": "verified-journal-overlap-and-webhook-loss",
+      "checkpoints": [
+        {"after": 1, "calls": [["backfill-1", "inbound", "answered", "ext-102", 26]]},
+        {"after": 3, "calls": [["backfill-1", "inbound", "answered", "ext-102", 26]]}
+      ],
+      "events": [
+        {"id":"api-final-1","call":"backfill-1","source":"journal","direction":"inbound","kind":"confirmed-answer","at":31,"extension":"ext-102","talkSeconds":26,"external":"+70000000002"},
+        {"id":"api-final-1","call":"backfill-1","source":"journal","direction":"inbound","kind":"confirmed-answer","at":31,"extension":"ext-102","talkSeconds":26,"external":"+70000000002"},
+        {"id":"gap-late-start","call":"backfill-1","direction":"inbound","kind":"call-start","at":0}
+      ],
+      "uniqueEvents": 2
+    },
+    {
+      "id": "auth-scope-and-delivery-id-conflict",
+      "checkpoints": [
+        {"after": 4, "calls": []},
+        {"after": 6, "calls": [["bounded-1", "inbound", "missed", null, 0]]}
+      ],
+      "events": [
+        {"id":"q-ident","call":"bounded-1","verified":false,"direction":"inbound","kind":"confirmed-answer","at":15},
+        {"id":"q-other-account","call":"bounded-1","account":"synthetic-b","direction":"inbound","kind":"confirmed-answer","at":15},
+        {"id":"q-other-line","call":"bounded-1","line":"line-2","direction":"inbound","kind":"confirmed-answer","at":15},
+        {"id":"q-no-line","call":"bounded-1","line":null,"direction":"inbound","kind":"confirmed-answer","at":15},
+        {"id":"q-ident","call":"bounded-1","source":"journal","direction":"inbound","kind":"confirmed-no-answer","at":25,"talkSeconds":0},
+        {"id":"q-ident","call":"bounded-1","source":"journal","direction":"inbound","kind":"confirmed-answer","at":25,"talkSeconds":21}
+      ],
+      "uniqueEvents": 1,
+      "rejectedEvents": 4,
+      "conflictingDeliveries": 1
+    }
+  ],
+  "actors": {
+    "employee-a": {"company":"company-a","line":"line-1","extensions":["ext-101"],"link":false},
+    "employee-b": {"company":"company-a","line":"line-1","extensions":["ext-102"],"link":true},
+    "manager": {"company":"company-a","line":"line-1","extensions":["ext-101","ext-102"],"seesUnassigned":true,"link":true},
+    "other-company": {"company":"company-b","line":"line-1","extensions":null,"link":true},
+    "other-line": {"company":"company-a","line":"line-2","extensions":null,"link":true},
+    "revoked": {"company":"company-a","line":null,"extensions":["ext-102"],"link":false}
+  },
+  "contacts": [
+    {"id":"unique","company":"company-a","phone":"8 000 000-00-01","visibleTo":["employee-a","employee-b","manager"]},
+    {"id":"visible-shared","company":"company-a","phone":"8 000 000-00-02","visibleTo":["employee-b","manager"]},
+    {"id":"restricted-shared","company":"company-a","phone":"+70000000002","visibleTo":["manager"]},
+    {"id":"foreign-same-number","company":"company-b","phone":"+70000000001","visibleTo":["other-company"]},
+    {"id":"restricted-unique","company":"company-a","phone":"+70000000005","visibleTo":["manager"]}
+  ],
+  "contactCases": [
+    {"id":"incoming-plus-seven","phone":"+70000000001","phoneType":"russian","autoLink":"unique"},
+    {"id":"outgoing-eight","phone":"8 (000) 000-00-01","phoneType":"russian","autoLink":"unique"},
+    {"id":"shared-visible-to-manager","phone":"+70000000002","phoneType":"russian","autoLink":null,"reviewer":"manager","options":["visible-shared","restricted-shared"],"reviewState":"needs-review"},
+    {"id":"shared-one-visible-no-auto-link","phone":"8 000 000-00-02","phoneType":"russian","autoLink":null,"reviewer":"employee-b","options":["visible-shared"],"reviewState":"unlinked"},
+    {"id":"unrecognized-number","phone":"+70000000003","phoneType":"russian","autoLink":null,"reviewer":"manager","options":[]},
+    {"id":"withheld","phone":null,"phoneType":"withheld","autoLink":null,"reviewer":"manager","options":[]},
+    {"id":"extension","phone":"102","phoneType":"extension","autoLink":null,"reviewer":"manager","options":[]},
+    {"id":"sip-uri-not-a-phone","phone":"102@pbx.example.invalid","phoneType":"sip","autoLink":null,"reviewer":"manager","options":[]}
+  ],
+  "accessCases": [
+    {"actor":"employee-a","extension":"ext-102","visible":false,"options":[]},
+    {"actor":"employee-b","extension":"ext-102","visible":true,"options":["visible-shared"],"linkContact":"restricted-shared","canLink":false},
+    {"actor":"employee-a","extension":"ext-101","visible":true,"options":[],"linkContact":"visible-shared","canLink":false},
+    {"actor":"manager","extension":"ext-102","visible":true,"options":["visible-shared","restricted-shared"],"linkContact":"restricted-shared","canLink":true},
+    {"actor":"manager","extension":"ext-102","visible":true,"options":["visible-shared","restricted-shared"],"linkContact":"foreign-same-number","canLink":false},
+    {"actor":"manager","extension":null,"visible":true,"options":["visible-shared","restricted-shared"]},
+    {"actor":"manager","extension":"ext-999","visible":false,"options":[]},
+    {"actor":"employee-a","extension":null,"visible":false,"options":[]},
+    {"actor":"other-company","extension":"ext-102","visible":false,"options":[],"linkContact":"foreign-same-number","canLink":false},
+    {"actor":"other-line","extension":"ext-102","visible":false,"options":[]},
+    {"actor":"revoked","extension":"ext-102","visible":false,"options":[],"linkContact":"visible-shared","canLink":false}
+  ],
+  "redactionCases": [
+    {"actor":"employee-b","extension":"ext-102","linkedContact":"restricted-unique","projection":{"link":null,"displayNumber":null,"state":"unlinked"}},
+    {"actor":"manager","extension":"ext-102","linkedContact":"restricted-unique","projection":{"link":"restricted-unique","displayNumber":"+70000000005","state":"linked"}}
+  ]
+}
