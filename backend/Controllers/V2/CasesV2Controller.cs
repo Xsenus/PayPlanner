@@ -1017,6 +1017,8 @@ public partial class CasesV2Controller : ControllerBase
                 && item.NextHearingAt >= startUtc
                 && item.NextHearingAt < endUtc
                 && !item.CourtEvents.Any(courtEvent => courtEvent.EventType == "hearing"
+                    && (courtEvent.SourceType != "sudrf" || (courtEvent.CourtInstance != "appeal" && courtEvent.CourtInstance != "cassation")
+                        || courtEvent.SourceUrl == "" || item.CourtUrl == "" || courtEvent.SourceUrl == item.CourtUrl)
                     && courtEvent.MovementStatus != "cancelled"
                     && courtEvent.MovementStatus != "archived"
                     && (courtEvent.AllDay
@@ -1045,7 +1047,8 @@ public partial class CasesV2Controller : ControllerBase
         if (result.Count > 0)
         {
             var caseIds = result.Select(item => item.CaseId).Distinct().ToArray();
-            var expectedDueTimes = result.Select(item => PreparationTaskDueAt(item.HearingAt, item.AllDay)).ToArray();
+            var preparationDays = (await CourtTaskSettings.LoadAsync(_db, ct)).PreparationDays;
+            var expectedDueTimes = result.Select(item => PreparationTaskDueAt(item.HearingAt, item.AllDay, preparationDays)).ToArray();
             var earliestDue = expectedDueTimes.Min();
             var latestDue = expectedDueTimes.Max();
             var preparationTasks = await _db.TaskJournalItems.AsNoTracking()
@@ -1065,7 +1068,7 @@ public partial class CasesV2Controller : ControllerBase
                 var sourceTag = hearing.CourtEventId.HasValue
                     ? $"\"case-deadline:court-event-{hearing.CourtEventId.Value}\""
                     : "\"case-deadline:hearing\"";
-                var dueAt = PreparationTaskDueAt(hearing.HearingAt, hearing.AllDay);
+                var dueAt = PreparationTaskDueAt(hearing.HearingAt, hearing.AllDay, preparationDays);
                 hearing.DocumentsPrepared = preparationTasks.Any(task =>
                     task.ClientCaseId == hearing.CaseId
                     && task.DueAt == dueAt
@@ -1077,12 +1080,12 @@ public partial class CasesV2Controller : ControllerBase
         return Ok(result);
     }
 
-    private static DateTime PreparationTaskDueAt(DateTime hearingAt, bool allDay)
+    private static DateTime PreparationTaskDueAt(DateTime hearingAt, bool allDay, int preparationDays)
     {
         var scheduledAt = hearingAt.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(hearingAt, DateTimeKind.Utc)
             : hearingAt.ToUniversalTime();
-        var dueAt = scheduledAt.AddDays(-3);
+        var dueAt = scheduledAt.AddDays(-preparationDays);
         return allDay ? dueAt.Date.AddHours(9) : dueAt;
     }
 
@@ -2189,7 +2192,7 @@ public partial class CasesV2Controller : ControllerBase
             providerName,
             summary,
             actorName,
-            actorUserId ?? 0,
+            CourtNotificationActorId(actorUserId),
             recipients,
             ct);
     }
@@ -6280,7 +6283,8 @@ public partial class CasesV2Controller : ControllerBase
             var separateDeadlineTypes = clientCase.ProceduralDeadlines
                 .Select(item => item.DeadlineType)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (clientCase.CourtEvents.Any(item => item.EventType == "hearing"))
+            if (clientCase.CourtEvents.Any(item => item.EventType == "hearing"
+                && ClientCaseDeadlineTaskSyncService.ReplacesPrimaryHearing(clientCase, item)))
             {
                 separateDeadlineTypes.Add("hearing");
             }
@@ -6320,7 +6324,8 @@ public partial class CasesV2Controller : ControllerBase
         if (hearings.Length > 0)
         {
             var hearingCaseIds = hearings.Select(item => item.ClientCaseId).Distinct().ToArray();
-            var dueTimes = hearings.Select(item => PreparationTaskDueAt(item.StartAt, item.AllDay)).ToArray();
+            var preparationDays = (await CourtTaskSettings.LoadAsync(_db, ct)).PreparationDays;
+            var dueTimes = hearings.Select(item => PreparationTaskDueAt(item.StartAt, item.AllDay, preparationDays)).ToArray();
             var earliestDue = dueTimes.Min();
             var latestDue = dueTimes.Max();
             var preparationTasks = await _db.TaskJournalItems.AsNoTracking()
@@ -6342,7 +6347,7 @@ public partial class CasesV2Controller : ControllerBase
                 var sourceTag = hearing.SourceId.HasValue
                     ? $"\"case-deadline:court-event-{hearing.SourceId.Value}\""
                     : "\"case-deadline:hearing\"";
-                var dueAt = PreparationTaskDueAt(hearing.StartAt, hearing.AllDay);
+                var dueAt = PreparationTaskDueAt(hearing.StartAt, hearing.AllDay, preparationDays);
                 hearing.DocumentsPrepared = completedTasksByHearing[(hearing.ClientCaseId, dueAt)]
                     .Any(task => task.TagsJson.Contains(sourceTag, StringComparison.Ordinal));
                 hearing.MaterialsReviewed = reviewedMaterials.Contains((hearing.ClientCaseId, hearing.StartAt));
@@ -8917,8 +8922,36 @@ public partial class CasesV2Controller : ControllerBase
             if (laterInstance && CourtBindingInstanceState.Capture(currentCourtInstance) != expectedInstance)
                 return Conflict(new { message = "Сведения судебной инстанции изменились. Обновите дело и повторите поиск." });
             if (sourceError is not null) return BadRequest(new { message = sourceError });
+            // A manually chosen receiving court uses the same isolated binding as
+            // an automatically discovered link, including when suggestions are off.
+            if (normalizedInstance is "appeal" or "cassation" && string.IsNullOrWhiteSpace(currentCourtInstance?.CourtUrl)
+                && provider is SudrfCourtSyncProvider && results is [var candidate]
+                && SudrfCourtSyncService.NormalizeUid(search.JudicialUid) is { } uid
+                && SudrfCourtSyncService.NormalizeUid(candidate.JudicialUid) == uid)
+            {
+                var relationship = await ReadRelationshipAsync(clientCase, normalizedInstance, ct);
+                var previousUrl = relationship.Previous?.SourceUrl;
+                if (relationship.HasSource(previousUrl, uid) && ResolveCourtSyncProvider(previousUrl) is SudrfCourtSyncProvider)
+                {
+                    if (!CanFillRelatedCourt(relationship.Target, uid, candidate.CaseNumber, candidate.CourtName))
+                        return SeparateCourtBindingRequired();
+                    if (!SudrfCourtSyncService.CanSyncRelated(clientCase.CourtUrl, uid, normalizedInstance,
+                        candidate.SourceUrl, candidate.JudicialUid, candidate.CaseNumber) || candidate.SourceUrl == previousUrl)
+                        return Conflict(new { message = "Суд не подтвердил отдельную карточку указанной инстанции." });
+                    return Ok(new List<ClientCaseCourtSyncSearchResultDto>
+                        { MapCourtSyncSearchResult(clientCase, currentCourtInstance, candidate, previousUrl) });
+                }
+            }
+            if (provider is SudrfCourtSyncProvider && results is [var other]
+                && RequiresSeparateCourtBinding(clientCase, normalizedInstance, other.SourceUrl)
+                && !IsSavedRelatedCourt(clientCase, currentCourtInstance, other.SourceUrl))
+                return SeparateCourtBindingRequired();
             return Ok(results!.Select(item => MapCourtSyncSearchResult(clientCase, currentCourtInstance, item)).ToList());
         });
+        if (response is OkObjectResult { Value: List<ClientCaseCourtSyncSearchResultDto> previews }
+            && results is [{ HigherCourt: not null } source] && previews.Count == 1
+            && provider is SudrfCourtSyncProvider sudrf)
+            return await SuggestHigherCourtAsync(id, search, source, previews[0], sudrf, ct);
         return (ActionResult)response;
     }
 
@@ -8988,6 +9021,8 @@ public partial class CasesV2Controller : ControllerBase
         CancellationToken ct)
     {
         if (!await HasCurrentCourtCheckActorAsync(ct)) return Unauthorized();
+        if (request?.RelatedSourceUrl is not null)
+            return await SyncRelatedCourtAsync(id, request.Instance, request, ct);
         var normalizedInstance = NormalizeCourtInstance(request?.Instance);
         var admission = await CaseEditTransaction.RunAsync(_db, User, id, async (currentCase, _) =>
         {
@@ -9006,6 +9041,12 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest(new { message = "Для указанного источника пока нет активного провайдера судебной синхронизации." });
         if (provider is not ICourtSyncCaseReader caseReader)
             return BadRequest(new { message = "Выбранный судебный источник не поддерживает чтение карточки дела." });
+        if (request?.RelatedDraft is not null || request?.ExpectedRelatedInstanceId is not null)
+            return BadRequest(new { message = "Сохранить реквизиты можно только при подтверждении отдельной инстанции." });
+        if (provider is SudrfCourtSyncProvider && IsSavedRelatedCourt(clientCase, courtInstance, sourceUrl))
+            return Conflict(new { message = "Эта инстанция уже привязана отдельно. Для обновления нажмите «Проверить источник»." });
+        if (provider is SudrfCourtSyncProvider && RequiresSeparateCourtBinding(clientCase, normalizedInstance, sourceUrl))
+            return SeparateCourtBindingRequired();
         var previewDifferences = BuildCourtSyncPreviewDifferences(clientCase, courtInstance, request?.CourtName,
             NormalizeOptional(request?.CourtCaseNumber) ?? NormalizeOptional(request?.JudicialUid), request?.JudgeName, sourceUrl);
         if (previewDifferences.Any(static item => item.Kind == "replace") && request?.ConfirmDifferences != true)
@@ -9023,6 +9064,7 @@ public partial class CasesV2Controller : ControllerBase
         var courtCaseNumber = Truncate(NormalizeOptional(request?.CourtCaseNumber) ?? NormalizeOptional(request?.JudicialUid)
             ?? NormalizeOptional(clientCase.CourtCaseNumber) ?? string.Empty, 100);
         var judicialUid = NormalizeOptional(request?.JudicialUid);
+        var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
         SudrfCourtCaseData? courtData = null;
         string? syncError = null;
         try
@@ -9032,7 +9074,7 @@ public partial class CasesV2Controller : ControllerBase
         }
         catch (SudrfCourtSyncException ex) { syncError = ex.Message; }
         ct.ThrowIfCancellationRequested();
-        if (courtData is not null && provider.Key == "sudrf" && normalizedInstance is ("first" or "appeal")
+        if (courtData is not null && provider.Key == "sudrf" && normalizedInstance is ("first" or "appeal" or "cassation")
             && NormalizeCourtInstance(courtData.Instance) != normalizedInstance)
         {
             return Conflict(new { message = "Ссылка ведёт на карточку другой судебной инстанции. Выберите соответствующую инстанцию перед привязкой." });
@@ -9046,7 +9088,8 @@ public partial class CasesV2Controller : ControllerBase
         var bindingMessage = $"Привязана судебная карточка «{ResolveCourtInstanceLabel(normalizedInstance)}» через {provider.Label}. Суд: {FormatCaseTextValue(courtName)}; № в суде: {FormatCaseTextValue(courtCaseNumber)}.{externalIdSuffix}";
         var accepted = await WithCurrentCourtCheckAsync(id, expected.Source, async currentCase =>
         {
-            if (courtData is not null && CourtSyncCaseState.Capture(currentCase) != expected.Fields)
+            if (CourtSyncCaseState.Capture(currentCase) != expected.Fields
+                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: courtData?.SourceUrl ?? sourceUrl))
                 return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной привязкой." });
             var currentInstance = await LoadCourtBindingInstanceAsync(id, normalizedInstance, ct);
             if (CourtBindingInstanceState.Capture(currentInstance) != expected.InstanceState)
@@ -9185,6 +9228,8 @@ public partial class CasesV2Controller : ControllerBase
         CancellationToken ct)
     {
         if (!await HasCurrentCourtCheckActorAsync(ct)) return Unauthorized();
+        if (request?.Instance is not null && !request.ManualOnly)
+            return await SyncRelatedCourtAsync(id, request.Instance, null, ct);
         if (await RequireCasesPermissionAsync(static permission => permission.CanView && permission.CanEdit, ct) is { } forbidden)
         {
             return forbidden;
@@ -9205,6 +9250,9 @@ public partial class CasesV2Controller : ControllerBase
             return NotFound();
         }
 
+        if (User.Identity?.AuthenticationType == "CourtSyncScheduler" && !IsScheduledCourtCheckAllowed(clientCase))
+            return Conflict(new { message = "Дело больше не участвует в фоновой проверке." });
+
         var expectedSource = CourtCheckSource.Capture(clientCase);
         var expectedCourtFields = CourtSyncCaseState.Capture(clientCase);
         var actorName = User.GetDisplayName();
@@ -9223,6 +9271,7 @@ public partial class CasesV2Controller : ControllerBase
         var courtSyncProvider = manualOnly ? null : ResolveCourtSyncProvider(clientCase.CourtUrl);
         if (courtSyncProvider is ICourtSyncCaseReader caseReader && !string.IsNullOrWhiteSpace(clientCase.CourtUrl))
         {
+            var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
             SudrfCourtCaseData courtData;
             try
             {
@@ -9232,17 +9281,24 @@ public partial class CasesV2Controller : ControllerBase
             catch (SudrfCourtSyncException ex)
             {
                 return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
-                    failureReason: ex.Message, providerName: courtSyncProvider.Label);
+                    failureReason: ex.Message, providerName: courtSyncProvider.Label,
+                    expectedEvents: expectedEvents, expectedFields: expectedCourtFields);
             }
             ct.ThrowIfCancellationRequested();
+            var needsReview = Conflict(new { message = ReviewHearingMessage });
             var acceptance = await WithCurrentCourtCheckAsync(id, expectedSource, async currentCase =>
             {
-                if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields)
+                if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields
+                    || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: courtData.SourceUrl))
                     return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной проверкой." });
+                if (await NeedsHearingReviewAsync(expectedEvents, courtData, checkedAt, ct)) return needsReview;
                 var sourceTimeZone = await ResolveCourtSyncSourceTimeZoneAsync(currentCase, ct);
                 _db.SetAuditReason($"Обновление дела #{currentCase.Id} из судебного источника {courtSyncProvider.Label}.");
                 return Ok(await PrepareSudrfCourtSyncAsync(currentCase, courtData, sourceTimeZone, actorName, checkedAt, ct, queuePublicationChanges: true));
             }, ct);
+            if (ReferenceEquals(acceptance, needsReview))
+                return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
+                    ReviewHearingMessage, courtSyncProvider.Label, expectedEvents, expectedCourtFields);
             if (acceptance is not OkObjectResult { Value: CourtSyncPrepared prepared }) return (ActionResult)acceptance;
             clientCase = prepared.Case;
             CourtSyncApplyResult syncResult;
@@ -9268,6 +9324,9 @@ public partial class CasesV2Controller : ControllerBase
                 return Ok(new ClientCaseCourtSyncRunDto
                 {
                     ClientCaseId = clientCase.Id,
+                    HigherCourtInstance = courtData.HasExplicitUid && courtData.HigherCourt is { } hint
+                        && User.Identity?.AuthenticationType != "CourtSyncScheduler"
+                        && (await CourtTaskSettings.LoadAsync(_db, ct)).SuggestHigherCourt ? hint.Instance : null,
                     Status = "external-sync-completed",
                     HasCourtBinding = true,
                     Message = syncMessage,
@@ -9383,7 +9442,7 @@ public partial class CasesV2Controller : ControllerBase
         TimeZoneInfo? sourceTimeZone,
         string actorName,
         DateTime checkedAt,
-        CancellationToken ct, bool queuePublicationChanges = false)
+        CancellationToken ct, bool queuePublicationChanges = false, bool instanceOnly = false)
     {
         var notificationsAfterCommit = new List<Func<Task>>();
         var notificationRequests = new List<CaseCourtNotificationRequest>();
@@ -9422,7 +9481,7 @@ public partial class CasesV2Controller : ControllerBase
         await SyncCourtInstanceReferenceAsync(
             sourceInstance, courtData.CourtName, courtData.CaseNumber, courtData.SourceUrl,
             courtData.JudgeName, courtData.JudicialUid, "карточка текущей инстанции");
-        if (sourceInstance == "appeal"
+        if (!instanceOnly && sourceInstance == "appeal"
             && (!string.IsNullOrWhiteSpace(courtData.LowerCourtName)
                 || !string.IsNullOrWhiteSpace(courtData.LowerCourtCaseNumber)))
         {
@@ -9447,12 +9506,12 @@ public partial class CasesV2Controller : ControllerBase
                 ResolveSudrfCourtMovementStatus(movement, CourtSyncNormalization.EventTypes.Hearing),
                 CourtSyncNormalization.MovementStatuses.Scheduled,
                 StringComparison.OrdinalIgnoreCase));
-        var nextHearingRescheduled = previousNextHearingAt.HasValue
+        var nextHearingRescheduled = !instanceOnly && previousNextHearingAt.HasValue
             && previousNextHearingAt.Value > checkedAt
             && nextHearingAt.HasValue
             && nextHearingAt.Value != previousNextHearingAt.Value
             && !previousHearingStillScheduled;
-        if (clientCase.NextHearingAt != nextHearingAt
+        if (!instanceOnly && clientCase.NextHearingAt != nextHearingAt
             && (nextHearingAt.HasValue || courtData.MovementEvents.Any(static movement => movement.ScheduledAt.HasValue)))
         {
             if (nextHearingAt.HasValue)
@@ -9471,7 +9530,7 @@ public partial class CasesV2Controller : ControllerBase
         var courtDecisionAt = courtData.DecisionAt.HasValue
             ? NormalizeCourtSyncSourceDateTime(courtData.DecisionAt.Value, sourceTimeZone, dateOnly: true)
             : (DateTime?)null;
-        if (courtDecisionAt.HasValue && clientCase.CourtDecisionAt != courtDecisionAt)
+        if (!instanceOnly && courtDecisionAt.HasValue && clientCase.CourtDecisionAt != courtDecisionAt)
         {
             (clientCase.CourtDecisionAt.HasValue ? changedItems : newItems).Add("решение суда");
             clientCase.CourtDecisionAt = courtDecisionAt;
@@ -9504,7 +9563,15 @@ public partial class CasesV2Controller : ControllerBase
             var externalKey = BuildSudrfCourtEventExternalKey(courtData, sourceScheduledAt, title);
             currentEventExternalKeys.Add(externalKey);
             var existing = existingEventsByExternalKey.GetValueOrDefault(externalKey);
-            if (existing is null && movementCountBySchedule[scheduledAt] == 1)
+            if (instanceOnly && existing is not null && (existing.CourtInstance != sourceInstance
+                || existing.SourceType != "sudrf" || !IsCurrentCourtSyncSource(existing.SourceUrl)
+                || existing.ScheduledAt != scheduledAt || existing.HearingOutcomeRecordedAt.HasValue
+                || existing.UpdatedAt > existing.SourceCheckedAt || existing.MovementStatus == "archived"))
+            {
+                conflictItems.Add($"Сохранены собственные данные события «{title}»");
+                continue;
+            }
+            if (!instanceOnly && existing is null && movementCountBySchedule[scheduledAt] == 1)
             {
                 var fallbackMatches = existingEvents
                     .Where(item => CourtEventMatchesSudrfMovement(item, scheduledAt, title, courtData, movement))
@@ -9537,7 +9604,7 @@ public partial class CasesV2Controller : ControllerBase
                     CourtName = Truncate(NormalizeOptional(courtData.CourtName) ?? clientCase.CourtName, 200),
                     CourtCaseNumber = Truncate(NormalizeOptional(courtData.CaseNumber) ?? clientCase.CourtCaseNumber, 100),
                     Courtroom = Truncate(movement.Place, 120),
-                    JudgeName = Truncate(NormalizeOptional(courtData.JudgeName) ?? clientCase.JudgeName, 200),
+                    JudgeName = Truncate(NormalizeOptional(courtData.JudgeName) ?? (instanceOnly ? "" : clientCase.JudgeName), 200),
                     SecretaryName = Truncate(NormalizeOptional(movement.SecretaryName) ?? courtData.SecretaryName, 200),
                     MovementStatus = movementStatus,
                     ResultSummary = Truncate(resultSummary, 1000),
@@ -9624,7 +9691,7 @@ public partial class CasesV2Controller : ControllerBase
             }
         }
 
-        foreach (var missingEvent in existingEvents.Where(item =>
+        foreach (var missingEvent in existingEvents.Where(item => !instanceOnly &&
                      string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
                      && IsCurrentCourtSyncSource(item.SourceUrl)
                      && !string.IsNullOrWhiteSpace(item.ExternalKey)
@@ -9645,13 +9712,20 @@ public partial class CasesV2Controller : ControllerBase
                 actorName);
         }
 
+        // Simultaneous sittings in different courts are distinct. Only this card can
+        // supply the previous date or receive its rescheduling history and notification.
+        bool SameHearingSource(ClientCaseCourtEvent item)
+            => !ConflictingCourtSyncIdentity(item.CourtInstance, courtData.Instance)
+                && (!string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                    || IsCurrentCourtSyncSource(item.SourceUrl));
+
         if (nextHearingRescheduled && nextHearingAt.HasValue
             && !createdEvents.Concat(updatedEvents).Any(item =>
                 item.ScheduledAt == nextHearingAt.Value
                 && (string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     || item.Title.Contains("заседан", StringComparison.OrdinalIgnoreCase)))
             && !existingEvents.Any(item =>
-                item.ScheduledAt == nextHearingAt.Value
+                SameHearingSource(item) && item.ScheduledAt == nextHearingAt.Value
                 && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(item.MovementStatus, "archived", StringComparison.OrdinalIgnoreCase)))
         {
@@ -9690,7 +9764,7 @@ public partial class CasesV2Controller : ControllerBase
         if (nextHearingRescheduled && previousNextHearingAt.HasValue && nextHearingAt.HasValue)
         {
             var movedHearings = existingEvents
-                .Where(item => string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                .Where(item => SameHearingSource(item) && string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(item.MovementStatus, "archived", StringComparison.OrdinalIgnoreCase)
                     && item.ScheduledAt == nextHearingAt.Value)
@@ -9699,7 +9773,7 @@ public partial class CasesV2Controller : ControllerBase
             {
                 var movedHearing = movedHearings[0];
                 var oldHearing = existingEvents.FirstOrDefault(item =>
-                    string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                    SameHearingSource(item) && string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     && item.ScheduledAt == previousNextHearingAt.Value);
                 movedHearing.PreviousScheduledAt = previousNextHearingAt.Value;
@@ -9730,7 +9804,7 @@ public partial class CasesV2Controller : ControllerBase
             var isRescheduledHearing = !rescheduleNotificationSent
                 && ReferenceEquals(courtEvent, movedHearingForHistory);
             notificationsAfterCommit.Add(() => AddCourtEventUserNotificationsAsync(
-                clientCase, courtEvent, isRescheduledHearing ? "rescheduled" : "created", actorUserId, actorName, ct));
+                clientCase, courtEvent, isRescheduledHearing ? "rescheduled" : "created", CourtNotificationActorId(actorUserId), actorName, ct));
             notificationRequests.Add(new("event", isRescheduledHearing ? "rescheduled" : "created", courtEvent, null, false));
             rescheduleNotificationSent |= isRescheduledHearing;
         }
@@ -9741,11 +9815,26 @@ public partial class CasesV2Controller : ControllerBase
             var isRescheduledHearing = !rescheduleNotificationSent
                 && ReferenceEquals(courtEvent, movedHearingForHistory);
             notificationsAfterCommit.Add(() => AddCourtEventUserNotificationsAsync(
-                clientCase, courtEvent, isRescheduledHearing ? "rescheduled" : "updated", actorUserId, actorName, ct));
+                clientCase, courtEvent, isRescheduledHearing ? "rescheduled" : "updated", CourtNotificationActorId(actorUserId), actorName, ct));
             notificationRequests.Add(new("event", isRescheduledHearing ? "rescheduled" : "updated", courtEvent, null, false));
             rescheduleNotificationSent |= isRescheduledHearing;
         }
 
+        // A linked card supplies its own movements and hearing tasks. It is not
+        // authoritative for the main card's parties, decisions, deadlines or files.
+        if (instanceOnly)
+        {
+            await _db.SaveChangesAsync(ct);
+            var changedTasks = await ClientCaseDeadlineTaskSyncService.SyncInstanceHearingsAsync(
+                _db, clientCase.Id, sourceInstance, courtData.SourceUrl, actorUserId, actorName, ct);
+            var queued = await QueueNotificationsAsync(changedTasks);
+            return new CourtSyncPrepared(clientCase, async () =>
+            {
+                await DeliverNotificationsAsync(queued, changedTasks);
+                return new CourtSyncApplyResult(changedFields, createdEvents.Count, updatedCourtEvents, 0, 0, 0, 0,
+                    newItems, changedItems, removedItems, conflictItems, courtEventTaskSyncChanged);
+            }, null);
+        }
         var partyCandidates = BuildSudrfCourtPartyCandidates(courtData.Participants);
         var existingParties = await _db.ClientCaseCourtParties
             .Where(item => item.ClientCaseId == clientCase.Id)
@@ -9951,34 +10040,40 @@ public partial class CasesV2Controller : ControllerBase
         if (queuePublicationChanges)
         {
             await _db.Entry(clientCase).ReloadAsync(ct);
-            publicationChanges = new CourtPublicationPlan(clientCase);
+            publicationChanges = new CourtPublicationPlan(clientCase, await ReadCourtEventRevisionsAsync(clientCase.Id, ct));
             foreach (var control in acceptedCourtControls.Values)
                 publicationChanges.Controls.Add(control.Id, control);
         }
-        IReadOnlyList<long> queuedNotificationIds = [];
-        if (_notificationService is IDurableCourtNotificationService)
-        {
-            if (ClientCaseStageClassifier.IsPretrial(clientCase)) notificationRequests.Clear();
-            notificationRequests.AddRange(CaseCourtNotificationQueue.CaseDateSupersessionMarkers(clientCase, previousNextHearingAt, previousCourtDecisionAt));
-            if (taskJournalChanged) notificationRequests.Add(new("journal", "updated", null, null, true));
-            queuedNotificationIds = await new CaseCourtNotificationQueue(_db).EnqueueBatchAsync(clientCase,
-                actorUserId ?? 0, actorName, notificationRequests, ct);
-        }
+        var queuedNotificationIds = await QueueNotificationsAsync(taskJournalChanged);
         return new CourtSyncPrepared(clientCase, CompleteAsync, publicationChanges);
 
-        async Task<CourtSyncApplyResult> CompleteAsync()
+        async Task<IReadOnlyList<long>> QueueNotificationsAsync(bool tasksChanged)
+        {
+            if (_notificationService is not IDurableCourtNotificationService) return [];
+            if (ClientCaseStageClassifier.IsPretrial(clientCase)) notificationRequests.Clear();
+            notificationRequests.AddRange(CaseCourtNotificationQueue.CaseDateSupersessionMarkers(clientCase, previousNextHearingAt, previousCourtDecisionAt));
+            if (tasksChanged) notificationRequests.Add(new("journal", "updated", null, null, true));
+            return await new CaseCourtNotificationQueue(_db).EnqueueBatchAsync(clientCase,
+                CourtNotificationActorId(actorUserId), actorName, notificationRequests, ct);
+        }
+
+        async Task DeliverNotificationsAsync(IReadOnlyList<long> queued, bool tasksChanged)
         {
             if (_notificationService is IDurableCourtNotificationService durable)
             {
-                await DispatchAcceptedCaseEditNotificationsAsync(queuedNotificationIds, durable, ct);
+                await DispatchAcceptedCaseEditNotificationsAsync(queued, durable, ct);
             }
             else
             {
                 foreach (var notify in notificationsAfterCommit) await notify();
                 if (notificationsAfterCommit.Count > 0) await _db.SaveChangesAsync(ct);
-                if (taskJournalChanged) await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+                if (tasksChanged) await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
             }
+        }
 
+        async Task<CourtSyncApplyResult> CompleteAsync()
+        {
+            await DeliverNotificationsAsync(queuedNotificationIds, taskJournalChanged);
             // Keep existing durable attempts behind the copy gate even when routing is disabled.
             var useCourtSourceRegistry = _managedCaseUploads?.Enabled == true
                 || await _db.CourtDocumentSources.AsNoTracking().AnyAsync(s => s.ClientCaseId == clientCase.Id, ct);
@@ -10188,6 +10283,7 @@ public partial class CasesV2Controller : ControllerBase
 
         void UpdateString(string label, string currentValue, string sourceValue, Action<string> setValue, int maxLength)
         {
+            if (instanceOnly) return;
             var normalized = NormalizeOptional(sourceValue);
             if (normalized is null)
             {
@@ -10517,7 +10613,7 @@ public partial class CasesV2Controller : ControllerBase
 
             foreach (var deadline in createdDeadlines)
             {
-                notificationsAfterCommit.Add(() => AddProceduralDeadlineUserNotificationsAsync(clientCase, deadline, "created", actorUserId, actorName, ct));
+                notificationsAfterCommit.Add(() => AddProceduralDeadlineUserNotificationsAsync(clientCase, deadline, "created", CourtNotificationActorId(actorUserId), actorName, ct));
                 notificationRequests.Add(new("deadline", "created", null, deadline, false));
             }
         }
@@ -15198,10 +15294,15 @@ public partial class CasesV2Controller : ControllerBase
         };
     }
 
+    private static bool IsSavedRelatedCourt(ClientCase clientCase, ClientCaseCourtInstance? row, string url)
+        => row is not null && row.CourtUrl == url
+            && SudrfCourtSyncService.CanSyncRelated(clientCase.CourtUrl, clientCase.JudicialUid,
+                row.Instance, row.CourtUrl, row.JudicialUid, row.CourtCaseNumber);
+
     private static ClientCaseCourtSyncSearchResultDto MapCourtSyncSearchResult(
         ClientCase clientCase,
         ClientCaseCourtInstance? currentCourtInstance,
-        CourtSyncCaseSearchResult item)
+        CourtSyncCaseSearchResult item, string? relatedSourceUrl = null)
     {
         var differences = BuildCourtSyncPreviewDifferences(
             clientCase,
@@ -15209,11 +15310,13 @@ public partial class CasesV2Controller : ControllerBase
             item.CourtName,
             item.CaseNumber,
             item.JudgeName,
-            item.SourceUrl);
+            item.SourceUrl, inheritCaseFields: relatedSourceUrl is null);
 
+        var alreadyLinked = item.ProviderKey == "sudrf" && IsSavedRelatedCourt(clientCase, currentCourtInstance, item.SourceUrl);
         return new()
         {
             ProviderKey = item.ProviderKey,
+            RelatedSourceUrl = relatedSourceUrl,
             SourceType = item.SourceType,
             SourceUrl = item.SourceUrl,
             CourtName = item.CourtName,
@@ -15224,6 +15327,7 @@ public partial class CasesV2Controller : ControllerBase
             Title = item.Title,
             Summary = item.Summary,
             CanFetch = item.CanFetch,
+            AlreadyLinked = alreadyLinked,
             PreviewMilestones = item.PreviewMilestones,
             Differences = differences,
             RequiresReview = differences.Any(static difference => difference.Kind == "replace"),
@@ -15236,32 +15340,32 @@ public partial class CasesV2Controller : ControllerBase
         string? courtName,
         string? courtCaseNumber,
         string? judgeName,
-        string? sourceUrl)
+        string? sourceUrl, bool inheritCaseFields = true)
     {
         var differences = new List<ClientCaseCourtSyncDifferenceDto>(4);
         AddCourtSyncPreviewDifference(
             differences,
             "courtName",
             "Суд",
-            NormalizeOptional(currentCourtInstance?.CourtName) ?? clientCase.CourtName,
+            NormalizeOptional(currentCourtInstance?.CourtName) ?? (inheritCaseFields ? clientCase.CourtName : ""),
             courtName);
         AddCourtSyncPreviewDifference(
             differences,
             "courtCaseNumber",
             "Номер дела в суде",
-            NormalizeOptional(currentCourtInstance?.CourtCaseNumber) ?? clientCase.CourtCaseNumber,
+            NormalizeOptional(currentCourtInstance?.CourtCaseNumber) ?? (inheritCaseFields ? clientCase.CourtCaseNumber : ""),
             courtCaseNumber);
         AddCourtSyncPreviewDifference(
             differences,
             "judgeName",
             "Судья",
-            NormalizeOptional(currentCourtInstance?.JudgeName) ?? clientCase.JudgeName,
+            NormalizeOptional(currentCourtInstance?.JudgeName) ?? (inheritCaseFields ? clientCase.JudgeName : ""),
             judgeName);
         AddCourtSyncPreviewDifference(
             differences,
             "sourceUrl",
             "Ссылка на карточку",
-            NormalizeOptional(currentCourtInstance?.CourtUrl) ?? clientCase.CourtUrl,
+            NormalizeOptional(currentCourtInstance?.CourtUrl) ?? (inheritCaseFields ? clientCase.CourtUrl : ""),
             sourceUrl);
         return differences;
     }
@@ -16301,12 +16405,14 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseCourtSyncRunRequest
     {
+        public string? Instance { get; set; }
         public bool ManualOnly { get; set; }
         public string? Comment { get; set; }
     }
 
     public sealed class ClientCaseCourtSyncRunDto
     {
+        public string? HigherCourtInstance { get; set; }
         public int ClientCaseId { get; set; }
         public string Status { get; set; } = string.Empty;
         public bool HasCourtBinding { get; set; }
@@ -16345,6 +16451,9 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseCourtSyncSearchResultDto
     {
+        public bool AlreadyLinked { get; set; }
+        public string? RelatedSourceUrl { get; set; }
+        public string? HigherCourtMessage { get; set; }
         public string ProviderKey { get; set; } = string.Empty;
         public string SourceType { get; set; } = string.Empty;
         public string SourceUrl { get; set; } = string.Empty;
@@ -16372,6 +16481,9 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseCourtSyncBindRequest
     {
+        public string? RelatedSourceUrl { get; set; }
+        public int? ExpectedRelatedInstanceId { get; set; }
+        public RelatedCourtDraft? RelatedDraft { get; set; }
         public string? Instance { get; set; }
         public string? ProviderKey { get; set; }
         public string? SourceType { get; set; }

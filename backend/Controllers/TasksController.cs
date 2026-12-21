@@ -75,7 +75,7 @@ public class TasksController : ControllerBase
     {
         "candidate", "criticalCandidate", "activeTask", "unassigned", "recentActivity", "excludedStatus", "disabled", "vacation"
     };
-    private const string RestrictExecutorEditingSettingKey = "tasks.restrictExecutorEditing";
+    private const string RestrictExecutorEditingSettingKey = TaskModificationPolicy.RestrictExecutorKey;
     private const string AllowExecutorDeadlineChangeRequestsSettingKey = TaskDeadlinePolicy.AllowRequestsKey;
     private const string ExecutorCompletionAllowedUserIdsSettingKey = "tasks.executorCompletionAllowedUserIds";
     private const string RequireCompletionApprovalSettingKey = TaskCompletionApprovalPolicy.LegacyModeKey;
@@ -4023,7 +4023,7 @@ public class TasksController : ControllerBase
             Result = nextResult,
             RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]),
             ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]),
-            TagsJson = SerializeFreeList(request.Tags),
+            TagsJson = SerializeTaskTags(request.Tags),
             RecurrenceSequence = 0,
             CreatedAt = createdAt,
             UpdatedAt = createdAt,
@@ -4748,6 +4748,7 @@ public class TasksController : ControllerBase
             ? null
             : ResolveApprovalDueAt(nextStatus, request.ApprovalDueAt, settings.ApprovalDueDays, updatedAt);
 
+        var sameCaseTags = entity.ClientCaseId == binding.ClientCaseId ? entity.TagsJson : null;
         entity.ClientId = binding.ClientId;
         entity.LegalEntityId = binding.LegalEntityId;
         entity.ClientCaseId = binding.ClientCaseId;
@@ -4780,7 +4781,7 @@ public class TasksController : ControllerBase
         entity.Result = nextResult;
         entity.RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]);
         entity.ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]);
-        entity.TagsJson = SerializeFreeList(request.Tags);
+        entity.TagsJson = SerializeTaskTags(request.Tags, sameCaseTags);
         entity.UpdatedAt = updatedAt;
         ApplyRecurrenceConfiguration(entity, request, requestDueAt > updatedAt ? requestDueAt : updatedAt);
 
@@ -8672,7 +8673,7 @@ public class TasksController : ControllerBase
             Result = null,
             RemindersJson = source.RemindersJson,
             ChannelsJson = source.ChannelsJson,
-            TagsJson = source.TagsJson,
+            TagsJson = SerializeTaskTags(DeserializeList(source.TagsJson)),
             RecurrenceEnabled = true,
             RecurrenceFrequency = rule.Frequency,
             RecurrenceInterval = rule.Interval,
@@ -9668,6 +9669,13 @@ public class TasksController : ControllerBase
         return JsonSerializer.Serialize(normalized.Count > 0 ? normalized : fallback, JsonOptions);
     }
 
+    private static string SerializeTaskTags(IEnumerable<string>? values, string? previous = null)
+    {
+        var reserved = DeserializeList(previous).Where(ClientCaseDeadlineTaskSyncService.IsReservedTag);
+        var editable = (values ?? []).Where(tag => !ClientCaseDeadlineTaskSyncService.IsReservedTag(tag));
+        return SerializeFreeList(reserved.Concat(editable));
+    }
+
     private static string SerializeFreeList(IEnumerable<string>? values)
     {
         var normalized = (values ?? Array.Empty<string>())
@@ -10393,21 +10401,8 @@ public class TasksController : ControllerBase
         bool hasOwnCapability,
         bool hasOtherCapability,
         TaskJournalSettingsDto settings)
-    {
-        if (access.IsAdmin)
-        {
-            return true;
-        }
-
-        var isOwnTask = IsTaskOwnedByUser(entity, access.UserId);
-        var hasCapability = isOwnTask ? hasOwnCapability : hasOtherCapability;
-        if (!hasCapability || (isOwnTask && ShouldRestrictExecutorFullEdit(entity, access, settings)))
-        {
-            return false;
-        }
-
-        return true;
-    }
+        => TaskModificationPolicy.Allows(entity, access.UserId, access.IsAdmin, hasOwnCapability,
+            hasOtherCapability, settings.RestrictExecutorEditing);
 
     private static bool CanCompleteTask(
         TaskJournalItem entity,

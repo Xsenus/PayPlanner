@@ -2,6 +2,8 @@ namespace PayPlanner.Api.Services.LegalIntegrations.Models;
 
 public sealed record CourtSourceMilestone(DateOnly Date, string Title);
 
+public sealed record HigherCourtHint(string Instance, IReadOnlyList<string> Links, IReadOnlyList<string> CourtNames);
+
 public sealed class SudrfCourtCaseData
 {
     public string SourceUrl { get; init; } = string.Empty;
@@ -20,6 +22,8 @@ public sealed class SudrfCourtCaseData
     public DateTime? NextHearingAt { get; init; }
     public string NextHearingPlace { get; init; } = string.Empty;
     public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; init; } = [];
+    public HigherCourtHint? HigherCourt { get; init; }
+    public bool HasExplicitUid { get; init; }
     public IReadOnlyList<SudrfCourtMovementEvent> MovementEvents { get; init; } = [];
     public IReadOnlyList<SudrfCourtParticipant> Participants { get; init; } = [];
     public IReadOnlyList<SudrfCourtAct> CourtActs { get; init; } = [];

@@ -5,6 +5,7 @@ import { CourtSyncSchedulerSettings } from './CourtSyncSchedulerSettings';
 
 const apiMock = vi.hoisted(() => ({
   getCourtSyncSettings: vi.fn(),
+  getCourtSchedulerOverview: vi.fn(),
   getCourtSyncProviders: vi.fn(),
   updateCourtSyncSettings: vi.fn(),
 }));
@@ -12,10 +13,15 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('../../services/api', () => ({
   apiService: apiMock,
 }));
+vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'UTC' }));
 
 describe('CourtSyncSchedulerSettings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMock.getCourtSchedulerOverview.mockResolvedValue({
+      scheduler: { state: 'disabled', intervalMinutes: 120, batchSize: 15, nextBatchAt: null, runningSince: null },
+      totals: null,
+    });
     apiMock.getCourtSyncSettings.mockResolvedValue({
       isEnabled: true,
       featureFlagEnabled: true,
@@ -79,6 +85,25 @@ describe('CourtSyncSchedulerSettings', () => {
     expect(screen.getAllByText('Схема v1')).toHaveLength(2);
     expect(screen.getByText('Поиск дел')).toBeTruthy();
     expect(screen.getByText('Карточка дела')).toBeTruthy();
+    expect(await screen.findByText('Планировщик выключен в настройках')).toBeTruthy();
+    expect(screen.queryByText('Открытые дела со ссылкой')).toBeNull();
+    expect(screen.queryByText(/Следующий пакет/)).toBeNull();
+  });
+
+  it('shows actual batch results and distinguishes in-app notifications from pending jobs', async () => {
+    apiMock.getCourtSchedulerOverview.mockResolvedValue({
+      scheduler: { state: 'scheduled', intervalMinutes: 120, batchSize: 15, nextBatchAt: '2026-11-10T11:35:00Z', runningSince: null },
+      totals: {
+        monitoringEnabled: 35, paused: 4, sourceErrors: 3, stalled: 1, notifications24Hours: 20, errorNotifications24Hours: 6,
+        pendingNotifications: 2, blockedNotifications: 1,
+        lastBatch: { startedAt: '2026-11-10T09:30:00Z', successful: 12, sourceErrors: 3, skipped: 8, linkedSuccessful: 2, linkedFailed: 1 },
+      },
+    });
+    render(<CourtSyncSchedulerSettings />);
+    expect(await screen.findByText(/Успешно .*12.*Ошибок источника .*3.*Пропущено .*8/)).toBeTruthy();
+    expect(screen.getByText(/Дополнительные инстанции .*2.*1/)).toBeTruthy();
+    expect(screen.getByText(/Создано .*20.*из них об ошибках .*6/)).toBeTruthy();
+    expect(screen.getByText(/Ожидают обработки .*2.*Заблокировано .*1/)).toBeTruthy();
   });
 
   it('saves normalized scheduler settings', async () => {

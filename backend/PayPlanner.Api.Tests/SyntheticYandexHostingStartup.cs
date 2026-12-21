@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
@@ -94,8 +95,11 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
                             ? (IStorageProvider)new OwnedLocalResponseLoss(local, root) : storage;
                     }).ToArray());
             if (configuration[CourtKey] == "true")
-                services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>()
-                    .ConfigurePrimaryHttpMessageHandler(() => new OwnedCourtTransport(Path.Combine(root, CourtFile)));
+            {
+                var court = services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>();
+                services.AddSingleton<IHttpMessageHandlerBuilderFilter>(
+                    new OwnedCourtFilter(court.Name, Path.Combine(root, CourtFile)));
+            }
         });
     }
 
@@ -157,6 +161,48 @@ public sealed class SyntheticYandexHostingStartup : IHostingStartup
 
             File.Move(fault, Path.Combine(root, PublicationCommitPausedFile));
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        }
+    }
+
+    // HostingStartup runs before Program. Apply the fixture after all primary
+    // handler settings, including the application's redirect restrictions.
+    private sealed class OwnedCourtFilter(string courtClient, string path) : IHttpMessageHandlerBuilderFilter
+    {
+        public Action<HttpMessageHandlerBuilder> Configure(Action<HttpMessageHandlerBuilder> next) => builder =>
+        {
+            next(builder);
+            if (builder.Name == courtClient)
+            {
+                builder.PrimaryHandler.Dispose();
+                builder.PrimaryHandler = new OwnedCourtTransport(path);
+            }
+            else
+            {
+                // A renamed or unnamed client must not send the fixture URL to the public site.
+                builder.AdditionalHandlers.Insert(0, new RejectCourtRequests());
+            }
+        };
+    }
+
+    private sealed class RejectCourtRequests : DelegatingHandler
+    {
+        private static void Check(HttpRequestMessage request)
+        {
+            var host = request.RequestUri?.IdnHost.TrimEnd('.');
+            if (host == "sudrf.ru" || host?.EndsWith(".sudrf.ru", StringComparison.OrdinalIgnoreCase) == true)
+                throw new InvalidOperationException("Synthetic court transport forbids external requests.");
+        }
+
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken ct)
+        {
+            Check(request);
+            return base.Send(request, ct);
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Check(request);
+            return base.SendAsync(request, ct);
         }
     }
 

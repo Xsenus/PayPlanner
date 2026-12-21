@@ -1,6 +1,7 @@
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw, Save } from 'lucide-react';
+import { RefreshCw, Save } from 'lucide-react';
+import { CourtSchedulerStatistics } from './CourtSchedulerStatistics';
 import { apiService } from '../../services/api';
 import type { ClientCaseCourtSyncProvider, ClientCaseCourtSyncSettings } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -121,7 +122,7 @@ export function CourtSyncSchedulerSettings() {
           />
           <span>
             <span className="block text-sm font-semibold text-gray-900">Включить фоновую проверку</span>
-            <span className="mt-1 block text-xs text-gray-500">Открытые дела с ссылкой sudrf.ru</span>
+            <span className="mt-1 block text-xs text-gray-500">Открытые судебные дела с поддерживаемой ссылкой</span>
           </span>
         </label>
 
@@ -152,12 +153,7 @@ export function CourtSyncSchedulerSettings() {
         </label>
       </div>
 
-      {settings && !settings.featureFlagEnabled ? (
-        <div className="mt-4 flex gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>Фоновая проверка будет запущена после включения внешней судебной синхронизации на сервере.</span>
-        </div>
-      ) : null}
+      {settings && !loading && !saving ? <CourtSchedulerStatistics /> : null}
 
       {error ? (
         <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>

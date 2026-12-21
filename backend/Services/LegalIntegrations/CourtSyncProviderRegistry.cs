@@ -53,6 +53,7 @@ public sealed record CourtSyncCaseSearchResult(
     bool CanFetch)
 {
     public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; init; } = [];
+    public HigherCourtHint? HigherCourt { get; init; }
 }
 
 public sealed record CourtSyncCaseBinding(
@@ -164,7 +165,7 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             ct);
 
         var requestedInstance = request.Instance?.Trim().ToLowerInvariant();
-        if (requestedInstance is ("first" or "appeal") && courtData.Instance != requestedInstance)
+        if (requestedInstance is ("first" or "appeal" or "cassation") && courtData.Instance != requestedInstance)
         {
             throw new SudrfCourtSyncException("По указанной ссылке найдена карточка другой инстанции. Укажите сайт суда выбранной инстанции.");
         }
@@ -181,7 +182,13 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
     public Task<SudrfCourtCaseData> ReadCaseAsync(CourtSyncCaseBinding binding, CancellationToken ct)
         => _service.FetchCaseAsync(binding.SourceUrl, ct, FirstNonEmpty(binding.CourtCaseNumber, binding.JudicialUid));
 
-    private CourtSyncCaseSearchResult MapSearchResult(SudrfCourtCaseData courtData)
+    internal Task<IReadOnlyList<SudrfCourtCaseData>> FindHigherCourtAsync(
+        string url, string uid, string instance, CancellationToken ct)
+        => _service is SudrfCourtSyncService service
+            ? service.FindHigherCourtAsync(url, uid, instance, ct)
+            : Task.FromResult<IReadOnlyList<SudrfCourtCaseData>>([]);
+
+    internal CourtSyncCaseSearchResult MapSearchResult(SudrfCourtCaseData courtData)
     {
         var caseNumber = FirstNonEmpty(courtData.CaseNumber, courtData.JudicialUid);
         var title = FirstNonEmpty(courtData.CourtName, caseNumber, courtData.SourceUrl) ?? courtData.SourceUrl;
@@ -207,6 +214,7 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             !string.IsNullOrWhiteSpace(courtData.SourceUrl))
         {
             PreviewMilestones = courtData.PreviewMilestones,
+            HigherCourt = courtData.HasExplicitUid ? courtData.HigherCourt : null,
         };
     }
 
