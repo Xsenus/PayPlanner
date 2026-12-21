@@ -249,6 +249,77 @@ public partial class CasesV2ControllerTests
         Assert.Equal(HigherSource, (await db.ClientCaseCourtInstances.AsNoTracking().SingleAsync(row => row.Instance == "first")).CourtUrl);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HigherCourt_CheckAcceptsConcurrentPrimaryRefreshWithoutRebinding(bool addPrimaryEvent)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        using var initial = new HttpClient(new HigherCourtHandler(_ => Task.FromResult(HigherHtml("33-12/2026"))));
+        var binding = await HigherController(db, user, initial).BindCourtSyncCase(item.Id, HigherBind(), default);
+        Assert.IsType<OkObjectResult>(binding.Result);
+        Assert.False(await db.ClientCaseCourtEvents.AnyAsync());
+
+        var attemptAt = new DateTime(2026, 9, 2, 8, 0, 0, DateTimeKind.Utc);
+        var successAt = attemptAt.AddSeconds(5);
+        var firstHearingAt = new DateTime(2099, 11, 10, 9, 0, 0, DateTimeKind.Utc);
+        var reader = new HigherCourtHandler(async uri =>
+        {
+            Assert.Equal(HigherTarget, uri.AbsoluteUri);
+            Assert.Null(db.Database.CurrentTransaction);
+            await using var primary = new CourtSearchContextFactory(db).CreateDbContext();
+            var current = await primary.ClientCases.SingleAsync();
+            current.CourtSyncLastAttemptAt = attemptAt;
+            current.CourtSyncLastSuccessAt = successAt;
+            if (addPrimaryEvent)
+            {
+                primary.ClientCaseCourtEvents.Add(new()
+                {
+                    ClientCaseId = item.Id,
+                    CourtInstance = "first",
+                    CourtCaseNumber = current.CourtCaseNumber,
+                    Title = "Судебное заседание",
+                    ScheduledAt = firstHearingAt,
+                    SourceType = "sudrf",
+                    SourceUrl = HigherSource,
+                    SourceCheckedAt = successAt,
+                    ExternalKey = "primary-hearing-during-appeal-check"
+                });
+            }
+            await primary.SaveChangesAsync();
+            return LinkedHearing();
+        });
+        using var http = new HttpClient(reader);
+        var run = await HigherController(db, user, http).RunCourtSync(item.Id, new() { Instance = "appeal" }, default);
+
+        Assert.Single(reader.Calls);
+        var dto = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncRunDto>(Assert.IsType<OkObjectResult>(run.Result).Value);
+        Assert.True(dto.SyncedFromExternalSource);
+        Assert.Equal(HigherTarget, dto.CourtUrl);
+        Assert.Equal(1, dto.CreatedCourtEvents);
+        var saved = await db.ClientCases.AsNoTracking().SingleAsync();
+        Assert.Equal(HigherSource, saved.CourtUrl);
+        Assert.Equal(HigherUid, saved.JudicialUid);
+        Assert.Equal("2-11/2026", saved.CourtCaseNumber);
+        Assert.Equal(attemptAt, saved.CourtSyncLastAttemptAt);
+        Assert.Equal(successAt, saved.CourtSyncLastSuccessAt);
+        var events = await db.ClientCaseCourtEvents.AsNoTracking().ToArrayAsync();
+        Assert.Equal(addPrimaryEvent ? 2 : 1, events.Length);
+        var appeal = Assert.Single(events, e => e.CourtInstance == "appeal");
+        Assert.Equal(HigherTarget, appeal.SourceUrl);
+        Assert.Equal("scheduled", appeal.MovementStatus);
+        if (addPrimaryEvent)
+        {
+            var first = Assert.Single(events, e => e.CourtInstance == "first");
+            Assert.Equal("primary-hearing-during-appeal-check", first.ExternalKey);
+            Assert.Equal(HigherSource, first.SourceUrl);
+            Assert.Equal(firstHearingAt, first.ScheduledAt);
+            Assert.Equal(successAt, first.SourceCheckedAt);
+            Assert.Equal("scheduled", first.MovementStatus);
+        }
+    }
+
     [Fact]
     public async Task HigherCourt_StaleCheckConflictsAfterAnotherContextCancelsLinkedHearing()
     {

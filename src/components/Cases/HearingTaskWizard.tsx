@@ -30,9 +30,10 @@ interface Props {
   onOpenTask?: (taskId: number) => void;
 }
 
-const statusText = { missing: 'Не выбрана', existing: 'Есть задача', cancelled: 'Отменена', done: 'Выполнена' };
+const statusText = { missing: 'Не выбрана', existing: 'Есть задача', mismatch: 'Другой срок у задачи', cancelled: 'Отменена', done: 'Выполнена' };
 const courtNames: Record<string, string> = { first: 'Первая инстанция', appeal: 'Апелляция', cassation: 'Кассация' };
-const pending = (row: HearingTaskRow) => row.status === 'missing' || (row.status === 'existing' && row.candidates.length > 0);
+const canResolve = (row: HearingTaskRow) => row.status === 'missing' || (row.status === 'existing' && row.candidates.length > 0);
+const pending = (row: HearingTaskRow) => row.status === 'mismatch' || canResolve(row);
 function checked(data: HearingTaskReview, id: number) {
   if (data?.caseId !== id || !Array.isArray(data.items) || typeof data.suggestHigherCourt !== 'boolean'
     || typeof data.showHearingWizard !== 'boolean' || data.items.some(item =>
@@ -92,7 +93,7 @@ export function HearingTaskWizard(props: Props) {
 
   if (!owner.active || !canView) return null;
   const decide = async (row: HearingTaskRow, candidate?: HearingTaskRow['candidates'][number]) => {
-    if (!canWrite || !data?.items.includes(row) || !pending(row) || loading || uncertain
+    if (!canWrite || !data?.items.includes(row) || !canResolve(row) || loading || uncertain
       || (candidate ? !row.candidates.includes(candidate) : !row.canCreate)) return;
     const op = owner.begin('hearing-review:resolve');
     if (!op) return;
@@ -136,17 +137,20 @@ export function HearingTaskWizard(props: Props) {
           <button type="button" onClick={close} disabled={owner.busy} aria-label="Закрыть задачи заседаний"><X className="h-5 w-5" /></button>
         </header>
         <div className="space-y-3 overflow-y-auto p-4">
-          {canWrite && count > 0 && <p>Уже есть задача? Сверьте дату и выберите её из списка. Создавайте новую только для отдельной работы.</p>}
+          {canWrite && data.items.some(canResolve) && <p>Уже есть задача? Сверьте дату и выберите её из списка. Создавайте новую только для отдельной работы.</p>}
           {data.items.map(row => <article key={row.key} aria-label={[row.kind === 'attendance' ? 'Участие' : 'Подготовка', sourceLabel(row.key)].filter(Boolean).join(' · ')} className="rounded-xl border border-slate-200 p-3">
             <h4 className="font-semibold">{row.kind === 'attendance' ? 'Участие' : 'Подготовка'} · {clock(row.hearingAt, row.allDay)}</h4>
             <p className="break-words text-xs text-slate-600">{[sourceLabel(row.key), row.sourceTitle, row.courtCaseNumber, courtNames[row.courtInstance ?? '']].filter(Boolean).join(' · ')}</p>
             <div className="mt-1 flex flex-wrap gap-2">
-              <span>Срок {clock(row.dueAt, row.allDay)}</span>
+              <span>{row.status === 'mismatch' ? 'Срок по заседанию' : 'Срок'} {clock(row.dueAt, row.allDay)}</span>
               {row.taskId && onOpenTask ? <button type="button" className="text-blue-700 underline" disabled={owner.busy}
                 onClick={() => { if (owner.capture() && !owner.busy) { close(); onOpenTask(row.taskId!); } }}>
                 {statusText[row.status]} №{row.taskId}</button> : <span>{statusText[row.status]}</span>}
             </div>
-            {canWrite && pending(row) && <>
+            {row.status === 'mismatch' && <p className="mt-2 text-amber-800">
+              Срок задачи отличается от срока по заседанию. Проверьте его в журнале задач. Новая задача автоматически не создаётся.
+            </p>}
+            {canWrite && canResolve(row) && <>
               {row.candidates.map(candidate => <div key={candidate.id} className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-2">
                 <div className="min-w-0 break-words">№{candidate.id} · {candidate.title}
                   <p className="text-xs text-slate-600">{formatDateTimeInTimeZone(candidate.dueAt, timeZoneId)}</p></div>

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -15,6 +16,7 @@ using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
 using PayPlanner.Api.Services.Notifications;
@@ -182,6 +184,104 @@ public partial class CasesV2ControllerTests
             Outbox = await db.CaseCourtNotificationOutboxes.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
             Audit = await db.ObjectAuditEvents.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync()
         });
+    }
+
+    [Theory]
+    [InlineData("missing", true)]
+    [InlineData("replaced", true)]
+    [InlineData("cancelled-reappears", true)]
+    [InlineData("manual", false)]
+    [InlineData("protection-disabled", false)]
+    public async Task CourtCore_BackgroundHearingReviewPreservesEventsAndTasks(string scenario, bool needsReview)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedCourtSearchAsync(db);
+        user.Role!.Name = "admin";
+        item.CourtUrl = "https://test.sudrf.ru/card";
+        await db.SaveChangesAsync();
+        var hearingAt = new DateTime(2099, 1, 21, 10, 0, 0);
+        var imported = await ReadAsync(hearingAt, background: false);
+        Assert.Equal("external-sync-completed", imported.Status);
+        Assert.Equal(1, imported.CreatedCourtEvents);
+        var hearing = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+        Assert.Equal("scheduled", hearing.MovementStatus);
+        Assert.Equal(hearing.ScheduledAt, imported.NextHearingAt);
+        Assert.Contains(await db.TaskJournalItems.AsNoTracking().ToArrayAsync(),
+            task => task.Type == "courtHearing" && task.Status == "new");
+
+        if (scenario == "cancelled-reappears")
+        {
+            var cancelled = await ReadAsync(hearingAt, background: false, cancelled: true);
+            Assert.Equal("external-sync-completed", cancelled.Status);
+            Assert.Null(cancelled.NextHearingAt);
+            Assert.Equal("cancelled", (await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync()).MovementStatus);
+        }
+        if (scenario == "protection-disabled")
+        {
+            db.SystemSettings.Add(new SystemSetting
+            {
+                Key = CourtTaskSettings.Key,
+                Value = new CourtTaskSettings { ProtectScheduledHearings = false }.Serialize()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var before = await db.ClientCases.AsNoTracking().SingleAsync();
+        Assert.NotNull(before.CourtSyncLastSuccessAt);
+        var saved = await HearingStateAsync();
+        DateTime? incoming = scenario switch
+        {
+            "replaced" => hearingAt.AddDays(7),
+            "cancelled-reappears" => hearingAt,
+            _ => null
+        };
+        var outcome = await ReadAsync(incoming, background: scenario != "manual");
+        var current = await db.ClientCases.AsNoTracking().SingleAsync();
+        if (needsReview)
+        {
+            Assert.Equal("external-sync-error", outcome.Status);
+            Assert.False(outcome.SyncedFromExternalSource);
+            Assert.Contains("заседани", current.CourtSyncLastError, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(current.CourtSyncLastError, outcome.Message, StringComparison.Ordinal);
+            Assert.NotNull(current.CourtSyncFailureStartedAt);
+            Assert.Equal(before.CourtSyncLastSuccessAt, current.CourtSyncLastSuccessAt);
+            Assert.Equal(before.NextHearingAt, current.NextHearingAt);
+            Assert.Equal(saved, await HearingStateAsync());
+        }
+        else
+        {
+            Assert.Equal("external-sync-completed", outcome.Status);
+            Assert.Null(current.CourtSyncFailureStartedAt);
+            var archived = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+            Assert.Equal(hearing.Id, archived.Id);
+            Assert.Equal("archived", archived.MovementStatus);
+        }
+
+        async Task<string> HearingStateAsync() => JsonSerializer.Serialize(new
+        {
+            Events = await db.ClientCaseCourtEvents.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
+            History = await db.ClientCaseCourtEventHistory.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
+            Tasks = await db.TaskJournalItems.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync()
+        });
+
+        async Task<CasesV2Controller.ClientCaseCourtSyncRunDto> ReadAsync(DateTime? date, bool background, bool cancelled = false)
+        {
+            var provider = new FixedSudrfCourtSyncService(new SudrfCourtCaseData
+            {
+                SourceUrl = item.CourtUrl,
+                CourtName = item.CourtName,
+                CaseNumber = item.CourtCaseNumber,
+                NextHearingAt = cancelled ? null : date,
+                MovementEvents = date.HasValue
+                    ? [new() { Title = "Судебное заседание", ScheduledAt = date, Result = cancelled ? "Отменено" : "Назначено" }]
+                    : []
+            });
+            var controller = CreateController(db, user, sudrfCourtSyncService: provider, notificationService: NewCourtBindingNotifications(db));
+            if (background)
+                controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(controller.User.Claims, "CourtSyncScheduler"));
+            var result = await controller.RunCourtSync(item.Id, null, default);
+            return Assert.IsType<CasesV2Controller.ClientCaseCourtSyncRunDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        }
     }
 
     [Fact]

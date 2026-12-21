@@ -167,7 +167,7 @@ public partial class CasesV2Controller
         if (ResolveCourtSyncProvider(plan.Url) is not SudrfCourtSyncProvider provider)
             return BadRequest(new { message = "Указанный суд не поддерживает проверку связанной карточки." });
 
-        var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
+        var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct, instance);
         SudrfCourtCaseData? data;
         try
         {
@@ -185,13 +185,18 @@ public partial class CasesV2Controller
         var accepted = await WithCurrentCourtCheckAsync(id, plan.State.Primary, async current =>
         {
             if (scheduled && !(await CourtTaskSettings.LoadAsync(_db, ct)).SyncLinkedInstances) return CourtLinkChanged();
-            if (await ReadRelationshipAsync(current, instance, ct) != plan.State
-                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct)) return CourtLinkChanged();
+            // A completed primary check changes its technical timestamps, not this card.
+            var relationship = await ReadRelationshipAsync(current, instance, ct);
+            if (!relationship.Primary.SameBinding(plan.State.Primary)
+                || relationship.Previous != plan.State.Previous || relationship.Target != plan.State.Target
+                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, instance)) return CourtLinkChanged();
             if (data is null || data.SourceUrl != plan.Url || !SameNormalizedCourtSyncText(plan.Number, data.CaseNumber)
                 || !MatchesLowerCourt(data, plan.State.Previous)
                 || bind is not null && (bind.CourtName != data.CourtName || (bind.JudgeName ?? "") != data.JudgeName))
                 return Conflict(new { message = "Суд не подтвердил УИД, инстанцию или реквизиты карточки. Повторите поиск и проверьте данные." });
 
+            if (await NeedsHearingReviewAsync(expectedEvents, data, now, ct, instanceOnly: true))
+                return Conflict(new { message = ReviewHearingMessage });
             if (bind is not null && plan.State.Previous is { Id: 0 })
                 await EnsureCourtInstanceAsync(current, "first", User.GetUserId(), actor, ct);
             var row = await LoadCourtBindingInstanceAsync(id, instance, ct);
@@ -214,7 +219,7 @@ public partial class CasesV2Controller
             if (row is null) return CourtLinkChanged();
             await LoadCourtBindingComplaintsAsync(row, ct);
             return Ok(new RelatedCourtAccepted(prepared, MapCourtInstance(row)));
-        }, ct);
+        }, ct, relatedInstance: true);
         if (accepted is not OkObjectResult { Value: RelatedCourtAccepted applied }) return (ActionResult)accepted;
         var result = await applied.Prepared.CompleteAsync();
         var clientCase = applied.Prepared.Case;

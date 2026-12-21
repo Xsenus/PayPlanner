@@ -41,6 +41,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         public List<TaskJournalItem> Candidates { get; } = [];
         public Dictionary<int, PlannedTask> Reassignments { get; } = [];
         public bool Protected { get; init; }
+        public bool HasProtectedMismatch => Protected && Existing is not null && Existing == Generated && Existing.DueAt != DueAt;
         public bool Duplicate { get; init; }
         public DateTime DueAt => NormalizeDueAt(Deadline.DueAt!.Value, Deadline.DateOnly);
         public DateTime HearingAt => NormalizeDueAt(Deadline.HearingAt!.Value, false);
@@ -140,9 +141,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
             var tasks = byTag[BuildDeadlineTag(deadline.Key)]
                 .DistinctBy(task => task.Id)
                 .OrderBy(task => ClosedTaskStatuses.Contains(task.Status))
-                .ThenByDescending(task => deadline.TaskType == "courtHearing" && Protected(task))
+                // A protected task on the former date cannot replace the current sitting's task.
                 .ThenByDescending(task => deadline.TaskType == "courtHearing" && deadline.DueAt.HasValue
                     && task.DueAt == NormalizeDueAt(deadline.DueAt.Value, deadline.DateOnly))
+                .ThenByDescending(task => deadline.TaskType == "courtHearing" && Protected(task))
                 // A freshly inserted duplicate has a newer audit stamp. Keep the original ID.
                 .ThenBy(task => deadline.TaskType == "courtHearing" && !ClosedTaskStatuses.Contains(task.Status) ? task.Id : 0)
                 .ThenByDescending(task => task.UpdatedAt ?? task.CreatedAt)
@@ -218,6 +220,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         }
         foreach (var slot in hearings)
         {
+            if (slot.HasProtectedMismatch) continue;
             if (slot.Existing is not null && (slot.Existing != slot.Generated
                 || slot.Existing.DueAt == slot.DueAt || ClosedTaskStatuses.Contains(slot.Existing.Status))) continue;
 
@@ -338,6 +341,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
             var existing = slot.Existing;
             var visible = existing is not null && visibleIds.Contains(existing.Id);
             var status = existing is null ? "missing"
+                : slot.HasProtectedMismatch ? "mismatch"
                 : visible && ClosedTaskStatuses.Contains(existing.Status) ? existing.Status : "existing";
             var candidates = slot.Candidates.Where(task => editCase && visibleIds.Contains(task.Id)
                     && (!slot.Reassignments.ContainsKey(task.Id) || (visible
@@ -356,7 +360,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         if (request is null) return (review, false);
         var row = review.Items.SingleOrDefault(item => item.Key == request.Key
             && item.HearingAt == request.HearingAt && item.DueAt == request.DueAt);
-        if (row is null) throw new DbUpdateConcurrencyException();
+        if (row is null || row.Status == "mismatch") throw new DbUpdateConcurrencyException();
         var selected = slots.Single(slot => slot.Deadline.Key == request.Key);
         var actorId = access.Visibility.UserId;
         if (request.TaskId is int taskId)

@@ -24,6 +24,7 @@ public sealed record CourtTaskSettings
     [JsonRequired] public bool ShowHearingWizard { get; init; } = true;
     [JsonRequired] public bool SuggestHigherCourt { get; init; } = true;
     [JsonRequired] public bool SyncLinkedInstances { get; init; }
+    [JsonRequired] public bool ProtectScheduledHearings { get; init; } = true;
 
     internal bool ValidIntervals => PreparationDays is >= 1 and <= 90 && AppealFollowupDays is >= 1 and <= 90
         && WritObtainDays is >= 1 and <= 90 && WritSubmitDays is >= 1 and <= 90;

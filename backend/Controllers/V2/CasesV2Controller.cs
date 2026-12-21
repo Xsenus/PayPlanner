@@ -9284,15 +9284,20 @@ public partial class CasesV2Controller : ControllerBase
                     failureReason: ex.Message, providerName: courtSyncProvider.Label);
             }
             ct.ThrowIfCancellationRequested();
+            var needsReview = Conflict(new { message = ReviewHearingMessage });
             var acceptance = await WithCurrentCourtCheckAsync(id, expectedSource, async currentCase =>
             {
                 if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields
                     || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct))
                     return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной проверкой." });
+                if (await NeedsHearingReviewAsync(expectedEvents, courtData, checkedAt, ct)) return needsReview;
                 var sourceTimeZone = await ResolveCourtSyncSourceTimeZoneAsync(currentCase, ct);
                 _db.SetAuditReason($"Обновление дела #{currentCase.Id} из судебного источника {courtSyncProvider.Label}.");
                 return Ok(await PrepareSudrfCourtSyncAsync(currentCase, courtData, sourceTimeZone, actorName, checkedAt, ct, queuePublicationChanges: true));
             }, ct);
+            if (ReferenceEquals(acceptance, needsReview))
+                return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
+                    ReviewHearingMessage, courtSyncProvider.Label, expectedEvents);
             if (acceptance is not OkObjectResult { Value: CourtSyncPrepared prepared }) return (ActionResult)acceptance;
             clientCase = prepared.Case;
             CourtSyncApplyResult syncResult;

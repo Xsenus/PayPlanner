@@ -5,6 +5,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.LegalIntegrations;
+using PayPlanner.Api.Services.LegalIntegrations.Models;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -20,13 +21,14 @@ public partial class CasesV2Controller
     }
 
     private Task<IActionResult> WithCurrentCourtCheckAsync(int id, CourtCheckSource expectedSource,
-        Func<ClientCase, Task<IActionResult>> write, CancellationToken ct, Action? beforeCommit = null)
+        Func<ClientCase, Task<IActionResult>> write, CancellationToken ct, Action? beforeCommit = null, bool relatedInstance = false)
         => CaseEditTransaction.RunAsync(_db, User, id, async (clientCase, _) =>
         {
             if (!await HasCurrentCourtCheckActorAsync(ct)) return Unauthorized();
             if (User.Identity?.AuthenticationType == "CourtSyncScheduler" && !IsScheduledCourtCheckAllowed(clientCase))
                 return Conflict(new { message = "Автоматическая проверка этого дела остановлена." });
-            if (CourtCheckSource.Capture(clientCase) != expectedSource)
+            var source = CourtCheckSource.Capture(clientCase);
+            if (relatedInstance ? !source.SameBinding(expectedSource) : source != expectedSource)
                 return Conflict(new { message = "Судебная привязка или результат проверки изменились. Обновите дело перед повторной проверкой." });
             return await write(clientCase);
         }, ct, beforeCommit);
@@ -35,17 +37,51 @@ public partial class CasesV2Controller
     // persisted values before accepting a response, including the interval between
     // committing events/tasks and publishing documents. Never lock across HTTP.
     private sealed record CourtEventRevision(int Id, DateTime? UpdatedAt, DateTime? CheckedAt,
-        DateTime ScheduledAt, bool AllDay, string Status, string Room, string Instance, string? ExternalKey);
+        DateTime ScheduledAt, bool AllDay, string Status, string Room, string Instance, string? ExternalKey,
+        string Type, string SourceType, string SourceUrl);
 
-    private Task<CourtEventRevision[]> ReadCourtEventRevisionsAsync(int id, CancellationToken ct)
-        => _db.ClientCaseCourtEvents.AsNoTracking().Where(e => e.ClientCaseId == id)
+    private Task<CourtEventRevision[]> ReadCourtEventRevisionsAsync(int id, CancellationToken ct, string? instance = null)
+        => _db.ClientCaseCourtEvents.AsNoTracking().Where(e => e.ClientCaseId == id
+                && (instance == null || e.CourtInstance == instance))
             .OrderBy(e => e.Id)
             .Select(e => new CourtEventRevision(e.Id, e.UpdatedAt, e.SourceCheckedAt,
-                e.ScheduledAt, e.AllDay, e.MovementStatus, e.Courtroom, e.CourtInstance, e.ExternalKey))
+                e.ScheduledAt, e.AllDay, e.MovementStatus, e.Courtroom, e.CourtInstance, e.ExternalKey,
+                e.EventType, e.SourceType, e.SourceUrl))
             .ToArrayAsync(ct);
 
-    private async Task<bool> HaveCurrentCourtEventsAsync(int id, CourtEventRevision[] expected, CancellationToken ct)
-        => expected.SequenceEqual(await ReadCourtEventRevisionsAsync(id, ct));
+    private async Task<bool> HaveCurrentCourtEventsAsync(int id, CourtEventRevision[] expected, CancellationToken ct,
+        string? instance = null)
+        => expected.SequenceEqual(await ReadCourtEventRevisionsAsync(id, ct, instance));
+
+    private const string ReviewHearingMessage =
+        "Сведения о будущем заседании требуют подтверждения. Сверьте их с сайтом суда и запустите ручную проверку в деле.";
+
+    // This source has no ordered snapshot version. A missing future hearing or a reappearing
+    // withdrawn date may be a partial page or a legitimate change. Do not guess in the background.
+    private async Task<bool> NeedsHearingReviewAsync(CourtEventRevision[] events, SudrfCourtCaseData data,
+        DateTime now, CancellationToken ct, bool instanceOnly = false)
+    {
+        if (User.Identity?.AuthenticationType != "CourtSyncScheduler"
+            || !(await CourtTaskSettings.LoadAsync(_db, ct)).ProtectScheduledHearings) return false;
+        var future = events.Where(e => e.Type == CourtSyncNormalization.EventTypes.Hearing
+            && e.SourceType == "sudrf" && !string.IsNullOrWhiteSpace(e.ExternalKey)
+            && string.Equals(e.SourceUrl, data.SourceUrl, StringComparison.OrdinalIgnoreCase)
+            && (e.AllDay ? e.ScheduledAt.Date >= now.Date : e.ScheduledAt > now)).ToArray();
+        if (future.Length == 0) return false;
+        var incoming = data.MovementEvents.Where(m => m.ScheduledAt.HasValue && !string.IsNullOrWhiteSpace(m.Title))
+            .ToLookup(m => BuildSudrfCourtEventExternalKey(data, m.ScheduledAt!.Value,
+                Truncate(NormalizeOptional(m.Title) ?? "Движение дела", 200)), StringComparer.Ordinal);
+        foreach (var item in future)
+        {
+            var rows = incoming[item.ExternalKey!];
+            // Linked checks do not archive absent events.
+            if (!instanceOnly && item.Status == "scheduled" && !rows.Any()) return true;
+            if (item.Status is "cancelled" or "archived" or "postponed"
+                && rows.Any(m => ResolveSudrfCourtMovementStatus(m, ResolveSudrfCourtEventType(m)) == "scheduled"))
+                return true;
+        }
+        return false;
+    }
 
     private sealed record CourtSyncCaseState(
         string JudgeName, string Courtroom, string Claimant, string Defendant, string ThirdParties, string Representatives,
@@ -76,12 +112,14 @@ public partial class CasesV2Controller
     private async Task<ActionResult<ClientCaseCourtSyncRunDto>> RecordCourtCheckAsync(
         int id, CourtCheckSource expectedSource, DateTime checkedAt, string actorName,
         bool manualOnly, string manualCommentSuffix, CancellationToken ct,
-        string? failureReason = null, string? providerName = null)
+        string? failureReason = null, string? providerName = null, CourtEventRevision[]? expectedEvents = null)
     {
         ClientCase? recordedCase = null;
         string? recordedFailureMessage = null;
         var result = await WithCurrentCourtCheckAsync(id, expectedSource, async clientCase =>
         {
+            if (expectedEvents is not null && !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct))
+                return Conflict(new { message = "Судебные события изменились. Повторите проверку." });
             var hasCaseBinding = HasCaseCourtSourceBinding(clientCase);
             List<string> instanceSourceUrls = [];
             if (!hasCaseBinding && failureReason is null)
@@ -154,6 +192,10 @@ public partial class CasesV2Controller
         string CourtName, string CourtCaseNumber, string JudicialUid, string CourtUrl,
         DateTime? LastAttemptAt, DateTime? LastSuccessAt, DateTime? FailureStartedAt, string LastError)
     {
+        public bool SameBinding(CourtCheckSource other)
+            => CourtName == other.CourtName && CourtCaseNumber == other.CourtCaseNumber
+                && JudicialUid == other.JudicialUid && CourtUrl == other.CourtUrl;
+
         public static CourtCheckSource Capture(ClientCase clientCase) => new(
             clientCase.CourtName, clientCase.CourtCaseNumber, clientCase.JudicialUid, clientCase.CourtUrl,
             clientCase.CourtSyncLastAttemptAt, clientCase.CourtSyncLastSuccessAt,

@@ -15,6 +15,7 @@ const toggles = [
   ['showHearingWizard', 'Открывать мастер при обнаружении неразобранных заседаний'],
   ['suggestHigherCourt', 'Предлагать поиск следующей инстанции'],
   ['syncLinkedInstances', 'Проверять также подтверждённые ссылки других инстанций'],
+  ['protectScheduledHearings', 'Требовать ручной проверки, если будущее заседание исчезло или снова назначено после отмены'],
 ] as const;
 const intervals = [
   ['preparationDays', 'Дней до заседания на подготовку', 'preparationEnabled'],
@@ -108,6 +109,10 @@ export function CourtTaskRuleSettings() {
           {label}
         </label>)}
       </fieldset>
+      <p className="mt-2 text-xs text-slate-600">
+        При включённой защите спорное обновление откладывается. Сначала сравните данные с сайтом суда.
+        Ручная проверка источника в деле применит его текущие данные.
+      </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button type="button" onClick={() => void save()} disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-white disabled:opacity-60">
           <Save className="h-4 w-4" />{busy ? 'Сохранение…' : 'Сохранить правила задач'}

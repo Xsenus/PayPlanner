@@ -786,6 +786,87 @@ public partial class CasesV2ControllerTests
     }
 
     [Theory]
+    [InlineData("attendance", false, false)]
+    [InlineData("attendance", false, true)]
+    [InlineData("attendance", true, false)]
+    [InlineData("attendance", true, true)]
+    [InlineData("preparation", false, false)]
+    [InlineData("preparation", false, true)]
+    [InlineData("preparation", true, false)]
+    [InlineData("preparation", true, true)]
+    public async Task CourtTaskRules_ProtectedOldDateNeverDisplacesOrClaimsCurrentDate(
+        string kind, bool trackedTime, bool hasCurrent)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var due = kind == "attendance" ? fixture.HearingAt : fixture.HearingAt.AddDays(-3);
+        var manual = fixture.Manual(due, bound: false);
+        if (!hasCurrent) db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+        Assert.True(await fixture.Sync());
+        var initial = Assert.Single((await fixture.Review()).Items, row => row.Kind == kind);
+        if (hasCurrent) Assert.NotNull(initial.TaskId);
+        else Assert.Equal(manual.Id, Assert.Single(initial.Candidates).Id);
+
+        // A second, older automation for this very same source is discovered after the move.
+        var old = fixture.Manual(due.AddDays(-8));
+        old.CreatedAt = DateTime.UtcNow.AddDays(-8);
+        old.Status = "new";
+        old.TagsJson = JsonSerializer.Serialize(new[] { "case-deadline", $"case-deadline:{initial.Key}", "судебное-заседание" });
+        old.Comments.Add(new TaskJournalComment
+        {
+            Kind = "system",
+            Text = "Задача создана автоматически после назначения судебного заседания.",
+            CreatedAt = old.CreatedAt,
+        });
+        if (trackedTime)
+        {
+            var colleague = await CreateUserAsync(db, "hearing-time@example.test", "Коллега");
+            old.AuthorUserId = old.AssigneeUserId = colleague.Id;
+            db.TaskTimeEntries.Add(new TaskTimeEntry
+            {
+                Task = old,
+                UserId = colleague.Id,
+                StartedAtUtc = old.CreatedAt,
+                StoppedAtUtc = old.CreatedAt.AddMinutes(20),
+            });
+        }
+        else old.Comments.Add(new TaskJournalComment { Kind = "comment", Text = "Позиция юриста" });
+        db.TaskJournalItems.Add(old);
+        await db.SaveChangesAsync();
+        async Task<string> Snapshot() => JsonSerializer.Serialize(new
+        {
+            Tasks = await db.TaskJournalItems.AsNoTracking().OrderBy(task => task.Id).ToArrayAsync(),
+            History = await db.TaskJournalComments.AsNoTracking().OrderBy(comment => comment.Id).ToArrayAsync(),
+            Participants = await db.TaskJournalParticipants.AsNoTracking().OrderBy(item => item.Id).ToArrayAsync(),
+            Time = await db.TaskTimeEntries.AsNoTracking().OrderBy(entry => entry.Id).ToArrayAsync(),
+        });
+        var before = await Snapshot();
+        for (var pass = 0; pass < 3; pass++)
+        {
+            if (pass > 0) Assert.False(await fixture.Sync());
+            var row = Assert.Single((await fixture.Review()).Items, row => row.Kind == kind);
+            Assert.Equal(initial.Key, row.Key);
+            Assert.Equal(fixture.HearingAt, row.HearingAt);
+            Assert.Equal(due, row.DueAt);
+            Assert.Equal(hasCurrent ? "existing" : "mismatch", row.Status);
+            int? expectedId = hasCurrent ? initial.TaskId : trackedTime ? null : old.Id;
+            Assert.Equal(expectedId, row.TaskId);
+            Assert.False(row.CanCreate);
+            Assert.Empty(row.Candidates);
+            Assert.Equal(before, await Snapshot());
+        }
+        if (!hasCurrent)
+        {
+            var create = new HearingTaskDecision(initial.Key, initial.HearingAt, due);
+            var link = create with { TaskId = manual.Id, TaskVersion = Assert.Single(initial.Candidates).Version };
+            foreach (var decision in new[] { create, link })
+                Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, decision, default)).Result);
+            Assert.Equal(before, await Snapshot());
+        }
+    }
+
+    [Theory]
     [InlineData("done", false)]
     [InlineData("cancelled", false)]
     [InlineData("done", true)]

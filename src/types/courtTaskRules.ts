@@ -13,6 +13,7 @@ export interface CourtTaskRules {
   showHearingWizard: boolean;
   suggestHigherCourt: boolean;
   syncLinkedInstances: boolean;
+  protectScheduledHearings: boolean;
 }
 
 export interface HearingTaskDecision {
@@ -29,7 +30,7 @@ export interface HearingTaskRow extends Omit<HearingTaskDecision, 'taskId' | 'ta
   sourceTitle: string;
   courtCaseNumber: string | null;
   courtInstance: string | null;
-  status: 'missing' | 'existing' | 'cancelled' | 'done';
+  status: 'missing' | 'existing' | 'cancelled' | 'done' | 'mismatch';
   taskId: number | null;
   canCreate: boolean;
   candidates: Array<{ id: number; title: string; dueAt: string; version: string }>;

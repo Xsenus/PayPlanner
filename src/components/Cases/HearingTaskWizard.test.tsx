@@ -22,6 +22,26 @@ beforeEach(() => {
 afterEach(() => session.restore());
 
 describe('HearingTaskWizard', () => {
+  it.each([45, null])('flags an outdated protected task for manual review without offering duplicates (%s)', async taskId => {
+    const onOpenTask = vi.fn();
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue({ ...review,
+      items: [{ ...row, status: 'mismatch', taskId, candidates: [], canCreate: false }] });
+    render(<HearingTaskWizard {...props} onOpenTask={onOpenTask} />);
+    const panel = within(await screen.findByRole('dialog'));
+    expect(panel.getByText(/Срок задачи отличается/u)).toBeTruthy();
+    expect(panel.getByText(/^Срок по заседанию /u)).toBeTruthy();
+    expect(panel.queryByText(/Создать задачу|Связать №|Создавайте новую/u)).toBeNull();
+    expect(screen.queryByText('Нет задач для разбора')).toBeNull();
+    if (taskId) {
+      fireEvent.click(panel.getByRole('button', { name: 'Другой срок у задачи №45' }));
+      expect(onOpenTask).toHaveBeenCalledWith(taskId);
+    } else {
+      expect(panel.queryByText(/№45/u)).toBeNull();
+      expect(panel.getByText('Другой срок у задачи')).toBeTruthy();
+    }
+    expect(apiService.resolveHearingTask).not.toHaveBeenCalled();
+  });
+
   it('distinguishes simultaneous events with identical titles, court and case number', async () => {
     const second = { ...row, key: 'attendance-court-event-2' };
     vi.mocked(apiService.getHearingTaskReview).mockResolvedValue({ ...review, items: [row, second] });
