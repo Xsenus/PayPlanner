@@ -300,7 +300,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] bool includeStatusSummary = false,
         [FromQuery] bool includeSelectionIds = false,
         [FromQuery] bool includeContractNumbers = false,
-        [FromQuery] bool scheduledOnly = false)
+        [FromQuery] bool scheduledOnly = false,
+        [FromQuery] string? timeZoneId = null)
     {
         var visibility = await ResolveCasesVisibilityAsync(ct);
         if (visibility is null)
@@ -376,6 +377,13 @@ public partial class CasesV2Controller : ControllerBase
             || string.Equals(sortBy, "contractNumber", StringComparison.OrdinalIgnoreCase);
         var contractLinks = needsContracts ? await ResolveRegistryContractLinksAsync(ct) : null;
         q = ApplyRegistryContractFilters(q, contractLinks, refinements?.ContractNumber, sortBy, sortDir);
+        if (courtOnly && string.Equals(sortBy, "nextHearingAt", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            var zone = await ResolveCaseCalendarTimeZoneAsync(timeZoneId, ct);
+            if (zone is null) return BadRequest("Неизвестный часовой пояс расписания.");
+            q = await OrderRegistryHearingsAsync(q, zone, sortDir, ct);
+        }
 
         return paymentFilter is null && !includeSelectionIds ? await LoadPageAsync(null)
             : await ReadRegistrySnapshotAsync(() => LoadPageAsync(paymentFilter), ct);
@@ -1752,6 +1760,69 @@ public partial class CasesV2Controller : ControllerBase
         }
     }
 
+    private static bool IsDateOnlyHearing(IEnumerable<ClientCaseCourtEvent> matches)
+    {
+        // Midnight alone does not distinguish an appointment from a date without a time.
+        var active = matches.Where(item => item.MovementStatus != CourtSyncNormalization.MovementStatuses.Cancelled
+            && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Archived
+            && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Postponed).ToList();
+        return active.Count > 0 && active.All(item => item.AllDay);
+    }
+
+    private static async Task<IQueryable<ClientCase>> OrderRegistryHearingsAsync(
+        IQueryable<ClientCase> query, TimeZoneInfo zone, string? direction, CancellationToken ct)
+    {
+        // Only date-only candidates need a different key. Timed hearings remain UTC instants.
+        // Project matching events together so parallel appeals cannot supply a false date-only flag.
+        var candidates = await query.AsNoTracking()
+            .Where(c => c.NextHearingAt != null && c.CourtEvents.Any(e => e.AllDay
+                && e.EventType == CourtSyncNormalization.EventTypes.Hearing && e.ScheduledAt == c.NextHearingAt))
+            .SelectMany(c => c.CourtEvents, (c, e) => new { Case = c, Event = e })
+            .Where(row => row.Event.EventType == CourtSyncNormalization.EventTypes.Hearing
+                && row.Event.ScheduledAt == row.Case.NextHearingAt)
+            .Select(row => new
+            {
+                row.Case.Id,
+                row.Case.CourtUrl,
+                Hearing = new ClientCaseCourtEvent
+                {
+                    ScheduledAt = row.Event.ScheduledAt,
+                    AllDay = row.Event.AllDay,
+                    MovementStatus = row.Event.MovementStatus,
+                    SourceType = row.Event.SourceType,
+                    SourceUrl = row.Event.SourceUrl,
+                    CourtInstance = row.Event.CourtInstance,
+                },
+            }).ToListAsync(ct);
+        if (candidates.Count == 0) return query;
+
+        // UTC offsets can differ across dates (DST). SQL orders by local midnight converted to UTC
+        // before Skip/Take, with one conditional per distinct offset, not one query per day.
+        var dateOnly = candidates.GroupBy(row => new { row.Id, row.CourtUrl, Day = row.Hearing.ScheduledAt.Date })
+            .Where(group =>
+            {
+                var primary = new ClientCase { CourtUrl = group.Key.CourtUrl };
+                return IsDateOnlyHearing(group.Select(row => row.Hearing)
+                    .Where(e => ClientCaseDeadlineTaskSyncService.ReplacesPrimaryHearing(primary, e)));
+            })
+            .GroupBy(group => (CalendarTimeZoneHelper.FromUserLocalToUtc(group.Key.Day, zone) - group.Key.Day).TotalMinutes);
+        var keys = query.Select(item => new { Case = item, Time = item.NextHearingAt });
+        foreach (var offset in dateOnly)
+        {
+            var ids = offset.Select(group => group.Key.Id).ToArray();
+            var minutes = offset.Key;
+            keys = keys.Select(row => new
+            {
+                row.Case,
+                Time = ids.Contains(row.Case.Id) ? row.Case.NextHearingAt!.Value.Date.AddMinutes(minutes) : row.Time,
+            });
+        }
+        var ordered = string.Equals(direction, "desc", StringComparison.OrdinalIgnoreCase)
+            ? keys.OrderByDescending(row => row.Time)
+            : keys.OrderBy(row => row.Time);
+        return ordered.ThenBy(row => row.Case.Id).Select(row => row.Case);
+    }
+
     private async Task PopulateRegistryHearingsAsync(IReadOnlyList<ClientCase> items, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
@@ -1783,11 +1854,7 @@ public partial class CasesV2Controller : ControllerBase
             var time = clientCase.NextHearingAt!.Value;
             var matches = byCaseAndTime[(clientCase.Id, time)]
                 .Where(item => ClientCaseDeadlineTaskSyncService.ReplacesPrimaryHearing(clientCase, item));
-            var active = matches.Where(item => item.MovementStatus != CourtSyncNormalization.MovementStatuses.Cancelled
-                && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Archived
-                && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Postponed).ToList();
-            // Midnight alone does not distinguish an appointment from a date without a time.
-            clientCase.NextHearingAllDay = active.Count > 0 && active.All(item => item.AllDay);
+            clientCase.NextHearingAllDay = IsDateOnlyHearing(matches);
             if (time > now) continue;
             clientCase.NextHearingOutcome = matches
                 .Where(item => item.HearingOutcome != null)

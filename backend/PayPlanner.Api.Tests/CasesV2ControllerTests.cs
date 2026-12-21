@@ -3700,6 +3700,75 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(allDay, item.NextHearingAllDay);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtRegistry_SortsByProfileMidnightBeforePagingAcrossUtcOffsets(bool postgres)
+    {
+        await using var lease = postgres ? await modelTemplate.CreateDatabaseAsync() : null;
+        await using PaymentContext db = lease is null
+            ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
+        var owner = await CreateUserAsync(db, "schedule-zone@example.test", "Юрист", DataVisibilityScope.All);
+        var client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var day = new DateTime(2026, 12, 22, 0, 0, 0, DateTimeKind.Utc);
+        void Add(string title, DateTime instant, bool dateOnly = false)
+        {
+            var row = new ClientCase
+            {
+                Client = client,
+                Title = title,
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+                CourtName = "Суд",
+                NextHearingAt = instant,
+            };
+            if (dateOnly)
+            {
+                row.CourtEvents.Add(new ClientCaseCourtEvent
+                {
+                    EventType = CourtSyncNormalization.EventTypes.Hearing,
+                    ScheduledAt = instant,
+                    AllDay = true,
+                    Title = title,
+                    CreatedByUserName = "Юрист",
+                });
+            }
+            db.ClientCases.Add(row);
+        }
+        Add("winter", day, true);
+        Add("previous", day.AddHours(-1));
+        Add("evening", day.AddHours(1));
+        Add("evening tie", day.AddHours(1));
+        Add("morning", day.AddHours(6));
+        Add("summer", day.AddMonths(-6), true);
+        Add("summer morning", day.AddMonths(-6).AddHours(4.5));
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, owner);
+        async Task CheckAsync(string zone, string direction, params string[] expected)
+        {
+            var actual = new List<string>();
+            for (var page = 1; actual.Count < expected.Length && page <= 4; page++)
+            {
+                var result = await controller.Get(null, null, null, null, null, null, null, null, null, null, null,
+                    "nextHearingAt", direction, page: page, pageSize: 2, scope: "all", courtOnly: true,
+                    scheduledOnly: true, timeZoneId: zone);
+                var rows = GetAnonymousItems(Assert.IsType<OkObjectResult>(result).Value);
+                actual.AddRange(rows.Select(row => row.Title));
+                Assert.All(rows, row => Assert.Equal(row.Title is "summer" or "winter", row.NextHearingAllDay));
+            }
+            Assert.Equal(expected, actual);
+        }
+
+        await CheckAsync("America/New_York", "asc", "summer", "summer morning", "previous", "evening", "evening tie", "winter", "morning");
+        await CheckAsync("America/New_York", "desc", "morning", "winter", "evening", "evening tie", "previous", "summer morning", "summer");
+        await CheckAsync("Europe/Samara", "asc", "summer", "summer morning", "winter", "previous", "evening", "evening tie", "morning");
+        var invalid = await controller.Get(null, null, null, null, null, null, null, null, null, null, null,
+            "nextHearingAt", "asc", courtOnly: true, scheduledOnly: true, timeZoneId: "Not/AZone");
+        Assert.IsType<BadRequestObjectResult>(invalid);
+    }
+
     [Fact]
     public async Task CourtRegistry_ReturnsOnlyCourtCasesAndServerSummary()
     {

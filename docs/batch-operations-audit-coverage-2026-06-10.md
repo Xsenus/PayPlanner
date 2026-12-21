@@ -1,6 +1,6 @@
 ## 1.14.995 — расписание заседаний
 
-Изменилось чтение заседаний в реестре. Все 250 пакетных операций сохранены. При сохранении и удалении документов дело по-прежнему удерживается в `backend/Controllers/V2/CasesV2Controller.cs:5632` и `backend/Controllers/V2/CasesV2Controller.cs:6041`, публикация привязывается в `backend/Controllers/V2/CasesV2Controller.cs:5872`.
+Изменилось чтение заседаний в реестре. Все 250 пакетных операций сохранены. При сохранении и удалении документов дело по-прежнему удерживается в `backend/Controllers/V2/CasesV2Controller.cs:5699` и `backend/Controllers/V2/CasesV2Controller.cs:6108`, публикация привязывается в `backend/Controllers/V2/CasesV2Controller.cs:5939`.
 
 ## 1.14.994 — правила судебных задач
 

@@ -195,6 +195,9 @@ describe('CourtCasesRegistry', () => {
     expect(screen.getByText(/22.12.2026 · без времени/u)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Расписание' }));
     expect(await screen.findByText('09:30')).toBeTruthy();
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      scheduledOnly: true, timeZoneId: 'Europe/Samara',
+    }), expect.any(Object));
     expect(screen.getByText('12:00')).toBeTruthy();
     expect(screen.getByText('00:45').closest('section')?.textContent).toContain('22 декабря 2026');
     expect(screen.getByText('Без времени').closest('section')?.textContent).toContain('22 декабря 2026');
@@ -212,7 +215,7 @@ describe('CourtCasesRegistry', () => {
     fireEvent.click(screen.getByRole('option', { name: 'По убыванию' }));
     await screen.findByText('Страница 1 из 2');
     expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
-      scheduledOnly: true, page: 1, sortBy: 'nextHearingAt', sortDir: 'desc',
+      scheduledOnly: true, page: 1, sortBy: 'nextHearingAt', sortDir: 'desc', timeZoneId: 'Asia/Novosibirsk',
     }), expect.any(Object));
     fireEvent.click(screen.getByRole('combobox', { name: /Сортировка судебных дел/u }));
     fireEvent.click(screen.getByRole('option', { name: 'По суду' }));

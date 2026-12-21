@@ -7956,6 +7956,7 @@ export class ApiService {
   async getCasesV2(params?: CasesRegistryQueryParams & {
     courtOnly?: boolean;
     scheduledOnly?: boolean;
+    timeZoneId?: string;
     courtState?: 'all' | 'upcoming' | 'soon' | 'overdue' | 'without-hearing' | 'under-control' | string;
     courtInstance?: 'first' | 'appeal' | 'cassation' | 'supervision' | 'supreme' | string;
     ourCourtRole?: string;

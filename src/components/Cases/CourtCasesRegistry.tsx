@@ -190,7 +190,7 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
     setLoading(true);
     setError(null);
     void Promise.all([
-      apiService.getCasesV2({ ...common, caseType: category || undefined, courtOnly: true, courtState, courtInstance: instance || undefined, sortBy, sortDir, scheduledOnly: scheduledOnly || undefined, page, pageSize: PAGE_SIZE }, { signal: controller.signal }),
+      apiService.getCasesV2({ ...common, caseType: category || undefined, courtOnly: true, courtState, courtInstance: instance || undefined, sortBy, sortDir, scheduledOnly: scheduledOnly || undefined, timeZoneId: sortBy === 'nextHearingAt' ? timeZoneId : undefined, page, pageSize: PAGE_SIZE }, { signal: controller.signal }),
       apiService.getCourtCasesRegistrySummary(common, { signal: controller.signal }),
     ])
       .then(([pageResult, summaryResult]) => {
@@ -208,7 +208,7 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [category, claimAmountError, courtState, debouncedSearch, instance, maxClaimAmount, minClaimAmount, ourCourtRole, page, reloadToken, responsibleUserId, scheduledOnly, scope, sortBy, sortDir]);
+  }, [category, claimAmountError, courtState, debouncedSearch, instance, maxClaimAmount, minClaimAmount, ourCourtRole, page, reloadToken, responsibleUserId, scheduledOnly, scope, sortBy, sortDir, timeZoneId]);
 
   const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
   const categories = summary.categories ?? [];
