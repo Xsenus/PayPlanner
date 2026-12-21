@@ -1,3 +1,12 @@
+## 1.14.994 — правила судебных задач
+
+Состав 250 пакетных операций и их условия сохранены. Новые блокировки чтения PostgreSQL в настройках и при привязке задачи учтены в `provider-specific-sql-locks.json`.
+
+- `backend/Controllers/TasksController.cs:3823` удерживает задачу при удалении файла.
+- `backend/Controllers/TasksController.cs:5813` и `backend/Controllers/TasksController.cs:6044` удерживают задачу и правило договора при изменении расчёта.
+- `backend/Controllers/TasksController.cs:6210` и `backend/Controllers/TasksController.cs:6528` удерживают задачи при групповом и одиночном удалении.
+- `backend/Controllers/V2/CasesV2Controller.cs:5612`, `backend/Controllers/V2/CasesV2Controller.cs:5852` и `backend/Controllers/V2/CasesV2Controller.cs:6021` удерживают дело и публикацию при сохранении документов.
+
 ## 1.14.993 — настройка печати планинга
 
 После добавления настройки печати изменились номера строк. Состав 250 пакетных операций и условия блокировок сохранены.

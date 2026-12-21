@@ -9,6 +9,15 @@ import { formatDateInTimeZone, formatDateTimeInTimeZone } from '../../utils/time
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { awaitOwnedUiResult } from '../../utils/StaleUiOperationError';
 
+function sourceLabel(key: string) {
+  const source = key.replace(/^attendance-/, '');
+  const event = /^court-event-(\d+)$/.exec(source);
+  if (event) return 'Событие №' + event[1];
+  if (source === 'hearing') return 'Дата из карточки дела';
+  const deadline = /^entity-(\d+)$/.exec(source);
+  return deadline ? 'Срок №' + deadline[1] : '';
+}
+
 interface Props {
   caseId: number;
   timeZoneId: string;
@@ -128,9 +137,9 @@ export function HearingTaskWizard(props: Props) {
         </header>
         <div className="space-y-3 overflow-y-auto p-4">
           {canWrite && count > 0 && <p>Уже есть задача? Сверьте дату и выберите её из списка. Создавайте новую только для отдельной работы.</p>}
-          {data.items.map(row => <article key={row.key} className="rounded-xl border border-slate-200 p-3">
+          {data.items.map(row => <article key={row.key} aria-label={[row.kind === 'attendance' ? 'Участие' : 'Подготовка', sourceLabel(row.key)].filter(Boolean).join(' · ')} className="rounded-xl border border-slate-200 p-3">
             <h4 className="font-semibold">{row.kind === 'attendance' ? 'Участие' : 'Подготовка'} · {clock(row.hearingAt, row.allDay)}</h4>
-            <p className="break-words text-xs text-slate-600">{[row.sourceTitle, row.courtCaseNumber, courtNames[row.courtInstance ?? '']].filter(Boolean).join(' · ')}</p>
+            <p className="break-words text-xs text-slate-600">{[sourceLabel(row.key), row.sourceTitle, row.courtCaseNumber, courtNames[row.courtInstance ?? '']].filter(Boolean).join(' · ')}</p>
             <div className="mt-1 flex flex-wrap gap-2">
               <span>Срок {clock(row.dueAt, row.allDay)}</span>
               {row.taskId && onOpenTask ? <button type="button" className="text-blue-700 underline" disabled={owner.busy}

@@ -617,4 +617,225 @@ public partial class CasesV2ControllerTests
         Assert.Equal(count, await db.TaskJournalItems.CountAsync());
         Assert.Equal(before, await Snapshot());
     }
+
+    [Theory]
+    [InlineData("attendance", false)]
+    [InlineData("attendance", true)]
+    [InlineData("preparation", false)]
+    [InlineData("preparation", true)]
+    public async Task CourtTaskRules_OneManualAtSameTimeCanBeAssignedToEitherHearingAfterSync(string kind, bool swap)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        fixture.Case.CourtEvents.Add(new() { Title = "Суд А", ScheduledAt = fixture.HearingAt });
+        fixture.Case.CourtEvents.Add(new() { Title = "Суд Б", ScheduledAt = fixture.HearingAt });
+        var due = kind == "attendance" ? fixture.HearingAt : fixture.HearingAt.AddDays(-3);
+        var manual = fixture.Manual(due);
+        db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+        var initialManual = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        var manualBefore = JsonSerializer.Serialize(initialManual);
+        HearingTaskRow[] Rows(HearingTaskReview review) => review.Items.Where(row => row.Kind == kind).ToArray();
+        var before = Rows(await fixture.Review());
+        Assert.Equal(2, before.Length);
+        Assert.All(before, row => Assert.Equal(manual.Id, Assert.Single(row.Candidates).Id));
+        Assert.True(await fixture.Sync());
+        Assert.False(await fixture.Sync());
+        var after = Rows(await fixture.Review());
+        Assert.Equal(2, after.Length);
+        Assert.All(after, row => Assert.Equal(manual.Id, Assert.Single(row.Candidates).Id));
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync(task => task.DueAt == due));
+        Assert.Equal(manualBefore, JsonSerializer.Serialize(await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == manual.Id)));
+        var generated = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.DueAt == due && task.Id != manual.Id);
+        var target = Assert.Single(after, row => row.TaskId == (swap ? generated.Id : manual.Id));
+        var other = Assert.Single(after, row => row.Key != target.Key);
+        var decision = new HearingTaskDecision(target.Key, target.HearingAt, target.DueAt,
+            manual.Id, Assert.Single(target.Candidates).Version);
+        var initialHistory = await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == generated.Id);
+        await fixture.Apply(decision);
+        db.ChangeTracker.Clear();
+        var afterLink = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == manual.Id);
+        await fixture.Apply(decision);
+        Assert.False(await fixture.Sync());
+        var final = Rows(await fixture.Review());
+        Assert.Equal(manual.Id, final.Single(row => row.Key == target.Key).TaskId);
+        Assert.Equal(generated.Id, final.Single(row => row.Key == other.Key).TaskId);
+        Assert.All(final, row => Assert.Empty(row.Candidates));
+        var stale = decision with { Key = other.Key, TaskVersion = Assert.Single(other.Candidates).Version };
+        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, stale, default)).Result);
+        var updated = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == generated.Id);
+        Assert.Equal((generated.AssigneeUserId, generated.DueAt, generated.Status, generated.BillingDecisionAt),
+            (updated.AssigneeUserId, updated.DueAt, updated.Status, updated.BillingDecisionAt));
+        Assert.Contains($"case-deadline:{other.Key}", updated.TagsJson);
+        Assert.DoesNotContain($"case-deadline:{target.Key}", updated.TagsJson);
+        Assert.Contains(other.SourceTitle, updated.Description);
+        Assert.Equal(initialHistory + (swap ? 1 : 0),
+            await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == generated.Id));
+        var linked = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == manual.Id);
+        Assert.Contains($"case-deadline:{target.Key}", linked.TagsJson);
+        Assert.Equal(1, await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == manual.Id));
+        Assert.Equal(JsonSerializer.Serialize(afterLink), JsonSerializer.Serialize(linked));
+        linked.TagsJson = initialManual.TagsJson;
+        linked.UpdatedAt = initialManual.UpdatedAt;
+        Assert.Equal(manualBefore, JsonSerializer.Serialize(linked));
+        Assert.Equal(4, await db.TaskJournalItems.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("done")]
+    [InlineData("billing")]
+    [InlineData("control")]
+    [InlineData("assignee")]
+    [InlineData("manualEdit")]
+    [InlineData("billingDecision")]
+    [InlineData("comment")]
+    [InlineData("time")]
+    public async Task CourtTaskRules_ReassignRejectsProtectedOrChangedAutoTask(string change)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        fixture.Case.CourtEvents.Add(new() { Title = "Первое", ScheduledAt = fixture.HearingAt });
+        fixture.Case.CourtEvents.Add(new() { Title = "Второе", ScheduledAt = fixture.HearingAt });
+        var manual = fixture.Manual(fixture.HearingAt);
+        db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+        Assert.True(await fixture.Sync());
+        var generated = await db.TaskJournalItems.SingleAsync(task => task.DueAt == fixture.HearingAt && task.Id != manual.Id);
+        var target = Assert.Single((await fixture.Review()).Items, row => row.TaskId == generated.Id);
+        var decision = new HearingTaskDecision(target.Key, target.HearingAt, target.DueAt,
+            manual.Id, Assert.Single(target.Candidates).Version);
+        switch (change)
+        {
+            case "done": generated.Status = "done"; break;
+            case "billing": generated.BillingModeSnapshot = "fixed"; break;
+            case "control": generated.IsUnderControl = true; break;
+            case "assignee": generated.AssigneeUserId = (await CreateUserAsync(db, "second-lawyer@example.test", "Коллега")).Id; break;
+            case "manualEdit": generated.Priority = "urgent"; break;
+            case "billingDecision": generated.BillingDecisionAt = generated.CreatedAt.AddDays(1); break;
+            case "comment":
+                generated.Comments.Add(new TaskJournalComment { Kind = "comment", Text = "Saved work" });
+                break;
+            case "time":
+                db.TaskTimeEntries.Add(new TaskTimeEntry
+                {
+                    TaskId = generated.Id,
+                    StartedAtUtc = DateTime.UtcNow.AddMinutes(-5),
+                    StoppedAtUtc = DateTime.UtcNow,
+                });
+                break;
+        }
+        await db.SaveChangesAsync();
+        Assert.Empty((await fixture.Review()).Items.Single(row => row.Key == target.Key).Candidates);
+        async Task<string> Snapshot() => JsonSerializer.Serialize(await db.TaskJournalItems.AsNoTracking()
+            .OrderBy(task => task.Id).ToArrayAsync());
+        var before = await Snapshot();
+        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, decision, default)).Result);
+        Assert.Equal(before, await Snapshot());
+        Assert.Empty(await db.TaskJournalComments.Where(comment => comment.TaskJournalItemId == manual.Id).ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CourtTaskRules_DuplicateActiveAutomationRetiresOnceWithoutErasingHistory(bool move, bool attendance)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        Assert.True(await fixture.Sync());
+        var due = attendance ? fixture.HearingAt : fixture.HearingAt.AddDays(-3);
+        var original = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.DueAt == due);
+        var duplicate = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == original.Id);
+        duplicate.Id = 0;
+        duplicate.UpdatedAt = duplicate.CreatedAt.AddDays(-1);
+        duplicate.Comments.Add(new TaskJournalComment
+        {
+            Kind = "system",
+            Text = "Задача создана автоматически после назначения судебного заседания.",
+        });
+        var closed = fixture.Manual(due);
+        closed.TagsJson = original.TagsJson;
+        closed.Status = "done";
+        closed.Result = "Прежний результат";
+        closed.Comments.Add(new TaskJournalComment
+        {
+            Kind = "system",
+            Text = "Задача создана автоматически после назначения судебного заседания.",
+        });
+        var manual = fixture.Manual(due);
+        manual.TagsJson = original.TagsJson;
+        db.TaskJournalItems.AddRange(duplicate, closed, manual);
+        if (move) fixture.Case.NextHearingAt = fixture.HearingAt.AddDays(8);
+        await db.SaveChangesAsync();
+        async Task<string> Untouched() => JsonSerializer.Serialize(await db.TaskJournalItems.AsNoTracking()
+            .Where(task => task.Id == closed.Id || task.Id == manual.Id).OrderBy(task => task.Id).ToArrayAsync());
+        var before = await Untouched();
+        Assert.True(await fixture.Sync());
+        var historyCount = await db.TaskJournalComments.CountAsync();
+        Assert.False(await fixture.Sync());
+        Assert.Equal(historyCount, await db.TaskJournalComments.CountAsync());
+        Assert.Equal(before, await Untouched());
+        var active = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == original.Id);
+        Assert.Equal("new", active.Status);
+        Assert.Equal(move ? due.AddDays(8) : due, active.DueAt);
+        Assert.Equal("cancelled", (await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == duplicate.Id)).Status);
+        Assert.Equal(1, await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == duplicate.Id
+            && comment.Kind == "system" && comment.Text.Contains("Дублирующая")));
+        Assert.Equal(5, await db.TaskJournalItems.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("done", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("done", true)]
+    [InlineData("cancelled", true)]
+    public async Task CourtTaskRules_LegacyThreeDayPreparationSurvivesPolicyChangeButNotActualMove(string status, bool allDay)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var hearing = new ClientCaseCourtEvent
+        {
+            Title = "Слушание",
+            ScheduledAt = allDay ? fixture.HearingAt.Date : fixture.HearingAt,
+            AllDay = allDay,
+        };
+        fixture.Case.CourtEvents.Add(hearing);
+        await db.SaveChangesAsync();
+        var oldDue = (allDay ? hearing.ScheduledAt.AddHours(9) : hearing.ScheduledAt).AddDays(-3);
+        var old = fixture.Manual(oldDue);
+        old.Title = "Подготовиться к заседанию";
+        old.Status = status;
+        old.Result = "Решение юриста";
+        old.TagsJson = JsonSerializer.Serialize(new[] { "case-deadline", $"case-deadline:court-event-{hearing.Id}", "судебное-заседание" });
+        old.Comments.Add(new TaskJournalComment
+        {
+            Kind = "system",
+            Text = "Задача создана автоматически после назначения судебного заседания.",
+            MetadataJson = "{}",
+        });
+        db.TaskJournalItems.Add(old);
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = CourtTaskSettings.Key,
+            Value = new CourtTaskSettings { PreparationDays = 5, AttendanceEnabled = false }.Serialize(),
+        });
+        await db.SaveChangesAsync();
+        var before = JsonSerializer.Serialize(await db.TaskJournalItems.AsNoTracking().SingleAsync());
+        Assert.False(await fixture.Sync());
+        var existing = Assert.Single((await fixture.Review()).Items, row => row.Kind == "preparation");
+        Assert.Equal(old.Id, existing.TaskId);
+        Assert.Equal(status, existing.Status);
+        Assert.False(existing.CanCreate);
+        // H+2 minus five days is exactly the old due time. The sitting nevertheless changed.
+        hearing.ScheduledAt = hearing.ScheduledAt.AddDays(2);
+        await db.SaveChangesAsync();
+        Assert.True(await fixture.Sync());
+        Assert.False(await fixture.Sync());
+        var replacement = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id != old.Id);
+        Assert.Equal(oldDue, replacement.DueAt);
+        Assert.Equal("new", replacement.Status);
+        Assert.Equal(before, JsonSerializer.Serialize(await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == old.Id)));
+        Assert.Equal(1, await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == old.Id));
+    }
 }

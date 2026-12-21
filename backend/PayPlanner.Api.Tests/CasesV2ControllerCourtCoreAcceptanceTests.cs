@@ -126,6 +126,65 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task CourtCore_ConcurrentImportedHearingRoomEditRejectsStaleReplyBeforeWrites()
+    {
+        var writeGuard = new CourtCoreAfterSql(1, cancel: false);
+        await using var db = await SqliteTestContextFactory.CreateAsync(interceptor: writeGuard);
+        await using var other = new CourtSearchContextFactory(db).CreateDbContext();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        const string sourceRoom = "Зал источника";
+        const string manualRoom = "Зал после ручной правки";
+        var reads = 0;
+        var provider = new CourtCoreProvider(async () =>
+        {
+            if (++reads == 1) return;
+            Assert.Null(db.Database.CurrentTransaction);
+            // Change only the imported event. Neither the case nor any timestamps
+            // move while the second request waits for the same source response.
+            Assert.Equal(1, await other.ClientCaseCourtEvents
+                .Where(row => row.ClientCaseId == clientCase.Id && row.CourtInstance == "first"
+                    && row.SourceType == "sudrf" && row.Courtroom == sourceRoom)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.Courtroom, manualRoom)));
+        }, sourceRoom);
+        var storage = new CourtCoreStorage { Db = db };
+        var first = CourtCoreController(db, user, provider, storage, NewCourtCoreNotifications(db), new CourtCoreRealtime(db));
+        Assert.IsType<OkObjectResult>((await first.RunCourtSync(clientCase.Id, null, default)).Result);
+        var original = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+        Assert.Equal(sourceRoom, original.Courtroom);
+        Assert.False(string.IsNullOrEmpty(original.ExternalKey));
+        Assert.NotEmpty(await db.TaskJournalItems.AsNoTracking().ToArrayAsync());
+        var before = await ReadStateAsync();
+        var savedFiles = storage.Saves;
+        var notifications = NewCourtCoreNotifications(db);
+        var realtime = new CourtCoreRealtime(db);
+        var second = CourtCoreController(db, user, provider, storage, notifications, realtime);
+        writeGuard.Armed = true;
+        var result = await second.RunCourtSync(clientCase.Id, null, default);
+
+        Assert.Equal(2, reads);
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.False(writeGuard.Called);
+        Assert.Null(db.Database.CurrentTransaction);
+        var current = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+        Assert.Equal(manualRoom, current.Courtroom);
+        Assert.Equal(original.SourceCheckedAt, current.SourceCheckedAt);
+        Assert.Equal(original.UpdatedAt, current.UpdatedAt);
+        Assert.Equal(before, await ReadStateAsync());
+        Assert.Equal(savedFiles, storage.Saves);
+        Assert.Equal(0, ((CourtCoreNotifications)(object)notifications).Calls);
+        Assert.Equal(0, realtime.Calls);
+
+        async Task<string> ReadStateAsync() => JsonSerializer.Serialize(new
+        {
+            Core = await CourtCoreStateAsync(db),
+            Tasks = await db.TaskJournalItems.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
+            History = await db.ClientCaseCourtEventHistory.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
+            Outbox = await db.CaseCourtNotificationOutboxes.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
+            Audit = await db.ObjectAuditEvents.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync()
+        });
+    }
+
+    [Fact]
     public void CourtCore_CourtFieldSnapshotCoversAllSourceTouchedCaseFields()
     {
         string[] fields = [nameof(ClientCase.JudgeName), nameof(ClientCase.Courtroom), nameof(ClientCase.Claimant), nameof(ClientCase.Defendant),
@@ -440,7 +499,7 @@ public partial class CasesV2ControllerTests
         }
     }
 
-    private sealed class CourtCoreProvider(Func<Task> whileWaiting) : ICourtSyncProviderRegistry, ICourtSyncCaseReader
+    private sealed class CourtCoreProvider(Func<Task> whileWaiting, string hearingPlace = "") : ICourtSyncProviderRegistry, ICourtSyncCaseReader
     {
         private readonly DateTime observedAt = DateTime.UtcNow;
         public string Key => "test";
@@ -464,7 +523,7 @@ public partial class CasesV2ControllerTests
                 CaseNumber = "42/2026",
                 Instance = "first",
                 Participants = [new() { Name = "Синтетическая сторона", Role = "ИСТЕЦ" }],
-                MovementEvents = [new() { Title = "Судебное заседание", ScheduledAt = observedAt.AddDays(7), SourceSummary = "Синтетическое заседание" }],
+                MovementEvents = [new() { Title = "Судебное заседание", ScheduledAt = observedAt.AddDays(7), Place = hearingPlace, SourceSummary = "Синтетическое заседание" }],
                 CourtActs = [new() { Title = "Решение", ActDate = observedAt.Date.AddDays(-2), Result = "Требования удовлетворены", SourceUrl = binding.SourceUrl, Summary = "Синтетическое решение" }],
             };
         }

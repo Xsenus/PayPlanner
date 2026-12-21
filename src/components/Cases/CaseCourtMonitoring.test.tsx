@@ -58,9 +58,12 @@ describe('CaseCourtMonitoring', () => {
   });
 
   it('keeps the individual switch separate from disabled background services', async () => {
-    vi.mocked(apiService.getCourtMonitoringStatus).mockResolvedValue({
+    const disabled: CourtMonitoringStatus = {
       ...status, scheduler: { ...status.scheduler, state: 'background-off', nextBatchAt: null },
-    });
+    };
+    vi.mocked(apiService.getCourtMonitoringStatus)
+      .mockResolvedValueOnce(disabled)
+      .mockResolvedValue({ ...disabled, monitoringEnabled: false });
     render(<CaseCourtMonitoring {...props} />);
     expect(await screen.findByText(/Фоновые службы отключены/)).toBeTruthy();
     expect(screen.queryByText(/Следующий пакет/)).toBeNull();
@@ -68,11 +71,13 @@ describe('CaseCourtMonitoring', () => {
     await screen.findByText('На паузе');
     expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(12, false, item.courtUrl);
     expect(onChanged).toHaveBeenCalledWith(false);
-    expect(apiService.getCourtMonitoringStatus).toHaveBeenCalledTimes(1);
+    expect(apiService.getCourtMonitoringStatus).toHaveBeenCalledTimes(2);
   });
 
   it('resumes a case with a validated reply, leaving the old attempt and success dates in place', async () => {
-    vi.mocked(apiService.getCourtMonitoringStatus).mockResolvedValue({ ...status, monitoringEnabled: false });
+    vi.mocked(apiService.getCourtMonitoringStatus)
+      .mockResolvedValueOnce({ ...status, monitoringEnabled: false })
+      .mockResolvedValue({ ...status, hasError: false, failureStartedAt: null });
     vi.mocked(apiService.setCourtSyncMonitoring).mockResolvedValue({ caseId: 12, monitoringEnabled: true });
     render(<CaseCourtMonitoring {...props} />);
     fireEvent.click(await screen.findByRole('switch'));
@@ -80,6 +85,67 @@ describe('CaseCourtMonitoring', () => {
     expect(screen.queryByText(/Ошибка проверки источника/)).toBeNull();
     expect(screen.getByText(/Успешная проверка .*08\.11\.2026/)).toBeTruthy();
     expect(onChanged).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps the source error after another tab resumed monitoring and the scheduler failed before our idempotent resume', async () => {
+    let serverStatus: CourtMonitoringStatus = {
+      ...status, monitoringEnabled: false, lastAttemptAt: null, hasError: false, failureStartedAt: null,
+      myNotifications24Hours: 0, myErrorNotifications24Hours: 0,
+    };
+    vi.mocked(apiService.getCourtMonitoringStatus).mockImplementation(async () => serverStatus);
+    vi.mocked(apiService.setCourtSyncMonitoring).mockImplementation(async (caseId, enabled) => {
+      expect(enabled).toBe(serverStatus.monitoringEnabled);
+      return { caseId, monitoringEnabled: serverStatus.monitoringEnabled };
+    });
+    render(<CaseCourtMonitoring {...props} />);
+    await screen.findByText('На паузе');
+    serverStatus = { ...status, canManage: false };
+    fireEvent.click(screen.getByRole('switch'));
+    expect(await screen.findByText(/Ошибка проверки источника с 09\.11\.2026.*21:20/)).toBeTruthy();
+    expect(screen.getByText(/Последняя попытка .*10\.11\.2026.*17:35/)).toBeTruthy();
+    expect(screen.getByText(/Мои уведомления за 24 ч .*3.*об ошибках .*1/)).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith(true);
+    expect(apiService.getCourtMonitoringStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports no success after a failed confirmation read and recovers using the server state without repeating PATCH', async () => {
+    vi.mocked(apiService.getCourtMonitoringStatus)
+      .mockResolvedValueOnce(status)
+      .mockRejectedValueOnce(new Error('HTTP 503'))
+      .mockResolvedValue({ ...status, monitoringEnabled: false });
+    render(<CaseCourtMonitoring {...props} />);
+    fireEvent.click(await screen.findByRole('switch'));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText('На паузе')).toBeNull();
+    expect(screen.queryByText('Включено для дела')).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить статус автообновления' }));
+    await screen.findByText('На паузе');
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith(false);
+    expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores the old confirmation read when a different case opens after PATCH', async () => {
+    let resolveOld!: (value: CourtMonitoringStatus) => void;
+    const old = new Promise<CourtMonitoringStatus>(resolve => { resolveOld = resolve; });
+    const reads = vi.mocked(apiService.getCourtMonitoringStatus)
+      .mockResolvedValueOnce(status)
+      .mockReturnValueOnce(old)
+      .mockResolvedValue({ ...status, caseId: 18, hasError: false, failureStartedAt: null });
+    const view = render(<CaseCourtMonitoring {...props} />);
+    fireEvent.click(await screen.findByRole('switch'));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    expect(onChanged).not.toHaveBeenCalled();
+    view.rerender(<CaseCourtMonitoring {...props} caseItem={{ ...item, id: 18 }} />);
+    await screen.findByText('Включено для дела');
+    expect(reads.mock.calls[1][1]?.aborted).toBe(true);
+    await act(async () => resolveOld({ ...status, monitoringEnabled: false }));
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Ошибка проверки источника/)).toBeNull();
+    expect(screen.queryByText('На паузе')).toBeNull();
+    expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(true);
   });
 
   it('discards a late mutation response on switching cases', async () => {

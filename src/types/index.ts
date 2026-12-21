@@ -1831,6 +1831,8 @@ export interface ClientCaseCourtSyncDifference {
 
 export interface ClientCaseCourtSyncBindRequest {
   relatedSourceUrl?: string;
+  expectedRelatedInstanceId?: number;
+  relatedDraft?: { courtroom: string; secretaryName: string; notes: string };
   instance?: string | null;
   providerKey?: string | null;
   sourceType?: string | null;

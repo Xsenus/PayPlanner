@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { documentCopyTestSession } from '../../test/documentCopySession';
 import type { HearingTaskReview } from '../../types/courtTaskRules';
@@ -22,6 +22,19 @@ beforeEach(() => {
 afterEach(() => session.restore());
 
 describe('HearingTaskWizard', () => {
+  it('distinguishes simultaneous events with identical titles, court and case number', async () => {
+    const second = { ...row, key: 'attendance-court-event-2' };
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue({ ...review, items: [row, second] });
+    vi.mocked(apiService.resolveHearingTask).mockResolvedValue({ ...review, items: [] });
+    render(<HearingTaskWizard {...props} />);
+    const target = await screen.findByRole('article', { name: 'Участие · Событие №2' });
+    expect(within(target).getByText(/Событие №2 · Тестовое заседание/u)).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'Участие · Событие №1' })).toBeTruthy();
+    fireEvent.click(within(target).getByText('Связать №43'));
+    await waitFor(() => expect(apiService.resolveHearingTask).toHaveBeenCalledWith(6,
+      { key: second.key, hearingAt, dueAt: hearingAt, taskId: 43, taskVersion: 'snapshot' }));
+  });
+
   it('requires an explicit choice and sends the reviewed task version once', async () => {
     const onOpenTask = vi.fn();
     vi.mocked(apiService.resolveHearingTask).mockResolvedValue({ ...review, items: [{ ...row, status: 'existing', candidates: [], taskId: 43 }] });

@@ -6,6 +6,7 @@ using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Payments;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -29,6 +30,9 @@ public partial class CasesV2Controller
         try
         {
             await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+            if (User.GetUserId() is not int actorId) return Forbid();
+            await BalanceApplicationLease.PinActorAsync(_db, actorId, ct);
+            if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
             if (_db.Database.IsNpgsql())
                 await _db.Database.ExecuteSqlInterpolatedAsync(
                     $"SELECT \"Id\" FROM \"SystemSettings\" WHERE \"Key\" = {CourtTaskSettings.Key} FOR UPDATE NOWAIT", ct);
@@ -73,14 +77,28 @@ public partial class CasesV2Controller
         var tasks = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
         if (request is not null)
         {
-            if (tasks?.Permission?.CanView != true || (request.TaskId.HasValue
-                ? !tasks.Permission.CanEdit && !tasks.Permission.CanEditOthers : !tasks.Permission.CanCreate)) return Forbid();
+            if (!CanWriteHearingTask(tasks, request)) return Forbid();
             if (!await visibleCases.AnyAsync(item => item.Id == id, ct)) return NotFound();
         }
 
         HearingTaskReview? result = null;
+        var denied = false;
         async Task<bool> ReviewAsync()
         {
+            // The checks above avoid locking hidden cases. Only the permissions read
+            // inside the write transaction may authorize a change.
+            if (request is not null)
+            {
+                denied = true;
+                if (User.GetUserId() is not int actorId) return false;
+                await BalanceApplicationLease.PinActorAsync(_db, actorId, ct);
+                cases = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct, requireApprovedUser: true);
+                if (cases?.Permission is not { CanView: true, CanEdit: true }) return false;
+                tasks = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+                if (!CanWriteHearingTask(tasks, request)) return false;
+                visibleCases = _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(cases.Visibility);
+                denied = false;
+            }
             var settings = await CourtTaskSettings.LoadAsync(_db, ct);
             if (tasks?.Permission?.CanView != true)
             {
@@ -108,6 +126,11 @@ public partial class CasesV2Controller
         {
             return Conflict(new { message = "Заседание или задача изменились. Обновите список и проверьте выбор." });
         }
+        if (denied) return Forbid();
         return result is null ? NotFound() : Ok(result);
     }
+
+    private static bool CanWriteHearingTask(SectionAccessContext? tasks, HearingTaskDecision request)
+        => tasks?.Permission is { CanView: true } permission
+            && (request.TaskId.HasValue ? permission.CanEdit || permission.CanEditOthers : permission.CanCreate);
 }

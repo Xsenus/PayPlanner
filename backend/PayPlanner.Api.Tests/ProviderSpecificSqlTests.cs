@@ -836,9 +836,9 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(57, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(108, approved.Count);
         ApproveSupplementarySqlLocks(root, ReadSource, approved);
-        Assert.Equal(111, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(130, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(241, approved.Count);
+        Assert.Equal(113, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
+        Assert.Equal(244, approved.Count);
 
         var actDeleteSource = ReadSource("backend/Controllers/ActsController.cs");
         var actDeleteStart = actDeleteSource.IndexOf("public async Task<IActionResult> Delete(", StringComparison.Ordinal);
@@ -926,9 +926,9 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "ValidateInvoiceActsAsync", validateActsStart, validateActsEnd,
             [""""await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")""""]);
 
-        Assert.Equal(117, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(130, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(247, approved.Count);
+        Assert.Equal(119, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
+        Assert.Equal(250, approved.Count);
 
         var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
         var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
@@ -1018,10 +1018,10 @@ public partial class ProviderSpecificSqlTests
         Approve(chatPath, chatSource, "ReadCaseForPublicationAsync", chatStart, chatEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId.Value} FOR SHARE", ct);"""], "FOR SHARE");
 
-        Assert.Equal(122, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(132, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
+        Assert.Equal(124, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(133, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(255, approved.Count);
+        Assert.Equal(258, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

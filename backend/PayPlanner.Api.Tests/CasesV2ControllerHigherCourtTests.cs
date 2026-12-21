@@ -249,6 +249,172 @@ public partial class CasesV2ControllerTests
         Assert.Equal(HigherSource, (await db.ClientCaseCourtInstances.AsNoTracking().SingleAsync(row => row.Instance == "first")).CourtUrl);
     }
 
+    [Fact]
+    public async Task HigherCourt_StaleCheckConflictsAfterAnotherContextCancelsLinkedHearing()
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        using var initial = new HttpClient(new HigherCourtHandler(_ => Task.FromResult(LinkedHearing())));
+        var binding = await HigherController(db, user, initial).BindCourtSyncCase(item.Id, HigherBind(), default);
+        Assert.IsType<OkObjectResult>(binding.Result);
+        var originalBinding = await CourtBindingStateAsync(db);
+        var taskIds = await db.TaskJournalItems.Where(row => row.Status == "new").OrderBy(row => row.Id)
+            .Select(row => row.Id).ToArrayAsync();
+        Assert.NotEmpty(taskIds);
+
+        string? afterCancellation = null;
+        var staleReader = new HigherCourtHandler(async uri =>
+        {
+            Assert.Equal(HigherTarget, uri.AbsoluteUri);
+            Assert.Null(db.Database.CurrentTransaction);
+            // B commits while A is waiting for its response. No case or instance field changes.
+            await using var newer = new CourtSearchContextFactory(db).CreateDbContext();
+            var hearing = await newer.ClientCaseCourtEvents.SingleAsync();
+            Assert.Equal("appeal", hearing.CourtInstance);
+            Assert.Equal(HigherTarget, hearing.SourceUrl);
+            Assert.Equal("scheduled", hearing.MovementStatus);
+            var checkedAt = (hearing.SourceCheckedAt ?? hearing.CreatedAt).AddSeconds(1);
+            hearing.MovementStatus = "cancelled";
+            hearing.ResultSummary = "Заседание отменено судом";
+            hearing.SourceCheckedAt = hearing.UpdatedAt = checkedAt;
+            newer.ClientCaseCourtEventHistory.Add(new()
+            {
+                ClientCaseId = item.Id,
+                ClientCaseCourtEventId = hearing.Id,
+                Action = "updated",
+                Summary = hearing.ResultSummary,
+                OccurredAt = checkedAt,
+                ActorUserId = user.Id,
+                ActorUserName = user.FullName
+            });
+            await newer.SaveChangesAsync();
+            Assert.True(await ClientCaseDeadlineTaskSyncService.SyncInstanceHearingsAsync(
+                newer, item.Id, "appeal", HigherTarget, user.Id, user.FullName, default));
+            Assert.Equal(taskIds, await newer.TaskJournalItems.Where(row => row.Status == "cancelled")
+                .OrderBy(row => row.Id).Select(row => row.Id).ToArrayAsync());
+            Assert.Equal(originalBinding, await CourtBindingStateAsync(newer));
+            afterCancellation = await LinkedStateAsync(newer);
+            return LinkedHearing();
+        });
+        using var http = new HttpClient(staleReader);
+        var attemptedWrite = false;
+        db.SavingChanges += (_, _) => attemptedWrite |= db.ChangeTracker.HasChanges();
+        var run = await HigherController(db, user, http).RunCourtSync(item.Id, new() { Instance = "appeal" }, default);
+
+        Assert.Single(staleReader.Calls);
+        Assert.NotNull(afterCancellation);
+        Assert.IsType<ConflictObjectResult>(run.Result);
+        Assert.False(attemptedWrite);
+        Assert.Equal(originalBinding, await CourtBindingStateAsync(db));
+        Assert.Equal(afterCancellation, await LinkedStateAsync(db));
+
+        static async Task<string> LinkedStateAsync(PaymentContext context) => System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Events = await context.ClientCaseCourtEvents.AsNoTracking().OrderBy(e => e.Id)
+                .Select(e => new { e.Id, e.ExternalKey, e.MovementStatus, e.ResultSummary, e.ScheduledAt, e.UpdatedAt, e.SourceCheckedAt }).ToArrayAsync(),
+            History = await context.ClientCaseCourtEventHistory.AsNoTracking().OrderBy(h => h.Id)
+                .Select(h => new { h.Id, h.ClientCaseCourtEventId, h.Action, h.Summary, h.OccurredAt, h.ActorUserId }).ToArrayAsync(),
+            Tasks = await context.TaskJournalItems.AsNoTracking().OrderBy(t => t.Id)
+                .Select(t => new { t.Id, t.Status, t.Result, t.DueAt, t.UpdatedAt, t.StatusTransitionToken }).ToArrayAsync(),
+            Comments = await context.TaskJournalComments.AsNoTracking().OrderBy(c => c.Id)
+                .Select(c => new { c.Id, c.TaskJournalItemId, c.Text, c.MetadataJson, c.CreatedAt }).ToArrayAsync()
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HigherCourt_ManualAppealPreservesDraftAndStoredFields(bool saved)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        var first = new ClientCaseCourtInstance
+        {
+            ClientCaseId = item.Id,
+            Instance = "first",
+            CourtCaseNumber = item.CourtCaseNumber,
+            CourtUrl = HigherSource,
+            JudicialUid = HigherUid,
+            Notes = "Первая инстанция",
+        };
+        var appeal = new ClientCaseCourtInstance
+        {
+            ClientCaseId = item.Id,
+            Instance = "appeal",
+            Courtroom = "Кабинет 305",
+            SecretaryName = "Секретарь суда",
+            Notes = "Вход со двора",
+        };
+        db.ClientCaseCourtInstances.Add(first);
+        if (saved) db.ClientCaseCourtInstances.Add(appeal);
+        await db.SaveChangesAsync();
+        var reader = new HigherCourtHandler(uri =>
+        {
+            Assert.Equal(HigherTarget, uri.AbsoluteUri);
+            return Task.FromResult(LinkedHearing());
+        });
+        using var http = new HttpClient(reader);
+        var controller = HigherController(db, user, http);
+        var search = await controller.SearchCourtSyncCases(item.Id,
+            new() { Instance = "appeal", JudicialUid = HigherUid, SourceUrl = HigherTarget }, default);
+        var preview = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseCourtSyncSearchResultDto>>(
+            Assert.IsType<OkObjectResult>(search.Result).Value));
+        Assert.Equal(HigherSource, preview.RelatedSourceUrl);
+        var ordinary = HigherBind();
+        ordinary.RelatedSourceUrl = null;
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(item.Id, ordinary, default)).Result);
+
+        var request = HigherBind();
+        if (saved) request.ExpectedRelatedInstanceId = appeal.Id;
+        else request.RelatedDraft = new(appeal.Courtroom, appeal.SecretaryName, appeal.Notes);
+        var response = await controller.BindCourtSyncCase(item.Id, request, default);
+        var dto = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncBindingDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(appeal.Notes, dto.CourtInstance.Notes);
+        Assert.Equal(HigherSource, dto.CourtUrl);
+        var rows = await db.ClientCaseCourtInstances.AsNoTracking().ToListAsync();
+        Assert.Equal("Первая инстанция", Assert.Single(rows, row => row.Instance == "first").Notes);
+        var stored = Assert.Single(rows, row => row.Instance == "appeal");
+        if (saved) Assert.Equal(appeal.Id, stored.Id);
+        Assert.Equal("Кабинет 305", stored.Courtroom);
+        Assert.Equal("Секретарь суда", stored.SecretaryName);
+        Assert.Equal("Вход со двора", stored.Notes);
+        Assert.Equal(HigherTarget, stored.CourtUrl);
+        Assert.Equal(HigherSource, (await db.ClientCases.AsNoTracking().SingleAsync()).CourtUrl);
+        Assert.Equal(2, reader.Calls.Count);
+    }
+
+    [Fact]
+    public async Task HigherCourt_DraftCannotOverwriteStoredDetailsOrBeSilentlyTruncated()
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        var reader = new HigherCourtHandler(_ => Task.FromResult(LinkedHearing()));
+        using var http = new HttpClient(reader);
+        var controller = HigherController(db, user, http);
+        var request = HigherBind();
+        request.RelatedDraft = new(new string('А', 121), null, null);
+        Assert.IsType<BadRequestObjectResult>((await controller.BindCourtSyncCase(item.Id, request, default)).Result);
+        var appeal = new ClientCaseCourtInstance { ClientCaseId = item.Id, Instance = "appeal", Notes = "Сохранено коллегой" };
+        db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
+        {
+            ClientCaseId = item.Id,
+            Instance = "first",
+            CourtUrl = HigherSource,
+            JudicialUid = HigherUid,
+        });
+        db.ClientCaseCourtInstances.Add(appeal);
+        await db.SaveChangesAsync();
+        request.RelatedDraft = new(null, null, "Заменить");
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(item.Id, request, default)).Result);
+        request.ExpectedRelatedInstanceId = appeal.Id;
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(item.Id, request, default)).Result);
+        var stored = await db.ClientCaseCourtInstances.AsNoTracking().SingleAsync(row => row.Instance == "appeal");
+        Assert.Equal("Сохранено коллегой", stored.Notes);
+        Assert.Empty(stored.CourtUrl);
+        Assert.Empty(reader.Calls);
+        await AssertCourtSearchDidNotWriteAsync(db);
+    }
+
     private static CasesV2Controller.ClientCaseCourtSyncBindRequest HigherBind() => new()
     {
         Instance = "appeal",

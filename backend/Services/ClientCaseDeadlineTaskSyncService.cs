@@ -99,6 +99,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var plan = await PlanTasksAsync(db, clientCase, owner.Value, sources, now, readOnly: false, ct);
         foreach (var item in plan)
         {
+            if (item.Protected) continue;
             var deadline = item.Deadline;
             // A linked card is authoritative only for its own hearings. Keep the full plan
             // above so coincident manual tasks are still counted once across all instances.
@@ -138,6 +139,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                             ? deadline.CompletionResult ?? AppealHearingScheduledResult
                         : isAppealComplaintTask
                             ? "Жалоба или заседание больше не требуют этого действия. Проверьте карточку дела."
+                        : item.Duplicate
+                            ? DuplicateHearingResult
                         : isCourtHearing
                             ? CancelledHearingResult
                             : "Срок удален из карточки дела.";
@@ -152,6 +155,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                                 : "Заседание апелляционной инстанции назначено, задача отслеживания выполнена."
                         : isAppealComplaintTask
                             ? "Связанная жалоба или заседание изменены, задача отменена."
+                        : item.Duplicate
+                            ? "Дублирующая автоматическая задача той же роли заседания отменена при синхронизации."
                         : isCourtHearing
                             ? "Судебное заседание отменено, перенесено или завершено, связанная задача отменена."
                             : "Срок удален из карточки дела, контрольная задача отменена.", now);

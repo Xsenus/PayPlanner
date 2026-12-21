@@ -10,6 +10,24 @@ namespace PayPlanner.Api.Controllers.V2;
 
 public partial class CasesV2Controller
 {
+    public sealed record RelatedCourtDraft(string? Courtroom, string? SecretaryName, string? Notes);
+
+    private bool RequiresSeparateCourtBinding(ClientCase current, string instance, string url)
+        => instance is "appeal" or "cassation" && current.CourtUrl != url
+            && SudrfCourtSyncService.NormalizeUid(current.JudicialUid) is not null
+            && ResolveCourtSyncProvider(current.CourtUrl) is SudrfCourtSyncProvider;
+
+    private ConflictObjectResult SeparateCourtBindingRequired()
+        => Conflict(new { message = "Основная карточка дела уже привязана. Проверьте сохранённые реквизиты инстанции и выполните поиск отдельной карточки по УИД." });
+
+    // Existing notes and contacts can accompany an explicitly chosen card.
+    // Never replace an existing link, court or conflicting case identity.
+    private static bool CanFillRelatedCourt(CourtBindingInstanceState? row, string? uid, string? number, string? courtName)
+        => row is null || (string.IsNullOrWhiteSpace(row.SourceUrl)
+            && (string.IsNullOrWhiteSpace(row.JudicialUid) || SudrfCourtSyncService.NormalizeUid(row.JudicialUid) == SudrfCourtSyncService.NormalizeUid(uid))
+            && (string.IsNullOrWhiteSpace(row.CaseNumber) || SameNormalizedCourtSyncText(row.CaseNumber, number))
+            && (string.IsNullOrWhiteSpace(row.CourtName) && row.CourtId is null || SameNormalizedCourtSyncText(row.CourtName, courtName)));
+
     private sealed record CourtRelationship(CourtCheckSource Primary, CourtBindingInstanceState? Previous,
         CourtBindingInstanceState? Target)
     {
@@ -126,9 +144,14 @@ public partial class CasesV2Controller
                 return CourtLinkChanged();
             var state = await ReadRelationshipAsync(current, instance, ct);
             if (bind is not null && (!bind.ConfirmDifferences || bind.ProviderKey != "sudrf" || bind.SourceType != "sudrf"
-                || state.Target is not null || !state.HasSource(bind.RelatedSourceUrl, bind.JudicialUid)
+                || state.Target?.Id != bind.ExpectedRelatedInstanceId
+                || !CanFillRelatedCourt(state.Target, bind.JudicialUid, bind.CourtCaseNumber, bind.CourtName)
+                || (state.Target is not null && bind.RelatedDraft is not null)
+                || !state.HasSource(bind.RelatedSourceUrl, bind.JudicialUid)
                 || ResolveCourtSyncProvider(bind.RelatedSourceUrl) is not SudrfCourtSyncProvider
                 || bind.SourceUrl == bind.RelatedSourceUrl)) return CourtLinkChanged();
+            if (bind?.RelatedDraft is { Courtroom.Length: > 120 } or { SecretaryName.Length: > 200 } or { Notes.Length: > 1000 })
+                return BadRequest(new { message = "Сократите зал до 120 символов, секретаря до 200 и заметку до 1000 символов." });
 
             var number = bind?.CourtCaseNumber ?? state.Target?.CaseNumber;
             var url = bind?.SourceUrl ?? state.Target?.SourceUrl;
@@ -144,6 +167,7 @@ public partial class CasesV2Controller
         if (ResolveCourtSyncProvider(plan.Url) is not SudrfCourtSyncProvider provider)
             return BadRequest(new { message = "Указанный суд не поддерживает проверку связанной карточки." });
 
+        var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
         SudrfCourtCaseData? data;
         try
         {
@@ -161,7 +185,8 @@ public partial class CasesV2Controller
         var accepted = await WithCurrentCourtCheckAsync(id, plan.State.Primary, async current =>
         {
             if (scheduled && !(await CourtTaskSettings.LoadAsync(_db, ct)).SyncLinkedInstances) return CourtLinkChanged();
-            if (await ReadRelationshipAsync(current, instance, ct) != plan.State) return CourtLinkChanged();
+            if (await ReadRelationshipAsync(current, instance, ct) != plan.State
+                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct)) return CourtLinkChanged();
             if (data is null || data.SourceUrl != plan.Url || !SameNormalizedCourtSyncText(plan.Number, data.CaseNumber)
                 || !MatchesLowerCourt(data, plan.State.Previous)
                 || bind is not null && (bind.CourtName != data.CourtName || (bind.JudgeName ?? "") != data.JudgeName))
@@ -171,6 +196,15 @@ public partial class CasesV2Controller
                 await EnsureCourtInstanceAsync(current, "first", User.GetUserId(), actor, ct);
             var row = await LoadCourtBindingInstanceAsync(id, instance, ct);
             if (CourtBindingInstanceState.Capture(row) != plan.State.Target) return CourtLinkChanged();
+            if (bind?.RelatedDraft is { } draft)
+            {
+                // The empty target and its draft are committed in the same transaction as the verified link.
+                if (row is not null) return CourtLinkChanged();
+                row = await EnsureCourtInstanceAsync(current, instance, User.GetUserId(), actor, ct);
+                row.Courtroom = draft.Courtroom?.Trim() ?? "";
+                row.SecretaryName = draft.SecretaryName?.Trim() ?? "";
+                row.Notes = draft.Notes?.Trim() ?? "";
+            }
             var action = bind is null ? "Проверена" : "Привязана";
             AppendCaseEvent(current, $"{action} связанная судебная карточка «{label}». Автор: {actor}.");
             _db.SetAuditReason($"{action} связанная судебная карточка «{label}».");

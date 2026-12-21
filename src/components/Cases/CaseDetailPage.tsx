@@ -3767,6 +3767,19 @@ function CaseDetailScreen({
     if (!currentCourtRows.current.searchResults.includes(result)) return;
     const related = result.relatedSourceUrl;
     const bindingInstance = related ? result.instance : activeCourtInstance;
+    const manualRelated = !!related && bindingInstance === activeCourtInstance;
+    const existingTargetId = manualRelated && savedCourtInstance?.id ? savedCourtInstance.id : undefined;
+    const initialDraft = buildCourtInstanceDraft(savedCourtInstance);
+    const { courtroom, secretaryName, notes } = courtInstanceDraft;
+    const details = { courtroom: courtroom.trim(), secretaryName: secretaryName.trim(), notes: notes.trim() };
+    const relatedDraft = manualRelated && !existingTargetId && Object.values(details).some(Boolean) ? details : undefined;
+    if (manualRelated && (courtInstanceDraft.courtId !== initialDraft.courtId
+      || courtInstanceDraft.judgeName !== initialDraft.judgeName
+      || (courtInstanceDraft.courtName !== initialDraft.courtName && courtInstanceDraft.courtName.trim() !== result.courtName)
+      || (!relatedDraft && (courtroom !== initialDraft.courtroom || secretaryName !== initialDraft.secretaryName || notes !== initialDraft.notes)))) {
+      setError('Сначала сохраните изменённые реквизиты кнопкой «Сохранить инстанцию», затем повторите поиск.');
+      return;
+    }
     const canBindRelated = () => {
       const rows = currentCourtRows.current;
       const previous = rows.courtInstances.find(row => row.instance === (bindingInstance === 'appeal' ? 'first' : 'appeal'));
@@ -3777,8 +3790,9 @@ function CaseDetailScreen({
         && (bindingInstance === 'appeal' || bindingInstance === 'cassation')
         && previous?.clientCaseId === caseId && previous.courtUrl?.trim() === related
         && uid === parseJudicialUid(previous.judicialUid || caseItem.judicialUid || '')
-        && target?.clientCaseId === caseId && target.id === 0 && !target.complaints?.length
-        && !Object.values(buildCourtInstanceDraft(target)).some(value => value.trim())
+        && target?.clientCaseId === caseId && (existingTargetId
+          ? target.id === existingTargetId && !target.courtUrl?.trim()
+          : target.id === 0 && !target.complaints?.length && !Object.values(buildCourtInstanceDraft(target)).some(value => value.trim()))
         && !editingCourtComplaint && matchesCourtDraft(courtComplaintDraft, buildCourtComplaintDraft(activeCourtInstance))
         && (bindingInstance === activeCourtInstance || (previous.instance === activeCourtInstance
           && matchesCourtDraft(courtInstanceDraft, buildCourtInstanceDraft(previous))));
@@ -3797,7 +3811,7 @@ function CaseDetailScreen({
         const approved = await awaitOwnedUiResult(() => confirm({
           signal: controller.signal,
           title: `Привязать отдельную карточку «${result.instanceLabel}»?`,
-          description: `${result.courtName}, № ${result.courtCaseNumber}. УИД ${result.judicialUid}. Загрузятся события и задачи по заседаниям. Основная ссылка и стадия дела сохранятся.`,
+          description: `${result.courtName}, № ${result.courtCaseNumber}. УИД ${result.judicialUid}. ${relatedDraft ? 'Сохранятся введённые данные зала, секретаря и заметки. ' : ''}Загрузятся события и задачи по заседаниям. Основная ссылка и стадия дела сохранятся.`,
           confirmLabel: 'Привязать инстанцию',
           cancelLabel: 'Отмена',
           variant: 'primary',
@@ -3820,17 +3834,23 @@ function CaseDetailScreen({
       const binding = await awaitOwnedUiResult(() => apiService.bindCaseCourtSyncCase(caseItem.id, {
         instance: bindingInstance,
         ...(related ? { relatedSourceUrl: related } : {}),
+        ...(existingTargetId ? { expectedRelatedInstanceId: existingTargetId } : {}),
+        ...(relatedDraft ? { relatedDraft } : {}),
         providerKey: result.providerKey,
         sourceType: result.sourceType,
         sourceUrl: result.sourceUrl,
         courtName: result.courtName,
         courtCaseNumber: result.courtCaseNumber,
         judicialUid: result.judicialUid,
-        judgeName: result.differences.find((difference) => difference.field === 'judgeName')?.sourceValue ?? null,
+        judgeName: result.differences.find((difference) => difference.field === 'judgeName')?.sourceValue
+          ?? (existingTargetId ? initialDraft.judgeName : null),
         confirmDifferences: Boolean(related || result.requiresReview),
       }), operation.isCurrent);
       if (!binding?.courtInstance || binding.clientCaseId !== caseId || binding.instance !== bindingInstance
         || binding.courtInstance.clientCaseId !== caseId || binding.courtInstance.instance !== bindingInstance
+        || (existingTargetId && binding.courtInstance.id !== existingTargetId)
+        || (relatedDraft && ((binding.courtInstance.courtroom ?? '') !== relatedDraft.courtroom
+          || (binding.courtInstance.secretaryName ?? '') !== relatedDraft.secretaryName || (binding.courtInstance.notes ?? '') !== relatedDraft.notes))
         || (related && (binding.courtInstance.courtUrl !== result.sourceUrl || !binding.courtInstance.id
           || parseJudicialUid(binding.courtInstance.judicialUid ?? '') !== parseJudicialUid(result.judicialUid))))
         throw new Error('Не удалось подтвердить привязку к текущему делу.');

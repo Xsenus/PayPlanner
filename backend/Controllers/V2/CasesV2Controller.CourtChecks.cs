@@ -31,6 +31,22 @@ public partial class CasesV2Controller
             return await write(clientCase);
         }, ct, beforeCommit);
 
+    // The court can change an event without changing the case or its binding. Compare
+    // persisted values before accepting a response, including the interval between
+    // committing events/tasks and publishing documents. Never lock across HTTP.
+    private sealed record CourtEventRevision(int Id, DateTime? UpdatedAt, DateTime? CheckedAt,
+        DateTime ScheduledAt, bool AllDay, string Status, string Room, string Instance, string? ExternalKey);
+
+    private Task<CourtEventRevision[]> ReadCourtEventRevisionsAsync(int id, CancellationToken ct)
+        => _db.ClientCaseCourtEvents.AsNoTracking().Where(e => e.ClientCaseId == id)
+            .OrderBy(e => e.Id)
+            .Select(e => new CourtEventRevision(e.Id, e.UpdatedAt, e.SourceCheckedAt,
+                e.ScheduledAt, e.AllDay, e.MovementStatus, e.Courtroom, e.CourtInstance, e.ExternalKey))
+            .ToArrayAsync(ct);
+
+    private async Task<bool> HaveCurrentCourtEventsAsync(int id, CourtEventRevision[] expected, CancellationToken ct)
+        => expected.SequenceEqual(await ReadCourtEventRevisionsAsync(id, ct));
+
     private sealed record CourtSyncCaseState(
         string JudgeName, string Courtroom, string Claimant, string Defendant, string ThirdParties, string Representatives,
         DateTime? NextHearingAt, DateTime? CourtDecisionAt, DateTime? AppealDeadlineAt, DateTime? CassationDeadlineAt,

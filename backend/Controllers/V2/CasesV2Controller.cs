@@ -8924,7 +8924,7 @@ public partial class CasesV2Controller : ControllerBase
             if (sourceError is not null) return BadRequest(new { message = sourceError });
             // A manually chosen receiving court uses the same isolated binding as
             // an automatically discovered link, including when suggestions are off.
-            if (normalizedInstance is "appeal" or "cassation" && currentCourtInstance is null
+            if (normalizedInstance is "appeal" or "cassation" && string.IsNullOrWhiteSpace(currentCourtInstance?.CourtUrl)
                 && provider is SudrfCourtSyncProvider && results is [var candidate]
                 && SudrfCourtSyncService.NormalizeUid(search.JudicialUid) is { } uid
                 && SudrfCourtSyncService.NormalizeUid(candidate.JudicialUid) == uid)
@@ -8933,13 +8933,19 @@ public partial class CasesV2Controller : ControllerBase
                 var previousUrl = relationship.Previous?.SourceUrl;
                 if (relationship.HasSource(previousUrl, uid) && ResolveCourtSyncProvider(previousUrl) is SudrfCourtSyncProvider)
                 {
+                    if (!CanFillRelatedCourt(relationship.Target, uid, candidate.CaseNumber, candidate.CourtName))
+                        return SeparateCourtBindingRequired();
                     if (!SudrfCourtSyncService.CanSyncRelated(clientCase.CourtUrl, uid, normalizedInstance,
                         candidate.SourceUrl, candidate.JudicialUid, candidate.CaseNumber) || candidate.SourceUrl == previousUrl)
                         return Conflict(new { message = "Суд не подтвердил отдельную карточку указанной инстанции." });
                     return Ok(new List<ClientCaseCourtSyncSearchResultDto>
-                        { MapCourtSyncSearchResult(clientCase, null, candidate, previousUrl) });
+                        { MapCourtSyncSearchResult(clientCase, currentCourtInstance, candidate, previousUrl) });
                 }
             }
+            if (provider is SudrfCourtSyncProvider && results is [var other]
+                && RequiresSeparateCourtBinding(clientCase, normalizedInstance, other.SourceUrl)
+                && !IsSavedRelatedCourt(clientCase, currentCourtInstance, other.SourceUrl))
+                return SeparateCourtBindingRequired();
             return Ok(results!.Select(item => MapCourtSyncSearchResult(clientCase, currentCourtInstance, item)).ToList());
         });
         if (response is OkObjectResult { Value: List<ClientCaseCourtSyncSearchResultDto> previews }
@@ -9035,8 +9041,12 @@ public partial class CasesV2Controller : ControllerBase
             return BadRequest(new { message = "Для указанного источника пока нет активного провайдера судебной синхронизации." });
         if (provider is not ICourtSyncCaseReader caseReader)
             return BadRequest(new { message = "Выбранный судебный источник не поддерживает чтение карточки дела." });
+        if (request?.RelatedDraft is not null || request?.ExpectedRelatedInstanceId is not null)
+            return BadRequest(new { message = "Сохранить реквизиты можно только при подтверждении отдельной инстанции." });
         if (provider is SudrfCourtSyncProvider && IsSavedRelatedCourt(clientCase, courtInstance, sourceUrl))
             return Conflict(new { message = "Эта инстанция уже привязана отдельно. Для обновления нажмите «Проверить источник»." });
+        if (provider is SudrfCourtSyncProvider && RequiresSeparateCourtBinding(clientCase, normalizedInstance, sourceUrl))
+            return SeparateCourtBindingRequired();
         var previewDifferences = BuildCourtSyncPreviewDifferences(clientCase, courtInstance, request?.CourtName,
             NormalizeOptional(request?.CourtCaseNumber) ?? NormalizeOptional(request?.JudicialUid), request?.JudgeName, sourceUrl);
         if (previewDifferences.Any(static item => item.Kind == "replace") && request?.ConfirmDifferences != true)
@@ -9054,6 +9064,7 @@ public partial class CasesV2Controller : ControllerBase
         var courtCaseNumber = Truncate(NormalizeOptional(request?.CourtCaseNumber) ?? NormalizeOptional(request?.JudicialUid)
             ?? NormalizeOptional(clientCase.CourtCaseNumber) ?? string.Empty, 100);
         var judicialUid = NormalizeOptional(request?.JudicialUid);
+        var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
         SudrfCourtCaseData? courtData = null;
         string? syncError = null;
         try
@@ -9077,7 +9088,8 @@ public partial class CasesV2Controller : ControllerBase
         var bindingMessage = $"Привязана судебная карточка «{ResolveCourtInstanceLabel(normalizedInstance)}» через {provider.Label}. Суд: {FormatCaseTextValue(courtName)}; № в суде: {FormatCaseTextValue(courtCaseNumber)}.{externalIdSuffix}";
         var accepted = await WithCurrentCourtCheckAsync(id, expected.Source, async currentCase =>
         {
-            if (courtData is not null && CourtSyncCaseState.Capture(currentCase) != expected.Fields)
+            if (courtData is not null && (CourtSyncCaseState.Capture(currentCase) != expected.Fields
+                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct)))
                 return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной привязкой." });
             var currentInstance = await LoadCourtBindingInstanceAsync(id, normalizedInstance, ct);
             if (CourtBindingInstanceState.Capture(currentInstance) != expected.InstanceState)
@@ -9259,6 +9271,7 @@ public partial class CasesV2Controller : ControllerBase
         var courtSyncProvider = manualOnly ? null : ResolveCourtSyncProvider(clientCase.CourtUrl);
         if (courtSyncProvider is ICourtSyncCaseReader caseReader && !string.IsNullOrWhiteSpace(clientCase.CourtUrl))
         {
+            var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct);
             SudrfCourtCaseData courtData;
             try
             {
@@ -9273,7 +9286,8 @@ public partial class CasesV2Controller : ControllerBase
             ct.ThrowIfCancellationRequested();
             var acceptance = await WithCurrentCourtCheckAsync(id, expectedSource, async currentCase =>
             {
-                if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields)
+                if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields
+                    || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct))
                     return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной проверкой." });
                 var sourceTimeZone = await ResolveCourtSyncSourceTimeZoneAsync(currentCase, ct);
                 _db.SetAuditReason($"Обновление дела #{currentCase.Id} из судебного источника {courtSyncProvider.Label}.");
@@ -10013,7 +10027,7 @@ public partial class CasesV2Controller : ControllerBase
         if (queuePublicationChanges)
         {
             await _db.Entry(clientCase).ReloadAsync(ct);
-            publicationChanges = new CourtPublicationPlan(clientCase);
+            publicationChanges = new CourtPublicationPlan(clientCase, await ReadCourtEventRevisionsAsync(clientCase.Id, ct));
             foreach (var control in acceptedCourtControls.Values)
                 publicationChanges.Controls.Add(control.Id, control);
         }
@@ -16455,6 +16469,8 @@ public partial class CasesV2Controller : ControllerBase
     public sealed class ClientCaseCourtSyncBindRequest
     {
         public string? RelatedSourceUrl { get; set; }
+        public int? ExpectedRelatedInstanceId { get; set; }
+        public RelatedCourtDraft? RelatedDraft { get; set; }
         public string? Instance { get; set; }
         public string? ProviderKey { get; set; }
         public string? SourceType { get; set; }

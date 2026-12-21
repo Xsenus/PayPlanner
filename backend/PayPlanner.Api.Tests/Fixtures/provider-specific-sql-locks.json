@@ -197,22 +197,22 @@
     },
     {
       "Path": "backend/Controllers/V2/CasesV2Controller.CourtPublication.cs",
-      "SourceSha256": "583dbd59743f334a1aa4cf8fd25a1caf187f844c433c8c044a0e2c373927262b",
+      "SourceSha256": "ee2c6d1d163d08699b4f690fe6d098496dc9f3871dded1c8b10daa82a767ab22",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "ReadCourtPublicationControlsAsync",
-          "Line": 134,
+          "Line": 137,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseProceduralDeadlines\\\" WHERE \\\"ClientCaseId\\\" = {caseId} AND \\\"Id\\\" = ANY ({ids}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "ApplyCourtPublicationChangesAsync",
-          "Line": 209,
+          "Line": 212,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseDocuments\\\" WHERE \\\"Id\\\" = ANY ({documentIds}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         },
         {
           "Method": "ApplyCourtPublicationChangesAsync",
-          "Line": 211,
+          "Line": 214,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseProceduralDeadlines\\\" WHERE \\\"Id\\\" = ANY ({deadlineIds}) ORDER BY \\\"Id\\\" FOR UPDATE NOWAIT\", ct);"
         }
       ]
@@ -268,6 +268,18 @@
           "Method": "LoadCourtComplaintForWriteAsync",
           "Line": 87,
           "Text": "await _db.Database.ExecuteSqlInterpolatedAsync($\"SELECT \\\"Id\\\" FROM \\\"ClientCaseCourtComplaints\\\" WHERE \\\"Id\\\" = {complaintId} AND \\\"ClientCaseId\\\" = {caseId} AND \\\"CourtInstanceId\\\" = {parent.Id} FOR UPDATE NOWAIT\", ct);"
+        }
+      ]
+    },
+    {
+      "Path": "backend/Controllers/V2/CasesV2Controller.HearingTasks.cs",
+      "SourceSha256": "420af2e1e26da0f31d645fb2f87bb0f72a1c27b52da6a51947eecbdcb7e1d98b",
+      "HasDirectProviderGuard": true,
+      "Statements": [
+        {
+          "Method": "UpdateCourtTaskSettings",
+          "Line": 38,
+          "Text": "$\"SELECT \\\"Id\\\" FROM \\\"SystemSettings\\\" WHERE \\\"Key\\\" = {CourtTaskSettings.Key} FOR UPDATE NOWAIT\", ct);"
         }
       ]
     },
@@ -493,6 +505,23 @@
           "Method": "PinInputsAsync",
           "Line": 102,
           "Text": "SELECT \"Id\" FROM \"ClientCaseCourtComplaints\" WHERE \"ClientCaseId\" = {caseId} ORDER BY \"Id\" FOR SHARE NOWAIT;"
+        }
+      ]
+    },
+    {
+      "Path": "backend/Services/ClientCaseDeadlineTaskSyncService.Hearings.cs",
+      "SourceSha256": "adcafaa3a14ec4eb247693ce422042f877bc3f13b75002b1f33662e7aec17060",
+      "HasDirectProviderGuard": true,
+      "Statements": [
+        {
+          "Method": "ReviewHearingsAsync",
+          "Line": 374,
+          "Text": "SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE NOWAIT;"
+        },
+        {
+          "Method": "ReviewHearingsAsync",
+          "Line": 375,
+          "Text": "SELECT \"Id\" FROM \"TaskJournalParticipants\" WHERE \"TaskJournalItemId\" = {taskId} ORDER BY \"Id\" FOR SHARE NOWAIT;"
         }
       ]
     },

@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
 
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
@@ -45,13 +45,20 @@ function OwnedMonitoring({ caseItem, canEdit, disabled, owner, onChanged }: Prop
     const read = capture();
     const result = await awaitOwnedUiResult(() => apiService.getCourtMonitoringStatus(caseId, signal),
       () => !signal.aborted && read?.isCurrent() === true);
-    if (result?.caseId !== caseId || typeof result.monitoringEnabled !== 'boolean' || !result.scheduler) {
+    if (result?.caseId !== caseId || typeof result.monitoringEnabled !== 'boolean'
+      || typeof result.hasError !== 'boolean' || !result.scheduler) {
       throw new Error('Не удалось подтвердить состояние проверки этого дела.');
     }
     return result;
   }, [capture, caseId]);
   const snapshot = useDictionarySnapshot<CourtMonitoringStatus | null>(load, null, { ownerScope: owner.scope }, false);
   const status = snapshot.value;
+  const confirmationPending = useRef(false);
+  useEffect(() => {
+    if (!confirmationPending.current || !status || snapshot.loading || snapshot.error || !capture()) return;
+    confirmationPending.current = false;
+    onChanged(status.monitoringEnabled);
+  }, [capture, onChanged, snapshot.error, snapshot.loading, status]);
   const canManage = canEdit && status?.canManage === true && Boolean(caseItem.courtUrl?.trim());
   const save = async (enabled: boolean) => {
     if (!status || !canManage || disabled || snapshot.loading || snapshot.error || status.monitoringEnabled === enabled) return;
@@ -61,12 +68,11 @@ function OwnedMonitoring({ caseItem, canEdit, disabled, owner, onChanged }: Prop
       const result = await awaitOwnedUiResult(
         () => apiService.setCourtSyncMonitoring(caseId, enabled, caseItem.courtUrl!), operation.isCurrent);
       if (result?.caseId !== caseId || result.monitoringEnabled !== enabled) throw new Error();
-      snapshot.updateValue(() => ({
-        ...status, monitoringEnabled: enabled,
-        canManage: status.canManage && (enabled || status.sourceState !== 'unsupported'),
-        ...(enabled ? { failureStartedAt: null, hasError: false } : {}),
-      }));
-      onChanged(enabled);
+      // PATCH may be a no-op after another tab changed the switch. Only a
+      // fresh status can confirm the current flag, permissions and source error.
+      confirmationPending.current = true;
+      snapshot.updateValue(() => null);
+      await snapshot.refresh();
     } catch {
       if (operation.isCurrent()) snapshot.updateValue(() => null, 'Не удалось подтвердить изменение.');
     } finally {
