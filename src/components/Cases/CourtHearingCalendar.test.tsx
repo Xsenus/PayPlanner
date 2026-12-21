@@ -45,6 +45,16 @@ describe('CourtHearingCalendar', () => {
     expect(onOpenCase).toHaveBeenCalledWith(42);
   });
 
+  it('displays UTC source and transfer timestamps without a suffix in the same zone as the hearing', async () => {
+    vi.mocked(apiService.getCaseCalendarEvents).mockResolvedValue([{
+      ...hearing, sourceCheckedAt: '2026-09-23T17:00:00', previousScheduledAt: '2026-09-20T03:00:00',
+    }]);
+    render(<CourtHearingCalendar timeZoneId="Asia/Novosibirsk" reloadToken={0} onOpenCase={vi.fn()} />);
+    const agenda = await screen.findByLabelText('Расписание заседаний по датам');
+    expect(agenda.textContent).toContain('Источник проверен 24 сент. 2026 г., 00:00');
+    expect(agenda.textContent).toContain('Перенесено: 20 сент. 2026 г., 10:00 → 24 сент. 2026 г., 10:00');
+  });
+
   it('does not claim a source check for a manually entered hearing', async () => {
     vi.mocked(apiService.getCaseCalendarEvents).mockResolvedValue([{ ...hearing, sourceCheckedAt: null, previousScheduledAt: null }]);
     render(<CourtHearingCalendar timeZoneId="Asia/Novosibirsk" reloadToken={0} onOpenCase={vi.fn()} />);

@@ -846,6 +846,7 @@ export interface ClientCase {
   nextHearingConfirmedAt?: string | null;
   nextHearingConfirmedByUserId?: number | null;
   nextHearingConfirmedByName?: string | null;
+  nextHearingAllDay?: boolean;
   nextHearingOutcome?: 'postponed' | 'considered' | 'interim' | null;
   claimant?: string | null;
   claimantInn?: string | null;

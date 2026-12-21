@@ -180,12 +180,46 @@ public static class InvoiceDocumentTemplateEngine
         string templateHtml, Payment payment, IReadOnlyCollection<InvoiceLineItemDto> lineItems,
         LegalEntity? mainCompany, bool includeSignatureAndSeal, string? installmentScheduleHtml,
         DocumentImagePrintOptions? imageOptions, bool includeBuyerPassport, bool useSellerVatWhenUnspecified = false,
-        bool printNotForAccountingMark = false)
+        bool printNotForAccountingMark = false, string? templateKey = null)
     {
         var model = BuildRenderModel(payment, lineItems, mainCompany, includeSignatureAndSeal, installmentScheduleHtml,
             imageOptions, includeBuyerPassport, useSellerVatWhenUnspecified, printNotForAccountingMark);
-        var rendered = RenderLineItems(templateHtml, model.LineItems);
+        var layout = ResolveInvoiceVatLayout(templateHtml, templateKey, model);
+        var rendered = RenderLineItems(layout, model.LineItems);
         return ReplaceTokens(rendered, model.Tokens);
+    }
+
+    // Adapt only the unmodified built-in table, before inserting any customer text.
+    // Saved templates, their fingerprints and the values available to custom tokens stay unchanged.
+    private static string ResolveInvoiceVatLayout(string html, string? templateKey, InvoiceDocumentRenderModel model)
+    {
+        if (model.HasLineVatRates || !html.Contains("{{invoice.netTotal}}", StringComparison.Ordinal))
+            return html;
+
+        var source = html.ReplaceLineEndings("\n").Trim();
+        bool Matches(string key, string builtIn)
+            => (templateKey is null || string.Equals(templateKey, key, StringComparison.OrdinalIgnoreCase))
+                && source == builtIn.ReplaceLineEndings("\n").Trim();
+        if (!Matches(DefaultTemplateKey, DefaultTemplateHtml) && !Matches(OfferTemplateKey, OfferTemplateHtml))
+            return html;
+
+        const string netRow = """
+          <tr>
+            <td class="totals-label">Итого без НДС:</td>
+            <td class="totals-value">{{invoice.netTotal}}</td>
+          </tr>
+""";
+        const string vatRow = """
+          <tr>
+            <td class="totals-label">НДС:</td>
+            <td class="totals-value">{{invoice.vatText}}</td>
+          </tr>
+""";
+        var table = source
+            .Replace("""<th class="vat">НДС</th>""", string.Empty, StringComparison.Ordinal)
+            .Replace("""<td class="vat">{{vat}}</td>""", string.Empty, StringComparison.Ordinal)
+            .Replace(netRow.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
+        return model.ShowSellerVatSummary ? table : table.Replace(vatRow.ReplaceLineEndings("\n"), string.Empty, StringComparison.Ordinal);
     }
 
     public static List<InvoiceDocumentTemplateTokenDto> GetAvailableTokens()
@@ -348,6 +382,8 @@ public static class InvoiceDocumentTemplateEngine
 
         return new InvoiceDocumentRenderModel
         {
+            HasLineVatRates = vatTotals.HasRates,
+            ShowSellerVatSummary = seller.IsVatExempt || unspecifiedVat,
             Tokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["document.title"] = Encode($"Счет № {number} от {FormatDate(invoiceDate)}"),
@@ -1639,6 +1675,8 @@ public static class InvoiceDocumentTemplateEngine
 
     private sealed class InvoiceDocumentRenderModel
     {
+        public required bool HasLineVatRates { get; init; }
+        public required bool ShowSellerVatSummary { get; init; }
         public required Dictionary<string, string> Tokens { get; init; }
         public required List<Dictionary<string, string>> LineItems { get; init; }
     }

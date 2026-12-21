@@ -299,7 +299,8 @@ public partial class CasesV2Controller : ControllerBase
         [FromQuery] CaseRegistryRefinements? refinements = null,
         [FromQuery] bool includeStatusSummary = false,
         [FromQuery] bool includeSelectionIds = false,
-        [FromQuery] bool includeContractNumbers = false)
+        [FromQuery] bool includeContractNumbers = false,
+        [FromQuery] bool scheduledOnly = false)
     {
         var visibility = await ResolveCasesVisibilityAsync(ct);
         if (visibility is null)
@@ -367,6 +368,7 @@ public partial class CasesV2Controller : ControllerBase
             filterTimeZone);
 
         q = ApplyCourtRegistryFilters(q, courtOnly, courtState, courtInstance, DateTime.UtcNow);
+        if (scheduledOnly) q = q.Where(item => item.NextHearingAt != null);
         q = ApplyOurCourtRoleFilter(q, ourCourtRole);
         q = ApplyCourtClaimAmountFilter(q, minClaimAmount, maxClaimAmount);
 
@@ -412,7 +414,7 @@ public partial class CasesV2Controller : ControllerBase
             if (courtOnly || !string.IsNullOrWhiteSpace(courtInstance))
             {
                 await PopulateCourtInstanceKeysAsync(items, ct);
-                await PopulateCourtHearingOutcomesAsync(items, ct);
+                await PopulateRegistryHearingsAsync(items, ct);
             }
             if (canViewFinance)
             {
@@ -1750,27 +1752,45 @@ public partial class CasesV2Controller : ControllerBase
         }
     }
 
-    private async Task PopulateCourtHearingOutcomesAsync(IReadOnlyList<ClientCase> items, CancellationToken ct)
+    private async Task PopulateRegistryHearingsAsync(IReadOnlyList<ClientCase> items, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        var pastHearings = items
-            .Where(item => item.NextHearingAt.HasValue && item.NextHearingAt.Value <= now)
-            .ToList();
-        if (pastHearings.Count == 0) return;
+        var scheduled = items.Where(item => item.NextHearingAt.HasValue).ToList();
+        if (scheduled.Count == 0) return;
 
-        var caseIds = pastHearings.Select(item => item.Id).ToArray();
-        var hearingTimes = pastHearings.Select(item => item.NextHearingAt!.Value).Distinct().ToArray();
-        var outcomes = await _db.ClientCaseCourtEvents.AsNoTracking()
+        var caseIds = scheduled.Select(item => item.Id).ToArray();
+        var hearingTimes = scheduled.Select(item => item.NextHearingAt!.Value).Distinct().ToArray();
+        var events = await _db.ClientCaseCourtEvents.AsNoTracking()
             .Where(item => caseIds.Contains(item.ClientCaseId)
                 && hearingTimes.Contains(item.ScheduledAt)
-                && item.EventType == CourtSyncNormalization.EventTypes.Hearing
-                && item.HearingOutcome != null)
-            .Select(item => new { item.ClientCaseId, item.ScheduledAt, item.HearingOutcome, item.HearingOutcomeRecordedAt })
+                && item.EventType == CourtSyncNormalization.EventTypes.Hearing)
+            .Select(item => new ClientCaseCourtEvent
+            {
+                ClientCaseId = item.ClientCaseId,
+                ScheduledAt = item.ScheduledAt,
+                AllDay = item.AllDay,
+                MovementStatus = item.MovementStatus,
+                HearingOutcome = item.HearingOutcome,
+                HearingOutcomeRecordedAt = item.HearingOutcomeRecordedAt,
+                SourceType = item.SourceType,
+                SourceUrl = item.SourceUrl,
+                CourtInstance = item.CourtInstance,
+            })
             .ToListAsync(ct);
-        foreach (var clientCase in pastHearings)
+        var byCaseAndTime = events.ToLookup(item => (item.ClientCaseId, item.ScheduledAt));
+        foreach (var clientCase in scheduled)
         {
-            clientCase.NextHearingOutcome = outcomes
-                .Where(item => item.ClientCaseId == clientCase.Id && item.ScheduledAt == clientCase.NextHearingAt)
+            var time = clientCase.NextHearingAt!.Value;
+            var matches = byCaseAndTime[(clientCase.Id, time)]
+                .Where(item => ClientCaseDeadlineTaskSyncService.ReplacesPrimaryHearing(clientCase, item));
+            var active = matches.Where(item => item.MovementStatus != CourtSyncNormalization.MovementStatuses.Cancelled
+                && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Archived
+                && item.MovementStatus != CourtSyncNormalization.MovementStatuses.Postponed).ToList();
+            // Midnight alone does not distinguish an appointment from a date without a time.
+            clientCase.NextHearingAllDay = active.Count > 0 && active.All(item => item.AllDay);
+            if (time > now) continue;
+            clientCase.NextHearingOutcome = matches
+                .Where(item => item.HearingOutcome != null)
                 .OrderByDescending(item => item.HearingOutcomeRecordedAt)
                 .Select(item => item.HearingOutcome)
                 .FirstOrDefault();

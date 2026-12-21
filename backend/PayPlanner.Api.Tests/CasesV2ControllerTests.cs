@@ -3631,6 +3631,75 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         }
     }
 
+    [Theory]
+    [InlineData("asc", 1, "early", true)]
+    [InlineData("asc", 2, "late", false)]
+    [InlineData("desc", 1, "late", false)]
+    [InlineData("desc", 2, "early", true)]
+    public async Task CourtRegistry_ScheduleFiltersBeforePagingAndMatchesExactHearing(
+        string direction, int page, string expectedTitle, bool allDay)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "schedule@example.com", "Юрист", DataVisibilityScope.All);
+        var client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id };
+        var day = DateTime.UtcNow.Date.AddDays(5);
+        ClientCase NewCase(string title, DateTime? when) => new()
+        {
+            Client = client,
+            Title = title,
+            Status = ClientCaseStatus.Open,
+            ResponsibleUserId = owner.Id,
+            CourtName = "Суд",
+            NextHearingAt = when,
+        };
+        var early = NewCase("early", day);
+        var late = NewCase("late", day.AddDays(1));
+        early.CourtEvents.Add(new ClientCaseCourtEvent
+        {
+            EventType = CourtSyncNormalization.EventTypes.Hearing,
+            Title = "Без времени",
+            ScheduledAt = day,
+            AllDay = true,
+            CreatedByUserName = "Юрист",
+        });
+        late.CourtEvents.Add(new ClientCaseCourtEvent
+        {
+            EventType = CourtSyncNormalization.EventTypes.Hearing,
+            Title = "Архивная дата",
+            ScheduledAt = day.AddDays(1),
+            AllDay = true,
+            CreatedByUserName = "Юрист",
+            MovementStatus = CourtSyncNormalization.MovementStatuses.Archived,
+        });
+        // A linked appeal at the same instant must not supply the primary hearing's time or date-only flag.
+        foreach (var primary in new[] { early, late })
+        {
+            primary.CourtUrl = "https://court.example.test/first";
+            primary.CourtEvents.Add(new ClientCaseCourtEvent
+            {
+                EventType = CourtSyncNormalization.EventTypes.Hearing,
+                Title = "Другая инстанция",
+                ScheduledAt = primary.NextHearingAt!.Value,
+                AllDay = primary == late,
+                CreatedByUserName = "Юрист",
+                SourceType = "sudrf",
+                CourtInstance = "appeal",
+                SourceUrl = "https://court.example.test/appeal",
+            });
+        }
+        db.ClientCases.AddRange(early, late, NewCase("undated", null));
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, owner);
+        var result = await controller.Get(null, null, null, null, null, null, null, null, null, null, null,
+            "nextHearingAt", direction, page: page, pageSize: 1, scope: "all", courtOnly: true, scheduledOnly: true);
+        var value = Assert.IsType<OkObjectResult>(result).Value!;
+        Assert.Equal(2, Assert.IsType<int>(value.GetType().GetProperty("total")!.GetValue(value)));
+        var item = Assert.Single(GetAnonymousItems(value));
+        Assert.Equal(expectedTitle, item.Title);
+        Assert.Equal(allDay, item.NextHearingAllDay);
+    }
+
     [Fact]
     public async Task CourtRegistry_ReturnsOnlyCourtCasesAndServerSummary()
     {

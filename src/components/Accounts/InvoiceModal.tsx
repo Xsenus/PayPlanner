@@ -5420,7 +5420,9 @@ export function InvoiceModal({
                               apply={setLineItems} showVatColumn={() => setVatColumnVisible(true)} />
                           )}
                           {!vatColumnVisible && hasVatRates && (
-                            <p role="status" className="mb-2 text-xs font-medium text-slate-700">Колонка НДС скрыта. Ставки указаны под суммами позиций.</p>
+                            <p role="status" className="mb-2 text-xs font-medium text-slate-700">
+                              Колонка НДС скрыта в редакторе. Выбранные ставки видны под суммами позиций и сохранятся в счёте и стандартном PDF.
+                            </p>
                           )}
                           {referencesLoading ? <p className="mb-2 text-xs text-slate-500">Загрузка справочников позиций...</p> : null}
                           {referencesError ? <div role="alert" className="mb-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

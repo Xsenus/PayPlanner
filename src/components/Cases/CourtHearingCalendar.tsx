@@ -4,7 +4,7 @@ import { AlertTriangle, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, L
 import { apiService } from '../../services/api';
 import type { CaseCalendarEvent } from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
-import { getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
+import { getZonedParts, parseInstant, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 
 type Period = 'day' | 'week' | 'month';
 
@@ -74,14 +74,14 @@ function formatTime(event: CaseCalendarEvent, timeZoneId: string) {
 
 function formatSourceCheck(event: CaseCalendarEvent, timeZoneId: string) {
   if (!event.sourceCheckedAt) return null;
-  const checkedAt = new Date(event.sourceCheckedAt);
+  const checkedAt = parseInstant(event.sourceCheckedAt);
   if (Number.isNaN(checkedAt.getTime())) return null;
   return `Источник проверен ${new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: timeZoneId }).format(checkedAt)}`;
 }
 
 function formatHearingDate(value: string, allDay: boolean, timeZoneId: string) {
   if (allDay) return formatDay(value.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' });
-  const date = new Date(value);
+  const date = parseInstant(value);
   if (Number.isNaN(date.getTime())) return null;
   return new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: timeZoneId }).format(date);
 }

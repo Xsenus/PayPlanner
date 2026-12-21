@@ -5346,6 +5346,47 @@ describe('InvoiceModal integration', () => {
       await act(async () => {});
     });
 
+    it('saves unspecified rates as null after hiding VAT and loads the current print preview on reopen', async () => {
+      localStorage.setItem(key, 'true');
+      const props = paymentReadProps();
+      const invoice = {
+        ...props.invoice, type: 'Income' as const, description: 'Условия по НДС согласованы в договоре.',
+        lineItems: [
+          { name: 'Подготовка документов', quantity: 2, unit: 'ч', price: 300, vatRate: null },
+          { name: 'Проверка документов', quantity: 1, unit: 'ч', price: 400 },
+        ],
+      };
+      const view = render(<InvoiceModal {...props} invoice={invoice} presentation="page" />);
+      const frameTitle = `Печатный шаблон счета ${invoice.number}`;
+      await screen.findByTitle(frameTitle);
+      fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+      expect(toggle()).toHaveProperty('checked', true);
+      expect(screen.getAllByTestId('line-item-vat-rate').map(input => (input as HTMLSelectElement).value)).toEqual(['', '']);
+      fireEvent.click(toggle());
+      expect(screen.queryByTestId('line-item-vat-rate')).toBeNull();
+      expect(screen.queryByText(/Колонка НДС скрыта/)).toBeNull();
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
+      const saved = props.onSubmit.mock.lastCall![0] as InvoiceInput;
+      expect(saved).toMatchObject({ amount: 1000, description: invoice.description });
+      expect(saved.lineItems).toMatchObject(invoice.lineItems.map(row => ({ ...row, vatRate: null })));
+
+      view.rerender(<InvoiceModal {...props} invoice={invoice} presentation="page" open={false} />);
+      const savedPreview = `<html><body><p>${invoice.description}</p><p>Итого 1 000 ₽</p></body></html>`;
+      vi.mocked(apiService.getInvoicePreview).mockResolvedValueOnce(new Blob([savedPreview], { type: 'text/html' }));
+      view.rerender(<InvoiceModal {...props} invoice={{ ...invoice, lineItems: saved.lineItems }} presentation="page" />);
+      const frame = await screen.findByTitle(frameTitle);
+      expect(apiService.getInvoicePreview).toHaveBeenCalledTimes(2);
+      expect(apiService.getInvoicePreview).toHaveBeenLastCalledWith(invoice.id);
+      expect(frame.getAttribute('srcdoc')).toBe(savedPreview);
+      const preview = within(screen.getByRole('region', { name: 'Позиции счета' }));
+      expect(preview.getAllByRole('listitem')).toHaveLength(2);
+      expect(preview.queryByText(/НДС/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+      expect(toggle()).toHaveProperty('checked', false);
+      expect(screen.queryByTestId('line-item-vat-rate')).toBeNull();
+    });
+
     it('reveals existing rates and keeps mixed rates, the invoice amount and the internal flag when saving with the column hidden', async () => {
       localStorage.setItem(key, 'false');
       const props = paymentReadProps();
@@ -5363,7 +5404,7 @@ describe('InvoiceModal integration', () => {
       fireEvent.change(rows.getAllByTestId('line-item-vat-rate')[2], { target: { value: '22' } });
       fireEvent.click(toggle());
       expect(rows.queryByTestId('line-item-vat-rate')).toBeNull();
-      expect(screen.getByText(/Колонка НДС скрыта/)).toBeTruthy();
+      expect(screen.getByText(/Колонка НДС скрыта.*сохранятся в счёте и стандартном PDF/)).toBeTruthy();
       for (const label of ['Без НДС', 'НДС 0%', 'НДС 22%', 'Ставка НДС не задана']) {
         expect(rows.getByText(label)).toBeTruthy();
       }

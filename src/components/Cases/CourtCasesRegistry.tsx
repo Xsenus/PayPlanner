@@ -6,7 +6,8 @@ import { apiService } from '../../services/api';
 import type { ActResponsible, ClientCase, ClientCaseCourtSyncProvider, CourtCasesRegistrySummary } from '../../types';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
-import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
+import { formatDateHeadingInTimeZone, formatDateInTimeZone, formatDateTimeInTimeZone, parseInstant, toTimeZoneDateKey } from '../../utils/timeZoneDate';
+import { USER_TIME_ZONE_OPTIONS } from '../../utils/timeZoneOptions';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { SystemSelect } from '../ui/SystemSelect';
 import { CounterpartyPickerModal, type CounterpartyKind, type CounterpartySelection } from '../ui/CounterpartyPickerModal';
@@ -69,10 +70,18 @@ function getStatusClass(status: string) {
   return 'border-blue-200 bg-blue-50 text-blue-700';
 }
 
-function getHearingState(value: string | null | undefined, outcome?: ClientCase['nextHearingOutcome']) {
-  if (!value) return { label: 'Заседание не назначено', className: 'border-slate-200 bg-slate-50 text-slate-600', icon: CalendarClock };
-  const diffDays = Math.ceil((new Date(value).getTime() - Date.now()) / 86_400_000);
-  if (diffDays < 0 && outcome) return {
+function hearingDay(item: ClientCase, timeZoneId: string) {
+  if (!item.nextHearingAt) return '';
+  return item.nextHearingAllDay ? item.nextHearingAt.slice(0, 10) : toTimeZoneDateKey(item.nextHearingAt, timeZoneId);
+}
+
+function getHearingState(item: ClientCase, timeZoneId: string) {
+  const day = hearingDay(item, timeZoneId);
+  const outcome = item.nextHearingOutcome;
+  if (!day) return { label: 'Заседание не назначено', className: 'border-slate-200 bg-slate-50 text-slate-600', icon: CalendarClock };
+  const today = toTimeZoneDateKey(new Date(), timeZoneId);
+  const diffDays = (Date.parse(day) - Date.parse(today)) / 86_400_000;
+  if (diffDays <= 0 && outcome) return {
     label: outcome === 'postponed' ? 'Итог: заседание отложено' : outcome === 'considered' ? 'Итог: дело рассмотрено по существу' : 'Итог: промежуточное решение',
     className: 'border-emerald-200 bg-emerald-50 text-emerald-800',
     icon: CheckCircle2,
@@ -115,8 +124,10 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
       ? 'Минимальная сумма иска не может быть больше максимальной.'
       : null;
   const [sortBy, setSortBy] = useState<SortKey>('nextHearingAt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [viewMode, setViewMode] = useState<'cards' | 'schedule' | 'calendar'>('cards');
   const [page, setPage] = useState(1);
+  const scheduledOnly = viewMode === 'schedule';
   const [reloadToken, setReloadToken] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -166,7 +177,7 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
     return () => { cancelled = true; };
   }, []);
 
-  useEffect(() => { setPage(1); }, [debouncedSearch, scope, category, instance, responsibleUserId, courtState, ourCourtRole, debouncedClaimAmountInputs, sortBy]);
+  useEffect(() => { setPage(1); }, [debouncedSearch, scope, category, instance, responsibleUserId, courtState, ourCourtRole, debouncedClaimAmountInputs]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -179,10 +190,11 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
     setLoading(true);
     setError(null);
     void Promise.all([
-      apiService.getCasesV2({ ...common, caseType: category || undefined, courtOnly: true, courtState, courtInstance: instance || undefined, sortBy, sortDir: sortBy === 'nextHearingAt' ? 'asc' : 'desc', page, pageSize: PAGE_SIZE }, { signal: controller.signal }),
+      apiService.getCasesV2({ ...common, caseType: category || undefined, courtOnly: true, courtState, courtInstance: instance || undefined, sortBy, sortDir, scheduledOnly: scheduledOnly || undefined, page, pageSize: PAGE_SIZE }, { signal: controller.signal }),
       apiService.getCourtCasesRegistrySummary(common, { signal: controller.signal }),
     ])
       .then(([pageResult, summaryResult]) => {
+        if (controller.signal.aborted) return;
         setItems(pageResult.items ?? []);
         setFilteredTotal(pageResult.total ?? 0);
         setSummary(summaryResult ?? EMPTY_SUMMARY);
@@ -196,19 +208,27 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [category, claimAmountError, courtState, debouncedSearch, instance, maxClaimAmount, minClaimAmount, ourCourtRole, page, reloadToken, responsibleUserId, scope, sortBy]);
+  }, [category, claimAmountError, courtState, debouncedSearch, instance, maxClaimAmount, minClaimAmount, ourCourtRole, page, reloadToken, responsibleUserId, scheduledOnly, scope, sortBy, sortDir]);
 
   const pageCount = Math.max(1, Math.ceil(filteredTotal / PAGE_SIZE));
   const categories = summary.categories ?? [];
   const scheduleGroups = useMemo(() => {
-    const groups = new Map<string, ClientCase[]>();
-    items.filter((item) => item.nextHearingAt).forEach((item) => {
-      const key = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: timeZoneId }).format(new Date(item.nextHearingAt!));
-      groups.set(key, [...(groups.get(key) ?? []), item]);
-    });
-    return [...groups.entries()];
-  }, [items, timeZoneId]);
-  const resetFilters = () => { setSearch(''); setScope('active'); setCategory(''); setInstance(''); setResponsibleUserId(''); setCourtState('all'); setOurCourtRole(''); setMinClaimAmountInput(''); setMaxClaimAmountInput(''); setSortBy('nextHearingAt'); };
+    const groups: Array<{ day: string; rows: Array<{ item: ClientCase; time: string }> }> = [];
+    if (!scheduledOnly) return groups;
+    const clock = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: timeZoneId });
+    for (const item of items) {
+      if (!item.nextHearingAt) continue;
+      const day = hearingDay(item, timeZoneId);
+      if (!day) continue;
+      // Keep server order even if a sort by court or title revisits an earlier date.
+      const last = groups.at(-1);
+      const row = { item, time: item.nextHearingAllDay ? 'Без времени' : clock.format(parseInstant(item.nextHearingAt)) };
+      if (last?.day === day) last.rows.push(row);
+      else groups.push({ day, rows: [row] });
+    }
+    return groups;
+  }, [items, scheduledOnly, timeZoneId]);
+  const resetFilters = () => { setSearch(''); setScope('active'); setCategory(''); setInstance(''); setResponsibleUserId(''); setCourtState('all'); setOurCourtRole(''); setMinClaimAmountInput(''); setMaxClaimAmountInput(''); setSortBy('nextHearingAt'); setSortDir('asc'); setPage(1); };
   const reportFilters = useMemo(() => ({
     search: debouncedSearch || undefined,
     responsibleUserId: responsibleUserId ? Number(responsibleUserId) : undefined,
@@ -268,7 +288,7 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
   };
 
   const cards = useMemo(() => items.map((item) => {
-    const hearing = getHearingState(item.nextHearingAt, item.nextHearingOutcome);
+    const hearing = getHearingState(item, timeZoneId);
     const HearingIcon = hearing.icon;
     const instanceKeys = item.courtInstanceKeys ?? [];
     return <article key={item.id} className="group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm transition hover:border-blue-300 hover:shadow-md">
@@ -279,7 +299,9 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
       <div className="flex flex-1 flex-col gap-2.5 p-3">
         <div className="flex items-start gap-2 text-xs"><UsersRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" /><div className="min-w-0"><div className="text-[11px] text-slate-400">Клиент</div><div className="truncate font-semibold text-slate-800">{getOwnerName(item)}</div></div></div>
         <div className="flex items-start gap-2 text-xs"><Gavel className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" /><div className="min-w-0"><div className="line-clamp-2 font-medium text-slate-800">{item.courtName || 'Суд уточняется'}</div><div className="mt-0.5 truncate text-[11px] text-slate-500">{item.judgeName ? `Судья: ${item.judgeName}` : 'Судья не указан'}</div></div></div>
-        <div className={`rounded-lg border px-2.5 py-2 text-xs ${hearing.className}`}><div className="flex items-start gap-2"><HearingIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" /><div><div className="font-bold">{item.nextHearingAt ? formatDateTimeInTimeZone(item.nextHearingAt, timeZoneId) : 'Дата не назначена'}</div><div className="mt-0.5 text-[11px]">{hearing.label}{item.courtroom ? ` · зал ${item.courtroom}` : ''}</div></div></div></div>
+        <div className={`rounded-lg border px-2.5 py-2 text-xs ${hearing.className}`}><div className="flex items-start gap-2"><HearingIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" /><div><div className="font-bold">{!item.nextHearingAt ? 'Дата не назначена'
+          : item.nextHearingAllDay ? formatDateInTimeZone(item.nextHearingAt.slice(0, 10), 'UTC') + ' · без времени'
+            : formatDateTimeInTimeZone(item.nextHearingAt, timeZoneId)}</div><div className="mt-0.5 text-[11px]">{hearing.label}{item.courtroom ? ` · зал ${item.courtroom}` : ''}</div></div></div></div>
         {instanceKeys.length > 1 ? <div className="flex flex-wrap gap-1">{instanceKeys.map((key) => <span key={key} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">{INSTANCE_LABELS[key] ?? key}</span>)}</div> : null}
         <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500"><span className="inline-flex min-w-0 items-center gap-1 truncate"><UserRound className="h-3 w-3 shrink-0" /> {getResponsibleName(item, responsibles)}</span><span className="shrink-0">{item.taskSummaryVisibility === 'none' ? 'Задачи недоступны' : `Задачи ${item.openTaskCount ?? 0}${(item.overdueTaskCount ?? 0) > 0 ? ` / !${item.overdueTaskCount}` : ''}${item.taskSummaryVisibility === 'partial' ? ' (доступные)' : ''}`}</span></div>
         {item.judicialUid ? <div className="truncate rounded-md bg-cyan-50 px-2 py-1 font-mono text-[10px] font-semibold text-cyan-800" title={item.judicialUid}>UID {item.judicialUid}</div> : null}
@@ -304,12 +326,25 @@ export function CourtCasesRegistry({ onOpenCaseCourt, allowCreate = false, allow
       </div>
     </section>
 
-    <div className="flex justify-end"><button type="button" onClick={() => setViewMode(viewMode === 'calendar' ? 'cards' : 'calendar')} className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${viewMode === 'calendar' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}><CalendarDays className="h-4 w-4" />{viewMode === 'calendar' ? 'К карточкам дел' : 'Календарь заседаний'}</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-xs font-medium text-slate-600">Время профиля · {USER_TIME_ZONE_OPTIONS.find((option) => option.value === timeZoneId)?.label ?? timeZoneId}</span>
+      <button type="button" onClick={() => { setPage(1); setViewMode(viewMode === 'calendar' ? 'cards' : 'calendar'); }} className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${viewMode === 'calendar' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}><CalendarDays className="h-4 w-4" />{viewMode === 'calendar' ? 'К карточкам дел' : 'Календарь заседаний'}</button></div>
     {viewMode === 'calendar'
       ? <CourtHearingCalendar timeZoneId={timeZoneId} responsibleUserId={responsibleUserId ? Number(responsibleUserId) : undefined} filters={{ search: debouncedSearch || undefined, scope, caseType: category || undefined, courtState, courtInstance: instance || undefined, ourCourtRole: ourCourtRole || undefined, minClaimAmount: minClaimAmount ?? undefined, maxClaimAmount: maxClaimAmount ?? undefined }} filterError={claimAmountError} reloadToken={reloadToken} onOpenCase={onOpenCaseCourt} />
       : <>
     <div className="grid gap-3 xl:grid-cols-[220px_minmax(0,1fr)]"><aside className="h-fit rounded-xl border border-slate-200 bg-white p-2 shadow-sm xl:sticky xl:top-3"><div className="flex items-center gap-2 px-2 py-2 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500"><FolderOpen className="h-4 w-4 text-blue-600" /> Разделы дел</div><button type="button" onClick={() => setCategory('')} className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm ${category === '' ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-700 hover:bg-slate-50'}`}><span className="inline-flex items-center gap-2"><Layers3 className="h-4 w-4" /> Все дела</span><span>{summary.total}</span></button>{categories.filter((entry) => entry.name !== 'Без категории').map((entry) => <button key={entry.name} type="button" onClick={() => setCategory(entry.name)} className={`mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm ${category === entry.name ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-700 hover:bg-slate-50'}`}><span className="inline-flex min-w-0 items-center gap-2"><Folder className="h-4 w-4 shrink-0" /><span className="truncate">{entry.name}</span></span><span className="ml-2 text-xs text-slate-500">{entry.count}</span></button>)}<div className="mt-2 border-t border-slate-100 pt-2"><button type="button" onClick={() => setCourtState('under-control')} className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm ${courtState === 'under-control' ? 'bg-rose-50 font-semibold text-rose-700' : 'text-slate-700 hover:bg-slate-50'}`}><span className="inline-flex items-center gap-2"><ShieldCheck className="h-4 w-4" /> На контроле</span><span>{summary.underControl}</span></button></div></aside>
-      <main className="min-w-0"><div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1"><div className="text-sm font-medium text-slate-700">{scope === 'archive' ? 'Завершённые дела' : 'Активные дела'} · {filteredTotal}</div><div className="flex flex-wrap items-center gap-2"><div className="flex rounded-lg border border-slate-200 bg-white p-0.5"><button type="button" onClick={() => setViewMode('cards')} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'cards' ? 'bg-blue-50 text-blue-700' : 'text-slate-600'}`}><Grid2X2 className="h-3.5 w-3.5" /> Карточки</button><button type="button" onClick={() => setViewMode('schedule')} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'schedule' ? 'bg-blue-50 text-blue-700' : 'text-slate-600'}`}><CalendarDays className="h-3.5 w-3.5" /> Расписание</button></div><SystemSelect aria-label="Сортировка судебных дел" value={sortBy} onChange={(event) => setSortBy(event.target.value as SortKey)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm"><option value="nextHearingAt">По ближайшему заседанию</option><option value="createdAt">Сначала новые</option><option value="court">По суду</option><option value="title">По названию</option></SystemSelect></div></div>{error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</div> : null}{loading ? <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-slate-200 bg-white"><Loader2 className="h-7 w-7 animate-spin text-blue-600" /><span className="ml-3 text-sm font-medium text-slate-600">Загружаем судебные карточки</span></div> : null}{!loading && !error && cards.length === 0 ? <div className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center"><Scale className="h-10 w-10 text-slate-300" /><div className="mt-3 font-semibold text-slate-800">Судебных дел по выбранным условиям нет</div><div className="mt-1 max-w-lg text-sm text-slate-500">Измените фильтры или поставьте новое дело на отслеживание.</div><button type="button" onClick={resetFilters} className="mt-4 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Показать активные дела</button></div> : null}{!loading && !error && cards.length > 0 && viewMode === 'cards' ? <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">{cards}</div> : null}{!loading && !error && cards.length > 0 && viewMode === 'schedule' ? <div className="space-y-3">{scheduleGroups.length === 0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">В выбранных делах нет назначенных заседаний.</div> : scheduleGroups.map(([date, dateItems]) => <section key={date} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="border-b border-blue-100 bg-blue-50 px-3 py-2 text-sm font-bold capitalize text-blue-900">{date}</div><div className="divide-y divide-slate-100">{dateItems.map((item) => <button key={item.id} type="button" onClick={() => onOpenCaseCourt(item.id)} className="grid w-full gap-2 px-3 py-3 text-left hover:bg-slate-50 sm:grid-cols-[90px_minmax(0,1fr)_minmax(180px,0.7fr)_auto]"><div className="text-sm font-bold text-blue-700">{new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: timeZoneId }).format(new Date(item.nextHearingAt!))}</div><div className="min-w-0"><div className="truncate text-sm font-bold text-slate-900">{item.title}</div><div className="mt-0.5 text-xs text-slate-500">№ {item.courtCaseNumber || item.caseNumber || item.id}</div></div><div className="min-w-0 text-xs text-slate-600"><div className="truncate font-semibold">{item.courtName || 'Суд не указан'}</div><div className="mt-0.5 truncate">{item.judgeName ? `Судья: ${item.judgeName}` : 'Судья не указан'}</div></div><ArrowRight className="h-4 w-4 self-center text-slate-400" /></button>)}</div></section>)}</div> : null}{!loading && !error && filteredTotal > PAGE_SIZE ? <div className="mt-3 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2"><button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page <= 1} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-40">Назад</button><span className="text-sm font-medium text-slate-600">Страница {page} из {pageCount}</span><button type="button" onClick={() => setPage((value) => Math.min(pageCount, value + 1))} disabled={page >= pageCount} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-40">Вперёд</button></div> : null}</main></div>
+      <main className="min-w-0"><div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1"><div className="text-sm font-medium text-slate-700">{scope === 'archive' ? 'Завершённые дела' : 'Активные дела'} · {filteredTotal}</div><div className="flex flex-wrap items-center gap-2"><div className="flex rounded-lg border border-slate-200 bg-white p-0.5"><button type="button" onClick={() => { setPage(1); setViewMode('cards'); }} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'cards' ? 'bg-blue-50 text-blue-700' : 'text-slate-600'}`}><Grid2X2 className="h-3.5 w-3.5" /> Карточки</button><button type="button" onClick={() => { setPage(1); setViewMode('schedule'); }} className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold ${viewMode === 'schedule' ? 'bg-blue-50 text-blue-700' : 'text-slate-600'}`}><CalendarDays className="h-3.5 w-3.5" /> Расписание</button></div>
+          <SystemSelect aria-label="Сортировка судебных дел" value={sortBy} onChange={(event) => { setPage(1); setSortBy(event.target.value as SortKey); }} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm">
+            <option value="nextHearingAt">По дате заседания</option>
+            <option value="createdAt">По дате создания</option>
+            <option value="court">По суду</option>
+            <option value="title">По названию</option>
+          </SystemSelect>
+          <SystemSelect aria-label="Направление сортировки" value={sortDir} onChange={(event) => { setPage(1); setSortDir(event.target.value === 'desc' ? 'desc' : 'asc'); }} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm">
+            <option value="asc">По возрастанию</option>
+            <option value="desc">По убыванию</option>
+          </SystemSelect>
+        </div></div>{error ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}</div> : null}{loading ? <div className="flex min-h-[260px] items-center justify-center rounded-xl border border-slate-200 bg-white"><Loader2 className="h-7 w-7 animate-spin text-blue-600" /><span className="ml-3 text-sm font-medium text-slate-600">Загружаем судебные карточки</span></div> : null}{!loading && !error && cards.length === 0 ? <div className="flex min-h-[260px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center"><Scale className="h-10 w-10 text-slate-300" /><div className="mt-3 font-semibold text-slate-800">{scheduledOnly ? 'В выбранных делах нет назначенных заседаний.' : 'Судебных дел по выбранным условиям нет'}</div><div className="mt-1 max-w-lg text-sm text-slate-500">Измените фильтры или поставьте новое дело на отслеживание.</div><button type="button" onClick={resetFilters} className="mt-4 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50">Показать активные дела</button></div> : null}{!loading && !error && cards.length > 0 && viewMode === 'cards' ? <div className="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">{cards}</div> : null}{!loading && !error && cards.length > 0 && viewMode === 'schedule' ? <div className="space-y-3">{scheduleGroups.length === 0 ? <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">В выбранных делах нет назначенных заседаний.</div> : scheduleGroups.map(({ day, rows }) => <section key={rows[0].item.id} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><div className="border-b border-blue-100 bg-blue-50 px-3 py-2 text-sm font-bold capitalize text-blue-900">{formatDateHeadingInTimeZone(day, 'UTC')}</div><div className="divide-y divide-slate-100">{rows.map(({ item, time }) => <button key={item.id} type="button" onClick={() => onOpenCaseCourt(item.id)} className="grid w-full gap-2 px-3 py-3 text-left hover:bg-slate-50 sm:grid-cols-[90px_minmax(0,1fr)_minmax(180px,0.7fr)_auto]"><div className="text-sm font-bold text-blue-700">{time}</div><div className="min-w-0"><div className="truncate text-sm font-bold text-slate-900">{item.title}</div><div className="mt-0.5 text-xs text-slate-500">№ {item.courtCaseNumber || item.caseNumber || item.id}</div></div><div className="min-w-0 text-xs text-slate-600"><div className="truncate font-semibold">{item.courtName || 'Суд не указан'}</div><div className="mt-0.5 truncate">{item.judgeName ? `Судья: ${item.judgeName}` : 'Судья не указан'}</div></div><ArrowRight className="h-4 w-4 self-center text-slate-400" /></button>)}</div></section>)}</div> : null}{!loading && !error && filteredTotal > PAGE_SIZE ? <div className="mt-3 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2"><button type="button" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={page <= 1} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-40">Назад</button><span className="text-sm font-medium text-slate-600">Страница {page} из {pageCount}</span><button type="button" onClick={() => setPage((value) => Math.min(pageCount, value + 1))} disabled={page >= pageCount} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:opacity-40">Вперёд</button></div> : null}</main></div>
 
       </>}
     <CounterpartyPickerModal open={ownerPickerOpen} title="Выберите владельца судебного дела" counterpartyRole="client" allowedScopes={ownerScopes} onClose={() => setOwnerPickerOpen(false)} onSelect={startTracking} />

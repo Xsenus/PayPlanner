@@ -476,6 +476,11 @@ namespace PayPlanner.Api.Models
         [NotMapped]
         public string? NextHearingOutcome { get; set; }
 
+        /// <summary>У совпавшего заседания указана только дата, без времени.</summary>
+        [NotMapped]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool NextHearingAllDay { get; set; }
+
         /// <summary>
         /// Описание или примечания по делу.
         /// </summary>
