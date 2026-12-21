@@ -30,7 +30,7 @@ if (cliPath) {
     const packageDir = join(cache, entry, 'node_modules', '@playwright', 'cli');
     try {
       const metadata = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
-      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.22') {
+      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.23') {
         cliPath = join(packageDir, metadata.bin['playwright-cli']); break;
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -39,7 +39,7 @@ if (cliPath) {
 assert.ok(cliPath, 'Provide PAYPLANNER_TEST_PLAYWRIGHT_CLI pointing to an installed Playwright CLI.');
 const cliMetadata = JSON.parse(await readFile(join(dirname(cliPath), 'package.json'), 'utf8'));
 assert.equal(cliMetadata.name, '@playwright/cli');
-assert.equal(cliMetadata.version, '0.1.22', 'Use the CLI version pinned by the browser gate.');
+assert.equal(cliMetadata.version, '0.1.23', 'Use the CLI version pinned by the browser gate.');
 assert.equal(resolve(cliPath), resolve(dirname(cliPath), cliMetadata.bin['playwright-cli']));
 const browser = process.env.CASE_RETIREMENT_BROWSER ?? (process.platform === 'win32' ? 'msedge' : 'chrome');
 assert.ok(['msedge', 'chrome'].includes(browser), 'Use an installed Edge or Chrome channel.');
@@ -118,8 +118,10 @@ try {
     const casePath = '/api/v2/cases/' + settings.caseId;
     const path = casePath + '/court-sync/run';
     const courtLogsPath = casePath + '/court-sync/logs';
+    const isRead = (request, path) => request.method() === 'GET' && request.url() === settings.api + path;
     const outside = []; const errors = []; const results = [];
     let otherWrites = 0; let authorization;
+    let firstBindingRefresh;
     page.setDefaultTimeout(20000);
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -130,6 +132,15 @@ try {
         && !isSessionActivity(request)
         && !['/api/auth/login', '/api/user-activity', '/api/user-activity/heartbeat', '/api/notifications/mark-read', '/api/v2/cases/' + settings.caseId + '/activity'].includes(url.pathname)) {
         if (url.pathname !== path && !url.pathname.startsWith('/hubs/')) otherWrites++;
+      }
+      if (request.method() === 'GET' && firstBindingRefresh?.urls.delete(request.url())) {
+        // This fixture's first check updates both the case court name and the
+        // instance binding. Let each real response trigger a log read in turn.
+        const log = firstBindingRefresh.log.then(() =>
+          Promise.all([completeRead(courtLogsPath), route.continue()]));
+        firstBindingRefresh.log = log;
+        await log;
+        return;
       }
       if (url.pathname !== path || request.method() !== 'POST') return route.continue();
       authorization = request.headers().authorization;
@@ -143,16 +154,29 @@ try {
     const caseReads = (${createCaseReadLifecycle})(page,
       request => (${isCaseBoundaryRead})(request, settings.api, settings.caseId), 20000);
     const completeRead = async (ownedPath, timeout = 20000) => {
-      // Reload can cancel a superseded read after its headers arrived. Observe
-      // the next completed request, including its body, within the same deadline.
-      const request = await page.waitForEvent('requestfinished', {
-        predicate: candidate => candidate.method() === 'GET' && candidate.url() === settings.api + ownedPath,
-        timeout,
-      });
-      check((await request.response())?.status() === 200, 'Owned court page read failed: ' + ownedPath);
+      const started = new WeakSet();
+      const onRequest = request => { if (isRead(request, ownedPath)) started.add(request); };
+      page.on('request', onRequest);
+      try {
+        const request = await page.waitForEvent('requestfinished', {
+          predicate: candidate => started.has(candidate), timeout,
+        });
+        check((await request.response())?.status() === 200, 'Owned court page read failed: ' + ownedPath);
+      } finally { page.off('request', onRequest); }
     };
-    const waitForSyncPost = () => page.waitForResponse(response => response.url() === settings.api + path
-      && response.request().method() === 'POST');
+    const checkCourtSource = async (sync, firstCheck = false) => {
+      await caseReads.drain('court-source-check');
+      const log = page.waitForResponse(response => response.url() === settings.api + path
+        && response.request().method() === 'POST').then(() => completeRead(courtLogsPath));
+      const bindingPaths = firstCheck ? [casePath, casePath + '/court-instances'] : [];
+      if (firstCheck) firstBindingRefresh = { urls: new Set(bindingPaths.map(path => settings.api + path)), log };
+      try {
+        const bindingReads = bindingPaths.map(ownedPath => page.waitForRequest(request => isRead(request, ownedPath)));
+        await Promise.all([log, ...bindingReads, sync.click()]);
+        await caseReads.drain('court-source-check');
+        if (firstBindingRefresh) await firstBindingRefresh.log;
+      } finally { firstBindingRefresh = null; }
+    };
     try {
       await checkpoint('login');
       await page.bringToFront();
@@ -178,7 +202,7 @@ try {
       } else await page.getByText('Режим редактирования судебных данных', { exact: true }).waitFor();
       const sync = page.getByRole('button', { name: 'Проверить источник', exact: true });
       await checkpoint('first-source-check');
-      await Promise.all([waitForSyncPost(), completeRead(courtLogsPath), sync.click()]);
+      await checkCourtSource(sync, true);
       const pending = page.getByText(/сводки ожидают обязательных копий: 1; сроки и напоминания сохранены/).first();
       await pending.waitFor();
       check((await pending.locator('..').getAttribute('class')).includes('bg-amber-50'), 'Pending court summary is not shown as waiting');
@@ -191,7 +215,7 @@ try {
       check(boundary.ok(), 'Owned storage worker boundary failed');
       check(results.length === 1, 'Worker completion caused an automatic sync');
       await checkpoint('second-source-check');
-      await Promise.all([waitForSyncPost(), completeRead(courtLogsPath), sync.click()]);
+      await checkCourtSource(sync);
       await page.waitForFunction(() => !document.body.textContent.includes('сводки ожидают обязательных копий: 1'));
       check(results.length === 2 && results[1].createdProceduralDeadlines === 0 && results[1].pendingCourtActDocuments === 0
         && results[1].createdCourtActDocuments === 0, 'Repeated sync created another control or summary');

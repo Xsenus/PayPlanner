@@ -33,7 +33,7 @@ if (cliPath) {
     const packageDir = join(cache, entry, 'node_modules', '@playwright', 'cli');
     try {
       const metadata = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
-      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.22') {
+      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.23') {
         cliPath = join(packageDir, metadata.bin['playwright-cli']); break;
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -42,7 +42,7 @@ if (cliPath) {
 assert.ok(cliPath, 'Provide PAYPLANNER_TEST_PLAYWRIGHT_CLI pointing to an installed Playwright CLI.');
 const cliMetadata = JSON.parse(await readFile(join(dirname(cliPath), 'package.json'), 'utf8'));
 assert.equal(cliMetadata.name, '@playwright/cli');
-assert.equal(cliMetadata.version, '0.1.22', 'Use the CLI version pinned by the browser gate.');
+assert.equal(cliMetadata.version, '0.1.23', 'Use the CLI version pinned by the browser gate.');
 assert.equal(resolve(cliPath), resolve(dirname(cliPath), cliMetadata.bin['playwright-cli']));
 const browser = process.env.CASE_RETIREMENT_BROWSER ?? (process.platform === 'win32' ? 'msedge' : 'chrome');
 assert.ok(['msedge', 'chrome'].includes(browser), 'Use an installed Edge or Chrome channel.');
