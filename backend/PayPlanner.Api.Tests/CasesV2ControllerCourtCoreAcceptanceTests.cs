@@ -127,8 +127,10 @@ public partial class CasesV2ControllerTests
         Assert.Equal("Изменено вручную", await db.ClientCases.AsNoTracking().Select(row => EF.Property<string>(row, field)).SingleAsync());
     }
 
-    [Fact]
-    public async Task CourtCore_ConcurrentImportedHearingRoomEditRejectsStaleReplyBeforeWrites()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtCore_ConcurrentImportedHearingRoomEditRejectsStaleReplyBeforeWrites(bool sourceFails)
     {
         var writeGuard = new CourtCoreAfterSql(1, cancel: false);
         await using var db = await SqliteTestContextFactory.CreateAsync(interceptor: writeGuard);
@@ -142,11 +144,12 @@ public partial class CasesV2ControllerTests
             if (++reads == 1) return;
             Assert.Null(db.Database.CurrentTransaction);
             // Change only the imported event. Neither the case nor any timestamps
-            // move while the second request waits for the same source response.
+            // move while the second request waits for the source response.
             Assert.Equal(1, await other.ClientCaseCourtEvents
                 .Where(row => row.ClientCaseId == clientCase.Id && row.CourtInstance == "first"
-                    && row.SourceType == "sudrf" && row.Courtroom == sourceRoom)
+                    && row.SourceType == "sudrf" && row.SourceUrl == clientCase.CourtUrl && row.Courtroom == sourceRoom)
                 .ExecuteUpdateAsync(set => set.SetProperty(row => row.Courtroom, manualRoom)));
+            if (sourceFails) throw new SudrfCourtSyncException("Запоздалая ошибка источника");
         }, sourceRoom);
         var storage = new CourtCoreStorage { Db = db };
         var first = CourtCoreController(db, user, provider, storage, NewCourtCoreNotifications(db), new CourtCoreRealtime(db));
@@ -157,7 +160,7 @@ public partial class CasesV2ControllerTests
         Assert.NotEmpty(await db.TaskJournalItems.AsNoTracking().ToArrayAsync());
         var before = await ReadStateAsync();
         var savedFiles = storage.Saves;
-        var notifications = NewCourtCoreNotifications(db);
+        var notifications = NewCourtBindingNotifications(db);
         var realtime = new CourtCoreRealtime(db);
         var second = CourtCoreController(db, user, provider, storage, notifications, realtime);
         writeGuard.Armed = true;
@@ -171,9 +174,12 @@ public partial class CasesV2ControllerTests
         Assert.Equal(manualRoom, current.Courtroom);
         Assert.Equal(original.SourceCheckedAt, current.SourceCheckedAt);
         Assert.Equal(original.UpdatedAt, current.UpdatedAt);
+        var persisted = await db.ClientCases.AsNoTracking().SingleAsync();
+        Assert.Null(persisted.CourtSyncFailureStartedAt);
+        Assert.Empty(persisted.CourtSyncLastError);
         Assert.Equal(before, await ReadStateAsync());
         Assert.Equal(savedFiles, storage.Saves);
-        Assert.Equal(0, ((CourtCoreNotifications)(object)notifications).Calls);
+        Assert.Equal(0, ((CourtBindingNotifications)(object)notifications).Calls);
         Assert.Equal(0, realtime.Calls);
 
         async Task<string> ReadStateAsync() => JsonSerializer.Serialize(new
@@ -184,6 +190,66 @@ public partial class CasesV2ControllerTests
             Outbox = await db.CaseCourtNotificationOutboxes.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync(),
             Audit = await db.ObjectAuditEvents.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync()
         });
+    }
+
+    [Fact]
+    public async Task CourtCore_ConcurrentAppealEventFromAnotherUrlDoesNotBlockPrimaryRefresh()
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await using var other = new CourtSearchContextFactory(db).CreateDbContext();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var appeal = new ClientCaseCourtEvent
+        {
+            ClientCaseId = clientCase.Id,
+            CourtInstance = "appeal",
+            Title = "Заседание апелляционной инстанции",
+            ScheduledAt = DateTime.UtcNow.Date.AddDays(30),
+            SourceType = "sudrf",
+            SourceUrl = "https://court.test/appeal",
+            ExternalKey = "appeal-other-source",
+            SourceCheckedAt = DateTime.UtcNow
+        };
+        Assert.NotEqual(clientCase.CourtUrl, appeal.SourceUrl);
+        var reads = 0;
+        var provider = new CourtCoreProvider(async () =>
+        {
+            if (++reads == 1) return;
+            Assert.Null(db.Database.CurrentTransaction);
+            other.ClientCaseCourtEvents.Add(appeal);
+            await other.SaveChangesAsync();
+        });
+        var storage = new CourtCoreStorage { Db = db };
+        var first = CourtCoreController(db, user, provider, storage, NewCourtCoreNotifications(db), new CourtCoreRealtime(db));
+        Assert.IsType<OkObjectResult>((await first.RunCourtSync(clientCase.Id, null, default)).Result);
+        var primary = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+        Assert.Equal("first", primary.CourtInstance);
+        Assert.Equal(clientCase.CourtUrl, primary.SourceUrl);
+
+        var second = CourtCoreController(db, user, provider, storage, NewCourtCoreNotifications(db), new CourtCoreRealtime(db));
+        var result = await second.RunCourtSync(clientCase.Id, null, default);
+        var outcome = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncRunDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, reads);
+        Assert.Equal("external-sync-completed", outcome.Status);
+        Assert.Equal(0, outcome.CreatedCourtEvents);
+        var events = await db.ClientCaseCourtEvents.AsNoTracking().OrderBy(row => row.Id).ToArrayAsync();
+        Assert.Collection(events,
+            row =>
+            {
+                Assert.Equal(primary.Id, row.Id);
+                Assert.Equal("first", row.CourtInstance);
+                Assert.Equal(primary.SourceUrl, row.SourceUrl);
+                Assert.Equal(primary.ExternalKey, row.ExternalKey);
+                Assert.Equal("scheduled", row.MovementStatus);
+            },
+            row =>
+            {
+                Assert.Equal(appeal.Id, row.Id);
+                Assert.Equal("appeal", row.CourtInstance);
+                Assert.Equal(appeal.SourceUrl, row.SourceUrl);
+                Assert.Equal(appeal.ExternalKey, row.ExternalKey);
+                Assert.Equal(appeal.SourceCheckedAt, row.SourceCheckedAt);
+                Assert.Equal("scheduled", row.MovementStatus);
+            });
     }
 
     [Theory]

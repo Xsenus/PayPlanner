@@ -197,7 +197,7 @@
     },
     {
       "Path": "backend/Controllers/V2/CasesV2Controller.CourtPublication.cs",
-      "SourceSha256": "ee2c6d1d163d08699b4f690fe6d098496dc9f3871dded1c8b10daa82a767ab22",
+      "SourceSha256": "698e7fb541b174e50ab9ae149ca0e19b7abb51004fba5204f5989dbbc8c62ea7",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
@@ -510,17 +510,17 @@
     },
     {
       "Path": "backend/Services/ClientCaseDeadlineTaskSyncService.Hearings.cs",
-      "SourceSha256": "e916ec07c0a997ddea0d879b1459cc6db55c83c5916199702c504ffc434a2915",
+      "SourceSha256": "6842f385f64a2faf2948d27d2149c9e12472590bd9437d8dfbb956b12abcf857",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "ReviewHearingsAsync",
-          "Line": 378,
+          "Line": 383,
           "Text": "SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE NOWAIT;"
         },
         {
           "Method": "ReviewHearingsAsync",
-          "Line": 379,
+          "Line": 384,
           "Text": "SELECT \"Id\" FROM \"TaskJournalParticipants\" WHERE \"TaskJournalItemId\" = {taskId} ORDER BY \"Id\" FOR SHARE NOWAIT;"
         }
       ]

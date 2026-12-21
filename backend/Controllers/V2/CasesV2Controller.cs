@@ -9088,8 +9088,8 @@ public partial class CasesV2Controller : ControllerBase
         var bindingMessage = $"Привязана судебная карточка «{ResolveCourtInstanceLabel(normalizedInstance)}» через {provider.Label}. Суд: {FormatCaseTextValue(courtName)}; № в суде: {FormatCaseTextValue(courtCaseNumber)}.{externalIdSuffix}";
         var accepted = await WithCurrentCourtCheckAsync(id, expected.Source, async currentCase =>
         {
-            if (courtData is not null && (CourtSyncCaseState.Capture(currentCase) != expected.Fields
-                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct)))
+            if (CourtSyncCaseState.Capture(currentCase) != expected.Fields
+                || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: courtData?.SourceUrl ?? sourceUrl))
                 return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной привязкой." });
             var currentInstance = await LoadCourtBindingInstanceAsync(id, normalizedInstance, ct);
             if (CourtBindingInstanceState.Capture(currentInstance) != expected.InstanceState)
@@ -9281,14 +9281,15 @@ public partial class CasesV2Controller : ControllerBase
             catch (SudrfCourtSyncException ex)
             {
                 return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
-                    failureReason: ex.Message, providerName: courtSyncProvider.Label);
+                    failureReason: ex.Message, providerName: courtSyncProvider.Label,
+                    expectedEvents: expectedEvents, expectedFields: expectedCourtFields);
             }
             ct.ThrowIfCancellationRequested();
             var needsReview = Conflict(new { message = ReviewHearingMessage });
             var acceptance = await WithCurrentCourtCheckAsync(id, expectedSource, async currentCase =>
             {
                 if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields
-                    || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct))
+                    || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: courtData.SourceUrl))
                     return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной проверкой." });
                 if (await NeedsHearingReviewAsync(expectedEvents, courtData, checkedAt, ct)) return needsReview;
                 var sourceTimeZone = await ResolveCourtSyncSourceTimeZoneAsync(currentCase, ct);
@@ -9297,7 +9298,7 @@ public partial class CasesV2Controller : ControllerBase
             }, ct);
             if (ReferenceEquals(acceptance, needsReview))
                 return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
-                    ReviewHearingMessage, courtSyncProvider.Label, expectedEvents);
+                    ReviewHearingMessage, courtSyncProvider.Label, expectedEvents, expectedCourtFields);
             if (acceptance is not OkObjectResult { Value: CourtSyncPrepared prepared }) return (ActionResult)acceptance;
             clientCase = prepared.Case;
             CourtSyncApplyResult syncResult;

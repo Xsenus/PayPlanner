@@ -50,8 +50,16 @@ public partial class CasesV2Controller
             .ToArrayAsync(ct);
 
     private async Task<bool> HaveCurrentCourtEventsAsync(int id, CourtEventRevision[] expected, CancellationToken ct,
-        string? instance = null)
-        => expected.SequenceEqual(await ReadCourtEventRevisionsAsync(id, ct, instance));
+        string? instance = null, string? primaryUrl = null)
+    {
+        // Imported rows from a different court URL cannot be fallback matches for this card.
+        // Keep manual and unbound rows in the comparison: the importer can still match them.
+        bool Relevant(CourtEventRevision row) => string.IsNullOrWhiteSpace(primaryUrl)
+            || !string.Equals(row.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+            || !ConflictingCourtSyncIdentity(row.SourceUrl, primaryUrl);
+        var current = await ReadCourtEventRevisionsAsync(id, ct, instance);
+        return expected.Where(Relevant).SequenceEqual(current.Where(Relevant));
+    }
 
     private const string ReviewHearingMessage =
         "Сведения о будущем заседании требуют подтверждения. Сверьте их с сайтом суда и запустите ручную проверку в деле.";
@@ -112,13 +120,15 @@ public partial class CasesV2Controller
     private async Task<ActionResult<ClientCaseCourtSyncRunDto>> RecordCourtCheckAsync(
         int id, CourtCheckSource expectedSource, DateTime checkedAt, string actorName,
         bool manualOnly, string manualCommentSuffix, CancellationToken ct,
-        string? failureReason = null, string? providerName = null, CourtEventRevision[]? expectedEvents = null)
+        string? failureReason = null, string? providerName = null, CourtEventRevision[]? expectedEvents = null,
+        CourtSyncCaseState? expectedFields = null)
     {
         ClientCase? recordedCase = null;
         string? recordedFailureMessage = null;
         var result = await WithCurrentCourtCheckAsync(id, expectedSource, async clientCase =>
         {
-            if (expectedEvents is not null && !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct))
+            if ((expectedFields is not null && CourtSyncCaseState.Capture(clientCase) != expectedFields)
+                || (expectedEvents is not null && !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: expectedSource.CourtUrl)))
                 return Conflict(new { message = "Судебные события изменились. Повторите проверку." });
             var hasCaseBinding = HasCaseCourtSourceBinding(clientCase);
             List<string> instanceSourceUrls = [];

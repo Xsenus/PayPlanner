@@ -75,7 +75,7 @@ public partial class CasesV2Controller
         => WithCurrentCourtCheckAsync(id, plan.Source, async currentCase =>
         {
             if (CourtSyncCaseState.Capture(currentCase) != plan.Fields
-                || !await HaveCurrentCourtEventsAsync(id, plan.Events, ct))
+                || !await HaveCurrentCourtEventsAsync(id, plan.Events, ct, primaryUrl: plan.Source.CourtUrl))
                 return Conflict(new { message = "Судебные сведения изменились во время публикации. Обновите дело перед повторной проверкой." });
             if (plan.BindingInstance is { } binding && !await HasCurrentCourtBindingInstanceAsync(binding, pin: true, ct))
                 return Conflict(new { message = "Судебная инстанция изменилась во время публикации. Обновите дело перед повторной привязкой." });
@@ -108,7 +108,7 @@ public partial class CasesV2Controller
         var current = await _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(access.Visibility).SingleOrDefaultAsync(row => row.Id == id, ct);
         return current is not null && CourtCheckSource.Capture(current) == plan.Source && CourtSyncCaseState.Capture(current) == plan.Fields
             && (plan.BindingInstance is null || await HasCurrentCourtBindingInstanceAsync(plan.BindingInstance, pin: false, ct))
-            && await HaveCurrentCourtEventsAsync(id, plan.Events, ct);
+            && await HaveCurrentCourtEventsAsync(id, plan.Events, ct, primaryUrl: plan.Source.CourtUrl);
     }
 
     private async Task<CourtDocumentSourceBatchResult> CaptureCourtSourceBatchAsync(int id, int actorId, string actorName,

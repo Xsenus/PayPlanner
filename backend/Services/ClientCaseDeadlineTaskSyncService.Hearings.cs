@@ -87,15 +87,16 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 && entry.ObjectId == task.Id && entry.Action != "Created"));
     }
 
-    private static bool MatchesLegacyHearing(TaskJournalItem task, PlannedTask slot)
+    private static bool MatchesLegacyHearing(TaskJournalItem task, CaseDeadline deadline)
     {
-        if (slot.Deadline.IsAttendance) return task.DueAt == slot.DueAt;
+        var hearingAt = NormalizeDueAt(deadline.HearingAt!.Value, false);
+        if (deadline.IsAttendance) return task.DueAt == NormalizeDueAt(hearingAt, deadline.DateOnly);
         // Through 1.14.993 the lead time was always three days. The newly configured
         // due date cannot identify old work: moving the hearing may produce that same date.
-        if (task.DueAt == NormalizeDueAt(slot.HearingAt.AddDays(-3), slot.Deadline.DateOnly)) return true;
+        if (task.DueAt == NormalizeDueAt(hearingAt.AddDays(-3), deadline.DateOnly)) return true;
         // The earliest hearing tasks were due at the sitting itself.
         return task.Title is not ("Подготовиться к заседанию" or RescheduledHearingTaskTitle)
-            && task.DueAt == NormalizeDueAt(slot.HearingAt, slot.Deadline.DateOnly);
+            && task.DueAt == NormalizeDueAt(hearingAt, deadline.DateOnly);
     }
 
     private static async Task<List<PlannedTask>> PlanTasksAsync(PaymentContext db, ClientCase clientCase, CaseOwner owner,
@@ -138,12 +139,25 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var plan = new List<PlannedTask>();
         foreach (var deadline in WithHearingAttendance(sources, tagged))
         {
+            // Determine coverage before ranking by status. An open task on an old date
+            // must not displace work already completed or cancelled by the user for this sitting.
+            string? metadata = null;
+            bool CoversHearing(TaskJournalItem task)
+            {
+                if (deadline.TaskType != "courtHearing" || !deadline.HearingAt.HasValue) return false;
+                if (!ClosedTaskStatuses.Contains(task.Status))
+                    return task.DueAt == NormalizeDueAt(deadline.DueAt!.Value, deadline.DateOnly);
+                if (task.Status == "cancelled" && task.Result is CancelledHearingResult or DuplicateHearingResult)
+                    return false; // A restored court source may require new work.
+                return closedSources.GetValueOrDefault(task.Id) is { } source
+                    ? source == (metadata ??= HearingMetadata(deadline))
+                    : MatchesLegacyHearing(task, deadline);
+            }
+
             var tasks = byTag[BuildDeadlineTag(deadline.Key)]
                 .DistinctBy(task => task.Id)
-                .OrderBy(task => ClosedTaskStatuses.Contains(task.Status))
-                // A protected task on the former date cannot replace the current sitting's task.
-                .ThenByDescending(task => deadline.TaskType == "courtHearing" && deadline.DueAt.HasValue
-                    && task.DueAt == NormalizeDueAt(deadline.DueAt.Value, deadline.DateOnly))
+                .OrderByDescending(CoversHearing)
+                .ThenBy(task => ClosedTaskStatuses.Contains(task.Status))
                 .ThenByDescending(task => deadline.TaskType == "courtHearing" && Protected(task))
                 // A freshly inserted duplicate has a newer audit stamp. Keep the original ID.
                 .ThenBy(task => deadline.TaskType == "courtHearing" && !ClosedTaskStatuses.Contains(task.Status) ? task.Id : 0)
@@ -170,17 +184,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     plan.Add(new PlannedTask(deadline with { DueAt = null, HearingAt = null }, copy) { Duplicate = true });
             }
             if (deadline.TaskType != "courtHearing" || !deadline.HearingAt.HasValue) continue;
-            if (generatedTask is not null && !ClosedTaskStatuses.Contains(generatedTask.Status))
+            if (generatedTask is not null && (!ClosedTaskStatuses.Contains(generatedTask.Status) || CoversHearing(generatedTask)))
                 slot.Existing = generatedTask;
-            else
-            {
-                // A restored court source may require work again. A user's cancellation does not.
-                slot.Existing = tasks.FirstOrDefault(task =>
-                    (closedSources.GetValueOrDefault(task.Id) is { } source
-                        ? source == HearingMetadata(deadline)
-                        : MatchesLegacyHearing(task, slot))
-                    && !(task.Status == "cancelled" && task.Result is CancelledHearingResult or DuplicateHearingResult));
-            }
         }
 
         var hearings = plan.Where(slot => slot.Deadline.TaskType == "courtHearing" && slot.Deadline.HearingAt.HasValue)
