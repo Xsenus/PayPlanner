@@ -11,6 +11,7 @@ import { acknowledgeBalanceApplication, applyBalanceGuarded, balanceApplicationI
   canContinueBalanceApplication, inspectBalanceApplication, openAcknowledgedBalanceApplication, pendingBalanceApplication, pendingBalanceApplications,
   type BalanceApplicationPorts, type PendingBalanceApplication, type ReadyBalanceApplication } from './balanceApplicationAttempts';
 import type { DocumentImagePrintOptions } from '../types/documentImagePrint';
+import type { CourtMonitoringStatus, CourtSchedulerOverview } from '../types/courtMonitoring';
 import { apiFetch as fetch } from './apiTransport';
 import { authService, assertAuthSessionIdentity, captureAuthSessionIdentity, AuthSessionChangedError, type AuthSessionIdentity } from './authService';
 import { TaskFileUploadAcceptedError } from './taskFileUploadReceipt';
@@ -8150,6 +8151,26 @@ export class ApiService {
     });
   }
 
+  async getCourtTaskRules(signal?: AbortSignal) {
+    return this.request<import('../types/courtTaskRules').CourtTaskRules>('/v2/cases/court-task-settings', { signal });
+  }
+
+  async saveCourtTaskRules(rules: import('../types/courtTaskRules').CourtTaskRules) {
+    return this.request<import('../types/courtTaskRules').CourtTaskRules>('/v2/cases/court-task-settings', {
+      method: 'PUT', body: JSON.stringify(rules),
+    });
+  }
+
+  async getHearingTaskReview(caseId: number, signal?: AbortSignal) {
+    return this.request<import('../types/courtTaskRules').HearingTaskReview>(`/v2/cases/${caseId}/hearing-tasks`, { signal });
+  }
+
+  async resolveHearingTask(caseId: number, decision: import('../types/courtTaskRules').HearingTaskDecision) {
+    return this.request<import('../types/courtTaskRules').HearingTaskReview>(`/v2/cases/${caseId}/hearing-tasks`, {
+      method: 'POST', body: JSON.stringify(decision),
+    });
+  }
+
   async requestCaseAccess(caseId: number, payload?: { reason?: string }) {
     return this.request<{
       clientCaseId: number;
@@ -8760,6 +8781,14 @@ export class ApiService {
 
   async getCourtSyncSettings() {
     return this.request<ClientCaseCourtSyncSettings>('/v2/cases/court-sync/settings');
+  }
+
+  async getCourtMonitoringStatus(caseId: number, signal?: AbortSignal) {
+    return this.request<CourtMonitoringStatus>(`/v2/cases/${caseId}/court-sync/status`, { signal, cache: 'no-store' });
+  }
+
+  async getCourtSchedulerOverview(signal?: AbortSignal) {
+    return this.request<CourtSchedulerOverview>('/v2/cases/court-sync/status', { signal, cache: 'no-store' });
   }
 
   async getCourtSyncProviders() {

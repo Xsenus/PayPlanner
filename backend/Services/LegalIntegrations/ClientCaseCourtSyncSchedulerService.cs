@@ -9,6 +9,7 @@ using PayPlanner.Api.Controllers.V2;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Storage;
 
@@ -36,6 +37,14 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
     private readonly ILogger<ClientCaseCourtSyncSchedulerService> _logger;
     private readonly ISystemJobRunStateService? _jobRunState;
 
+    // This is the worker's actual timer, including startup and changes to the
+    // interval while asleep. Manual runs do not move the background timer.
+    internal sealed record Schedule(DateTime? NextAt, DateTime? RunningSince, Batch? LastBatch, bool Failed);
+    internal sealed record Batch(DateTime StartedAt, int Processed, int Successful, int SourceErrors,
+        int Skipped, int LinkedSuccessful, int LinkedFailed, bool MissingAdmin = false);
+    private volatile Schedule _schedule = new(null, null, null, false);
+    internal Schedule CurrentSchedule => _schedule;
+
     public ClientCaseCourtSyncSchedulerService(
         IServiceScopeFactory scopeFactory,
         IOptionsMonitor<AppFeatureFlagsOptions> featureFlags,
@@ -52,6 +61,7 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _schedule = _schedule with { NextAt = DateTime.UtcNow + StartupDelay };
         try
         {
             await Task.Delay(StartupDelay, stoppingToken);
@@ -65,24 +75,26 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
         {
             var nextDelay = DefaultInterval;
             var startedAt = DateTime.UtcNow;
+            _schedule = _schedule with { NextAt = null, RunningSince = startedAt };
             try
             {
                 var settings = await ResolveSettingsAsync(stoppingToken);
                 nextDelay = TimeSpan.FromMinutes(settings.IntervalMinutes);
                 if (settings.CanRun)
                 {
-                    var processed = await RunOnceAsync(settings.BatchSize, stoppingToken);
-                    _logger.LogInformation("Automatic court source sync finished. Processed cases: {Count}.", processed);
+                    var batch = await RunBatchAsync(settings.BatchSize, stoppingToken);
+                    _schedule = _schedule with { LastBatch = batch, Failed = false };
+                    _logger.LogInformation("Automatic court source sync finished. Processed cases: {Count}.", batch.Processed);
                     if (_jobRunState is not null)
                     {
                         await _jobRunState.RecordSuccessAsync(
                             SystemJobKeys.CourtSync,
                             startedAt,
-                            processed,
-                            null,
-                            processed > 0
-                                ? $"Проверено дел по судебным источникам: {processed}."
-                                : "Проверка судебной синхронизации выполнена, подходящих дел не найдено.",
+                            batch.Processed,
+                            batch.Skipped,
+                            batch.MissingAdmin
+                                ? "Нет активного администратора для фоновой проверки судов."
+                                : $"Успешных проверок: {batch.Successful}. Ошибок источника: {batch.SourceErrors}. Пропущено: {batch.Skipped}. Дополнительные инстанции: успешно {batch.LinkedSuccessful}, с ошибкой {batch.LinkedFailed}.",
                             stoppingToken);
                     }
                 }
@@ -101,6 +113,7 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
             }
             catch (Exception ex)
             {
+                _schedule = _schedule with { Failed = true };
                 _logger.LogError(
                     "Automatic court source sync failed. Error type: {ErrorType}.",
                     ex.GetType().Name);
@@ -115,6 +128,7 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
                 }
             }
 
+            _schedule = _schedule with { NextAt = DateTime.UtcNow + nextDelay, RunningSince = null };
             try
             {
                 await Task.Delay(nextDelay, stoppingToken);
@@ -128,11 +142,12 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
     public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
     {
         var settings = await ResolveSettingsAsync(cancellationToken);
-        return await RunOnceAsync(settings.BatchSize, cancellationToken);
+        return (await RunBatchAsync(settings.BatchSize, cancellationToken)).Processed;
     }
 
-    private async Task<int> RunOnceAsync(int batchSize, CancellationToken cancellationToken)
+    internal async Task<Batch> RunBatchAsync(int batchSize, CancellationToken cancellationToken)
     {
+        var startedAt = DateTime.UtcNow;
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<PaymentContext>();
         var admin = await db.Users
@@ -142,10 +157,11 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
             .FirstOrDefaultAsync(cancellationToken);
         if (admin is null)
         {
-            return 0;
+            return new(startedAt, 0, 0, 0, 0, 0, 0, MissingAdmin: true);
         }
 
         var registry = scope.ServiceProvider.GetService<ICourtSyncProviderRegistry>();
+        var sudrf = scope.ServiceProvider.GetRequiredService<ISudrfCourtSyncService>();
         var metrics = scope.ServiceProvider.GetService<CourtSyncMetrics>();
         var realtimePublisher = scope.ServiceProvider.GetService<IRealtimeNotificationPublisher>();
         var normalizedBatchSize = NormalizeBatchSize(batchSize);
@@ -169,12 +185,13 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
 
         var caseIds = new List<int>(normalizedBatchSize);
         var lastExaminedCaseId = 0;
+        var examined = 0;
         foreach (var candidate in candidates)
         {
+            examined++;
             lastExaminedCaseId = candidate.Id;
-            var sourceUrl = candidate.CourtUrl ?? string.Empty;
-            var isSupported = registry?.Resolve(sourceUrl) is not null
-                || sourceUrl.Contains(".sudrf.ru", StringComparison.OrdinalIgnoreCase);
+            var provider = registry?.Resolve(candidate.CourtUrl);
+            var isSupported = provider is null ? sudrf.CanHandle(candidate.CourtUrl) : SupportsBackgroundSync(provider);
             if (!ClientCaseStageClassifier.IsPretrial(candidate.Stage, candidate.CaseType) && isSupported)
             {
                 caseIds.Add(candidate.Id);
@@ -187,17 +204,19 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
 
         if (lastExaminedCaseId == 0)
         {
-            return 0;
+            return new(startedAt, 0, 0, 0, 0, 0, 0);
         }
 
         var environment = scope.ServiceProvider.GetService<IWebHostEnvironment>();
         var storage = scope.ServiceProvider.GetRequiredService<ICaseDocumentStorage>();
-        var sudrf = scope.ServiceProvider.GetRequiredService<ISudrfCourtSyncService>();
+        var linked = await LoadLinkedInstancesAsync(db, caseIds, cancellationToken);
         var processed = 0;
-        foreach (var caseId in caseIds)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var controller = new CasesV2Controller(
+        var successful = 0;
+        var sourceErrors = 0;
+        var linkedSuccessful = 0;
+        var linkedFailed = 0;
+        CasesV2Controller CreateController()
+            => new CasesV2Controller(
                 db,
                 environment,
                 storage,
@@ -205,6 +224,7 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
                 notificationService: scope.ServiceProvider.GetService<INotificationService>(),
                 courtSyncProviderRegistry: registry,
                 courtSyncMetrics: metrics,
+                featureFlags: _featureFlags,
                 configuration: scope.ServiceProvider.GetService<IConfiguration>(),
                 managedCaseUploads: scope.ServiceProvider.GetService<IManagedCaseDocumentUploadService>(),
                 realtimePublisher: realtimePublisher)
@@ -224,16 +244,57 @@ public sealed class ClientCaseCourtSyncSchedulerService : BackgroundService
                     },
                 },
             };
-            var result = await controller.RunCourtSync(caseId, null, cancellationToken);
-            if (result.Result is OkObjectResult)
+
+        foreach (var caseId in caseIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await CreateController().RunCourtSync(caseId, null, cancellationToken);
+            if (result.Result is not OkObjectResult { Value: CasesV2Controller.ClientCaseCourtSyncRunDto outcome }) continue;
+            processed++;
+            if (outcome.Status == "external-sync-error") sourceErrors++;
+            if (outcome.Status != "external-sync-completed") continue;
+            successful++;
+            foreach (var instance in linked[caseId])
             {
-                processed++;
+                cancellationToken.ThrowIfCancellationRequested();
+                var extra = await CreateController().RunCourtSync(caseId, new() { Instance = instance }, cancellationToken);
+                if (extra.Result is OkObjectResult { Value: CasesV2Controller.ClientCaseCourtSyncRunDto { Status: "external-sync-completed" } })
+                    linkedSuccessful++;
+                else linkedFailed++;
             }
         }
 
         await SaveCursorAsync(db, lastExaminedCaseId, cancellationToken);
 
-        return processed;
+        return new(startedAt, processed, successful, sourceErrors, examined - successful - sourceErrors, linkedSuccessful, linkedFailed);
+    }
+
+    internal static bool SupportsBackgroundSync(ICourtSyncProvider? provider)
+        => provider is ICourtSyncCaseReader and not ICourtSyncProviderAvailability { IsAvailable: false }
+            && provider.Capabilities.HasFlag(CourtSyncProviderCapability.BackgroundSync);
+
+    private static async Task<ILookup<int, string>> LoadLinkedInstancesAsync(
+        PaymentContext db, List<int> caseIds, CancellationToken ct)
+    {
+        if (caseIds.Count == 0 || !(await CourtTaskSettings.LoadAsync(db, ct)).SyncLinkedInstances)
+            return Enumerable.Empty<(int Id, string Instance)>().ToLookup(row => row.Id, row => row.Instance);
+
+        var rows = await db.ClientCaseCourtInstances.AsNoTracking()
+            .Where(row => caseIds.Contains(row.ClientCaseId) && (row.Instance == "appeal" || row.Instance == "cassation"))
+            .OrderBy(row => row.Instance)
+            .Select(row => new
+            {
+                row.ClientCaseId,
+                PrimaryUrl = row.ClientCase.CourtUrl,
+                PrimaryUid = row.ClientCase.JudicialUid,
+                row.Instance,
+                row.CourtUrl,
+                row.JudicialUid,
+                row.CourtCaseNumber
+            }).ToListAsync(ct);
+        return rows.Where(row => SudrfCourtSyncService.CanSyncRelated(row.PrimaryUrl, row.PrimaryUid,
+                row.Instance, row.CourtUrl, row.JudicialUid, row.CourtCaseNumber))
+            .ToLookup(row => row.ClientCaseId, row => row.Instance);
     }
 
     /// <summary>

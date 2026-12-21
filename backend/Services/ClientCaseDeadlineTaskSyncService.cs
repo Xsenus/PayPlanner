@@ -7,10 +7,14 @@ using PayPlanner.Api.Services.LegalIntegrations;
 
 namespace PayPlanner.Api.Services;
 
-public static class ClientCaseDeadlineTaskSyncService
+public static partial class ClientCaseDeadlineTaskSyncService
 {
     private const string DeadlineTag = "case-deadline";
     private const string AttendanceKeyPrefix = "attendance-";
+    private const string GeneratedHearingHistory = "Задача создана автоматически после назначения судебного заседания.";
+    private const string GeneratedControlHistory = "Контрольная задача создана из процессуального срока карточки дела.";
+    private const string GeneratedAppealHistory = "Задача создана автоматически по поданной апелляционной жалобе.";
+    private const string CancelledHearingResult = "Судебное заседание отменено, перенесено или больше не активно.";
     private const string AttendanceTitle = "Участвовать в судебном заседании";
     private const string AppealReviewTaskTitle = "Изучить решение, оценить обжалование";
     private const string CassationReviewTaskTitle = "Оценить кассацию, подготовить жалобу";
@@ -33,7 +37,13 @@ public static class ClientCaseDeadlineTaskSyncService
         CancellationToken ct)
         => CaseTaskSyncScope.RunAsync(db, clientCaseId, () => SyncCoreAsync(db, clientCaseId, actorUserId, actorName, ct), ct);
 
-    private static async Task<bool> SyncCoreAsync(PaymentContext db, int clientCaseId, int? actorUserId, string actorName, CancellationToken ct)
+    internal static Task<bool> SyncInstanceHearingsAsync(PaymentContext db, int clientCaseId, string instance,
+        string sourceUrl, int? actorUserId, string actorName, CancellationToken ct)
+        => CaseTaskSyncScope.RunAsync(db, clientCaseId,
+            () => SyncCoreAsync(db, clientCaseId, actorUserId, actorName, ct, instance, sourceUrl), ct);
+
+    private static async Task<bool> SyncCoreAsync(PaymentContext db, int clientCaseId, int? actorUserId, string actorName,
+        CancellationToken ct, string? instance = null, string? sourceUrl = null)
     {
         var clientCase = await db.ClientCases
             .Include(item => item.Client)
@@ -50,14 +60,10 @@ public static class ClientCaseDeadlineTaskSyncService
 
         var now = DateTime.UtcNow;
         var normalizedActorName = NormalizeActorName(actorName);
-        var existingTasks = await db.TaskJournalItems
-            .Include(item => item.Participants)
-            .Where(item => item.ClientCaseId == clientCase.Id && item.TagsJson.Contains(DeadlineTag))
-            .ToListAsync(ct);
-        existingTasks.RemoveAll(item => item.ClientCaseId != clientCase.Id);
 
         if (IsFinishedCaseStatus(clientCase.Status))
         {
+            if (instance is not null) return false;
             var closedTaskCount = await ClientCaseTaskSyncService.CloseActiveTasksForClosedCaseAsync(
                 db,
                 clientCase.Id,
@@ -82,25 +88,35 @@ public static class ClientCaseDeadlineTaskSyncService
         var assigneeName = assignee is null ? normalizedActorName : DisplayName(assignee);
         var assigneeEmail = assignee?.Email ?? string.Empty;
         HashSet<int> ownComplaintIds = [];
-        if (clientCase.CourtComplaints.Count > 0)
+        if (instance is null && clientCase.CourtComplaints.Count > 0)
         {
             ownComplaintIds = await db.ClientCaseCourtComplaints.AsNoTracking()
                 .Where(complaint => complaint.ClientCaseId == clientCaseId && complaint.CourtInstance.ClientCaseId == clientCaseId)
                 .Select(complaint => complaint.Id).ToHashSetAsync(ct);
         }
-        // Read each task's tags once, even when a case has years of hearings and deadlines.
-        var taggedTasks = existingTasks.Select(task => (Task: task, Tags: DeserializeList(task.TagsJson))).ToArray();
-        var tasksByTag = taggedTasks.SelectMany(row => row.Tags.Select(tag => (tag, row.Task)))
-            .ToLookup(row => row.tag, row => row.Task, StringComparer.OrdinalIgnoreCase);
-        var deadlines = BuildDeadlines(clientCase, ownComplaintIds);
-        foreach (var deadline in WithHearingAttendance(deadlines, taggedTasks))
+        var settings = await CourtTaskSettings.LoadAsync(db, ct);
+        var sources = BuildDeadlines(clientCase, ownComplaintIds, settings);
+        var plan = await PlanTasksAsync(db, clientCase, owner.Value, sources, now, readOnly: false, ct);
+        foreach (var item in plan)
         {
+            var deadline = item.Deadline;
+            // A linked card is authoritative only for its own hearings. Keep the full plan
+            // above so coincident manual tasks are still counted once across all instances.
+            if (instance is not null && (deadline.TaskType != "courtHearing"
+                || deadline.CourtEvent is not { SourceType: "sudrf" } source
+                || source.CourtInstance != instance || source.SourceUrl != sourceUrl)) continue;
             var tag = BuildDeadlineTag(deadline.Key);
-            var activeTask = tasksByTag[tag]
-                .OrderBy(item => ClosedTaskStatuses.Contains(item.Status))
-                .ThenByDescending(item => item.UpdatedAt ?? item.CreatedAt)
-                .ThenByDescending(item => item.Id)
-                .FirstOrDefault();
+            var activeTask = item.Generated;
+            if (deadline.DueAt.HasValue && deadline.TaskType == "courtHearing")
+            {
+                if ((item.Existing is not null && item.Existing != activeTask) || item.Candidates.Count > 0)
+                {
+                    // A manual task covers the new time. Only retire our own superseded task.
+                    if (activeTask is null || ClosedTaskStatuses.Contains(activeTask.Status)) continue;
+                    deadline = deadline with { DueAt = null };
+                }
+                else if (item.Existing is not null && ClosedTaskStatuses.Contains(item.Existing.Status)) continue;
+            }
 
             if (!deadline.DueAt.HasValue)
             {
@@ -123,7 +139,7 @@ public static class ClientCaseDeadlineTaskSyncService
                         : isAppealComplaintTask
                             ? "Жалоба или заседание больше не требуют этого действия. Проверьте карточку дела."
                         : isCourtHearing
-                            ? "Судебное заседание отменено, перенесено или больше не активно."
+                            ? CancelledHearingResult
                             : "Срок удален из карточки дела.";
                     activeTask.UpdatedAt = now;
                     AddHistory(db, activeTask, actorUserId, normalizedActorName, writReceived
@@ -170,22 +186,8 @@ public static class ClientCaseDeadlineTaskSyncService
             }
 
             var dueAt = NormalizeDueAt(deadline.DueAt.Value, deadline.DateOnly);
-            // Do not backfill attendance for past sittings or reopen a closed task for the same date.
             if (deadline.IsAttendance && (activeTask is null || ClosedTaskStatuses.Contains(activeTask.Status))
-                && (activeTask?.DueAt == dueAt || (deadline.DateOnly ? dueAt.Date < now.Date : dueAt < now)))
-            {
-                continue;
-            }
-            if (deadline.TaskType == "courtHearing" && !deadline.IsAttendance
-                && activeTask?.Status == "done"
-                && (activeTask.DueAt == dueAt
-                    || (deadline.HearingAt.HasValue
-                        && activeTask.DueAt == NormalizeDueAt(deadline.HearingAt.Value, deadline.DateOnly))))
-            {
-                // A completed preparation task is not recreated on every case sync.
-                // The second comparison covers tasks completed before the deadline moved three days earlier.
-                continue;
-            }
+                && (deadline.DateOnly ? dueAt.Date < now.Date : dueAt < now)) continue;
             if (deadline.Title is AppealReviewTaskTitle or CassationReviewTaskTitle
                 && activeTask?.Status == "done"
                 && activeTask.DueAt == dueAt
@@ -228,6 +230,7 @@ public static class ClientCaseDeadlineTaskSyncService
                     : deadline;
             if (activeTask is null || ClosedTaskStatuses.Contains(activeTask.Status))
             {
+                if (!ShouldCreate(deadline, settings)) continue;
                 var task = BuildTask(
                     clientCase,
                     owner.Value,
@@ -255,7 +258,9 @@ public static class ClientCaseDeadlineTaskSyncService
             changed |= SetIfChanged(activeTask, static (task, value) => task.Status = value, activeTask.Status, activeTask.Status == "cancelled" ? "new" : activeTask.Status);
             changed |= SetIfChanged(activeTask, static (task, value) => task.RemindersJson = value, activeTask.RemindersJson, SerializeList(["before7d", "before3d", "before1d", "atDue", "dailyOverdue"]));
             changed |= SetIfChanged(activeTask, static (task, value) => task.ChannelsJson = value, activeTask.ChannelsJson, SerializeList(["inApp", "email"]));
-            changed |= SetIfChanged(activeTask, static (task, value) => task.TagsJson = value, activeTask.TagsJson, SerializeList([DeadlineTag, tag, deadline.CategoryTag]));
+            var customTags = DeserializeList(activeTask.TagsJson).Where(value => !IsReservedTag(value));
+            var tags = SerializeList([DeadlineTag, tag, deadline.CategoryTag, .. customTags]);
+            changed |= SetIfChanged(activeTask, static (task, value) => task.TagsJson = value, activeTask.TagsJson, tags);
 
             if (activeTask.DueAt != dueAt)
             {
@@ -283,7 +288,7 @@ public static class ClientCaseDeadlineTaskSyncService
                 activeTask.UpdatedAt = now;
                 AddHistory(db, activeTask, actorUserId, normalizedActorName, deadline.TaskType == "courtHearing"
                     ? "Задача по судебному заседанию синхронизирована с карточкой суда."
-                    : "Контрольная задача синхронизирована со сроками карточки дела.", now);
+                    : "Контрольная задача синхронизирована со сроками карточки дела.", now, HearingMetadata(deadline));
                 taskJournalChanged = true;
             }
         }
@@ -338,15 +343,15 @@ public static class ClientCaseDeadlineTaskSyncService
 
         UpsertPrimaryAssignee(task, assigneeUserId, assigneeName, assigneeEmail, now);
         task.Comments.Add(CreateHistory(task.Id, actorUserId, actorName, deadline.TaskType == "courtHearing"
-            ? "Задача создана автоматически после назначения судебного заседания."
+            ? GeneratedHearingHistory
             : deadline.Key.StartsWith("appeal-followup-", StringComparison.Ordinal)
                 || deadline.Key.StartsWith("appeal-objection-", StringComparison.Ordinal)
-                ? "Задача создана автоматически по поданной апелляционной жалобе."
-            : "Контрольная задача создана из процессуального срока карточки дела.", now));
+                ? GeneratedAppealHistory
+                : GeneratedControlHistory, now, HearingMetadata(deadline)));
         return task;
     }
 
-    private static IReadOnlyList<CaseDeadline> BuildDeadlines(ClientCase clientCase, IReadOnlySet<int> ownComplaintIds)
+    private static IReadOnlyList<CaseDeadline> BuildDeadlines(ClientCase clientCase, IReadOnlySet<int> ownComplaintIds, CourtTaskSettings settings)
     {
         if (ClientCaseStageClassifier.IsPretrial(clientCase))
         {
@@ -371,7 +376,9 @@ public static class ClientCaseDeadlineTaskSyncService
                 isClosed ? null : deadline.DueAt,
                 deadline.AllDay,
                 deadline.AllDay ? 60 : 90,
-                isHearing: string.Equals(deadline.DeadlineType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)));
+                isHearing: string.Equals(deadline.DeadlineType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase),
+                preparationDays: settings.PreparationDays) with
+            { DeadlineType = deadline.DeadlineType.ToLowerInvariant(), SourceTitle = deadline.Title });
         }
 
         var hearingEvents = clientCase.CourtEvents
@@ -395,10 +402,10 @@ public static class ClientCaseDeadlineTaskSyncService
                 courtEvent.AllDay,
                 courtEvent.AllDay ? 60 : 90,
                 isHearing: true,
-                courtEvent));
+                courtEvent, settings.PreparationDays));
         }
 
-        if (hearingEvents.Count > 0) separateDeadlineTypes.Add("hearing");
+        if (hearingEvents.Any(item => ReplacesPrimaryHearing(clientCase, item))) separateDeadlineTypes.Add("hearing");
 
         var legacyDeadlines = new CaseDeadline[]
         {
@@ -408,7 +415,7 @@ public static class ClientCaseDeadlineTaskSyncService
             CreateDeadline("cassation", IsCassationReviewDue(appealDecisionAt, clientCase.CassationDeadlineAt) ? CassationReviewTaskTitle : "Срок кассации", clientCase.CassationDeadlineAt, true, 60),
             CreateDeadline("motion", "Срок подачи ходатайства", clientCase.MotionDeadlineAt, true, 60),
             CreateDeadline("objection", "Срок подачи возражений", clientCase.ObjectionDeadlineAt, true, 60),
-            CreateDeadline("hearing", "Судебное заседание", clientCase.NextHearingAt, false, 90, isHearing: true),
+            CreateDeadline("hearing", "Судебное заседание", clientCase.NextHearingAt, false, 90, isHearing: true, preparationDays: settings.PreparationDays),
         };
 
         result.AddRange(legacyDeadlines.Where(item => !separateDeadlineTypes.Contains(item.Key)));
@@ -417,7 +424,7 @@ public static class ClientCaseDeadlineTaskSyncService
             "Получить исполнительный лист",
             clientCase.ExecutiveWritReceivedAt.HasValue
                 ? null
-                : clientCase.CourtDecisionEffectiveAt?.Date.AddDays(7),
+                : clientCase.CourtDecisionEffectiveAt?.Date.AddDays(settings.WritObtainDays),
             true,
             60,
             "control",
@@ -427,7 +434,7 @@ public static class ClientCaseDeadlineTaskSyncService
         result.Add(new CaseDeadline(
             "writ-submit",
             "Подать исполнительный лист в ФССП или банк",
-            clientCase.ExecutiveWritSubmittedAt.HasValue ? null : clientCase.ExecutiveWritReceivedAt?.Date.AddDays(5),
+            clientCase.ExecutiveWritSubmittedAt.HasValue ? null : clientCase.ExecutiveWritReceivedAt?.Date.AddDays(settings.WritSubmitDays),
             true,
             60,
             "control",
@@ -471,7 +478,7 @@ public static class ClientCaseDeadlineTaskSyncService
             result.Add(new CaseDeadline(
                 $"appeal-followup-{complaint.Id}",
                 AppealHearingFollowupTaskTitle,
-                ourFiledAppeal && hearing is null && !appealAlreadyHeard ? complaint.FiledAt!.Value.Date.AddDays(10) : null,
+                ourFiledAppeal && hearing is null && !appealAlreadyHeard ? complaint.FiledAt!.Value.Date.AddDays(settings.AppealFollowupDays) : null,
                 true, 60, "control", "апелляция", null, null,
                 ourFiledAppeal && (hearing is not null || appealAlreadyHeard), complaint.FiledAt,
                 ourFiledAppeal && resumeOnInvalidatedHearing,
@@ -484,6 +491,11 @@ public static class ClientCaseDeadlineTaskSyncService
         }
         return result;
     }
+
+    internal static bool ReplacesPrimaryHearing(ClientCase clientCase, ClientCaseCourtEvent courtEvent)
+        => courtEvent.SourceType != "sudrf" || courtEvent.CourtInstance is not ("appeal" or "cassation")
+            || string.IsNullOrWhiteSpace(courtEvent.SourceUrl) || string.IsNullOrWhiteSpace(clientCase.CourtUrl)
+            || string.Equals(courtEvent.SourceUrl, clientCase.CourtUrl, StringComparison.OrdinalIgnoreCase);
 
     private static IEnumerable<CaseDeadline> WithHearingAttendance(
         IReadOnlyList<CaseDeadline> deadlines, IReadOnlyList<(TaskJournalItem Task, IReadOnlyList<string> Tags)> existingTasks)
@@ -570,17 +582,19 @@ public static class ClientCaseDeadlineTaskSyncService
         bool dateOnly,
         int durationMinutes,
         bool isHearing = false,
-        ClientCaseCourtEvent? courtEvent = null)
+        ClientCaseCourtEvent? courtEvent = null,
+        int preparationDays = 3)
         => new(
             key,
             isHearing ? "Подготовиться к заседанию" : title,
-            isHearing ? dueAt?.AddDays(-3) : dueAt,
+            isHearing ? dueAt?.AddDays(-preparationDays) : dueAt,
             dateOnly,
             durationMinutes,
             isHearing ? "courtHearing" : "control",
             isHearing ? "судебное-заседание" : "процессуальный-срок",
             courtEvent,
-            isHearing ? dueAt : null);
+            isHearing ? dueAt : null,
+            SourceTitle: title);
 
     private static string ResolveDeadlineTitle(string deadlineType)
         => deadlineType.ToLowerInvariant() switch
@@ -593,6 +607,28 @@ public static class ClientCaseDeadlineTaskSyncService
             "hearing" => "Судебное заседание",
             _ => "Процессуальный срок",
         };
+
+    private static string FormatDays(DateTime dueAt, DateTime reference)
+    {
+        var days = (dueAt.Date - reference.Date).Days;
+        var unit = days % 100 is >= 11 and <= 14 ? "дней"
+            : (days % 10) switch { 1 => "день", 2 or 3 or 4 => "дня", _ => "дней" };
+        return $"{days} {unit}";
+    }
+
+    private static bool ShouldCreate(CaseDeadline deadline, CourtTaskSettings settings)
+    {
+        if (deadline.TaskType == "courtHearing")
+            return deadline.IsAttendance ? settings.AttendanceEnabled : settings.PreparationEnabled;
+        if (deadline.Key.StartsWith("writ-", StringComparison.Ordinal)) return settings.WritsEnabled;
+        if (deadline.Key.StartsWith("appeal-", StringComparison.Ordinal)) return settings.AppealsEnabled;
+        return (deadline.DeadlineType ?? deadline.Key) switch
+        {
+            "appeal" or "cassation" => settings.AppealsEnabled,
+            "due" or "claim" => settings.OtherEnabled,
+            _ => settings.DeadlinesEnabled,
+        };
+    }
 
     private static string BuildDescription(ClientCase clientCase, CaseDeadline deadline)
     {
@@ -613,9 +649,11 @@ public static class ClientCaseDeadlineTaskSyncService
             parts.Add($"Этап: {clientCase.Stage.Trim()}.");
         }
 
-        if (!string.IsNullOrWhiteSpace(clientCase.CourtName))
+        var courtName = string.IsNullOrWhiteSpace(deadline.CourtEvent?.CourtName)
+            ? clientCase.CourtName : deadline.CourtEvent.CourtName;
+        if (!string.IsNullOrWhiteSpace(courtName))
         {
-            parts.Add($"Суд: {clientCase.CourtName.Trim()}.");
+            parts.Add($"Суд: {courtName.Trim()}.");
         }
 
         if (deadline.Title == AppealReviewTaskTitle && clientCase.CourtDecisionAt.HasValue)
@@ -628,7 +666,7 @@ public static class ClientCaseDeadlineTaskSyncService
         }
         if (deadline.Key.StartsWith("appeal-followup-", StringComparison.Ordinal) && deadline.ReferenceDate.HasValue)
         {
-            parts.Add($"Жалоба нашей стороны подана {deadline.ReferenceDate.Value:dd.MM.yyyy}. Проверьте, назначено ли заседание апелляционной инстанции. Дата задачи — внутренний ориентир через 10 дней после подачи.");
+            parts.Add($"Жалоба нашей стороны подана {deadline.ReferenceDate.Value:dd.MM.yyyy}. Проверьте, назначено ли заседание апелляционной инстанции. Дата задачи — внутренний ориентир через {FormatDays(deadline.DueAt!.Value, deadline.ReferenceDate.Value)} после подачи.");
         }
         if (deadline.Key.StartsWith("appeal-objection-", StringComparison.Ordinal))
         {
@@ -636,11 +674,11 @@ public static class ClientCaseDeadlineTaskSyncService
         }
         if (deadline.Key == "writ-obtain" && clientCase.CourtDecisionEffectiveAt.HasValue)
         {
-            parts.Add($"Решение вступило в силу {clientCase.CourtDecisionEffectiveAt.Value:dd.MM.yyyy}. Получите исполнительный лист. Дата задачи — внутренний ориентир через 7 дней, не процессуальный срок.");
+            parts.Add($"Решение вступило в силу {clientCase.CourtDecisionEffectiveAt.Value:dd.MM.yyyy}. Получите исполнительный лист. Дата задачи — внутренний ориентир через {FormatDays(deadline.DueAt!.Value, clientCase.CourtDecisionEffectiveAt.Value)}, не процессуальный срок.");
         }
         if (deadline.Key == "writ-submit" && clientCase.ExecutiveWritReceivedAt.HasValue)
         {
-            parts.Add($"Исполнительный лист получен {clientCase.ExecutiveWritReceivedAt.Value:dd.MM.yyyy}. Подайте его в ФССП или банк. Дата задачи — внутренний ориентир через 5 дней, не процессуальный срок.");
+            parts.Add($"Исполнительный лист получен {clientCase.ExecutiveWritReceivedAt.Value:dd.MM.yyyy}. Подайте его в ФССП или банк. Дата задачи — внутренний ориентир через {FormatDays(deadline.DueAt!.Value, clientCase.ExecutiveWritReceivedAt.Value)}, не процессуальный срок.");
         }
 
         if (deadline.CourtEvent is { } courtEvent)
@@ -784,10 +822,12 @@ public static class ClientCaseDeadlineTaskSyncService
         participant.UpdatedAt = now;
     }
 
-    private static void AddHistory(PaymentContext db, TaskJournalItem task, int? actorUserId, string actorName, string text, DateTime now)
-        => db.TaskJournalComments.Add(CreateHistory(task.Id, actorUserId, actorName, text, now));
+    private static void AddHistory(PaymentContext db, TaskJournalItem task, int? actorUserId, string actorName, string text,
+        DateTime now, string metadata = "{}")
+        => db.TaskJournalComments.Add(CreateHistory(task.Id, actorUserId, actorName, text, now, metadata));
 
-    private static TaskJournalComment CreateHistory(int taskId, int? actorUserId, string actorName, string text, DateTime now)
+    private static TaskJournalComment CreateHistory(int taskId, int? actorUserId, string actorName, string text,
+        DateTime now, string metadata = "{}")
         => new()
         {
             TaskJournalItemId = taskId,
@@ -795,7 +835,7 @@ public static class ClientCaseDeadlineTaskSyncService
             AuthorName = actorName,
             Kind = "system",
             Text = text,
-            MetadataJson = "{}",
+            MetadataJson = metadata,
             CreatedAt = now,
             UpdatedAt = now,
         };
@@ -870,7 +910,9 @@ public static class ClientCaseDeadlineTaskSyncService
         bool CompleteOnHearing = false,
         DateTime? ReferenceDate = null,
         bool ResumeOnInvalidatedHearing = false,
-        string? CompletionResult = null)
+        string? CompletionResult = null,
+        string? DeadlineType = null,
+        string? SourceTitle = null)
     {
         public bool IsAttendance => Key.StartsWith(AttendanceKeyPrefix, StringComparison.Ordinal);
     }

@@ -14,6 +14,8 @@ import { taskStatusClass } from '../../utils/taskStatusClass';
 import { TASK_TYPE_OPTIONS } from '../Tasks/taskTypeOptions';
 import { ClientPortalAccessPanel } from './ClientPortalAccessPanel';
 import { CaseAppealDecisionAction } from './CaseAppealDecisionAction';
+import { HearingTaskWizard } from './HearingTaskWizard';
+import { CaseCourtMonitoring } from './CaseCourtMonitoring';
 import { CasePreHearingActions } from './CasePreHearingActions';
 import { CaseHearingPreparationChecklist } from './CaseHearingPreparationChecklist';
 import { CasePositionTemplatePicker } from './CasePositionTemplatePicker';
@@ -1459,7 +1461,10 @@ function courtTransferTarget(
 ) {
   if (!source || (source.instance !== 'first' && source.instance !== 'appeal')
     || result.instance !== source.instance || !result.canFetch || result.providerKey !== 'sudrf'
-    || !result.previewMilestones?.some(event => event.title === 'Направлено в вышестоящую инстанцию')) return null;
+    || (!result.higherCourtMessage && !result.previewMilestones?.some(event => [
+      'Направлено в вышестоящую инстанцию', 'Зарегистрирована жалоба или представление',
+      source.instance === 'first' ? 'Поступила апелляционная жалоба' : 'Поступила кассационная жалоба',
+    ].includes(event.title)))) return null;
 
   const uid = parseJudicialUid(result.judicialUid ?? '');
   if (!uid || uid !== parseJudicialUid(source.judicialUid ?? '')
@@ -2081,6 +2086,8 @@ function CaseDetailScreen({
   const [workOrderItemDrafts, setWorkOrderItemDrafts] = useState<Record<number, WorkOrderItemDraft>>({});
 
   const courtOwner = useNestedCaseOperationOwner(JSON.stringify(['case-court', activeTab, activeCourtInstance]), childCaseOwner);
+  const [suggestHigherCourt, setSuggestHigherCourt] = useState(false);
+  const [reviewAfterSync, setReviewAfterSync] = useState(false);
   const courtPrompt = useRef<AbortController | null>(null);
   const courtSyncRequest = useRef<AbortController | null>(null);
   const syncingCourt = courtOwner.kind === 'court:sync' || courtOwner.kind === 'court:manual-check';
@@ -3660,6 +3667,7 @@ function CaseDetailScreen({
   const performCourtSync = async (operation: DocumentDeliveryOperation, request: () => Promise<ClientCaseCourtSyncRun>) => {
     const result = await awaitOwnedUiResult(request, operation.isCurrent);
     if (!result || result.clientCaseId !== caseId) throw new Error('Не удалось подтвердить проверку текущего дела.');
+    if (result.status === 'external-sync-completed') setReviewAfterSync(true);
     setLastCourtSyncResult(result);
     setNotice(result.status === 'external-sync-completed' ? null : result.message);
     setActiveTab(result.status === 'external-sync-completed' ? 'court' : 'history');
@@ -3674,8 +3682,11 @@ function CaseDetailScreen({
     setError(null);
     setNotice(null);
     try {
+      const linked = activeTab === 'court' && (activeCourtInstance === 'appeal' || activeCourtInstance === 'cassation')
+        && savedCourtInstance?.id && savedCourtInstance.courtUrl?.trim() && savedCourtInstance.courtCaseNumber?.trim()
+        && parseJudicialUid(savedCourtInstance.judicialUid ?? '') && caseItem && !caseSourceMatchesCourtInstance(caseItem, savedCourtInstance);
       await performCourtSync(operation, () => awaitAbortableRequest(controller,
-        (signal) => apiService.runCaseCourtSync(caseId, undefined, signal), 120_000,
+        (signal) => apiService.runCaseCourtSync(caseId, linked ? { instance: activeCourtInstance } : undefined, signal), 120_000,
         'Проверка судебного источника не подтвердилась. Проверьте журнал судебных проверок и вкладку «Документы».',
       ));
     } catch (err) {
@@ -3752,15 +3763,47 @@ function CaseDetailScreen({
   };
 
   const bindCourtSyncCase = async (result: ClientCaseCourtSyncSearchResult) => {
-    if (!caseItem || !canEdit || !courtContextIsCurrent()) return;
+    if (!caseItem || !canEdit || !courtContextIsCurrent() || result.alreadyLinked) return;
     if (!currentCourtRows.current.searchResults.includes(result)) return;
+    const related = result.relatedSourceUrl;
+    const bindingInstance = related ? result.instance : activeCourtInstance;
+    const canBindRelated = () => {
+      const rows = currentCourtRows.current;
+      const previous = rows.courtInstances.find(row => row.instance === (bindingInstance === 'appeal' ? 'first' : 'appeal'));
+      const target = rows.courtInstances.find(row => row.instance === bindingInstance);
+      const uid = parseJudicialUid(result.judicialUid);
+      return caseReadConfirmed.current && rows.searchResults.includes(result) && result.canFetch
+        && result.providerKey === 'sudrf' && result.sourceType === 'sudrf' && !!uid
+        && (bindingInstance === 'appeal' || bindingInstance === 'cassation')
+        && previous?.clientCaseId === caseId && previous.courtUrl?.trim() === related
+        && uid === parseJudicialUid(previous.judicialUid || caseItem.judicialUid || '')
+        && target?.clientCaseId === caseId && target.id === 0 && !target.complaints?.length
+        && !Object.values(buildCourtInstanceDraft(target)).some(value => value.trim())
+        && !editingCourtComplaint && matchesCourtDraft(courtComplaintDraft, buildCourtComplaintDraft(activeCourtInstance))
+        && (bindingInstance === activeCourtInstance || (previous.instance === activeCourtInstance
+          && matchesCourtDraft(courtInstanceDraft, buildCourtInstanceDraft(previous))));
+    };
+    if (related && !canBindRelated()) {
+      setError('Проверьте несохранённые изменения и повторите поиск связанной инстанции.');
+      return;
+    }
     const operation = beginCourtCommand('court:bind-source'); if (!operation) return;
     const controller = new AbortController(); courtPrompt.current = controller;
     setBindingCourtSyncSource(true);
     setError(null);
     setNotice(null);
     try {
-      if (result.requiresReview) {
+      if (related) {
+        const approved = await awaitOwnedUiResult(() => confirm({
+          signal: controller.signal,
+          title: `Привязать отдельную карточку «${result.instanceLabel}»?`,
+          description: `${result.courtName}, № ${result.courtCaseNumber}. УИД ${result.judicialUid}. Загрузятся события и задачи по заседаниям. Основная ссылка и стадия дела сохранятся.`,
+          confirmLabel: 'Привязать инстанцию',
+          cancelLabel: 'Отмена',
+          variant: 'primary',
+        }), operation.isCurrent);
+        if (!approved || !canBindRelated()) return;
+      } else if (result.requiresReview) {
         const replacementLabels = result.differences
           .filter((difference) => difference.kind === 'replace')
           .map((difference) => difference.label);
@@ -3775,7 +3818,8 @@ function CaseDetailScreen({
         if (!approved) return;
       }
       const binding = await awaitOwnedUiResult(() => apiService.bindCaseCourtSyncCase(caseItem.id, {
-        instance: activeCourtInstance,
+        instance: bindingInstance,
+        ...(related ? { relatedSourceUrl: related } : {}),
         providerKey: result.providerKey,
         sourceType: result.sourceType,
         sourceUrl: result.sourceUrl,
@@ -3783,10 +3827,12 @@ function CaseDetailScreen({
         courtCaseNumber: result.courtCaseNumber,
         judicialUid: result.judicialUid,
         judgeName: result.differences.find((difference) => difference.field === 'judgeName')?.sourceValue ?? null,
-        confirmDifferences: result.requiresReview,
+        confirmDifferences: Boolean(related || result.requiresReview),
       }), operation.isCurrent);
-      if (!binding?.courtInstance || binding.clientCaseId !== caseId || binding.instance !== activeCourtInstance
-        || binding.courtInstance.clientCaseId !== caseId || binding.courtInstance.instance !== activeCourtInstance)
+      if (!binding?.courtInstance || binding.clientCaseId !== caseId || binding.instance !== bindingInstance
+        || binding.courtInstance.clientCaseId !== caseId || binding.courtInstance.instance !== bindingInstance
+        || (related && (binding.courtInstance.courtUrl !== result.sourceUrl || !binding.courtInstance.id
+          || parseJudicialUid(binding.courtInstance.judicialUid ?? '') !== parseJudicialUid(result.judicialUid))))
         throw new Error('Не удалось подтвердить привязку к текущему делу.');
       setCourtInstances((current) => {
         const exists = current.some((entry) => entry.instance === binding.courtInstance.instance);
@@ -3794,8 +3840,8 @@ function CaseDetailScreen({
           ? current.map((entry) => entry.instance === binding.courtInstance.instance ? binding.courtInstance : entry)
           : [...current, binding.courtInstance];
       });
-      setCourtInstanceDraft(buildCourtInstanceDraft(binding.courtInstance));
-      setCaseItem((current) => current
+      if (bindingInstance === activeCourtInstance) setCourtInstanceDraft(buildCourtInstanceDraft(binding.courtInstance));
+      if (!related) setCaseItem((current) => current
         ? {
           ...current,
           courtName: binding.courtName,
@@ -3805,6 +3851,7 @@ function CaseDetailScreen({
         }
         : current);
       updateCourtSearchResults([]);
+      if (binding.syncedFromExternalSource) setReviewAfterSync(true);
       setNotice(binding.message || 'Судебная карточка привязана к делу.');
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -5514,6 +5561,11 @@ function CaseDetailScreen({
 
           {activeTab === 'court' ? (
             <div className="space-y-3">
+            <HearingTaskWizard key={caseId} caseId={caseId} timeZoneId={caseTimeZoneId}
+              actionOwner={childCaseOwner} canView={canViewTasks} canWrite={canEdit && (canCreateCaseTask || canEditTasks)}
+              revision={`${reloadToken}:${headerReloadToken}`} autoOpen={reviewAfterSync}
+              onReviewed={(suggest) => { setSuggestHigherCourt(suggest); setReviewAfterSync(false); }}
+              onOpenTask={canViewTasks ? onOpenTask : undefined} />
             <CasePreHearingActions
               actionOwner={childCaseOwner}
               caseItem={caseItem}
@@ -5588,6 +5640,7 @@ function CaseDetailScreen({
               logsLoading={courtSyncLogsLoading}
               logsError={courtSyncLogsError}
               courtSyncSearchResults={courtSyncSearchResults}
+              suggestHigherCourt={suggestHigherCourt}
               lastCourtSyncResult={lastCourtSyncResult}
               savingCourtInstance={savingCourtInstance}
               courtSelectionReady={courtSelectionReady}
@@ -5605,7 +5658,13 @@ function CaseDetailScreen({
               syncingCourt={syncingCourt}
               searchingCourtSync={searchingCourtSync}
               bindingCourtSyncSource={bindingCourtSyncSource}
-              courtLinkActions={courtLinkActions}
+              courtLinkActions={<>
+                <CaseCourtMonitoring actionOwner={courtOwner} caseItem={caseItem} canEdit={canEdit}
+                  disabled={!caseReadConfirmed.current || courtDetachDirty}
+                  revision={`${reloadToken}:${headerReloadToken}:${courtSyncLogRevision}`}
+                  onChanged={enabled => setCaseItem(current => current?.id === caseItem.id ? { ...current, courtSyncMonitoringEnabled: enabled } : current)} />
+                {courtLinkActions}
+              </>}
               onActiveCourtInstanceChange={changeCourtInstance}
               onCourtInstanceDraftChange={(value) => { if (courtContextIsCurrent() && !childCaseOwner.busy) { courtDetachReady.current = false; updateCourtSearchResults([]); setCourtInstanceDraft(value); } }}
               onSearchCourtSyncCases={() => void searchCourtSyncCases()}
@@ -8617,6 +8676,7 @@ function CourtPanel({
   logsLoading,
   logsError,
   courtSyncSearchResults,
+  suggestHigherCourt,
   lastCourtSyncResult,
   savingCourtInstance,
   courtSelectionReady,
@@ -8729,6 +8789,7 @@ function CourtPanel({
   logsLoading: boolean;
   logsError: string | null;
   courtSyncSearchResults: ClientCaseCourtSyncSearchResult[];
+  suggestHigherCourt: boolean;
   lastCourtSyncResult: ClientCaseCourtSyncRun | null;
   savingCourtInstance: boolean;
   courtSelectionReady: boolean;
@@ -8886,6 +8947,26 @@ function CourtPanel({
     },
   ].filter((group) => group.items.length > 0);
 
+  const nextInstance = getNextCourtInstance(activeCourtInstance);
+  const canLookForHigherCourt = transferAvailable && ['first', 'appeal'].includes(activeCourtInstance)
+    && selectedCourtInstance?.clientCaseId === caseItem.id && !!selectedCourtInstance.courtUrl
+    && !!parseJudicialUid(selectedCourtInstance.judicialUid || caseItem.judicialUid || '')
+    && courtInstances.some(row => row.clientCaseId === caseItem.id && row.instance === nextInstance && row.id === 0)
+    && matchesCourtDraft(courtInstanceDraft, buildCourtInstanceDraft(selectedCourtInstance))
+    && matchesCourtDraft(courtComplaintDraft, buildCourtComplaintDraft(activeCourtInstance));
+  const higherCourtPrompt = canLookForHigherCourt && suggestHigherCourt && !courtSyncSearchResults.length
+    && lastCourtSyncResult?.higherCourtInstance === nextInstance
+    && lastCourtSyncResult.courtUrl === selectedCourtInstance?.courtUrl;
+  const higherCourtAction = canLookForHigherCourt && (higherCourtPrompt || !courtEditMode) ? (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">
+      {higherCourtPrompt ? <span>Суд сообщил об обжаловании. Проверьте, зарегистрировано ли дело в следующей инстанции.</span> : null}
+      <button type="button" className="rounded-lg border border-blue-200 bg-white px-3 py-2 font-medium text-blue-700 disabled:opacity-50"
+        disabled={busy || searchingCourtSync || bindingCourtSyncSource || syncingCourt}
+        onClick={() => { changeCourtEditMode(true); onSearchCourtSyncCases(); }}>
+        {higherCourtPrompt ? (nextInstance === 'appeal' ? 'Проверить апелляцию по УИД' : 'Проверить кассацию по УИД') : 'Проверить обжалование'}
+      </button>
+    </div>
+  ) : null;
   const syncResultNotice = lastCourtSyncResult?.message ? (
     <div className={`flex items-start gap-2 rounded-xl border p-3 text-sm ${lastCourtSyncResult.status === 'external-sync-error'
       ? 'border-rose-200 bg-rose-50 text-rose-800'
@@ -8902,6 +8983,7 @@ function CourtPanel({
     return (
       <div className="space-y-4">
         {syncResultNotice}
+        {higherCourtAction}
         <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0">
@@ -8999,6 +9081,7 @@ function CourtPanel({
         </section>
 
         {syncResultNotice}
+        {higherCourtAction}
         {courtLinkActions}
 
         <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -9216,6 +9299,7 @@ function CourtPanel({
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       {syncResultNotice}
+      {higherCourtAction}
       <div className="flex items-center justify-between rounded-xl border border-blue-200 bg-blue-50 p-3"><div><div className="text-sm font-semibold text-blue-900">{canEdit ? 'Режим редактирования судебных данных' : 'Судебные данные дела'}</div><div className="text-xs text-blue-700">{canEdit ? 'Здесь доступны привязка источника, ручные события, стороны, жалобы и процессуальные сроки.' : 'Доступен просмотр сохранённых инстанций, событий, сторон, жалоб и процессуальных сроков.'}</div></div><button type="button" onClick={() => changeCourtEditMode(false)} className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100">Вернуться к обзору</button></div>
       <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
         <span className="font-semibold">Следующее заседание: </span>{formatRuDateTime(caseItem.nextHearingAt) || 'не назначено'}.{' '}
@@ -9306,7 +9390,8 @@ function CourtPanel({
           </button>
         </div>
         <p className="mt-2 text-xs text-slate-600">
-          Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции. Поиск выполняется только на этом сайте.
+          Для поиска по УИД укажите ссылку на сайт суда выбранной инстанции.
+          {suggestHigherCourt ? ' Если суд сообщил об обжаловании и указал принимающий суд, проверим также связанную карточку.' : null}
         </p>
         {canEdit && !courtInstanceDraft.courtUrl.trim() && !courtInstanceDraft.courtId
           && !courtInstanceDraft.courtName.trim() && searchCourts.length > 0 ? (
@@ -9365,6 +9450,8 @@ function CourtPanel({
                       <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-blue-700">{result.instanceLabel}</span>
                     </div>
                     {result.summary ? <p className="mt-1 text-sm text-slate-600">{result.summary}</p> : null}
+                    {result.relatedSourceUrl ? <p className="mt-1 text-sm font-medium text-blue-800">УИД совпадает. Карточка сохранится отдельно от основного источника.</p> : null}
+                    {result.higherCourtMessage ? <p role="status" className="mt-2 text-sm font-medium text-blue-800">{result.higherCourtMessage}</p> : null}
                     <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
                       {result.courtCaseNumber ? <span>№ {result.courtCaseNumber}</span> : null}
                       {result.judicialUid ? <span>UID {result.judicialUid}</span> : null}
@@ -9384,6 +9471,10 @@ function CourtPanel({
                         <p className="mt-2 text-slate-500">
                           До 20 последних событий. Стадию дела и получение листа нужно подтвердить отдельно.
                         </p>
+                      </div>
+                    ) : null}
+                    {!result.relatedSourceUrl && !courtSyncSearchResults.some(row => row.relatedSourceUrl) ? (
+                      <div className="text-xs">
                         {transferAvailable && courtTransferTarget(result, selectedCourtInstance, courtInstances, courtInstanceDraft, courtComplaintDraft) ? (
                           <div className="mt-2 flex flex-wrap items-center gap-2">
                             <button type="button" disabled={busy || searchingCourtSync || bindingCourtSyncSource}
@@ -9416,13 +9507,16 @@ function CourtPanel({
                       <div className="mt-3 text-xs font-medium text-emerald-700">Данные карточки совпадают с делом.</div>
                     )}
                   </div>
-                  <button
+                  {result.alreadyLinked ? (
+                    <span className="text-xs font-medium text-blue-800">Уже привязана отдельно. Для обновления нажмите «Проверить источник».</span>
+                  ) : <button
                     type="button"
                     onClick={() => void onBindCourtSyncCase(result)}
                     disabled={!canEdit || (bindingCourtSyncSource || !result.canFetch)}
                     className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
-                    {bindingCourtSyncSource ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Привязать
-                  </button>
+                    {bindingCourtSyncSource ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    {result.relatedSourceUrl ? 'Привязать инстанцию' : 'Привязать'}
+                  </button>}
                 </div>
               </div>
             ))}

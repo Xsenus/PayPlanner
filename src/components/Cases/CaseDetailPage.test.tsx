@@ -141,11 +141,14 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseConversationFeed: vi.fn(),
     getCaseTaskConversation: vi.fn(),
     addCaseConversationEntry: vi.fn(),
+    getHearingTaskReview: vi.fn(async (caseId: number) => ({ caseId, showHearingWizard: false, suggestHigherCourt: true, items: [] })),
     runCaseCourtSync: vi.fn(),
     searchCaseCourtSyncCases: vi.fn(),
     bindCaseCourtSyncCase: vi.fn(),
     detachCaseCourtSyncCase: vi.fn(),
     getCaseCourtSyncLogs: vi.fn(),
+    getCourtMonitoringStatus: vi.fn(),
+    setCourtSyncMonitoring: vi.fn(),
     getCaseCourtDirectory: vi.fn(),
     getCaseCourtInstances: vi.fn(),
     updateCaseCourtInstance: vi.fn(),
@@ -2091,6 +2094,13 @@ describe('CaseDetailPage', () => {
       },
     });
     vi.mocked(apiService.getCaseCourtSyncLogs).mockReset();
+    vi.mocked(apiService.getCourtMonitoringStatus).mockReset().mockImplementation(async caseId => ({
+      caseId, canManage: false, monitoringEnabled: true, sourceState: 'ready',
+      lastAttemptAt: null, lastSuccessAt: null, failureStartedAt: null, hasError: false,
+      myNotifications24Hours: 0, myErrorNotifications24Hours: 0,
+      scheduler: { state: 'disabled', intervalMinutes: 360, batchSize: 25, nextBatchAt: null, runningSince: null },
+    }));
+    vi.mocked(apiService.setCourtSyncMonitoring).mockReset();
     vi.mocked(apiService.getCaseCourtSyncLogs).mockResolvedValue([
       {
         id: 1,
@@ -5963,6 +5973,28 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseFinance).not.toHaveBeenCalled();
   });
 
+  it('court monitoring: shows the case switch above the saved links and updates the pause warning', async () => {
+    const session = documentCopyTestSession(); onTestFinished(() => session.restore());
+    const url = 'https://court.test/case-15';
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ courtUrl: url, courtSyncMonitoringEnabled: true }));
+    vi.mocked(apiService.getCourtMonitoringStatus).mockResolvedValue({
+      caseId: 15, canManage: true, monitoringEnabled: true, sourceState: 'ready',
+      lastAttemptAt: null, lastSuccessAt: null, failureStartedAt: null, hasError: false,
+      myNotifications24Hours: 0, myErrorNotifications24Hours: 0,
+      scheduler: { state: 'scheduled', intervalMinutes: 60, batchSize: 10, nextBatchAt: '2026-12-12T09:00:00Z', runningSince: null },
+    });
+    vi.mocked(apiService.setCourtSyncMonitoring).mockResolvedValue({ caseId: 15, monitoringEnabled: false });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'court', courtOverview: true }} />);
+    const control = await screen.findByRole('switch', { name: 'Автообновление этого дела' });
+    const links = await screen.findByRole('region', { name: 'Ссылки на судебные источники' });
+    expect(control.compareDocumentPosition(links) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect((control as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(control);
+    await screen.findByText(/Мониторинг отключён/);
+    expect(apiService.setCourtSyncMonitoring).toHaveBeenCalledWith(15, false, url);
+    expect(apiService.runCaseCourtSync).not.toHaveBeenCalled();
+  });
+
   it('case navigation follow-up: opens a requested court overview on the current case without repeating its main read', async () => {
     const session = documentCopyTestSession(); onTestFinished(() => session.restore());
     const applied = vi.fn();
@@ -7996,6 +8028,54 @@ describe('CaseDetailPage', () => {
       courtName: null,
       instance: 'appeal',
     }));
+  });
+
+  it('offers higher court search after sync and binds only the confirmed related card', async () => {
+    const uid = '54RS0001-01-2026-000001-01';
+    const source = 'https://district.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=10';
+    const appeal = 'https://region.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=20';
+    const rows = await apiService.getCaseCourtInstances(15);
+    const first = { ...rows[0], courtUrl: source, judicialUid: uid, courtName: 'Синтетический суд', courtCaseNumber: '2-11/2026' };
+    const linked = { ...rows[1], id: 82, courtUrl: appeal, judicialUid: uid, courtName: 'Принимающий суд', courtCaseNumber: '33-12/2026' };
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([first, ...rows.slice(1)]);
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ courtUrl: source, judicialUid: uid, courtName: first.courtName, courtCaseNumber: first.courtCaseNumber }));
+    vi.mocked(apiService.runCaseCourtSync).mockResolvedValueOnce({
+      clientCaseId: 15, status: 'external-sync-completed', hasCourtBinding: true, message: 'Проверка выполнена.',
+      checkedAt: '2026-12-21T12:00:00Z', courtUrl: source, judicialUid: uid, higherCourtInstance: 'appeal',
+    });
+    const result = { providerKey: 'sudrf', sourceType: 'sudrf', sourceUrl: source, canFetch: true,
+      instance: 'first', instanceLabel: 'Первая инстанция', courtName: first.courtName, courtCaseNumber: first.courtCaseNumber,
+      judicialUid: uid, requiresReview: false, differences: [], summary: '', title: 'Первая карточка' };
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([result, {
+      ...result, instance: 'appeal', instanceLabel: 'Апелляция', sourceUrl: appeal, relatedSourceUrl: source,
+      title: 'Найденная апелляция', courtCaseNumber: linked.courtCaseNumber, courtName: linked.courtName,
+    }]);
+    vi.mocked(apiService.bindCaseCourtSyncCase).mockResolvedValueOnce({
+      clientCaseId: 15, instance: 'appeal', providerKey: 'sudrf', sourceType: 'sudrf', courtName: first.courtName,
+      courtCaseNumber: first.courtCaseNumber, courtUrl: source, judicialUid: uid, message: 'Апелляция привязана.', courtInstance: linked,
+    });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
+    await screen.findAllByDisplayValue(source);
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить источник' }));
+    const search = await screen.findByRole('button', { name: 'Проверить апелляцию по УИД' });
+    expect(apiService.searchCaseCourtSyncCases).not.toHaveBeenCalled();
+    fireEvent.click(search);
+    const choose = await screen.findByRole('button', { name: 'Привязать инстанцию' });
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(choose);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Привязать отдельную карточку «Апелляция»?', description: expect.stringContaining(uid),
+    })));
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
+    vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([first, linked, ...rows.slice(2)]);
+    fireEvent.click(choose);
+    await waitFor(() => expect(apiService.bindCaseCourtSyncCase).toHaveBeenCalledWith(15, expect.objectContaining({
+      instance: 'appeal', relatedSourceUrl: source, sourceUrl: appeal, judicialUid: uid, confirmDifferences: true,
+    })));
+    await screen.findByText('Апелляция привязана.');
+    expect((screen.getByPlaceholderText('https://...sudrf.ru/...') as HTMLInputElement).value).toBe(source);
+    expect(apiService.updateCaseCourtInstance).not.toHaveBeenCalled();
   });
 
   async function previewTransfer(options: { existing?: boolean; uid?: string; event?: string; dirty?: boolean } = {}) {

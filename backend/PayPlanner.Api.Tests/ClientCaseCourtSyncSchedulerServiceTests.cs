@@ -8,6 +8,7 @@ using System.Reflection;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.LegalIntegrations;
 using PayPlanner.Api.Services.LegalIntegrations.Models;
 using PayPlanner.Api.Services.Notifications;
@@ -17,6 +18,63 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class ClientCaseCourtSyncSchedulerServiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunBatchAsync_DiscardsResultsAfterMonitoringWasPaused(bool failure)
+    {
+        await using var fixture = await SchedulerFixture.CreateAsync();
+        await fixture.SeedUserAsync("admin", "admin@synthetic.local");
+        var caseId = await fixture.SeedCaseAsync("https://court.test/case-1");
+        if (failure) fixture.Provider.FailureMessage = "Сбой";
+        fixture.Provider.BeforeReply = () => fixture.SetMonitoringAsync(caseId, false);
+        var batch = await fixture.Scheduler.RunBatchAsync(25, default);
+        Assert.Equal(0, batch.Processed);
+        Assert.Equal(1, batch.Skipped);
+        Assert.Empty(fixture.NotificationRecorder.Failures);
+        Assert.Null((await fixture.GetCaseAsync(caseId)).CourtSyncLastAttemptAt);
+    }
+
+    [Fact]
+    public async Task RunBatchAsync_DistinguishesReadErrorsFromSuccessfulChecksAndSkipsUnsupportedUrls()
+    {
+        await using var fixture = await SchedulerFixture.CreateAsync();
+        await fixture.SeedUserAsync("admin", "admin@synthetic.local");
+        await fixture.SeedCaseAsync("https://court.test/case-1");
+        await fixture.SeedCaseAsync("https://example.sudrf.ru.invalid/case-2");
+        await fixture.SeedCaseAsync("https://court.test/case-3");
+        fixture.Provider.BeforeReply = () =>
+        {
+            if (fixture.Provider.ReadCaseIds.Count == 2) fixture.Provider.FailureMessage = "Сбой";
+            return Task.CompletedTask;
+        };
+        var batch = await fixture.Scheduler.RunBatchAsync(25, default);
+        Assert.Equal([1, 3], fixture.Provider.ReadCaseIds);
+        Assert.Equal(2, batch.Processed);
+        Assert.Equal(1, batch.Successful);
+        Assert.Equal(1, batch.SourceErrors);
+        Assert.Equal(1, batch.Skipped);
+    }
+
+    [Theory]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    public async Task RunBatchAsync_RequiresOptInAndMatchingIdentityForAdditionalChecks(bool enabled, bool matching, int attempted)
+    {
+        await using var fixture = await SchedulerFixture.CreateAsync();
+        await fixture.SeedUserAsync("admin", "admin@synthetic.local");
+        var caseId = await fixture.SeedCaseAsync("https://court.test/case-1");
+        await fixture.SeedLinkedAsync(caseId, enabled, matching);
+        var batch = await fixture.Scheduler.RunBatchAsync(25, default);
+        Assert.Equal(1, batch.Successful);
+        // The synthetic provider cannot read a sudrf.ru link. Its failure is
+        // separate from the successful main source and never changes that state.
+        Assert.Equal(attempted, batch.LinkedFailed);
+        Assert.Equal(0, batch.LinkedSuccessful);
+        Assert.NotNull((await fixture.GetCaseAsync(caseId)).CourtSyncLastSuccessAt);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(7)]
@@ -261,6 +319,36 @@ public sealed class ClientCaseCourtSyncSchedulerServiceTests
             db.ClientCases.Add(clientCase);
             await db.SaveChangesAsync();
             return clientCase.Id;
+        }
+
+        public async Task<ClientCase> GetCaseAsync(int caseId)
+        {
+            await using var scope = _services.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<PaymentContext>().ClientCases.AsNoTracking()
+                .SingleAsync(item => item.Id == caseId);
+        }
+
+        public async Task SeedLinkedAsync(int caseId, bool enabled, bool matching)
+        {
+            await using var scope = _services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<PaymentContext>();
+            var item = await db.ClientCases.SingleAsync(row => row.Id == caseId);
+            item.JudicialUid = "54RS0001-01-2026-000001-01";
+            db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
+            {
+                ClientCaseId = caseId,
+                CourtUrl = "https://region.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=20",
+                JudicialUid = matching ? item.JudicialUid : "54RS0001-01-2026-000001-02",
+                CourtCaseNumber = "33-12/2026",
+                Instance = "appeal"
+            });
+            if (enabled)
+                db.SystemSettings.Add(new SystemSetting
+                {
+                    Key = CourtTaskSettings.Key,
+                    Value = new CourtTaskSettings { SyncLinkedInstances = true }.Serialize()
+                });
+            await db.SaveChangesAsync();
         }
 
         public async Task SetMonitoringAsync(int caseId, bool enabled)

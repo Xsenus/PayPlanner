@@ -23,6 +23,7 @@ import { CalendarSyncProviderSettings } from './CalendarSyncProviderSettings';
 import { ContractDocumentTemplateSettings } from './ContractDocumentTemplateSettings';
 import { ActDocumentTemplateSettings } from './ActDocumentTemplateSettings';
 import { CourtSyncJournalSettings } from './CourtSyncJournalSettings';
+import { CourtTaskRuleSettings } from './CourtTaskRuleSettings';
 import { CourtSyncSchedulerSettings } from './CourtSyncSchedulerSettings';
 import { FeatureFlagSettings } from './FeatureFlagSettings';
 import { AppVersionSettings } from './AppVersionSettings';
@@ -1826,6 +1827,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                 {activeIntegrationTab === 'courts' && (
                   <div className="space-y-6" role="tabpanel">
                     <CourtSyncSchedulerSettings />
+                    {isAdminRole && <CourtTaskRuleSettings />}
                     <CourtSyncJournalSettings />
                   </div>
                 )}

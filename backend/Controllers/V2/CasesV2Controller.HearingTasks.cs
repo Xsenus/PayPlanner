@@ -1,0 +1,113 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using PayPlanner.Api.Extensions;
+using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
+
+namespace PayPlanner.Api.Controllers.V2;
+
+public partial class CasesV2Controller
+{
+    [HttpGet("court-task-settings")]
+    public async Task<ActionResult<CourtTaskSettings>> GetCourtTaskSettings(CancellationToken ct)
+    {
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
+        return Ok(await CourtTaskSettings.LoadAsync(_db, ct));
+    }
+
+    [HttpPut("court-task-settings")]
+    public async Task<ActionResult<CourtTaskSettings>> UpdateCourtTaskSettings(
+        [FromBody] CourtTaskSettings? request, CancellationToken ct)
+    {
+        if (!await _db.IsApprovedUserAdminAsync(User, ct)) return Forbid();
+        if (request is not { ValidIntervals: true, Version: not null })
+            return BadRequest(new { message = "Укажите для каждого интервала целое число от 1 до 90 дней." });
+        var conflict = new { message = "Настройки изменились. Обновите страницу и проверьте значения." };
+        try
+        {
+            await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+            if (_db.Database.IsNpgsql())
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT \"Id\" FROM \"SystemSettings\" WHERE \"Key\" = {CourtTaskSettings.Key} FOR UPDATE NOWAIT", ct);
+            var current = await CourtTaskSettings.LoadAsync(_db, ct);
+            if (request.Version != current.Version) return Conflict(conflict);
+            var updated = request with { Version = Guid.NewGuid().ToString("N") };
+            await UpsertSystemSettingAsync(CourtTaskSettings.Key, updated.Serialize(), DateTime.UtcNow, ct);
+            _db.SetAuditReason("Изменены правила автоматизации судебных задач.");
+            await _db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Ok(updated);
+        }
+        catch (Exception error) when ((error.InnerException ?? error) is
+            PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable or PostgresErrorCodes.UniqueViolation }
+            or SqliteException { SqliteErrorCode: 5 or 6 } or SqliteException { SqliteExtendedErrorCode: 2067 })
+        {
+            return Conflict(conflict);
+        }
+    }
+
+    [HttpGet("{id:int}/hearing-tasks")]
+    public Task<ActionResult<HearingTaskReview>> GetHearingTasks(int id, CancellationToken ct)
+        => ReviewHearingTasksAsync(id, null, ct);
+
+    [HttpPost("{id:int}/hearing-tasks")]
+    public async Task<ActionResult<HearingTaskReview>> ApplyHearingTask(
+        int id, [FromBody] HearingTaskDecision? request, CancellationToken ct)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.Key) || request.Key.Length > 100
+            || request.HearingAt == default || request.DueAt == default || request.TaskId is <= 0
+            || (request.TaskId.HasValue ? request.TaskVersion?.Length != 64 : request.TaskVersion is not null))
+            return BadRequest(new { message = "Выберите актуальную задачу предстоящего заседания." });
+        return await ReviewHearingTasksAsync(id, request, ct);
+    }
+
+    private async Task<ActionResult<HearingTaskReview>> ReviewHearingTasksAsync(
+        int id, HearingTaskDecision? request, CancellationToken ct)
+    {
+        var cases = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Cases, ct, requireApprovedUser: true);
+        if (cases?.Permission?.CanView != true || request is not null && !cases.Permission.CanEdit) return Forbid();
+        var visibleCases = _db.ClientCases.AsNoTracking().ApplyClientCaseVisibility(cases.Visibility);
+        var tasks = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        if (request is not null)
+        {
+            if (tasks?.Permission?.CanView != true || (request.TaskId.HasValue
+                ? !tasks.Permission.CanEdit && !tasks.Permission.CanEditOthers : !tasks.Permission.CanCreate)) return Forbid();
+            if (!await visibleCases.AnyAsync(item => item.Id == id, ct)) return NotFound();
+        }
+
+        HearingTaskReview? result = null;
+        async Task<bool> ReviewAsync()
+        {
+            var settings = await CourtTaskSettings.LoadAsync(_db, ct);
+            if (tasks?.Permission?.CanView != true)
+            {
+                if (await visibleCases.AnyAsync(item => item.Id == id, ct))
+                    result = new HearingTaskReview(id, settings.ShowHearingWizard, settings.SuggestHigherCourt, []);
+                return false;
+            }
+            var clientCase = await visibleCases.Include(item => item.Client).Include(item => item.LegalEntity)
+                .Include(item => item.CourtEvents).Include(item => item.ProceduralDeadlines)
+                .AsSplitQuery().SingleOrDefaultAsync(item => item.Id == id, ct);
+            if (clientCase is null) return false;
+            var outcome = await ClientCaseDeadlineTaskSyncService.ReviewHearingsAsync(
+                _db, clientCase, settings, tasks, cases.Permission.CanEdit, User.GetDisplayName(), request, ct);
+            result = outcome.Review;
+            return outcome.Changed;
+        }
+
+        try
+        {
+            if (request is null) await ReviewAsync();
+            else if (await CaseTaskSyncScope.RunAsync(_db, id, ReviewAsync, ct))
+                await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+        }
+        catch (Exception error) when (CaseTaskSyncScope.IsRolledBackConflict(error))
+        {
+            return Conflict(new { message = "Заседание или задача изменились. Обновите список и проверьте выбор." });
+        }
+        return result is null ? NotFound() : Ok(result);
+    }
+}

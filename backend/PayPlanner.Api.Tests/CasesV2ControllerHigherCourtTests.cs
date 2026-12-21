@@ -1,0 +1,314 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using PayPlanner.Api.Controllers.V2;
+using PayPlanner.Api.Data;
+using PayPlanner.Api.Models;
+using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.LegalIntegrations;
+using Xunit;
+
+namespace PayPlanner.Api.Tests;
+
+public partial class CasesV2ControllerTests
+{
+    private const string HigherUid = "54RS0001-01-2026-000001-01";
+    private const string HigherSource = "https://district.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=10";
+    private const string HigherTarget = "https://region.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=20";
+
+    private static string HigherHtml(string number, string rows = "", string uid = HigherUid) => $"""
+        <title>Синтетический суд</title><table class="cont1">
+        <tr><th>Номер дела</th><td>{number}</td></tr>
+        <tr><th>Уникальный идентификатор дела</th><td>{uid}</td></tr></table>
+        <div id="cont12"><h2>Обжалование</h2><table>{rows}</table></div>
+        """;
+
+    private static string ComplaintRows(string href = HigherTarget, string complaint = "Апелляционная жалоба") => $"""
+        <tr><th>Вид жалобы</th><th>Дата поступления</th><th>Вышестоящий суд</th></tr>
+        <tr><td>{complaint}</td><td>01.12.2026</td><td><a href="{href}">Областной суд</a></td></tr>
+        """;
+
+    private static string LinkedHearing(string number = "33-12/2026") => HigherHtml(number, """
+        <tr><th>Наименование события</th><th>Дата события</th><th>Время</th></tr>
+        <tr><td>Судебное заседание</td><td>01.12.2099</td><td>11:00</td></tr>
+        """);
+
+    [Theory]
+    [InlineData("2-12/2026", "Апелляционная жалоба", "appeal")]
+    [InlineData("33а-55/2026", "Кассационная жалоба", "cassation")]
+    public void HigherCourt_RecognizesDatedComplaintUnderAnotherTab(string number, string complaint, string expected)
+    {
+        var data = SudrfCourtSyncService.ParseCaseHtml(HigherHtml(number, ComplaintRows(complaint: complaint)), new Uri(HigherSource));
+        Assert.True(data.HasExplicitUid);
+        Assert.NotNull(data.HigherCourt);
+        Assert.Equal(expected, data.HigherCourt.Instance);
+        Assert.Equal(HigherTarget, Assert.Single(data.HigherCourt.Links));
+        Assert.Empty(data.MovementEvents);
+        Assert.Empty(data.CourtActs);
+        Assert.Null(data.NextHearingAt);
+    }
+
+    [Theory]
+    [InlineData("Срок подачи апелляционной жалобы")]
+    [InlineData("Жалоба не поступила")]
+    [InlineData("Не направлено в вышестоящую инстанцию")]
+    [InlineData("Возвращено из вышестоящей инстанции")]
+    public void HigherCourt_UnconfirmedComplaintIsNotATransfer(string complaint)
+    {
+        var data = SudrfCourtSyncService.ParseCaseHtml(HigherHtml("2-11/2026", ComplaintRows(complaint: complaint)), new Uri(HigherSource));
+        Assert.Null(data.HigherCourt);
+    }
+
+    [Theory]
+    [InlineData("https://evil.test/modules.php?name=sud_delo&name_op=case&case_id=2")]
+    [InlineData("https://example.sudrf.ru.evil.test/modules.php?name=sud_delo&name_op=case&case_id=2")]
+    [InlineData("https://name@example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=2")]
+    [InlineData("https://example.sudrf.ru:8443/modules.php?name=sud_delo&name_op=case&case_id=2")]
+    [InlineData("http://example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=2")]
+    [InlineData("https://example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=2&name_op=other")]
+    public void HigherCourt_DisallowsUnsafeLinks(string link)
+    {
+        var data = SudrfCourtSyncService.ParseCaseHtml(HigherHtml("2-11/2026", ComplaintRows(link)), new Uri(HigherSource));
+        Assert.Empty(data.HigherCourt!.Links);
+        Assert.False(SudrfCourtSyncService.CanSyncRelated(HigherSource, HigherUid, "appeal", link, HigherUid, "33-12/2026"));
+    }
+
+    [Theory]
+    [InlineData("/modules.php?name=sud_delo&name_op=case&case_id=21", true)]
+    [InlineData("https://region.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=21", true)]
+    [InlineData("https://other.example.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=21", false)]
+    [InlineData("https://region.example.sudrf.ru.evil.test/", false)]
+    [InlineData("http://region.example.sudrf.ru/", false)]
+    [InlineData("https://region.example.sudrf.ru:8443/", false)]
+    [InlineData("https://user@region.example.sudrf.ru/", false)]
+    public async Task HigherCourt_RedirectsStayAtApprovedHttpsCourt(string location, bool allowed)
+    {
+        var handler = new HigherRedirectHandler(location);
+        using var http = new HttpClient(handler);
+        var service = new SudrfCourtSyncService(http, NullLogger<SudrfCourtSyncService>.Instance);
+        if (allowed)
+            Assert.Single(await service.FindHigherCourtAsync(HigherTarget, HigherUid, "appeal", default));
+        else
+            await Assert.ThrowsAsync<SudrfCourtSyncException>(() => service.FindHigherCourtAsync(HigherTarget, HigherUid, "appeal", default));
+        Assert.Equal(allowed ? 2 : 1, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("88-123/2026", true)]
+    [InlineData("88а-123/2026", true)]
+    [InlineData("33-123/2026", false)]
+    [InlineData("2-123/2026", false)]
+    [InlineData("Другое дело", false)]
+    public async Task HigherCourt_CassationRequiresIndependentCaseNumberAndUid(string number, bool accepted)
+    {
+        using var http = new HttpClient(new HigherCourtHandler(_ => Task.FromResult(HigherHtml(number))));
+        var service = new SudrfCourtSyncService(http, NullLogger<SudrfCourtSyncService>.Instance);
+        var cards = await service.FindHigherCourtAsync(HigherTarget, HigherUid, "cassation", default);
+        if (accepted) Assert.Equal("cassation", Assert.Single(cards).Instance);
+        else Assert.Empty(cards);
+    }
+
+    [Theory]
+    [InlineData("no-uid")]
+    [InlineData("other-uid")]
+    [InlineData("wrong-number")]
+    [InlineData("lower-number")]
+    [InlineData("unavailable")]
+    [InlineData("stale-source")]
+    [InlineData("revoked")]
+    [InlineData("existing")]
+    [InlineData("unconfirmed")]
+    public async Task HigherCourt_ConfirmationRejectsStaleOrUnprovenLink(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        var reader = new HigherCourtHandler(async _ =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            if (scenario == "stale-source")
+                await db.ClientCases.Where(row => row.Id == item.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.CourtUrl, "changed"));
+            if (scenario == "revoked")
+                await db.Users.Where(row => row.Id == user.Id).ExecuteUpdateAsync(set => set.SetProperty(row => row.IsApproved, false));
+            return scenario switch
+            {
+                "no-uid" => HigherHtml("33-12/2026", uid: "") + $"<a href='?judicial_uid={HigherUid}'>УИД</a>",
+                "other-uid" => HigherHtml("33-12/2026", uid: "54RS0001-01-2026-000001-02"),
+                "wrong-number" => LinkedHearing("33-13/2026"),
+                "lower-number" => HigherHtml("33-12/2026", "<tr><td>Номер дела в первой инстанции</td><td>2-99/2026</td></tr>"),
+                "unavailable" => throw new HttpRequestException("unavailable"),
+                _ => LinkedHearing(),
+            };
+        });
+        if (scenario == "existing")
+        {
+            db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance { ClientCaseId = item.Id, Instance = "appeal", CourtUrl = "manual" });
+            await db.SaveChangesAsync();
+        }
+        using var http = new HttpClient(reader);
+        var bind = HigherBind();
+        bind.ConfirmDifferences = scenario != "unconfirmed";
+        var result = await HigherController(db, user, http).BindCourtSyncCase(item.Id, bind, default);
+        if (scenario == "revoked") Assert.IsType<UnauthorizedResult>(result.Result);
+        else Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal(scenario is "unconfirmed" or "existing" ? 0 : 1, reader.Calls.Count);
+        Assert.Empty(await db.ClientCaseCourtEvents.ToListAsync());
+        Assert.Empty(await db.ClientCaseCourtInstances.Where(row => row.CourtUrl != "manual").ToListAsync());
+        await AssertCourtSearchDidNotWriteAsync(db);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task HigherCourt_SavedFirstCardShowsVerifiedPreviewOnlyWhenEnabled(bool enabled, bool useDirectory)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = CourtTaskSettings.Key,
+            Value = new CourtTaskSettings { SuggestHigherCourt = enabled }.Serialize()
+        });
+        if (useDirectory)
+            db.ClientCaseCourts.Add(new ClientCaseCourt { Name = "Областной суд", Instance = "appeal", Url = "https://region.example.sudrf.ru/" });
+        await db.SaveChangesAsync();
+        var reader = new HigherCourtHandler(uri =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            if (uri.AbsoluteUri == HigherSource) return Task.FromResult(HigherHtml("2-11/2026", ComplaintRows(useDirectory ? "" : HigherTarget)));
+            if (uri.AbsoluteUri == HigherTarget) return Task.FromResult(LinkedHearing());
+            Assert.Contains("name_op=r_juid", uri.Query);
+            Assert.Contains(HigherUid, uri.Query);
+            Assert.Equal("region.example.sudrf.ru", uri.IdnHost);
+            return Task.FromResult($"<tr><td><a href='{HigherTarget}'>{HigherUid}</a></td></tr>");
+        });
+        using var http = new HttpClient(reader);
+        var result = await HigherController(db, user, http).SearchCourtSyncCases(item.Id,
+            new() { SourceUrl = HigherSource, JudicialUid = HigherUid, Instance = "first" }, default);
+        var previews = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseCourtSyncSearchResultDto>>(
+            Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(enabled ? 2 : 1, previews.Count);
+        Assert.Equal(enabled ? useDirectory ? 3 : 2 : 1, reader.Calls.Count);
+        if (enabled)
+        {
+            Assert.Equal("appeal", previews[1].Instance);
+            Assert.Equal(HigherSource, previews[1].RelatedSourceUrl);
+            Assert.Equal(HigherTarget, previews[1].SourceUrl);
+            Assert.All(previews[1].Differences, field => Assert.Equal("fill", field.Kind));
+        }
+        Assert.Empty(await db.ClientCaseCourtInstances.ToListAsync());
+        await AssertCourtSearchDidNotWriteAsync(db);
+    }
+
+    [Fact]
+    public async Task HigherCourt_ConfirmAndRecheckPreservePrimaryAndDoNotDuplicateHearings()
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        var calls = 0;
+        var reader = new HigherCourtHandler(uri =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            Assert.Equal(HigherTarget, uri.AbsoluteUri);
+            return Task.FromResult(++calls == 3 ? HigherHtml("33-12/2026") : LinkedHearing());
+        });
+        using var http = new HttpClient(reader);
+        var controller = HigherController(db, user, http);
+        var binding = await controller.BindCourtSyncCase(item.Id, HigherBind(), default);
+        var dto = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncBindingDto>(Assert.IsType<OkObjectResult>(binding.Result).Value);
+        Assert.Equal("appeal", dto.CourtInstance.Instance);
+        Assert.Equal(HigherTarget, dto.CourtInstance.CourtUrl);
+        Assert.Equal(HigherSource, dto.CourtUrl);
+        Assert.Equal(1, dto.CreatedCourtEvents);
+        var ordinaryBind = HigherBind();
+        ordinaryBind.RelatedSourceUrl = null;
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(item.Id, ordinaryBind, default)).Result);
+        Assert.Single(reader.Calls);
+        var taskCount = await db.TaskJournalItems.CountAsync();
+        Assert.True(taskCount > 0);
+        for (var i = 0; i < 2; i++)
+        {
+            var run = await controller.RunCourtSync(item.Id, new() { Instance = "appeal" }, default);
+            Assert.IsType<OkObjectResult>(run.Result);
+        }
+        Assert.Equal(taskCount, await db.TaskJournalItems.CountAsync());
+        var hearing = Assert.Single(await db.ClientCaseCourtEvents.AsNoTracking().ToArrayAsync());
+        Assert.Equal("appeal", hearing.CourtInstance);
+        Assert.Equal("scheduled", hearing.MovementStatus);
+        var current = await db.ClientCases.AsNoTracking().SingleAsync();
+        Assert.Equal(HigherSource, current.CourtUrl);
+        Assert.Equal("2-11/2026", current.CourtCaseNumber);
+        Assert.Equal("Первая инстанция", current.Stage);
+        Assert.Equal("Исходный судья", current.JudgeName);
+        Assert.Null(current.NextHearingAt);
+        Assert.Null(current.CourtDecisionAt);
+        Assert.Equal(HigherSource, (await db.ClientCaseCourtInstances.AsNoTracking().SingleAsync(row => row.Instance == "first")).CourtUrl);
+    }
+
+    private static CasesV2Controller.ClientCaseCourtSyncBindRequest HigherBind() => new()
+    {
+        Instance = "appeal",
+        ProviderKey = "sudrf",
+        SourceType = "sudrf",
+        ConfirmDifferences = true,
+        RelatedSourceUrl = HigherSource,
+        SourceUrl = HigherTarget,
+        JudicialUid = HigherUid,
+        CourtCaseNumber = "33-12/2026",
+        CourtName = "Синтетический суд",
+    };
+
+    private static async Task<(User User, ClientCase Item)> SeedHigherCourtAsync(PaymentContext db)
+    {
+        var (user, item) = await SeedCourtSearchAsync(db);
+        item.JudicialUid = HigherUid;
+        item.CourtCaseNumber = "2-11/2026";
+        item.CourtUrl = HigherSource;
+        item.Stage = "Первая инстанция";
+        await db.SaveChangesAsync();
+        return (user, item);
+    }
+
+    private static CasesV2Controller HigherController(PaymentContext db, User user, HttpClient http)
+    {
+        var controller = CreateController(db, user, sudrfCourtSyncService: new SudrfCourtSyncService(http,
+            NullLogger<SudrfCourtSyncService>.Instance,
+            new SudrfCourtRequestPolicy(new SudrfCourtRequestPolicyOptions { MinimumRequestIntervalMilliseconds = 0, MaxRetries = 0 })));
+        ((ClaimsIdentity)controller.User.Identity!).AddClaim(AuthSessionClaims.CreateTokenVersionClaim(user.AuthTokenVersion));
+        return controller;
+    }
+
+    private sealed class HigherCourtHandler(Func<Uri, Task<string>> respond) : HttpMessageHandler
+    {
+        public List<Uri> Calls { get; } = [];
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Calls.Add(request.RequestUri!);
+            return new(HttpStatusCode.OK) { Content = new StringContent(await respond(request.RequestUri!), Encoding.UTF8, "text/html") };
+        }
+    }
+
+    private sealed class HigherRedirectHandler(string location) : HttpMessageHandler
+    {
+        public int CallCount { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            CallCount++;
+            if (CallCount == 1)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Found)
+                {
+                    Headers = { Location = new Uri(location, UriKind.RelativeOrAbsolute) },
+                });
+            Assert.Equal("region.example.sudrf.ru", request.RequestUri!.IdnHost);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(LinkedHearing(), Encoding.UTF8, "text/html"),
+            });
+        }
+    }
+}

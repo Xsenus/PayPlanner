@@ -304,7 +304,8 @@ builder.Services.AddSingleton(sp => new SudrfCourtRequestPolicy(
     sp.GetRequiredService<IOptions<SudrfCourtRequestPolicyOptions>>(),
     sp.GetRequiredService<CourtSyncMetrics>()));
 builder.Services.AddHttpClient<ILegalEntityEnrichmentService, DadataLegalEntityEnrichmentService>();
-builder.Services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>();
+builder.Services.AddHttpClient<ISudrfCourtSyncService, SudrfCourtSyncService>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddHttpClient<IYandexDiskService, YandexDiskService>();
 builder.Services.Configure<PostalTrackingOptions>(builder.Configuration.GetSection("PostalTracking"));
 builder.Services.PostConfigure<PostalTrackingOptions>(options =>

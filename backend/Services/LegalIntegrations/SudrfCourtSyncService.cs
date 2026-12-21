@@ -147,12 +147,26 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             exception.GetType().Name);
     }
 
-    private async Task<string> ReadHtmlAsync(Uri uri, CancellationToken ct)
+    private async Task<string> ReadHtmlAsync(Uri uri, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? form = null, int redirects = 0)
     {
         using var response = await _requestPolicy.SendAsync(
             _httpClient,
-            () => new HttpRequestMessage(HttpMethod.Get, uri),
+            () => form is null ? new HttpRequestMessage(HttpMethod.Get, uri)
+                : new HttpRequestMessage(HttpMethod.Post, uri) { Content = new FormUrlEncodedContent(form) },
             ct);
+        if (response.StatusCode is (HttpStatusCode.MovedPermanently or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
+            && redirects < 3 && response.Headers.Location is { } location
+            && Uri.TryCreate(uri, location, out var next)
+            && string.Equals(next.IdnHost, uri.IdnHost, StringComparison.OrdinalIgnoreCase)
+            && (next.Scheme == uri.Scheme || next.Scheme == Uri.UriSchemeHttps)
+            && next.IsDefaultPort && next.UserInfo.Length == 0)
+        {
+            var resend = response.StatusCode is HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+            response.Dispose();
+            return await ReadHtmlAsync(next, ct, resend ? form : null, redirects + 1);
+        }
         if (!response.IsSuccessStatusCode)
         {
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -288,20 +302,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             ["list"] = "ON",
         };
 
-        using var response = await _requestPolicy.SendAsync(
-            _httpClient,
-            () => new HttpRequestMessage(HttpMethod.Post, modulesUri)
-            {
-                Content = new FormUrlEncodedContent(formValues),
-            },
-            ct);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new SudrfCourtSyncException($"Поиск на сайте суда вернул статус {(int)response.StatusCode}.");
-        }
-
-        var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-        return ResolveEncoding(response.Content.Headers.ContentType?.CharSet, bytes).GetString(bytes);
+        return await ReadHtmlAsync(modulesUri, ct, formValues);
     }
 
     public static SudrfCourtCaseData ParseCaseHtml(string html, Uri sourceUri, DateTime? nowUtc = null)
@@ -328,17 +329,20 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             GetValue(labelValues, "номер дела нижестоящего суда"),
             GetValue(labelValues, "номер дела в первой инстанции"));
         var sourceText = StripTags(html);
+        var instance = ResolveInstance(sourceUri, caseNumber, sourceText);
+        var explicitUid = FirstNotEmpty(
+            GetValue(labelValues, "уникальный идентификатор дела"),
+            GetValue(labelValues, "уникальный идентификатор дела (уид)"),
+            GetValue(labelValues, "уид"));
+        var milestones = ExtractPreviewMilestones(blocks, movements);
 
         return new SudrfCourtCaseData
         {
             SourceUrl = sourceUri.ToString(),
             CourtName = courtName,
             CaseNumber = caseNumber,
-            JudicialUid = FirstNotEmpty(
-                GetValue(labelValues, "уникальный идентификатор дела"),
-                GetValue(labelValues, "уид"),
-                GetValue(labelValues, "уин"),
-                ExtractJudicialUid(html)),
+            JudicialUid = FirstNotEmpty(NormalizeUid(explicitUid), explicitUid, GetValue(labelValues, "уин"), ExtractJudicialUid(html)),
+            HasExplicitUid = NormalizeUid(explicitUid) is not null,
             Category = category,
             JudgeName = judgeName,
             SecretaryName = FirstNotEmpty(
@@ -350,14 +354,15 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
                 GetValue(labelValues, "суд (судебный участок) первой инстанции"),
                 GetValue(labelValues, "нижестоящий суд")),
             LowerCourtCaseNumber = lowerCourtCaseNumber,
-            Instance = ResolveInstance(sourceUri, caseNumber, sourceText),
+            Instance = instance,
             ReceivedAt = ParseDate(GetValue(labelValues, "дата поступления")),
             DecisionAt = decisionAt,
             CaseOutcome = caseOutcome,
             NextHearingAt = nextHearing?.ScheduledAt,
             NextHearingPlace = nextHearing?.Place ?? string.Empty,
             MovementEvents = movements,
-            PreviewMilestones = ExtractPreviewMilestones(blocks, movements),
+            PreviewMilestones = milestones,
+            HigherCourt = ExtractHigherCourtHint(blocks, movements, instance, sourceUri),
             Participants = participants,
             CourtActs = courtActs,
         };
@@ -446,7 +451,8 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
                 var href = WebUtility.HtmlDecode(link.Groups["href"].Value);
                 if (!Uri.TryCreate(sourceUri, href, out var card)
                     || !string.Equals(card.IdnHost, sourceUri.IdnHost, StringComparison.OrdinalIgnoreCase)
-                    || card.Scheme is not ("http" or "https") || !card.IsDefaultPort || card.UserInfo.Length != 0
+                    || (card.Scheme != sourceUri.Scheme && card.Scheme != Uri.UriSchemeHttps)
+                    || !card.IsDefaultPort || card.UserInfo.Length != 0
                     || !string.Equals(ExtractQueryValue(card, "name_op"), "case", StringComparison.OrdinalIgnoreCase)
                     || (string.IsNullOrWhiteSpace(ExtractQueryValue(card, "case_id"))
                         && string.IsNullOrWhiteSpace(ExtractQueryValue(card, "_id"))))
@@ -488,7 +494,8 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             return false;
         }
 
-        if (!parsed.Host.EndsWith(".sudrf.ru", StringComparison.OrdinalIgnoreCase))
+        if (!parsed.IdnHost.EndsWith(".sudrf.ru", StringComparison.OrdinalIgnoreCase)
+            || !parsed.IsDefaultPort || parsed.UserInfo.Length != 0)
         {
             return false;
         }
@@ -643,6 +650,9 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
                 "регистрация жалобы (представления) в суде" or "регистрация жалобы в суде"
                     => "Зарегистрирована жалоба или представление",
                 "поступила апелляционная жалоба" => "Поступила апелляционная жалоба",
+                "поступила кассационная жалоба" => "Поступила кассационная жалоба",
+                "направлено в суд апелляционной инстанции" or "направлено в суд кассационной инстанции"
+                    => "Направлено в вышестоящую инстанцию",
                 "направлено в вышестоящую инстанцию" => "Направлено в вышестоящую инстанцию",
                 "возвращено из вышестоящей инстанции" => "Возвращено из вышестоящей инстанции",
                 _ => null,
@@ -1132,6 +1142,11 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
 
     private static string ResolveInstance(Uri sourceUri, string caseNumber, string pageText)
     {
+        if (CassationCaseNumberRegex().IsMatch(caseNumber))
+        {
+            return "cassation";
+        }
+
         if (AppealCaseNumberRegex().IsMatch(caseNumber))
         {
             return "appeal";

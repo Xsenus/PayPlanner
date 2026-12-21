@@ -24,6 +24,8 @@ public partial class CasesV2Controller
         => CaseEditTransaction.RunAsync(_db, User, id, async (clientCase, _) =>
         {
             if (!await HasCurrentCourtCheckActorAsync(ct)) return Unauthorized();
+            if (User.Identity?.AuthenticationType == "CourtSyncScheduler" && !IsScheduledCourtCheckAllowed(clientCase))
+                return Conflict(new { message = "Автоматическая проверка этого дела остановлена." });
             if (CourtCheckSource.Capture(clientCase) != expectedSource)
                 return Conflict(new { message = "Судебная привязка или результат проверки изменились. Обновите дело перед повторной проверкой." });
             return await write(clientCase);

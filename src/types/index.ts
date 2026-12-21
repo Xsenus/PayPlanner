@@ -1759,6 +1759,7 @@ export interface PublicWorkOrderApprovalDecision {
 }
 
 export interface ClientCaseCourtSyncRun {
+  higherCourtInstance?: string | null;
   clientCaseId: number;
   status: 'manual-check-recorded' | 'binding-required' | 'external-sync-completed' | 'external-sync-error' | string;
   hasCourtBinding: boolean;
@@ -1786,6 +1787,7 @@ export interface ClientCaseCourtSyncRun {
 }
 
 export interface ClientCaseCourtSyncRunRequest {
+  instance?: string;
   manualOnly?: boolean;
   comment?: string;
 }
@@ -1800,6 +1802,9 @@ export interface ClientCaseCourtSyncSearchRequest {
 }
 
 export interface ClientCaseCourtSyncSearchResult {
+  alreadyLinked?: boolean;
+  relatedSourceUrl?: string | null;
+  higherCourtMessage?: string | null;
   providerKey: string;
   sourceType: string;
   sourceUrl: string;
@@ -1825,6 +1830,7 @@ export interface ClientCaseCourtSyncDifference {
 }
 
 export interface ClientCaseCourtSyncBindRequest {
+  relatedSourceUrl?: string;
   instance?: string | null;
   providerKey?: string | null;
   sourceType?: string | null;
