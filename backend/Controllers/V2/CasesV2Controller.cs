@@ -9712,13 +9712,20 @@ public partial class CasesV2Controller : ControllerBase
                 actorName);
         }
 
+        // Simultaneous sittings in different courts are distinct. Only this card can
+        // supply the previous date or receive its rescheduling history and notification.
+        bool SameHearingSource(ClientCaseCourtEvent item)
+            => !ConflictingCourtSyncIdentity(item.CourtInstance, courtData.Instance)
+                && (!string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                    || IsCurrentCourtSyncSource(item.SourceUrl));
+
         if (nextHearingRescheduled && nextHearingAt.HasValue
             && !createdEvents.Concat(updatedEvents).Any(item =>
                 item.ScheduledAt == nextHearingAt.Value
                 && (string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     || item.Title.Contains("заседан", StringComparison.OrdinalIgnoreCase)))
             && !existingEvents.Any(item =>
-                item.ScheduledAt == nextHearingAt.Value
+                SameHearingSource(item) && item.ScheduledAt == nextHearingAt.Value
                 && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(item.MovementStatus, "archived", StringComparison.OrdinalIgnoreCase)))
         {
@@ -9757,7 +9764,7 @@ public partial class CasesV2Controller : ControllerBase
         if (nextHearingRescheduled && previousNextHearingAt.HasValue && nextHearingAt.HasValue)
         {
             var movedHearings = existingEvents
-                .Where(item => string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                .Where(item => SameHearingSource(item) && string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(item.MovementStatus, "archived", StringComparison.OrdinalIgnoreCase)
                     && item.ScheduledAt == nextHearingAt.Value)
@@ -9766,7 +9773,7 @@ public partial class CasesV2Controller : ControllerBase
             {
                 var movedHearing = movedHearings[0];
                 var oldHearing = existingEvents.FirstOrDefault(item =>
-                    string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
+                    SameHearingSource(item) && string.Equals(item.SourceType, "sudrf", StringComparison.OrdinalIgnoreCase)
                     && string.Equals(item.EventType, CourtSyncNormalization.EventTypes.Hearing, StringComparison.OrdinalIgnoreCase)
                     && item.ScheduledAt == previousNextHearingAt.Value);
                 movedHearing.PreviousScheduledAt = previousNextHearingAt.Value;

@@ -253,6 +253,113 @@ public partial class CasesV2ControllerTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CourtCore_PrimaryRescheduleDoesNotAdoptConcurrentAppealAtSameTime(bool includeMovement)
+    {
+        await using var db = await SqliteTestContextFactory.CreateAsync();
+        await using var other = new CourtSearchContextFactory(db).CreateDbContext();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var oldTime = DateTime.UtcNow.Date.AddDays(20).AddHours(10);
+        var newTime = oldTime.AddDays(7);
+        const string primaryRoom = "Зал первой инстанции";
+        var appeal = new ClientCaseCourtEvent
+        {
+            ClientCaseId = clientCase.Id,
+            CourtInstance = "appeal",
+            Title = "Судебное заседание",
+            Courtroom = "Зал апелляции",
+            ScheduledAt = newTime,
+            SourceType = "sudrf",
+            SourceUrl = "https://court.test/appeal",
+            ExternalKey = "appeal-at-new-time",
+            SourceCheckedAt = DateTime.UtcNow
+        };
+        Assert.NotEqual(clientCase.CourtUrl, appeal.SourceUrl);
+        int[] appealTaskIds = [];
+        var reads = 0;
+        var provider = new CourtCoreProvider(async () =>
+        {
+            if (++reads == 1) return;
+            Assert.Null(db.Database.CurrentTransaction);
+            other.ClientCaseCourtEvents.Add(appeal);
+            await other.SaveChangesAsync();
+            Assert.True(await ClientCaseDeadlineTaskSyncService.SyncInstanceHearingsAsync(
+                other, clientCase.Id, "appeal", appeal.SourceUrl, user.Id, user.FullName, default));
+            appealTaskIds = await other.TaskJournalItems.AsNoTracking()
+                .Where(task => task.Type == "courtHearing" && task.Status == "new" && task.Description!.Contains(appeal.Courtroom))
+                .OrderBy(task => task.Id).Select(task => task.Id).ToArrayAsync();
+            Assert.Equal(2, appealTaskIds.Length);
+        })
+        {
+            Response = binding => new SudrfCourtCaseData
+            {
+                SourceUrl = binding.SourceUrl,
+                Instance = "first",
+                CourtName = clientCase.CourtName,
+                CaseNumber = clientCase.CourtCaseNumber,
+                NextHearingAt = reads == 1 ? oldTime : newTime,
+                NextHearingPlace = primaryRoom,
+                MovementEvents = reads == 1 || includeMovement
+                    ? [new() { Title = "Судебное заседание", ScheduledAt = reads == 1 ? oldTime : newTime, Place = primaryRoom }]
+                    : []
+            }
+        };
+        var first = await ReadPrimaryAsync();
+        Assert.Equal(oldTime, first.NextHearingAt);
+        var original = await db.ClientCaseCourtEvents.AsNoTracking().SingleAsync();
+        Assert.Equal(oldTime, original.ScheduledAt);
+        Assert.Equal(clientCase.CourtUrl, original.SourceUrl);
+        var second = await ReadPrimaryAsync();
+        Assert.Equal(2, reads);
+        Assert.Equal(newTime, second.NextHearingAt);
+        var events = await db.ClientCaseCourtEvents.AsNoTracking().ToArrayAsync();
+        Assert.Equal("archived", Assert.Single(events, row => row.Id == original.Id).MovementStatus);
+        var atNewTime = events.Where(row => row.ScheduledAt == newTime).ToArray();
+        Assert.Equal(2, atNewTime.Length);
+        var moved = Assert.Single(atNewTime, row => row.CourtInstance == "first");
+        Assert.Equal(clientCase.CourtUrl, moved.SourceUrl);
+        Assert.Equal(primaryRoom, moved.Courtroom);
+        Assert.Equal("scheduled", moved.MovementStatus);
+        Assert.Equal(oldTime, moved.PreviousScheduledAt);
+        Assert.False(moved.PreviousAllDay);
+        var concurrent = Assert.Single(atNewTime, row => row.Id == appeal.Id);
+        Assert.Equal("appeal", concurrent.CourtInstance);
+        Assert.Equal(appeal.SourceUrl, concurrent.SourceUrl);
+        Assert.Equal(appeal.ExternalKey, concurrent.ExternalKey);
+        Assert.Equal(appeal.Courtroom, concurrent.Courtroom);
+        Assert.Equal("scheduled", concurrent.MovementStatus);
+        Assert.Null(concurrent.PreviousScheduledAt);
+        Assert.Null(concurrent.PreviousAllDay);
+        var history = await db.ClientCaseCourtEventHistory.AsNoTracking().SingleAsync(row => row.Action == "rescheduled");
+        Assert.Equal(moved.Id, history.ClientCaseCourtEventId);
+
+        var tasks = await db.TaskJournalItems.AsNoTracking()
+            .Where(task => task.Type == "courtHearing" && task.Status == "new").OrderBy(task => task.Id).ToArrayAsync();
+        Assert.Equal(4, tasks.Length);
+        Assert.Equal(appealTaskIds, tasks.Where(task => task.Description!.Contains(appeal.Courtroom, StringComparison.Ordinal))
+            .Select(task => task.Id).ToArray());
+        foreach (var hearing in atNewTime)
+        {
+            var pair = tasks.Where(task => task.Description!.Contains(hearing.Courtroom, StringComparison.Ordinal)).ToArray();
+            Assert.Equal(2, pair.Length);
+            var preparation = Assert.Single(pair, task => task.DueAt == newTime.AddDays(-3));
+            var attendance = Assert.Single(pair, task => task.DueAt == newTime);
+            Assert.Contains($"case-deadline:court-event-{hearing.Id}", JsonSerializer.Deserialize<string[]>(preparation.TagsJson)!);
+            Assert.Contains($"case-deadline:attendance-court-event-{hearing.Id}", JsonSerializer.Deserialize<string[]>(attendance.TagsJson)!);
+        }
+
+        async Task<CasesV2Controller.ClientCaseCourtSyncRunDto> ReadPrimaryAsync()
+        {
+            var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtCoreNotifications(db), new CourtCoreRealtime(db));
+            var result = await controller.RunCourtSync(clientCase.Id, null, default);
+            var outcome = Assert.IsType<CasesV2Controller.ClientCaseCourtSyncRunDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal("external-sync-completed", outcome.Status);
+            return outcome;
+        }
+    }
+
+    [Theory]
     [InlineData("missing", true)]
     [InlineData("replaced", true)]
     [InlineData("cancelled-reappears", true)]
@@ -668,6 +775,7 @@ public partial class CasesV2ControllerTests
     private sealed class CourtCoreProvider(Func<Task> whileWaiting, string hearingPlace = "") : ICourtSyncProviderRegistry, ICourtSyncCaseReader
     {
         private readonly DateTime observedAt = DateTime.UtcNow;
+        public Func<CourtSyncCaseBinding, SudrfCourtCaseData>? Response { get; init; }
         public string Key => "test";
         public string Label => "Синтетический суд";
         public string SourceType => "test";
@@ -680,6 +788,7 @@ public partial class CasesV2ControllerTests
         public async Task<SudrfCourtCaseData> ReadCaseAsync(CourtSyncCaseBinding binding, CancellationToken ct)
         {
             await whileWaiting();
+            if (Response is not null) return Response(binding);
             return new SudrfCourtCaseData
             {
                 SourceUrl = binding.SourceUrl,
