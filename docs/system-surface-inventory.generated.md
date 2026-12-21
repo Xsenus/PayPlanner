@@ -10,7 +10,7 @@
 - HTTP endpoints: 1108; с прямой тестовой связью: 819.
 - HTTP endpoints с точной ссылкой из документации: 309; критичных без такой ссылки: 594.
 - Критичных endpoints без прямой тестовой связи: 239.
-- Реальных HTML-форм: 38; с найденной тестовой связью: 24.
+- Реальных HTML-форм: 38; с найденной тестовой связью: 25.
 - Фоновых сервисов: 39; с найденной тестовой связью: 30.
 - Исходящих HTTP-интеграций: 13; с найденной тестовой связью: 13.
 
@@ -90,7 +90,7 @@
 | CasePostalJournal | src/components/Cases/CasePostalJournal.tsx | 187 | да | docs/case-journals-2026-12-12.md |
 | CaseTaskConversation | src/components/Cases/CaseTaskConversation.tsx | 421 | да | нет |
 | CaseYandexFolderBindingForm | src/components/Cases/CaseYandexFolderBindingForm.tsx | 110 | нет | нет |
-| CaseYandexFolderPanel | src/components/Cases/CaseYandexFolderPanel.tsx | 74 | нет | нет |
+| CaseYandexFolderPanel | src/components/Cases/CaseYandexFolderPanel.tsx | 74 | да | нет |
 | ClientDetail | src/components/Clients/ClientDetail.tsx | 6386 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/advance-allocation-recovery-checkpoint-2026-10-31.md, docs/advance-review-batch-checkpoint-2026-10-31.md, docs/advance-review-cursor-checkpoint-2026-10-31.md, docs/advance-review-monitor-checkpoint-2026-10-31.md, docs/balance-application-durable-flow-checkpoint-2026-10-31.md, docs/balance-application-idempotency-checkpoint-2026-10-31.md, docs/balance-application-recovery-ui-checkpoint-2026-10-31.md, docs/claude-handoff-for-codex-review-2026-10-12.md, docs/company-branches-ui-checkpoint-2026-10-30.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/company-settings-authority-checkpoint-2026-10-31.md, docs/compensated-payment-writers-checkpoint-2026-10-31.md, docs/development-client-detail-visual-2026-10-24.md, docs/development-performance-audit-2026-10-23.md, docs/development-roadmap-release-integration-2026-10-28.md, docs/full-project-audit-2026-06-10.md, docs/invoice-cancellation-credit-checkpoint-2026-10-31.md, docs/invoice-cancellation-history-checkpoint-2026-10-31.md, docs/invoice-reconciliation-boundary-checkpoint-2026-10-31.md, docs/invoice-remainder-writers-checkpoint-2026-10-31.md, docs/money-invoice-allocation-boundary-checkpoint-2026-10-31.md, docs/payment-advance-history-checkpoint-2026-10-31.md, docs/payment-balance-ownership-checkpoint-2026-10-31.md, docs/payment-create-financial-boundary-checkpoint-2026-10-31.md, docs/payment-overdue-delivery-checkpoint-2026-10-31.md, docs/payment-overdue-writer-checkpoint-2026-10-31.md, docs/payment-writer-balance-boundary-checkpoint-2026-10-31.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md, docs/payplanner-source-review-2026-11-11.md, docs/payplanner-visual-comparison-2026-10-23.md, docs/payplanner-work-order-2026-10-21.md, docs/remainder-financial-identity-checkpoint-2026-10-31.md, docs/service-balance-credit-guard-checkpoint-2026-10-31.md, docs/unused-frontend-candidates-2026-06-10.md, docs/versioned-payment-structure-checkpoint-2026-10-31.md, docs/versioned-payment-writers-checkpoint-2026-10-31.md |
 | ClientModal | src/components/Clients/ClientModal.tsx | 305 | да | docs/action-map-pay-32-individual-client-2026-10-12.md, docs/claude-yougile-ui-development-spec-2026-10-10.md, docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/payplanner-access-security-roadmap-2026-10-14.md, docs/payplanner-company-roadmap-2026-10-14.md |
 | ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx | 297 | нет | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
@@ -123,7 +123,6 @@
 | Компонент | Файл:строка | Документация |
 | --- | --- | --- |
 | CaseYandexFolderBindingForm | src/components/Cases/CaseYandexFolderBindingForm.tsx:110 | нет |
-| CaseYandexFolderPanel | src/components/Cases/CaseYandexFolderPanel.tsx:74 | нет |
 | ContractCreatePage | src/components/Contracts/ContractCreatePage.tsx:297 | docs/full-project-audit-2026-06-10.md, docs/unused-frontend-candidates-2026-06-10.md |
 | ContractTerminationDialog | src/components/Contracts/ContractTerminationDialog.tsx:391 | нет |
 | LateReceiptCreditDialog | src/components/Money/LateReceiptCreditDialog.tsx:75 | нет |

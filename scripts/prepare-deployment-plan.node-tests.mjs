@@ -659,7 +659,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.991', release991InstalledRevision, '1.14.992', '2026-12-20-payplanner-calendar-chat', 2, 274],
   ['1.14.992', release992InstalledRevision, '1.14.993', '2026-12-21-payplanner-contracts-court-planning-post', 4, 274],
   ['1.14.993', release993InstalledRevision, '1.14.994', '2026-12-21-payplanner-court-automation', 4, 274],
-  ['1.14.994', release994InstalledRevision, '1.14.995', '2026-12-21-payplanner-schedule-invoice', 3, 274],
+  ['1.14.994', release994InstalledRevision, '1.14.995', '2026-12-21-payplanner-schedule-invoice', 4, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
