@@ -236,7 +236,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
             }
             var taskDeadline = deadline.TaskType == "courtHearing" && !deadline.IsAttendance
                 && activeTask is not null
-                && (activeTask.DueAt != dueAt || activeTask.Title == RescheduledHearingTaskTitle
+                && ((item.LastHearingMetadata is { } previous
+                        ? previous != HearingMetadata(deadline)
+                        : activeTask.DueAt != dueAt)
+                    || (activeTask.Title == RescheduledHearingTaskTitle && UsesAutomaticHearingTitle(activeTask))
                     || activeTask.Description?.EndsWith($"Контроль: {RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true
                     || activeTask.Description?.Contains($"\n{RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true)
                     ? deadline with { Title = RescheduledHearingTaskTitle }
@@ -654,8 +657,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
     }
 
     private static bool UsesAutomaticHearingTitle(TaskJournalItem task)
-        => task.Title is AttendanceTitle or "Подготовиться к заседанию" or RescheduledHearingTaskTitle
-            || task.Description?.EndsWith($"Контроль: {task.Title}.", StringComparison.Ordinal) == true;
+        => task.Description is { } description && (description.StartsWith("Контроль: ", StringComparison.Ordinal)
+                || description.Contains("\nКонтроль: ", StringComparison.Ordinal))
+            ? description.EndsWith($"Контроль: {task.Title}.", StringComparison.Ordinal)
+            : task.Title is AttendanceTitle or "Подготовиться к заседанию" or RescheduledHearingTaskTitle;
 
     private static string BuildTaskTitle(ClientCase clientCase, CaseOwner owner, CaseDeadline deadline)
     {

@@ -166,7 +166,7 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             ct);
 
         var requestedInstance = request.Instance?.Trim().ToLowerInvariant();
-        if (courtData.Instance != "unknown" && requestedInstance is ("first" or "appeal" or "cassation") && courtData.Instance != requestedInstance)
+        if (courtData.Instance != "unknown" && requestedInstance is ("first" or "appeal" or "cassation" or "supreme") && courtData.Instance != requestedInstance)
         {
             throw new SudrfCourtSyncException("По указанной ссылке найдена карточка другой инстанции. Укажите сайт суда выбранной инстанции.");
         }

@@ -776,7 +776,7 @@ public partial class CasesV2ControllerTests
     {
         private readonly DateTime observedAt = DateTime.UtcNow;
         public Func<CourtSyncCaseBinding, SudrfCourtCaseData>? Response { get; init; }
-        public string Key => "test";
+        public string Key { get; init; } = "test";
         public string Label => "Синтетический суд";
         public string SourceType => "test";
         public int SchemaVersion => 1;

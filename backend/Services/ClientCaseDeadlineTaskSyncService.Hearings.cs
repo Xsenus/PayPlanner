@@ -40,6 +40,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
     {
         public CaseDeadline Deadline { get; } = deadline;
         public TaskJournalItem? Generated { get; } = generated;
+        public string? LastHearingMetadata { get; init; }
         public TaskJournalItem? Existing { get; set; }
         public List<TaskJournalItem> Candidates { get; } = [];
         public Dictionary<int, PlannedTask> Reassignments { get; } = [];
@@ -129,10 +130,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
             .Select(task => (Task: task, Tags: DeserializeList(task.TagsJson))).ToArray();
         var byTag = tagged.SelectMany(row => row.Tags.Select(tag => (tag, row.Task)))
             .ToLookup(row => row.tag, row => row.Task, StringComparer.OrdinalIgnoreCase);
-        var closedIds = generated.Where(task => task.Type == "courtHearing" && ClosedTaskStatuses.Contains(task.Status))
+        // Open preparations also need their last hearing instant when the lead time changes.
+        var hearingIds = generated.Where(task => task.Type == "courtHearing" && (!readOnly || ClosedTaskStatuses.Contains(task.Status)))
             .Select(task => task.Id).ToArray();
-        var closedSources = closedIds.Length == 0 ? new Dictionary<int, string?>()
-            : await db.TaskJournalItems.AsNoTracking().Where(task => closedIds.Contains(task.Id))
+        var hearingSources = hearingIds.Length == 0 ? new Dictionary<int, string?>()
+            : await db.TaskJournalItems.AsNoTracking().Where(task => hearingIds.Contains(task.Id))
                 .Select(task => new
                 {
                     task.Id,
@@ -152,7 +154,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     return task.DueAt == NormalizeDueAt(deadline.DueAt!.Value, deadline.DateOnly);
                 if (task.Status == "cancelled" && task.Result is CancelledHearingResult or DuplicateHearingResult)
                     return false; // A restored court source may require new work.
-                return closedSources.GetValueOrDefault(task.Id) is { } source
+                return hearingSources.GetValueOrDefault(task.Id) is { } source
                     ? source == (metadata ??= HearingMetadata(deadline))
                     : MatchesLegacyHearing(task, deadline);
             }
@@ -177,6 +179,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
             var generatedTask = tasks.FirstOrDefault();
             var slot = new PlannedTask(deadline, generatedTask)
             {
+                LastHearingMetadata = generatedTask is null ? null : hearingSources.GetValueOrDefault(generatedTask.Id),
                 Protected = deadline.TaskType == "courtHearing" && generatedTask is not null
                     && !ClosedTaskStatuses.Contains(generatedTask.Status) && Protected(generatedTask),
             };

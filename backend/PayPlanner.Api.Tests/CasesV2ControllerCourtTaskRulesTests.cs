@@ -105,6 +105,44 @@ public partial class CasesV2ControllerTests
         Assert.Equal(2, await db.TaskJournalItems.CountAsync());
     }
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2, true)]
+    public async Task HearingTitles_CompareHearingInsteadOfPreparationDeadline(int shiftDays, bool moved)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        await fixture.Sync();
+        var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt != fixture.HearingAt);
+        fixture.Case.NextHearingAt = fixture.HearingAt.AddDays(shiftDays);
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = CourtTaskSettings.Key,
+            Value = new CourtTaskSettings { PreparationDays = 5 }.Serialize(),
+        });
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        Assert.Equal(fixture.HearingAt.AddDays(shiftDays - 5), preparation.DueAt);
+        Assert.Equal(moved, preparation.Title.Contains("(ПЕРЕНОС)", StringComparison.Ordinal));
+        Assert.False(await fixture.Sync());
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
+    }
+
+    [Fact]
+    public async Task HearingTitles_PreserveManualLegacyPhraseWithDifferentControlCaption()
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        await fixture.Sync();
+        var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt != fixture.HearingAt);
+        preparation.Title = "Подготовиться к заседанию";
+        fixture.Case.CourtCaseNumber = "2-55/2026";
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        Assert.False(await fixture.Sync());
+    }
+
     public class HearingAssignmentNotifications : DispatchProxy
     {
         public PaymentContext Db { get; set; } = null!;
@@ -767,8 +805,8 @@ public partial class CasesV2ControllerTests
     {
         await using var db = await CreateContextAsync();
         var fixture = await SeedCourtTaskRules(db);
-        fixture.Case.CourtEvents.Add(new() { Title = "Суд А", ScheduledAt = fixture.HearingAt });
-        fixture.Case.CourtEvents.Add(new() { Title = "Суд Б", ScheduledAt = fixture.HearingAt });
+        fixture.Case.CourtEvents.Add(new() { Title = "Суд А", ScheduledAt = fixture.HearingAt, CourtCaseNumber = "2-41/2026" });
+        fixture.Case.CourtEvents.Add(new() { Title = "Суд Б", ScheduledAt = fixture.HearingAt, CourtCaseNumber = "2-42/2026" });
         var due = kind == "attendance" ? fixture.HearingAt : fixture.HearingAt.AddDays(-3);
         var manual = fixture.Manual(due);
         db.TaskJournalItems.Add(manual);
@@ -809,6 +847,9 @@ public partial class CasesV2ControllerTests
         Assert.Contains($"case-deadline:{other.Key}", updated.TagsJson);
         Assert.DoesNotContain($"case-deadline:{target.Key}", updated.TagsJson);
         Assert.Contains(other.SourceTitle, updated.Description);
+        Assert.NotEqual(target.CourtCaseNumber, other.CourtCaseNumber);
+        Assert.EndsWith($"ДЕЛО №{other.CourtCaseNumber}", updated.Title);
+        Assert.Equal(initialManual.Title, afterLink.Title);
         Assert.Equal(initialHistory + (swap ? 1 : 0),
             await db.TaskJournalComments.CountAsync(comment => comment.TaskJournalItemId == generated.Id));
         var linked = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == manual.Id);

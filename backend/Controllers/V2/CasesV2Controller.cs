@@ -9161,20 +9161,23 @@ public partial class CasesV2Controller : ControllerBase
         }
         catch (SudrfCourtSyncException ex) { syncError = ex.Message; }
         ct.ThrowIfCancellationRequested();
-        if (request?.ConfirmedInstance is not null && courtData is null)
-            return Conflict(new { message = "Не удалось повторно проверить судебную карточку. Повторите поиск перед привязкой." });
         var manualInstance = courtData?.Instance == "unknown";
-        if (manualInstance && courtData is not null)
+        if (manualInstance || request?.ConfirmedInstance is not null)
         {
+            if (courtData is null)
+                return Conflict(new { message = "Не удалось повторно проверить судебную карточку. Повторите поиск перед привязкой." });
             if (request is null || request.Instance != normalizedInstance || request.ConfirmedInstance != normalizedInstance
                 || !string.Equals(sourceUrl, courtData.SourceUrl, StringComparison.Ordinal)
                 || NormalizeOptional(request.CourtCaseNumber) != NormalizeOptional(courtData.CaseNumber)
                 || judicialUid != NormalizeOptional(courtData.JudicialUid))
-                return Conflict(new { message = "Сайт суда не подтвердил инстанцию. Повторите поиск и подтвердите выбор для этой карточки." });
+                return Conflict(new { message = "Карточка изменилась или инстанция не подтверждена. Повторите поиск и подтвердите выбор для этой карточки." });
+        }
+        if (manualInstance && courtData is not null)
+        {
             // Never mutate the shared provider cache when applying a user's choice.
             courtData = courtData with { Instance = normalizedInstance, HigherCourt = null };
         }
-        if (courtData is not null && provider.Key == "sudrf" && normalizedInstance is ("first" or "appeal" or "cassation")
+        if (courtData is not null && provider.Key == "sudrf"
             && NormalizeCourtInstance(courtData.Instance) != normalizedInstance)
         {
             return Conflict(new { message = "Ссылка ведёт на карточку другой судебной инстанции. Выберите соответствующую инстанцию перед привязкой." });
