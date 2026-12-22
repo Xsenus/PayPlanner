@@ -210,6 +210,162 @@ class PhonebookPublicationTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), OLD_BOOK)
 
 
+class ManualPhonebookTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.private = self.base / "private"
+        self.private.mkdir(mode=0o700)
+        self.site = self.base / "site"
+        self.site.mkdir()
+        self.target = self.site / "RemotePhonebook.xml"
+        self.target.write_bytes(OLD_DIRECTORY)
+
+    def snapshot_args(self, snapshot, expected_current, expected_snapshot):
+        return ["--apply-snapshot", "--target", str(self.target), "--site-root", str(self.site),
+                "--private-dir", str(self.private), "--snapshot", str(snapshot),
+                "--expected-current", expected_current, "--expected-snapshot", expected_snapshot]
+
+    def execute(self, args):
+        stdout = StringIO()
+        with (patch.object(sys, "argv", ["publisher", *args]), redirect_stdout(stdout),
+              patch.object(phonebook, "fetch_export", side_effect=AssertionError("manual mode must stay offline"))):
+            code = phonebook.main()
+        return code, json.loads(stdout.getvalue())
+
+    def test_compare_keeps_equivalent_formats_and_reports_clean_and_ambiguous_changes(self):
+        before = [
+            phonebook.contact_record("Анна", ["8 (912) 000-00-01"], "before:1"),
+            phonebook.contact_record("Старое имя", ["89120000002"], "before:2"),
+            phonebook.contact_record("Прежний", ["+79120000003"], "before:3"),
+            phonebook.contact_record("Общий", ["+79120000004"], "before:4"),
+            phonebook.contact_record("Общий", ["+79120000004"], "before:5"),
+        ]
+        after = [
+            phonebook.contact_record("Анна", ["+79120000001"], "after:1"),
+            phonebook.contact_record("Новое имя", ["+79120000002"], "after:2"),
+            phonebook.contact_record("Новичок", ["+441000000001"], "after:3"),
+            phonebook.contact_record("Общий", ["89120000004", "+79120000005"], "after:4"),
+        ]
+        result = phonebook.compare_contacts(before, after)
+        self.assertEqual(result["matches"], [{"before": 0, "after": 0}])
+        self.assertEqual(result["representationChanged"], result["matches"])
+        self.assertEqual(result["changed"], [{"before": 1, "after": 1}])
+        self.assertEqual(result["added"], [2])
+        self.assertEqual(result["removed"], [2])
+        self.assertEqual([row["before"] for row in result["ambiguous"]], [3, 4])
+        self.assertEqual(result["lostPhones"], [{"before": 2, "keys": ["79120000003"]}])
+        self.assertEqual(phonebook.duplicate_contacts(before)["identical"], [[3, 4]])
+        self.assertEqual(phonebook.phone_key("00877"), "00877")
+        self.assertNotEqual(phonebook.phone_key("+441000000001"), phonebook.phone_key("441000000001"))
+
+    def test_compare_workbook_and_two_group_crm_export_without_overwriting_live_or_exposing_contacts(self):
+        from openpyxl import Workbook
+
+        current = OLD_DIRECTORY.replace(
+            b"</DirectoryEntry></YealinkIPPhoneDirectory>",
+            b"<Telephone>+79120000006</Telephone><Telephone>89120000007</Telephone></DirectoryEntry>"
+            b"<DirectoryEntry><Name>Shared old</Name><Telephone>89120000006</Telephone></DirectoryEntry>"
+            b"</YealinkIPPhoneDirectory>",
+        )
+        self.target.write_bytes(current)
+        excel = self.private / "old.xlsx"
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Контакты"
+        sheet.append(["Имя", "Рабочий", "Мобильный"])
+        sheet.append(["Старый", 89120000003, None])
+        sheet.append([None, None, None])
+        sheet.append(["Анна & Партнёры", None, "+7 912 000 00 04"])
+        workbook.save(excel)
+        workbook.close()
+        crm = self.private / "crm.xml"
+        crm.write_text(
+            '<YealinkIPPhoneBook><Title>CRM</Title><Menu Name="КЛИЕНТЫ">'
+            '<Unit Name="Анна &amp; Партнёры" Phone1="79120000004"/></Menu><Menu Name="СТОРОННИЕ">'
+            '<Unit Name="Добавленный" Phone1="123"/></Menu></YealinkIPPhoneBook>', encoding="utf-8",
+        )
+        output = self.private / "review"
+        args = ["--compare", "--target", str(self.target), "--excel", str(excel), "--sheet", "Контакты",
+                "--name-column", "Имя", "--phone-column", "Рабочий", "--phone-column", "Мобильный",
+                "--crm-xml", str(crm), "--private-dir", str(self.private), "--site-root", str(self.site),
+                "--output-dir", str(output), "--candidate-source", "crm", "--dual-ru-numbers"]
+        code, report = self.execute(args)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["counts"], dict(excel=2, current=2, crm=2, candidate=2))
+        self.assertEqual(report["comparisons"]["currentToCandidate"]["removed"], 2)
+        self.assertEqual(report["comparisons"]["currentToCandidate"]["lostPhones"], 2)
+        self.assertEqual(report["comparisons"]["currentToCandidate"]["lostUniquePhones"], 3)
+        self.assertNotIn("Анна", str(report))
+        self.assertEqual(self.target.read_bytes(), current)
+        self.assertEqual((output / "previous-book.xml").read_bytes(), current)
+        candidate_data = (output / "candidate-book.xml").read_bytes()
+        self.assertEqual(hashlib.sha256(candidate_data).hexdigest(), report["sha256"])
+        candidate = ET.fromstring(candidate_data)
+        self.assertEqual(candidate.findtext("Title"), "Office")
+        self.assertEqual([item.text for item in candidate.findall("DirectoryEntry/Telephone")],
+                         ["89120000004", "+79120000004", "123"])
+        details = json.loads((output / "comparison.private.json").read_text(encoding="utf-8"))
+        self.assertEqual(details["records"]["excel"][1]["location"], "excel:4")
+        self.assertEqual(self.execute(args)[0], 1)
+        self.assertEqual((output / "candidate-book.xml").read_bytes(), candidate_data)
+        args[args.index("--output-dir") + 1] = str(self.site / "public-report")
+        self.assertEqual(self.execute(args)[1]["error"], "comparison_output_must_be_inside_private_directory")
+        self.assertFalse((self.site / "public-report").exists())
+        args[args.index("--private-dir") + 1] = str(self.site)
+        self.assertEqual(self.execute(args)[1]["error"], "private_directory_invalid")
+        self.assertFalse((self.site / "public-report").exists())
+        self.assertEqual(self.target.read_bytes(), current)
+
+    def test_dual_numbers_fail_before_output_when_menu_contact_exceeds_six_slots(self):
+        root, menu = phonebook.destination_layout(OLD_BOOK)
+        row = phonebook.contact_record("Тест", [f"7912000000{i}" for i in range(4)], "excel:2")
+        with self.assertRaisesRegex(phonebook.PublishError, "comparison_candidate_phone_slots_exceeded:excel:2"):
+            phonebook.render_candidate(root, menu, [row], [], True)
+
+    def test_snapshot_applies_exact_bytes_backs_up_and_restores_without_refetching(self):
+        original = self.target.read_bytes()
+        prepared = original.replace(b"Old", b"New")
+        snapshot = self.private / "reviewed.xml"
+        snapshot.write_bytes(prepared)
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(prepared).hexdigest()
+        code, result = self.execute(self.snapshot_args(snapshot, old_hash, new_hash))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.target.read_bytes(), prepared)
+        saved = self.private / f"previous-{old_hash}.xml"
+        self.assertEqual(saved.read_bytes(), original)
+        code, result = self.execute(self.snapshot_args(saved, new_hash, old_hash))
+        self.assertEqual(code, 0, result)
+        self.assertEqual(self.target.read_bytes(), original)
+
+    def test_snapshot_outside_private_directory_is_rejected_before_publication(self):
+        outside = self.site / "another.xml"
+        outside.write_bytes(OLD_DIRECTORY)
+        digest = hashlib.sha256(OLD_DIRECTORY).hexdigest()
+        code, report = self.execute(self.snapshot_args(outside, digest, digest))
+        self.assertEqual(code, 1)
+        self.assertEqual(report["error"], "snapshot_or_target_outside_expected_directory")
+        self.assertEqual(self.target.read_bytes(), OLD_DIRECTORY)
+        self.assertEqual(list(self.private.glob("previous-*.xml")), [])
+
+    def test_snapshot_refuses_drift_candidate_tampering_and_bad_format(self):
+        old_hash = hashlib.sha256(OLD_DIRECTORY).hexdigest()
+        snapshot = self.private / "reviewed.xml"
+        snapshot.write_bytes(OLD_BOOK)
+        next_hash = hashlib.sha256(OLD_BOOK).hexdigest()
+        for current, candidate, error in (
+            ("0" * 64, next_hash, "current_sha256_mismatch"),
+            (old_hash, "0" * 64, "snapshot_sha256_mismatch"),
+            (old_hash, next_hash, "snapshot_format_mismatch"),
+        ):
+            with self.subTest(error=error):
+                self.assertEqual(self.execute(self.snapshot_args(snapshot, current, candidate))[1]["error"], error)
+                self.assertEqual(self.target.read_bytes(), OLD_DIRECTORY)
+                self.assertEqual(list(self.private.glob("previous-*.xml")), [])
+
+
 class PhonebookDownloadTests(unittest.TestCase):
     def test_rejects_insecure_or_credential_bearing_urls(self):
         for url in (SOURCE.replace("https:", "http:"), SOURCE + "/secret", SOURCE + "?secret=x",

@@ -22,7 +22,7 @@ else if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
     const directory = join(process.env.LOCALAPPDATA, 'npm-cache', '_npx', entry, 'node_modules', '@playwright', 'cli');
     try {
       const metadata = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
-      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.22') {
+      if (metadata.name === '@playwright/cli' && metadata.version === '0.1.23') {
         cliPath = join(directory, metadata.bin['playwright-cli']); break;
       }
     } catch (cause) { if (cause.code !== 'ENOENT') throw cause; }
@@ -31,7 +31,7 @@ else if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
 assert.ok(cliPath, 'An already installed Playwright CLI is required.');
 const metadata = JSON.parse(await readFile(join(dirname(cliPath), 'package.json'), 'utf8'));
 assert.equal(metadata.name, '@playwright/cli');
-assert.equal(metadata.version, '0.1.22');
+assert.equal(metadata.version, '0.1.23');
 assert.equal(resolve(cliPath), resolve(dirname(cliPath), metadata.bin['playwright-cli']));
 const channel = process.env.CASE_RETIREMENT_BROWSER ?? (process.platform === 'win32' ? 'msedge' : 'chrome');
 assert.ok(['msedge', 'chrome'].includes(channel));

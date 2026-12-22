@@ -92,6 +92,7 @@ if current_baseline:
         'e9fbf827844451d0f3cbafc27d3f4e59ee1ad080':'6fb04e50a13ebc442a8bd494f7ba165a4dac3ffafcfd5c333fb8b253b436b36e',
         'bb0d3ee40d888e0275d4d22f1d819fb8dda4d05d':'ac4668595b2d6cea3f4d9d51518ed7f9003c7bc77a95bf4a537c8c47396bcf54',
         '6917f53b1bb7dfaf4c37f5022e500215901ef5ac':'bcd9261052da40456699cb2ca746bfa0223c861adbbaed0f1f5f00af2a463161',
+        'fc809afec7489199ee8e3551732490f2bfe73b1e':'cf31d10e87904d425882b183b2b23e46ebc418f5f495fa87de8887501c4788a8',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -152,6 +153,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='77cf2a9fb1d8fd3b2b6e0a0fc81c785a745e309a6fd744c206adf9deaec0273a','Wrong 992 rollback archive')
     if old=='6917f53b1bb7dfaf4c37f5022e500215901ef5ac':
         need(check['rollbackSha256']=='44c6661b54a7b617b75f65f57be84194f326c23b9309411a9976f4ea12c91286','Wrong 993 rollback archive')
+    if old=='fc809afec7489199ee8e3551732490f2bfe73b1e':
+        need(check['rollbackSha256']=='1d38cac035c145bdbcfd753f03e6dbc53dde7ebc007add3d9a7d13d5ea93e9e3','Wrong 994 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
     if 'retainedDeltaCoverage' in h:
         need(indices=={0,2},'Unexpected extra coverage')
@@ -210,7 +213,16 @@ revision_is() {
     [[ -f "$p" && ! -L "$p" && "$(tr -d '\r\n' < "$p")" == "$1" ]] || return 1
   done
 }
-space_at_least() { [[ "$(df --output=avail -B1 "$APP" | tail -n 1)" -ge "$1" ]]; }
+space_at_least() {
+  local available
+  available="$(df --output=avail -B1 "$APP" | tail -n 1)" || return "$?"
+  [[ "$available" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]] || return 1
+  available="${BASH_REMATCH[1]}"
+  if (( available < $1 )); then
+    printf 'Insufficient disk reserve: available_bytes=%s required_bytes=%s\n' "$available" "$1" >&2
+    return 1
+  fi
+}
 file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 db_proof() {
   if [[ "$1" == "$BACKUP/database-before.json" || "$1" == "$BACKUP/database-active.json" ]]; then
@@ -525,6 +537,16 @@ measure_backup_size() {
   [[ "$unpacked_bytes" =~ ^[0-9]+$ ]]
   need="$((RESERVE + db_bytes + tree_kib * 1024 + unpacked_bytes * 2))"
 }
+reserve_stopped_proofs() {
+  local snapshot summary history
+  snapshot="$(stat -c %s -- "$BACKUP/database-active.json" 2>/dev/null)" || return 1
+  summary="$(stat -c %s -- "$BACKUP/database-active.json.summary.private.json" 2>/dev/null)" || return 1
+  history="$(stat -c %s -- "$BACKUP/history-active.private.json" 2>/dev/null)" || return 1
+  [[ "$snapshot" =~ ^[1-9][0-9]*$ && "$summary" =~ ^[1-9][0-9]*$ && "$history" =~ ^[1-9][0-9]*$ ]] || return 1
+  # Pre-dump, post-dump and guarded restart DB proofs, two history proofs,
+  # plus 32 MiB for manifests, checksums, allocation overhead and growth.
+  need="$((need + 3 * (snapshot + summary) + 2 * history + 32 * 1024 * 1024))"
+}
 old_restart_if_safe() {
   local label="$1"
   [[ -f "$BACKUP/database-before.json" && -f "$BACKUP/preserved-before.private.json" ]] || return 1
@@ -647,6 +669,7 @@ PY
   # Recalculate after the write fence in case DB or file usage has grown.
   CHECKPOINT=active-disk-reserve
   measure_backup_size
+  reserve_stopped_proofs
   space_at_least "$need"
   CHECKPOINT=stop-service
   systemctl stop "$SERVICE"

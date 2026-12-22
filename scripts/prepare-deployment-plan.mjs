@@ -45,6 +45,7 @@ export const release990InstalledRevision = '738954ecf0baa2a78277e3680e1a4716668c
 export const release991InstalledRevision = 'e9fbf827844451d0f3cbafc27d3f4e59ee1ad080';
 export const release992InstalledRevision = 'bb0d3ee40d888e0275d4d22f1d819fb8dda4d05d';
 export const release993InstalledRevision = '6917f53b1bb7dfaf4c37f5022e500215901ef5ac';
+export const release994InstalledRevision = 'fc809afec7489199ee8e3551732490f2bfe73b1e';
 export const securityCenterMigration = '20261214080905_AddSecurityCenterPostgreSql';
 const securityCenterInstalledSha = 'bffca6b270a357e4d2cefa030ea3fde613b8346ca08056a998abfb9c86f2eedc';
 const securityCenterBaselineSha = '747e56c98bb625e010b04cee911af19ea0ec8044d4eaf113a4637a96c5336ddc';
@@ -82,6 +83,7 @@ const andreyInstalledBaselines = new Map([
   [release991InstalledRevision, { file: 'deployment-baseline-1.14.991-installed.json', sha256: '83fe0259353185638d45df5b204153dbe932a0a48a4b294aa3e66cd536d4e7c4' }],
   [release992InstalledRevision, { file: 'deployment-baseline-1.14.992-installed.json', sha256: 'ac16cd943af214d97e0b23a6945a2d09a0a9c35ff41a723f9e2099499c375e5d' }],
   [release993InstalledRevision, { file: 'deployment-baseline-1.14.993-installed.json', sha256: 'dc61214d7d6385e90ead6870ef6e8b160d19ff2082b50c4485f2b30256e3cc2a' }],
+  [release994InstalledRevision, { file: 'deployment-baseline-1.14.994-installed.json', sha256: '8fbb64a41034c65a2f8ba3cbcd4e3de1c0321b9cd25922d058146c76f04e0b29' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -301,6 +303,9 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   }
   if (baselineRevision === release993InstalledRevision) {
     assert.equal(stopped.sha256, '44c6661b54a7b617b75f65f57be84194f326c23b9309411a9976f4ea12c91286');
+  }
+  if (baselineRevision === release994InstalledRevision) {
+    assert.equal(stopped.sha256, '1d38cac035c145bdbcfd753f03e6dbc53dde7ebc007add3d9a7d13d5ea93e9e3');
   }
   return { profile: offsiteProfile, rollbackSha256: stopped.sha256, previousRevision: baselineRevision,
     manifestSha256: transfer.manifestSha256, releaseSha: revision };

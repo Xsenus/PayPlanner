@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
 import type { CaseCalendarEvent, ClientCase } from '../../types';
 import { CourtCasesRegistry } from './CourtCasesRegistry';
@@ -17,7 +18,7 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Asia/Novosibirsk' }));
+vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: vi.fn(() => 'Asia/Novosibirsk') }));
 
 const courtCase: ClientCase = {
   id: 77,
@@ -48,6 +49,7 @@ const courtCase: ClientCase = {
 
 describe('CourtCasesRegistry', () => {
   beforeEach(() => {
+    vi.mocked(useUserTimeZone).mockReturnValue('Asia/Novosibirsk');
     vi.mocked(apiService.getCasesV2).mockReset();
     vi.mocked(apiService.getCourtCasesRegistrySummary).mockReset();
     vi.mocked(apiService.getCourtReportOverview).mockReset();
@@ -175,6 +177,74 @@ describe('CourtCasesRegistry', () => {
     ));
     fireEvent.click(screen.getByRole('button', { name: 'К карточкам дел' }));
     expect(screen.queryByRole('region', { name: 'Календарь судебных заседаний' })).toBeNull();
+  });
+
+  it('uses profile time in cards and schedule for database UTC, Z and explicit offsets, preserving date-only events', async () => {
+    vi.mocked(useUserTimeZone).mockReturnValue('Europe/Samara');
+    const items = [
+      { ...courtCase, nextHearingAt: '2026-12-21T05:30:00' },
+      { ...courtCase, id: 78, nextHearingAt: '2026-12-21T08:00:00Z' },
+      { ...courtCase, id: 79, nextHearingAt: '2026-12-21T23:45:00+03:00' },
+      { ...courtCase, id: 80, nextHearingAt: '2026-12-22T00:00:00', nextHearingAllDay: true },
+      { ...courtCase, id: 81, nextHearingAt: '2026-12-23T00:00:00' },
+    ];
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({ items, total: 5, page: 1, pageSize: 18 });
+    render(<CourtCasesRegistry onOpenCaseCourt={vi.fn()} />);
+    expect(await screen.findByText(/21.12.2026.*09:30/u)).toBeTruthy();
+    expect(screen.getByText(/Самара \(UTC\+4\)/u)).toBeTruthy();
+    expect(screen.getByText(/22.12.2026 · без времени/u)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Расписание' }));
+    expect(await screen.findByText('09:30')).toBeTruthy();
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      scheduledOnly: true, timeZoneId: 'Europe/Samara',
+    }), expect.any(Object));
+    expect(screen.getByText('12:00')).toBeTruthy();
+    expect(screen.getByText('00:45').closest('section')?.textContent).toContain('22 декабря 2026');
+    expect(screen.getByText('Без времени').closest('section')?.textContent).toContain('22 декабря 2026');
+    expect(screen.getByText('04:00').closest('section')?.textContent).toContain('23 декабря 2026');
+  });
+
+  it('sends direction and scheduled-only filter to the server and resets the page when sorting', async () => {
+    vi.mocked(apiService.getCasesV2).mockResolvedValue({ items: [courtCase], total: 20, page: 1, pageSize: 18 });
+    render(<CourtCasesRegistry onOpenCaseCourt={vi.fn()} />);
+    await screen.findByText(courtCase.title);
+    fireEvent.click(screen.getByRole('button', { name: 'Расписание' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    await screen.findByText('Страница 2 из 2');
+    fireEvent.click(screen.getByRole('combobox', { name: /Направление сортировки/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'По убыванию' }));
+    await screen.findByText('Страница 1 из 2');
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      scheduledOnly: true, page: 1, sortBy: 'nextHearingAt', sortDir: 'desc', timeZoneId: 'Asia/Novosibirsk',
+    }), expect.any(Object));
+    fireEvent.click(screen.getByRole('combobox', { name: /Сортировка судебных дел/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'По суду' }));
+    await screen.findByText('10:00');
+    fireEvent.click(screen.getByRole('combobox', { name: /Направление сортировки/u }));
+    fireEvent.click(screen.getByRole('option', { name: 'По возрастанию' }));
+    await screen.findByText('10:00');
+    fireEvent.click(screen.getByRole('button', { name: 'Карточки' }));
+    await screen.findByText(courtCase.title);
+    expect(apiService.getCasesV2).toHaveBeenLastCalledWith(expect.objectContaining({
+      scheduledOnly: undefined, page: 1, sortBy: 'court', sortDir: 'asc',
+    }), expect.any(Object));
+  });
+
+  it('counts calendar days in the profile zone rather than rounding elapsed hours', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-21T17:10:00Z'));
+      const items = [
+        { ...courtCase, nextHearingAt: '2026-12-21T16:45:00' },
+        { ...courtCase, id: 78, nextHearingAt: '2026-12-21T18:30:00' },
+      ];
+      vi.mocked(apiService.getCasesV2).mockResolvedValue({ items, total: 2, page: 1, pageSize: 18 });
+      render(<CourtCasesRegistry onOpenCaseCourt={vi.fn()} />);
+      expect(await screen.findByText(/Дата прошла/u)).toBeTruthy();
+      expect(screen.getByText(/Заседание сегодня/u)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('filters the registry and report by our role in the case', async () => {

@@ -1,3 +1,7 @@
+## 1.14.995 — расписание заседаний и резервных копий
+
+Изменилось чтение заседаний в реестре. При проверке времени резервной копии учтена смена даты. Условия пометки прерванных попыток не менялись. Все 250 пакетных операций сохранены. При сохранении и удалении документов дело по-прежнему удерживается в `backend/Controllers/V2/CasesV2Controller.cs:5699` и `backend/Controllers/V2/CasesV2Controller.cs:6108`, публикация привязывается в `backend/Controllers/V2/CasesV2Controller.cs:5939`.
+
 ## 1.14.994 — правила судебных задач
 
 Состав 250 пакетных операций и их условия сохранены. Новые блокировки чтения PostgreSQL в настройках и при привязке задачи учтены в `provider-specific-sql-locks.json`.
@@ -388,7 +392,7 @@
 - `backend/Services/CalendarSyncLogRetentionService.cs:198`
 - `backend/Services/CalendarSyncLogRetentionService.cs:209`
 - `backend/Services/Companies/CompanyBankAccountBindingService.cs:167`
-- `backend/Services/DatabaseBackupService.cs:1110`
+- `backend/Services/DatabaseBackupService.cs:1132`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:29`
 - `backend/Services/DatabaseRestoreManagedReplicas.cs:92`
 - `backend/Services/ElectronicSignatureService.cs:487`
@@ -584,7 +588,7 @@
 | backend/Services/CalendarSyncConnectionFailureLog.cs:107 | ExecuteUpdateAsync |
 | backend/Services/CalendarSyncLogRetentionService.cs:198 | ExecuteDeleteAsync |
 | backend/Services/CalendarSyncLogRetentionService.cs:209 | ExecuteDeleteAsync |
-| backend/Services/DatabaseBackupService.cs:1110 | ExecuteUpdateAsync |
+| backend/Services/DatabaseBackupService.cs:1132 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:29 | ExecuteUpdateAsync |
 | backend/Services/DatabaseRestoreManagedReplicas.cs:92 | ExecuteUpdateAsync |
 | backend/Services/ElectronicSignatureService.cs:487 | ExecuteUpdateAsync |

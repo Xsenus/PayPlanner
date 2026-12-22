@@ -180,7 +180,7 @@ public sealed class LegalFeatureFlagCiGateTests
             "wait_for_local_api normal &&",
             "systemctl is-active --quiet \"$SERVICE\" &&",
             "revision_is \"$OLD\"\n  else",
-            "CHECKPOINT=active-disk-reserve\n  measure_backup_size\n  space_at_least \"$need\"",
+            "CHECKPOINT=active-disk-reserve\n  measure_backup_size\n  reserve_stopped_proofs\n  space_at_least \"$need\"",
             "CHECKPOINT=stop-service",
             "CHECKPOINT=measure-backup-size\n  measure_backup_size\n  CHECKPOINT=full-disk-reserve\n  space_at_least \"$need\"",
             "CHECKPOINT=offsite-receipt",

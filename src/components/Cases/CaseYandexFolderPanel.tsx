@@ -87,6 +87,9 @@ function CaseYandexFolderUpload({ caseId, owner, onUploadChanged, onFileSelected
           {uploadOwner.kind === 'case-folder-upload' ? 'Загружаем…' : 'Загрузить в папку дела'}
         </button>
       </div>
+      <p role="status" className="sr-only">
+        {uploadOwner.kind === 'case-folder-upload' && !error ? 'Загрузка файла идёт. Дождитесь результата.' : null}
+      </p>
       {error ? <p role="alert" className="text-sm text-amber-900">{error}</p> : null}
     </form>
   );

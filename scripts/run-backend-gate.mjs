@@ -151,7 +151,7 @@ async function run(options) {
     if (process.env.PAYPLANNER_TEST_BROWSER !== 'chrome') throw new Error('This qualified Windows runner uses PAYPLANNER_TEST_BROWSER=chrome');
     const cli = process.env.PAYPLANNER_TEST_PLAYWRIGHT_CLI;
     const cliPackage = readJson(resolve(dirname(cli), 'package.json'));
-    if (cliPackage.name !== '@playwright/cli' || cliPackage.version !== '0.1.22') throw new Error('The release gate requires @playwright/cli 0.1.22');
+    if (cliPackage.name !== '@playwright/cli' || cliPackage.version !== '0.1.23') throw new Error('The release gate requires @playwright/cli 0.1.23');
     const browserPath = process.env.PAYPLANNER_TEST_BROWSER_PATH;
     const browserProfile = { direct: browserPath ?? null, pdf: process.env.PAYPLANNER_PDF_BROWSER_PATH ?? null,
       cli: process.env.PLAYWRIGHT_MCP_EXECUTABLE_PATH ?? null };

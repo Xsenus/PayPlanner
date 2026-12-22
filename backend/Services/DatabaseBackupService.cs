@@ -162,6 +162,7 @@ public sealed class DatabaseBackupService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IBackupDirectoryReader _directoryReader;
     private readonly DataProtectionRecoveryInventory? _dataProtectionInventory;
+    private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _backupSemaphore = new(1, 1);
     private static readonly TimeSpan RootLockTimeout = TimeSpan.FromMinutes(30);
     private string? _cachedVerifiedBackupPath;
@@ -177,7 +178,8 @@ public sealed class DatabaseBackupService
         ILogger<DatabaseBackupService> logger,
         IServiceScopeFactory scopeFactory,
         IBackupDirectoryReader? directoryReader = null,
-        DataProtectionRecoveryInventory? dataProtectionInventory = null)
+        DataProtectionRecoveryInventory? dataProtectionInventory = null,
+        TimeProvider? clock = null)
     {
         _contextFactory = contextFactory;
         _configuration = configuration;
@@ -186,6 +188,7 @@ public sealed class DatabaseBackupService
         _scopeFactory = scopeFactory;
         _directoryReader = directoryReader ?? new PhysicalBackupDirectoryReader();
         _dataProtectionInventory = dataProtectionInventory;
+        _clock = clock ?? TimeProvider.System;
         _backupRootDirectory = ResolveBackupRootDirectory();
         Directory.CreateDirectory(_backupRootDirectory);
     }
@@ -561,7 +564,7 @@ public sealed class DatabaseBackupService
             return 0;
         }
 
-        var nowLocal = DateTimeOffset.Now;
+        var nowLocal = _clock.GetLocalNow();
         var currentTime = TimeOnly.FromDateTime(nowLocal.DateTime);
         var createdCount = 0;
 
@@ -574,8 +577,8 @@ public sealed class DatabaseBackupService
                 continue;
             }
 
-            var slotKey = scheduledTime.ToString("HHmm", CultureInfo.InvariantCulture);
-            if (await CreateBackupAsync("auto", slotKey, cancellationToken) is null)
+            var slot = (DateOnly.FromDateTime(nowLocal.DateTime), scheduledTime);
+            if (await CreateBackupAsync("auto", slot, cancellationToken) is null)
             {
                 continue;
             }
@@ -991,7 +994,7 @@ public sealed class DatabaseBackupService
         IReadOnlyList<DatabaseBackupS3UploadResult> S3UploadResults,
         IReadOnlyList<DatabaseBackupYandexDiskUploadResult> YandexDiskUploadResults)?> CreateBackupAsync(
         string trigger,
-        string? scheduleSlot,
+        (DateOnly Day, TimeOnly Time)? slot,
         CancellationToken cancellationToken)
     {
         var settings = await LoadSettingsAsync(cancellationToken);
@@ -1006,11 +1009,30 @@ public sealed class DatabaseBackupService
             // The shared directory lease proves that an older running attempt for this root
             // is no longer active. A stale record must never count as a successful slot.
             await MarkInterruptedAttemptsAsync(settings.RootDirectory, cancellationToken);
-            var nowLocal = DateTimeOffset.Now;
-            if (scheduleSlot is not null && await HasVerifiedBackupForSlotAsync(
-                settings.RootDirectory, nowLocal.Date, scheduleSlot, cancellationToken))
+            var nowLocal = _clock.GetLocalNow();
+            string? scheduleSlot = null;
+            if (slot is { } scheduled)
             {
-                return null;
+                // A fresh poll owns the new day. Either the lease or verification can span midnight.
+                bool IsDue(DateTimeOffset now) => scheduled.Day == DateOnly.FromDateTime(now.DateTime)
+                    && scheduled.Time <= TimeOnly.FromDateTime(now.DateTime);
+
+                if (!IsDue(nowLocal) || !settings.AutomaticEnabled || !settings.Schedule.Contains(scheduled.Time))
+                {
+                    return null;
+                }
+
+                scheduleSlot = scheduled.Time.ToString("HHmm", CultureInfo.InvariantCulture);
+                if (await HasVerifiedBackupForSlotAsync(settings.RootDirectory, nowLocal.Date, scheduleSlot, cancellationToken))
+                {
+                    return null;
+                }
+
+                nowLocal = _clock.GetLocalNow();
+                if (!IsDue(nowLocal))
+                {
+                    return null;
+                }
             }
             attemptId = await StartBackupAttemptAsync(settings.RootDirectory, trigger, scheduleSlot, cancellationToken);
             var targetDirectory = Path.Combine(

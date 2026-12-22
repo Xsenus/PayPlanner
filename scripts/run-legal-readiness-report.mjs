@@ -7,6 +7,11 @@ const DEFAULT_API_URL = 'http://localhost:5080/api';
 const DEFAULT_FRONTEND_URL = 'http://localhost:5173';
 const DEFAULT_OUTPUT_DIR = '.codex-build/legal-readiness';
 const DEFAULT_TIMEOUT_MS = 15_000;
+const PRODUCTION_API = 'https://api.elitpravo.com/api';
+const LEGAL_FLAGS = [
+  'externalCourtSync', 'externalCalendarSync', 'courtEvents', 'documentTemplateLibrary',
+  'externalWorkOrderApproval', 'clientPortal', 'offlineCalendarReadOnly',
+];
 
 const args = parseArgs(process.argv.slice(2));
 
@@ -27,7 +32,7 @@ const skipLoad = readBoolean(args.skipLoad ?? process.env.PAYPLANNER_READINESS_S
 const failOnRoleIssues = !readBoolean(args.noFailOnRoleIssues ?? process.env.PAYPLANNER_READINESS_NO_FAIL_ON_ROLE_ISSUES);
 const failOnBroadScopes = readBoolean(args.failOnBroadScopes ?? process.env.PAYPLANNER_READINESS_FAIL_ON_BROAD_SCOPES);
 const failOnEnabledLegalFlags = readBoolean(args.failOnEnabledLegalFlags ?? process.env.PAYPLANNER_READINESS_FAIL_ON_ENABLED_LEGAL_FLAGS);
-const warnOnFeatureFlagsSummaryFailure = readBoolean(args.warnOnFeatureFlagsSummaryFailure ?? process.env.PAYPLANNER_READINESS_WARN_ON_FEATURE_FLAGS_SUMMARY_FAILURE);
+const warnOnFeatureFlagsSummaryFailure = !failOnEnabledLegalFlags && readBoolean(args.warnOnFeatureFlagsSummaryFailure ?? process.env.PAYPLANNER_READINESS_WARN_ON_FEATURE_FLAGS_SUMMARY_FAILURE);
 const expectedRolesFile = args.expectedRolesFile ?? process.env.PAYPLANNER_READINESS_EXPECTED_ROLES_FILE ?? '';
 const expectedRoles = await readExpectedRoles(args.expectedRoles ?? process.env.PAYPLANNER_READINESS_EXPECTED_ROLES, expectedRolesFile);
 const allowedBroadScopeRoles = splitRoleList(args.allowedBroadScopeRoles ?? process.env.PAYPLANNER_READINESS_ALLOWED_BROAD_SCOPE_ROLES);
@@ -174,9 +179,6 @@ const failedSummaries = Object.entries(report.summaries)
 const roleIssues = report.summaries.roleAudit?.rolesWithIssues ?? 0;
 const broadScopeIssues = report.summaries.roleAudit?.rolesWithBroadDataScope ?? 0;
 const disallowedBroadScopeRoles = findDisallowedBroadScopeRoles(allowedBroadScopeRoles, report.summaries.roleAudit);
-const enabledLegalFlags = Array.isArray(report.summaries.featureFlags?.enabledLegalFlags)
-  ? report.summaries.featureFlags.enabledLegalFlags
-  : [];
 const missingExpectedRoles = findMissingExpectedRoles(expectedRoles, report.summaries.roleAudit);
 const unassignedExpectedRoles = findUnassignedExpectedRoles(expectedRoles, report.summaries.roleAudit);
 report.result = buildReadinessResult(
@@ -185,7 +187,7 @@ report.result = buildReadinessResult(
   roleIssues,
   broadScopeIssues,
   disallowedBroadScopeRoles,
-  enabledLegalFlags,
+  report.summaries.featureFlags,
   expectedRoles,
   missingExpectedRoles,
   unassignedExpectedRoles,
@@ -299,9 +301,32 @@ function runProcess(command, commandArgs, env) {
   });
 }
 
+async function readReleaseFeatures() {
+  const url = apiUrl + '/features';
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status !== 200 || response.redirected || response.url !== url
+    || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new Error('Expected a direct HTTP 200 JSON response from the feature API.');
+  }
+  const payload = await response.json().catch(() => { throw new Error('Invalid JSON from the feature API.'); });
+  const flags = payload?.legal;
+  if (!flags || typeof flags !== 'object' || Array.isArray(flags)
+    || Object.keys(flags).length !== LEGAL_FLAGS.length
+    || LEGAL_FLAGS.some(key => !Object.hasOwn(flags, key) || typeof flags[key] !== 'boolean')) {
+    throw new Error('Incomplete or unexpected legal feature flags. Review the release contract.');
+  }
+  return payload;
+}
+
 async function getFeatureFlagsSummary() {
   try {
-    const payload = await requestJson('/features', { auth: false, label: 'feature flags' });
+    const payload = failOnEnabledLegalFlags
+      ? await readReleaseFeatures()
+      : await requestJson('/features', { auth: false, label: 'feature flags' });
     const legalFlags = payload?.legal && typeof payload.legal === 'object' ? payload.legal : {};
     const enabledLegalFlags = Object.entries(legalFlags)
       .filter(([, value]) => value === true)
@@ -310,6 +335,8 @@ async function getFeatureFlagsSummary() {
     return {
       status: 'ok',
       enabledLegalFlags,
+      approvedLegalFlags: failOnEnabledLegalFlags && apiUrl === PRODUCTION_API && legalFlags.externalCourtSync === true
+        ? ['externalCourtSync'] : [],
       legalFlags,
     };
   } catch (error) {
@@ -634,7 +661,7 @@ function buildReadinessResult(
   roleIssues,
   broadScopeIssues,
   disallowedBroadScopeRoles,
-  enabledLegalFlags,
+  featureFlags,
   expectedRoles,
   missingExpectedRoles,
   unassignedExpectedRoles,
@@ -674,9 +701,15 @@ function buildReadinessResult(
     warnings.push(`Role audit has ${broadScopeIssues} non-blocking broad data scope warning(s).${allowedSuffix}`);
   }
 
-  if (options.failOnEnabledLegalFlags && enabledLegalFlags.length > 0) {
-    blockingReasons.push(`Enabled legal feature flags require explicit release approval: ${enabledLegalFlags.join(', ')}.`);
-  } else if (enabledLegalFlags.length > 0) {
+  const enabledLegalFlags = featureFlags?.enabledLegalFlags ?? [];
+  const approvedLegalFlags = featureFlags?.approvedLegalFlags ?? [];
+  const unapproved = enabledLegalFlags.filter(key => !approvedLegalFlags.includes(key));
+  if (approvedLegalFlags.length > 0) {
+    warnings.push(`Approved for the PayPlanner production API: ${approvedLegalFlags.join(', ')}.`);
+  }
+  if (options.failOnEnabledLegalFlags && unapproved.length > 0) {
+    blockingReasons.push(`Enabled legal feature flags require explicit release approval: ${unapproved.join(', ')}.`);
+  } else if (!options.failOnEnabledLegalFlags && enabledLegalFlags.length > 0) {
     warnings.push(`Enabled legal feature flags detected: ${enabledLegalFlags.join(', ')}.`);
   }
 
@@ -708,6 +741,7 @@ function buildReadinessResult(
     broadScopeIssues,
     disallowedBroadScopeRoles,
     enabledLegalFlags,
+    approvedLegalFlags,
     expectedRoles,
     missingExpectedRoles,
     unassignedExpectedRoles,
@@ -769,7 +803,7 @@ Options:
   --no-fail-on-role-issues
   --fail-on-broad-scopes
   --fail-on-enabled-legal-flags
-  --warn-on-feature-flags-summary-failure
+  --warn-on-feature-flags-summary-failure (non-strict reports only)
 
 Environment:
   PAYPLANNER_READINESS_API_URL

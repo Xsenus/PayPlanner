@@ -328,6 +328,8 @@ describe('parallel deploy workflow release contract', () => {
     ['skipped frontend', '  frontend:\n', '  frontend:\n    if: false\n'],
     ['job error bypass', '  backend:\n', '  backend:\n    continue-on-error: true\n'],
     ['step error bypass', '        run: npm run lint', '        continue-on-error: true\n        run: npm run lint'],
+    ['redirected release API', 'FE_API_URL: https://api.elitpravo.com/api', 'FE_API_URL: https://stage.invalid/api'],
+    ['advisory legal gate', 'run: npm run test:legal-flags:strict', 'run: npm run test:legal-flags:strict -- --warn-on-feature-flags-summary-failure'],
     ['conditional legal gate', '        run: npm run test:legal-flags:strict', '        if: false\n        run: npm run test:legal-flags:strict'],
     ['commented legal gate', '        run: npm run test:legal-flags:strict', '        run: echo npm run test:legal-flags:strict'],
     ['removed validator', '        run: node scripts/validate-deploy-workflow.mjs', '        run: echo validator'],

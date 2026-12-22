@@ -140,7 +140,7 @@ jobs:
       - name: Test legal feature flags readiness
         env:
           PAYPLANNER_READINESS_API_URL: ${{ env.FE_API_URL }}
-        run: npm run test:legal-flags:strict -- --warn-on-feature-flags-summary-failure
+        run: npm run test:legal-flags:strict
 
       - name: Build FE
         env:
@@ -238,7 +238,7 @@ jobs:
 
       - name: Verify all Migrations style formatting
         env:
-          DOTNET_GCHeapHardLimit: "240000000"
+          DOTNET_GCHeapHardLimit: "300000000"
           CompilerResponseFile: ${{ github.workspace }}/scripts/compiler-serial.rsp
         run: dotnet format style backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj --verify-no-changes --no-restore --verbosity diagnostic
 
@@ -496,7 +496,7 @@ jobs:
         run: node scripts/hosted-release/prepare-browsers.mjs
       - name: Install pinned Playwright CLI for writable CRM verification
         run: |
-          npm install --global @playwright/cli@0.1.22
+          npm install --global @playwright/cli@0.1.23
           printf 'PAYPLANNER_TEST_PLAYWRIGHT_CLI=%s/@playwright/cli/playwright-cli.js\n' "$(npm root --global)" >> "$GITHUB_ENV"
           printf 'PAYPLANNER_TEST_BROWSER=chrome\n' >> "$GITHUB_ENV"
       - name: Verify exact runtime artifact ID

@@ -80,7 +80,7 @@ export function TaxRegisterJournal({ companyId, refreshToken, isCurrentOwner }: 
 
   return (
     <div className="mt-3" data-testid="tax-register-journal">
-      <button type="button" className="text-sm text-blue-700 underline" onClick={() => { if (isCurrentOwner()) setOpen((value) => !value); }}>
+      <button type="button" aria-expanded={open} className="text-sm text-blue-700 underline" onClick={() => { if (isCurrentOwner()) setOpen((value) => !value); }}>
         {open ? 'Скрыть журнал событий' : 'Журнал событий'}
       </button>
       {open ? (
