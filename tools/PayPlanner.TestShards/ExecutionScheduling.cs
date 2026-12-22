@@ -30,6 +30,8 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
             "ManagedCaseDocumentWireTests.RealBrowserGeneratedLostAckReplaysOriginalAttemptWithoutDuplicate",
             // Keep the 15-second write barrier independent of concurrent test hosts.
             "ManagedCaseDocumentWireTests.RealHttpGeneratedReservationLostLocalAckRecoversFrozenBytesWithYandexGateAcrossRestart",
+            // Both SignalR clients must join before enabling the worker under the original 20-second deadline.
+            "ManagedTaskFileUploadServiceTests.HostedWorkerRespectsLiveRecipientAndPreferencesWithoutStatusPolling",
             "MigrationsAssemblyStartupTests.ApiStartsAndMigratesWithItsOwnDependencyManifest",
             "StorageStageCapacityServiceTests.IndependentCheckpointWriterRetainsExactBoundaryAcrossKill",
             "StorageStageCapacityServiceTests.IndependentEvidenceZipMeasuresSuccessfulProducerResources",

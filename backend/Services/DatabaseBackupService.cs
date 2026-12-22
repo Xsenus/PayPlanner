@@ -1013,17 +1013,23 @@ public sealed class DatabaseBackupService
             string? scheduleSlot = null;
             if (slot is { } scheduled)
             {
-                // Waiting for the lease or checking an earlier backup can cross midnight.
-                // A fresh poll owns the new day, even if the previous day's slot was due.
-                if (scheduled.Day != DateOnly.FromDateTime(nowLocal.DateTime)
-                    || scheduled.Time > TimeOnly.FromDateTime(nowLocal.DateTime)
-                    || !settings.AutomaticEnabled || !settings.Schedule.Contains(scheduled.Time))
+                // A fresh poll owns the new day. Either the lease or verification can span midnight.
+                bool IsDue(DateTimeOffset now) => scheduled.Day == DateOnly.FromDateTime(now.DateTime)
+                    && scheduled.Time <= TimeOnly.FromDateTime(now.DateTime);
+
+                if (!IsDue(nowLocal) || !settings.AutomaticEnabled || !settings.Schedule.Contains(scheduled.Time))
                 {
                     return null;
                 }
 
                 scheduleSlot = scheduled.Time.ToString("HHmm", CultureInfo.InvariantCulture);
                 if (await HasVerifiedBackupForSlotAsync(settings.RootDirectory, nowLocal.Date, scheduleSlot, cancellationToken))
+                {
+                    return null;
+                }
+
+                nowLocal = _clock.GetLocalNow();
+                if (!IsDue(nowLocal))
                 {
                     return null;
                 }

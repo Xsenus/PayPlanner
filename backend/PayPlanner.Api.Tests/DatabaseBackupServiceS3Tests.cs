@@ -3067,11 +3067,13 @@ public sealed class DatabaseBackupServiceS3Tests
         Assert.False(File.Exists(fullPath));
     }
 
-    [Fact]
-    public async Task EnsureScheduledBackupsAsync_DoesNotCarryYesterdaysSchedulePastMidnight()
+    [Theory]
+    [InlineData(1)] // Midnight while waiting for the directory lease.
+    [InlineData(2)] // Midnight during verification of the previous slot.
+    public async Task EnsureScheduledBackupsAsync_DoesNotCarryYesterdaysSchedulePastMidnight(int readsBeforeMidnight)
     {
         var midnight = new DateTimeOffset(DateTime.UtcNow.Date);
-        var clock = new BackupClock(midnight.AddSeconds(-1), midnight.AddSeconds(5));
+        var clock = new BackupClock(midnight.AddSeconds(-1), midnight.AddSeconds(5), readsBeforeMidnight);
         await using var scope = await CreateScopeAsync(clock: clock);
         var service = scope.Provider.GetRequiredService<DatabaseBackupService>();
         await service.UpdateSettingsAsync(
@@ -3304,18 +3306,13 @@ public sealed class DatabaseBackupServiceS3Tests
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(scope.Root, "backups"), "*.fileset", SearchOption.AllDirectories));
     }
 
-    private sealed class BackupClock(DateTimeOffset initial, DateTimeOffset afterPoll) : TimeProvider
+    private sealed class BackupClock(DateTimeOffset initial, DateTimeOffset afterChange, int initialReads = 1) : TimeProvider
     {
-        private bool _polled;
-        public DateTimeOffset Current { get; set; } = afterPoll;
+        private int _reads;
+        public DateTimeOffset Current { get; set; } = afterChange;
         public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
 
-        public override DateTimeOffset GetUtcNow()
-        {
-            if (_polled) return Current;
-            _polled = true;
-            return initial;
-        }
+        public override DateTimeOffset GetUtcNow() => ++_reads <= initialReads ? initial : Current;
     }
 
     private static async Task<TestScope> CreateScopeAsync(IBackupDirectoryReader? directoryReader = null, TimeProvider? clock = null)
