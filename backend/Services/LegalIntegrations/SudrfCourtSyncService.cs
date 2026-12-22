@@ -318,9 +318,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             caseOutcome);
         var courtActs = ExtractCourtActs(movements, sourceUri, caseOutcome, decisionAt);
         var nextHearing = ResolveNextHearing(movements, nowUtc ?? DateTime.UtcNow);
-        var caseNumber = FirstNotEmpty(
-            GetValue(labelValues, "номер дела"),
-            ExtractCaseNumber(html));
+        var caseNumber = ExtractCaseNumber(html);
         var courtName = FirstNotEmpty(ExtractCourtName(html), GetValue(labelValues, "суд"));
         var category = FirstNotEmpty(GetValue(labelValues, "категория дела"), GetValue(labelValues, "категория"));
         var judgeName = FirstNotEmpty(GetValue(labelValues, "судья"), GetValue(labelValues, "докладчик"));
@@ -1110,6 +1108,16 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
 
     private static string ExtractCaseNumber(string html)
     {
+        // Later sections can repeat the exact same field label for a previous
+        // proceeding. Only cont1 belongs to the current case.
+        foreach (var block in ExtractContentBlocks(html, "cont1"))
+        {
+            var next = CaseContentStartRegex().Match(block);
+            var primary = next.Success ? block[..next.Index] : block;
+            var number = GetValue(ExtractCaseLabelValues([primary]), "номер дела");
+            if (!string.IsNullOrWhiteSpace(number)) return number;
+        }
+
         // Only the card heading can substitute for a missing number field. Movement
         // history and lower court references may contain other valid case numbers.
         var content = CaseContentStartRegex().Match(html);

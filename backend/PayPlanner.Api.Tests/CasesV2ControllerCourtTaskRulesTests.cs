@@ -106,6 +106,51 @@ public partial class CasesV2ControllerTests
     }
 
     [Theory]
+    [InlineData(true, 2)]
+    [InlineData(false, 2)]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    public async Task HearingTitles_LegacyCalendarDateSurvivesTimePrecisionChange(bool oldAllDay, int shiftDays)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        fixture.Case.NextHearingAt = null;
+        var day = fixture.HearingAt.Date;
+        var hearing = new ClientCaseCourtEvent
+        {
+            Title = "Слушание",
+            SourceUrl = "https://test--sam.sudrf.ru/card",
+            ScheduledAt = oldAllDay ? day : day.AddHours(9),
+            AllDay = oldAllDay,
+        };
+        fixture.Case.CourtEvents.Add(hearing);
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt < day);
+        var oldDue = preparation.DueAt;
+        var comments = await db.TaskJournalComments.Where(row => row.TaskJournalItemId == preparation.Id
+            && row.Kind == "system" && row.MetadataJson.Contains("hearingSource")).ToListAsync();
+        Assert.NotEmpty(comments);
+        foreach (var comment in comments) comment.MetadataJson = "{}";
+        preparation.Title = "Подготовиться к заседанию";
+        var oldTime = oldAllDay ? "" : " 13:00 по местному времени суда";
+        preparation.Description = $"Заседание назначено на {day:dd.MM.yyyy}{oldTime}.\nКонтроль: {preparation.Title}.";
+        hearing.AllDay = !oldAllDay;
+        hearing.ScheduledAt = day.AddDays(shiftDays).AddHours(hearing.AllDay ? 0 : 9);
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = CourtTaskSettings.Key,
+            Value = new CourtTaskSettings { PreparationDays = 5 }.Serialize(),
+        });
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        if (shiftDays == 2) Assert.Equal(oldDue, preparation.DueAt);
+        Assert.Equal(shiftDays != 0, preparation.Title.Contains("(ПЕРЕНОС)", StringComparison.Ordinal));
+        Assert.False(await fixture.Sync());
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
+    }
+
+    [Theory]
     [InlineData(0, false, false)]
     [InlineData(2, true, false)]
     [InlineData(0, false, true)]

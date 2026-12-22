@@ -356,6 +356,45 @@ public class SudrfCourtSyncServiceTests
     }
 
     [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("<h1>Дело №2-1/2026</h1>", "", "2-1/2026", false)]
+    [InlineData("", "2-2/2026", "2-2/2026", false)]
+    public async Task SudrfProvider_IgnoresPreviousProceedingNumber(string header, string primary, string expected, bool confirm)
+    {
+        const string uid = "99TS0001-01-2026-000001-01";
+        const string url = "https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12";
+        var html = $$"""
+            {{header}}
+            <div id="cont1"><table><tr><th>Номер дела</th><td>{{primary}}</td></tr>
+            <tr><th>Уникальный идентификатор дела</th><td>{{uid}}</td></tr></table></div>
+            <div id="cont2"><table><caption>Предыдущее производство</caption>
+            <tr><th>Номер дела</th><td>33-17/2026</td></tr></table></div>
+            """;
+        var parsed = SudrfCourtSyncService.ParseCaseHtml(html, new Uri(url));
+        Assert.Equal(expected, parsed.CaseNumber);
+        Assert.Equal(confirm ? "unknown" : "first", parsed.Instance);
+        if (confirm)
+        {
+            // A UID without a number or movement is not a usable case card.
+            using var emptyClient = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+            var empty = new SudrfCourtSyncService(emptyClient, NullLogger<SudrfCourtSyncService>.Instance);
+            await Assert.ThrowsAsync<SudrfCourtSyncException>(() => empty.FetchCaseAsync(url, default));
+        }
+        html += """
+            <div id="cont3"><table><tr><th>Дата размещения</th><th>Событие</th><th>Дата события</th></tr>
+            <tr><td>15.11.2026</td><td>Судебное заседание</td><td>12.11.2026</td></tr></table></div>
+            """;
+        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+        var service = new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance);
+        var provider = new SudrfCourtSyncProvider(service);
+        var request = new CourtSyncCaseSearchRequest(url, JudicialUid: uid, Instance: "first");
+        var card = await service.FetchCaseAsync(url, default, uid);
+        Assert.Equal(expected, card.CaseNumber);
+        Assert.Equal(confirm ? "unknown" : "first", card.Instance);
+        Assert.Equal(confirm, Assert.Single(await provider.SearchCasesAsync(request, default)).RequiresInstanceConfirmation);
+    }
+
+    [Theory]
     [InlineData("", false, true)]
     [InlineData("", true, true)]
     [InlineData("", true, true, "first", ", предыдущее дело №33-17/2026")]

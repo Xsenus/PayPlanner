@@ -666,13 +666,23 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var previous = line[prefix.Length..].TrimEnd('\r', '.');
         var current = FormatHearingAt(clientCase, deadline, at);
         if (previous == current) return false;
-        foreach (var format in new[] { "dd.MM.yyyy", "dd.MM.yyyy HH:mm 'UTC'", "dd.MM.yyyy HH:mm 'по местному времени суда'" })
-        {
-            if (DateTime.TryParseExact(previous, format, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var before)
-                && DateTime.TryParseExact(current, format, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var after))
-                return before != after;
-        }
-        return false;
+        // Compare only the precision known for both dates. A time added on the
+        // same court calendar day is not a move. UTC cannot establish local dates.
+        const string date = "dd.MM.yyyy";
+        const string local = "dd.MM.yyyy HH:mm 'по местному времени суда'";
+        const string utc = "dd.MM.yyyy HH:mm 'UTC'";
+        static bool TryRead(string value, string format, out DateTime parsed)
+            => DateTime.TryParseExact(value, format, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out parsed);
+
+        if (TryRead(previous, utc, out var before))
+            return TryRead(current, utc, out var afterUtc) && before != afterUtc;
+
+        var previousDayOnly = TryRead(previous, date, out before);
+        if (!previousDayOnly && !TryRead(previous, local, out before)) return false;
+        var currentDayOnly = TryRead(current, date, out var after);
+        if (!currentDayOnly && !TryRead(current, local, out after)) return false;
+        return previousDayOnly || currentDayOnly ? before.Date != after.Date : before != after;
     }
 
     private const string ManualHearingTitle = "Название задачи задано вручную.";
