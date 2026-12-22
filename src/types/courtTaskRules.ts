@@ -43,6 +43,7 @@ export interface HearingTaskRow extends Pick<HearingTaskDecision, 'key' | 'heari
 
 export interface HearingTaskReview {
   canSetDefault?: boolean;
+  canAssignOnCreate?: boolean;
   defaultAssigneeId?: number | null;
   defaultAssigneeName?: string | null;
   caseId: number;

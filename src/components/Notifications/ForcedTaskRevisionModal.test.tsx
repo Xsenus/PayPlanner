@@ -878,7 +878,7 @@ describe('ForcedTaskRevisionModal', () => {
   it('shows the organization without exposing hidden sections or notification metadata', async () => {
     permissionsState.clients.canView = false;
     permissionsState.cases.canView = false;
-    mockNotificationPages([], [createCompletedApprovalNotification()]);
+    mockNotificationPages([], [createCompletedApprovalNotification({ title: 'Скрытый клиент', bodyPreview: 'Скрытое дело' })]);
     apiMock.getTaskJournalItem.mockResolvedValue({
       id: 202, title: 'Проверить договор', legalEntityId: 12, clientCaseId: 11, clientName: 'Скрытый клиент', clientCaseTitle: 'Скрытое дело',
     });
@@ -890,7 +890,7 @@ describe('ForcedTaskRevisionModal', () => {
   });
 
   it('does not reuse a client name from the task when the client endpoint denies access', async () => {
-    mockNotificationPages([], [createCompletedApprovalNotification()]);
+    mockNotificationPages([], [createCompletedApprovalNotification({ bodyPreview: 'Закрытый клиент' })]);
     apiMock.getTaskJournalItem.mockResolvedValue({
       id: 202, title: 'Проверить договор', clientId: 10, clientName: 'Закрытый клиент', clientCaseId: 11,
     });
@@ -900,14 +900,14 @@ describe('ForcedTaskRevisionModal', () => {
     expect(screen.queryByText(/Закрытый клиент/)).toBeNull();
   });
 
-  it.each(['denied', 'other task', 'no task permission'])('retains the original notification on %s', async reason => {
+  it.each(['denied', 'other task', 'no task permission'])('retains a neutral notification on %s', async reason => {
     permissionsState.tasks.canView = reason !== 'no task permission';
-    mockNotificationPages([], [createCompletedApprovalNotification()]);
+    mockNotificationPages([], [createCompletedApprovalNotification({ title: 'Чужой клиент', bodyPreview: 'Чужое дело' })]);
     if (reason === 'denied') apiMock.getTaskJournalItem.mockRejectedValue(new Error('HTTP 403'));
     else apiMock.getTaskJournalItem.mockResolvedValue({ id: 203, title: 'Чужая задача', clientName: 'Чужой клиент' });
     render(<ForcedTaskRevisionModal />);
     expect(await screen.findByText('Задача №202')).toBeTruthy();
-    expect(screen.getByText('Проверить договор')).toBeTruthy();
+    expect(screen.getByText('Задача согласована и завершена. Работа принята, задача закрыта.')).toBeTruthy();
     expect(screen.queryByText(/Чуж/)).toBeNull();
     expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(reason === 'no task permission' ? 0 : 1);
     fireEvent.click(screen.getByRole('button', { name: 'Ознакомлен' }));
@@ -916,14 +916,15 @@ describe('ForcedTaskRevisionModal', () => {
 
   it('shows completed approvals as a mandatory read confirmation', async () => {
     mockNotificationPages([], [createCompletedApprovalNotification()]);
+    apiMock.getTaskJournalItem.mockResolvedValue(createApprovalTask({ id: 202, title: 'Проверить договор' }));
 
     render(<ForcedTaskRevisionModal />);
 
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(screen.getByText('Согласование завершено')).toBeTruthy();
     expect(screen.getByText('Задача согласована и завершена')).toBeTruthy();
-    expect(screen.getByText('Проверить договор')).toBeTruthy();
-    expect(screen.getByText('Согласующий согласовал и завершил задачу.')).toBeTruthy();
+    expect(await screen.findByText('Проверить договор')).toBeTruthy();
+    expect(screen.getByText('Задача согласована и завершена. Работа принята, задача закрыта.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Ознакомлен' }));
 

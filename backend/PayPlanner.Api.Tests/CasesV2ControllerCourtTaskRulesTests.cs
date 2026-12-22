@@ -85,6 +85,24 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task CourtTaskRules_AllowOneTimeAssignmentWithoutSavingWhenTaskEditIsDenied()
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var employee = await CreateUserAsync(db, "one-hearing@example.test", "Представитель");
+        await GrantSectionPermissionAsync(db, fixture.User, RolePermissionCatalog.Tasks, canEdit: false, viewScope: DataVisibilityScope.Own);
+        var review = await fixture.Review();
+        Assert.True(review.CanAssignOnCreate);
+        Assert.False(review.CanSetDefault);
+        var row = Assert.Single(review.Items, item => item.Kind == "attendance");
+        var assign = new HearingTaskDecision(row.Key, row.HearingAt, row.DueAt, AssigneeUserId: employee.Id);
+        Assert.IsType<ForbidResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, assign with { RememberAssignee = true }, default)).Result);
+        Assert.Empty(await db.TaskJournalItems.ToListAsync());
+        await fixture.Apply(assign);
+        Assert.Equal(employee.Id, (await db.TaskJournalItems.SingleAsync()).AssigneeUserId);
+    }
+
+    [Fact]
     public async Task CourtTaskRules_RememberedAssigneeIsUsedForNewTasksWithoutReassigningSiblingsOrCreatingDuplicates()
     {
         await using var db = await CreateContextAsync();

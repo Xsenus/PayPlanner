@@ -302,7 +302,8 @@ function getDecisionText(notification: UserNotificationDto, kind: ForcedTaskDeci
   }
 
   if (kind === 'completedApproval') {
-    return notification.bodyPreview || 'Задача согласована и завершена. Работа принята, задача закрыта.';
+    // Stored templates can include client names from before access was revoked.
+    return 'Задача согласована и завершена. Работа принята, задача закрыта.';
   }
 
   return getRevisionText(notification);
@@ -421,11 +422,11 @@ function CompletedApprovalContext({ notification, permissions }: {
   return (
     <div className="mt-2 space-y-1 break-words text-sm text-slate-700">
       <p className="font-semibold">{taskId ? `Задача №${taskId}` : 'Задача'}</p>
-      <p>{task?.title?.trim() || getTaskTitle(notification)}</p>
+      {canRead && task?.title?.trim() && <p>{task.title.trim()}</p>}
       {client && <p>Клиент — {client}</p>}
       {company && <p>Организация — {company}</p>}
       {caseTitle && <p>Дело — {caseTitle}</p>}
-      {task?.assigneeName?.trim() && <p>Исполнитель — {task.assigneeName.trim()}</p>}
+      {canRead && task?.assigneeName?.trim() && <p>Исполнитель — {task.assigneeName.trim()}</p>}
     </div>
   );
 }
@@ -1659,7 +1660,8 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
               </p>
             ) : null}
             {decisionKind === 'completedApproval'
-              ? <CompletedApprovalContext key={`${current.id}:${current.taskId}`} notification={current} permissions={permissions} />
+              ? <CompletedApprovalContext key={JSON.stringify([current.id, current.taskId, permissions.tasks?.canView,
+                  permissions.clients?.canView, permissions.legalEntities?.canView, permissions.cases?.canView])} notification={current} permissions={permissions} />
               : <p className="mt-2 line-clamp-2 text-sm text-slate-500">{getTaskTitle(current)}</p>}
             {content.description ? <p className="mt-2 text-sm leading-6 text-slate-600">{content.description}</p> : null}
           </div>

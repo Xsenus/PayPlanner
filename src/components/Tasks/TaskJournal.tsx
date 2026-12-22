@@ -11957,6 +11957,7 @@ function TaskBillingCreateWizard({
   }, [billingScope]);
   const requireContract = mode === 'create' && billingContext?.requireContractOnTaskCreation === true;
   const selectedContract = billingContext?.contracts.find((item) => String(item.id) === selectedContractId) ?? null;
+  const needsContractChoice = mode === 'create' && !selectedContract && (requireContract || (billingContext?.contracts.length ?? 0) > 1);
 
   const loadBilling = useCallback(async () => {
     if (!canReadBilling) return;
@@ -11976,7 +11977,7 @@ function TaskBillingCreateWizard({
       const strict = mode === 'create' && context.requireContractOnTaskCreation;
       const contracts = strict ? context.contracts.filter(item => item.status === 'Concluded') : context.contracts;
       setBillingState({ scope: billingScope, owner, context: { ...context, contracts } });
-      setSelectedContractId(contracts[0] && (!strict || contracts.length === 1) ? String(contracts[0].id) : '');
+      setSelectedContractId(contracts[0] && (mode !== 'create' || contracts.length === 1) ? String(contracts[0].id) : '');
       setStep('billing');
     } catch (loadError) {
       if (operation.isCurrent() && !controller.signal.aborted) setError(extractDisplayErrorMessage(loadError, 'Не удалось проверить договор по делу.'));
@@ -11996,7 +11997,7 @@ function TaskBillingCreateWizard({
 
   const complete = (classification: 'billable' | 'internal') => {
     if (!canCompleteBinding || !wizardOwner.capture() || !captureBilling()) return;
-    if (classification === 'billable' && (!canReadBilling || !billingContext)) return;
+    if (classification === 'billable' && (!canReadBilling || !billingContext || needsContractChoice)) return;
     if (requireContract && (!selectedContract || classification !== 'billable')) return;
     const contract = classification === 'billable' ? selectedContract : null;
     const selectedCaseId = selectedCase?.id ?? null;
@@ -12154,12 +12155,12 @@ function TaskBillingCreateWizard({
               <label className="mb-3 block text-sm font-semibold text-slate-700">
                 Договор
                 <SystemSelect value={selectedContractId} onChange={(event) => { if (captureBilling() && billingContext?.contracts.some(item => String(item.id) === event.target.value)) setSelectedContractId(event.target.value); }} className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm">
-                  {requireContract && <option value="" disabled>Выберите договор</option>}
+                  {mode === 'create' && <option value="" disabled>Выберите договор</option>}
                   {billingContext.contracts.map((contract) => <option key={contract.id} value={contract.id}>№{contract.number} · {contract.billingMode === 'Actual' ? 'по факту' : 'фиксированная сумма'}</option>)}
                 </SystemSelect>
               </label>
             ) : null}
-            {requireContract && !selectedContract ? <p role="status">Укажите, по какому договору выполняется работа.</p> : <>
+            {needsContractChoice ? <p role="status">Укажите, по какому договору выполняется работа.</p> : (
             <div data-testid="task-billing-notice" className={`pp-task-billing-notice pp-task-billing-notice-${billingNoticeTone} rounded-xl border p-4`}>
               <div className="font-bold">{warningTitle}</div>
               {selectedContract ? <div className="mt-1 text-sm font-semibold">Договор №{selectedContract.number}{selectedContract.title ? ` · ${selectedContract.title}` : ''}</div> : null}
@@ -12168,19 +12169,19 @@ function TaskBillingCreateWizard({
               </p> : null}
               {contractMode || !fromCaseControl ? <p className="mt-2 text-sm leading-6">{warningText}</p> : null}
             </div>
+            )}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <button type="button" onClick={() => complete('billable')} disabled={!canCompleteBinding || !canReadBilling} className={`pp-task-billing-choice pp-task-billing-choice-${billingNoticeTone} min-h-32 rounded-2xl border-2 p-4 text-left transition`}>
+              {!needsContractChoice && <button type="button" onClick={() => complete('billable')} disabled={!canCompleteBinding || !canReadBilling} className={`pp-task-billing-choice pp-task-billing-choice-${billingNoticeTone} min-h-32 rounded-2xl border-2 p-4 text-left transition`}>
                 <WalletCards className="h-7 w-7" />
                 <span className="mt-3 block text-base font-bold">{contractMode === 'Fixed' ? 'Клиентская задача' : contractMode === 'Actual' ? 'Платная задача' : 'Платная задача без договора'}</span>
                 <span className="mt-1 block text-sm">{contractMode === 'Fixed' ? 'Учесть объём в рамках фиксированного договора' : 'Добавить в контроль будущего счёта'}</span>
-              </button>
+              </button>}
               {!requireContract && <button type="button" onClick={() => complete('internal')} disabled={!canCompleteBinding} className="pp-task-billing-choice pp-task-billing-choice-neutral min-h-32 rounded-2xl border-2 p-4 text-left transition">
                 <ShieldAlert className="h-7 w-7" />
                 <span className="mt-3 block text-base font-bold">Внутренняя задача</span>
                 <span className="mt-1 block text-sm">Не учитывать в системе оплаты с клиентом</span>
               </button>}
             </div>
-            </>}
             <button type="button" onClick={() => setStep('binding')} className="pp-task-billing-quiet-action mt-3 inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold"><ArrowLeft className="h-4 w-4" /> Назад</button>
           </div>
         )}

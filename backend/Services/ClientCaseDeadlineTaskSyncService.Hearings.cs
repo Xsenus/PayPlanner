@@ -15,7 +15,7 @@ public sealed record HearingTaskRow(string Key, string Kind, DateTime HearingAt,
     bool CanCreate, IReadOnlyList<HearingTaskCandidate> Candidates,
     string? AssigneeName = null, string? AssignmentVersion = null);
 public sealed record HearingTaskReview(int CaseId, bool ShowHearingWizard, bool SuggestHigherCourt, IReadOnlyList<HearingTaskRow> Items,
-    int? DefaultAssigneeId = null, string? DefaultAssigneeName = null, bool CanSetDefault = false);
+    int? DefaultAssigneeId = null, string? DefaultAssigneeName = null, bool CanSetDefault = false, bool CanAssignOnCreate = false);
 public sealed record HearingTaskDecision(string Key, DateTime HearingAt, DateTime DueAt, int? TaskId = null, string? TaskVersion = null,
     int? AssigneeUserId = null, bool RememberAssignee = false, int? ExpectedDefaultId = null);
 
@@ -330,11 +330,12 @@ public static partial class ClientCaseDeadlineTaskSyncService
         }
         var now = DateTime.UtcNow;
         var preference = await ReadAssignmentAsync(db, clientCase, ct);
-        var canSetDefault = editCase && !clientCase.IsHiddenFromExecutor
-            && access.Permission.CanCreate && (access.Permission.CanEdit || access.Permission.CanEditOthers);
+        var canAssignOnCreate = editCase && !clientCase.IsHiddenFromExecutor && access.Permission.CanCreate;
+        var canSetDefault = canAssignOnCreate && (access.Permission.CanEdit || access.Permission.CanEditOthers);
         var summary = Empty() with
         {
             CanSetDefault = canSetDefault,
+            CanAssignOnCreate = canAssignOnCreate,
             DefaultAssigneeId = canSetDefault ? preference.Id : null,
             DefaultAssigneeName = canSetDefault && preference.Employee is { } employee ? DisplayName(employee) : null,
         };
@@ -428,7 +429,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
             }
             else
             {
-                if (!row.CanCreate) throw new DbUpdateConcurrencyException();
+                if (!canAssignOnCreate || !row.CanCreate) throw new DbUpdateConcurrencyException();
                 var task = BuildTask(clientCase, owner.Value, selected.Deadline, row.DueAt, chosen.Id,
                     DisplayName(chosen), chosen.Email, actorId, actorName, now);
                 task.Comments.Single().Text = WizardHistory;

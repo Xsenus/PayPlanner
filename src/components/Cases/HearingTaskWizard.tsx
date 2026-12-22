@@ -75,7 +75,7 @@ export function HearingTaskWizard(props: Props) {
     setPicker(null);
     setEmployees([]);
     setEmployeeError(false);
-    if (!open || !canWrite || !(data?.canSetDefault || data?.items.some(row => row.assignmentVersion))) return;
+    if (!open || !canWrite || !(data?.canSetDefault || data?.items.some(row => row.assignmentVersion || row.canCreate && data.canAssignOnCreate))) return;
     const controller = new AbortController();
     const token = capture();
     if (!token) return;
@@ -118,7 +118,8 @@ export function HearingTaskWizard(props: Props) {
     if (!canWrite || !data || loading || uncertain || (row && !data.items.includes(row))) return;
     const chosen = assign && picker?.scope === scope && picker.key === (row?.key ?? 'case-assignee') ? picker : null;
     if (assign) {
-      if (!chosen || (row ? !row.assignmentVersion && !row.canCreate : !data.canSetDefault)
+      if (!chosen || (row ? !row.assignmentVersion && !(row.canCreate && data.canAssignOnCreate) : !data.canSetDefault)
+        || chosen.remember && !data.canSetDefault
         || (row || chosen.id) && !employees.some(u => String(u.id) === chosen.id)) return;
     } else if (!row || !canResolve(row) || (candidate ? !row.candidates.includes(candidate) : !row.canCreate)) return;
     const op = owner.begin('hearing-review:resolve');
@@ -214,7 +215,7 @@ export function HearingTaskWizard(props: Props) {
                 {statusText[row.status]} №{row.taskId}</button> : <span>{statusText[row.status]}</span>}
             </div>
             {row.assigneeName && <p className="mt-1">Исполнитель — {row.assigneeName}</p>}
-            {canWrite && (row.assignmentVersion || row.canCreate && data.canSetDefault) && assigneePicker(row)}
+            {canWrite && (row.assignmentVersion || row.canCreate && data.canAssignOnCreate) && assigneePicker(row)}
             {row.status === 'mismatch' && <p className="mt-2 text-amber-800">
               Срок задачи отличается от срока по заседанию. Проверьте его в журнале задач. Новая задача автоматически не создаётся.
             </p>}

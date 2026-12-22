@@ -22,6 +22,24 @@ beforeEach(() => {
 afterEach(() => session.restore());
 
 describe('HearingTaskWizard', () => {
+  it('allows a one-time assignment without permission to remember an executor', async () => {
+    const current = { ...review, canAssignOnCreate: true, canSetDefault: false, items: [{ ...row, canCreate: true, candidates: [] }] };
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue(current);
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([{ id: 9, name: 'Представитель', email: '' }]);
+    vi.mocked(apiService.resolveHearingTask).mockResolvedValue(current);
+    render(<HearingTaskWizard {...props} />);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Создать с выбором исполнителя' }));
+    await dialog.findByRole('option', { name: 'Представитель' });
+    expect(dialog.queryByLabelText('Запомнить исполнителя для этого дела')).toBeNull();
+    expect(dialog.queryByText('Настроить исполнителя по делу')).toBeNull();
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: '9' } });
+    fireEvent.click(dialog.getByText('Создать и назначить'));
+    await waitFor(() => expect(apiService.resolveHearingTask).toHaveBeenCalledWith(6, expect.objectContaining({
+      key: row.key, assigneeUserId: 9, rememberAssignee: false,
+    })));
+  });
+
   it.each([true, false])('assigns the exact generated task without creating another one, remember=%s', async remember => {
     const current: HearingTaskReview = { ...review, canSetDefault: true, items: [{
       ...row, status: 'existing', taskId: 81, candidates: [], assigneeName: 'Ответственный', assignmentVersion: 'version',
