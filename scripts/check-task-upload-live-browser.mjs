@@ -517,7 +517,9 @@ try {
     await page.getByPlaceholder('Выберите клиента или юридическое лицо', { exact: true }).fill('Synthetic wire client');
     await page.getByRole('option', { name: /Synthetic wire client/ }).click();
     await page.getByTestId('task-billing-wizard-case').selectOption({ label: 'Synthetic wire case' }, { force: true });
-    await page.getByRole('button', { name: 'Неоплачиваемая задача', exact: true }).click();
+    await page.getByRole('button', { name: 'Проверить договор', exact: true }).click();
+    await expect(page.getByText('По делу нет договора — задача платная', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: /^Внутренняя задача/ }).click();
     await expect(card.getByTestId('task-title-input')).toBeVisible();
     await card.getByTestId('task-title-input').fill('Synthetic creation pending task');
     await card.getByPlaceholder(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий', { exact: true })
@@ -535,7 +537,19 @@ try {
     assert.equal(taskCreateCount, 1);
     assert.equal(postCount, 1);
     await completeOwnedQueue();
+    // The earlier summary (e.g. after creating the task) cannot prove the file was published.
+    const publishedFileNotice = () => liveFrames.find(frame => {
+      if (frame.taskJournalItemId !== taskId || frame.title !== 'Файл прикреплён к задаче' || !frame.metadataJson) return false;
+      const metadata = JSON.parse(frame.metadataJson);
+      return metadata.uploadKey === uploadKey && metadata.result === 'uploaded';
+    });
+    await expect.poll(() => publishedFileNotice()?.id ?? 0, {
+      message: 'The newly created task must receive the publication of its selected file before reload.',
+    }).toBeGreaterThan(0);
+    await page.waitForFunction(id => window.__taskUploadNotificationIds.has(id), publishedFileNotice().id);
+    recordTaskReadBoundary('creation-publication-received');
     await waitForReadsBeforeDocumentExit();
+    recordTaskReadBoundary('creation-reopen-after-drain');
     await Promise.all([
       waitForInitialTaskCardData(),
       page.goto(`${ui}/tasks/${taskId}`, { waitUntil: 'domcontentloaded' }).then(() => {

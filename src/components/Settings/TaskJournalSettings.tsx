@@ -605,6 +605,16 @@ export function TaskJournalSettings({
 
         <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-gray-700">
           <h5 className="font-semibold text-gray-900">Учёт задач по делу</h5>
+          <label className="mt-2 flex items-start gap-2">
+            <input type="checkbox" checked={settings.requireContractOnTaskCreation !== false}
+              disabled={loading || loadFailed || saving}
+              onChange={event => {
+                const checked = event.target.checked;
+                setSettings(current => ({ ...current, requireContractOnTaskCreation: checked }));
+              }} />
+            Применять условия действующего договора при создании клиентской задачи по делу
+          </label>
+          <p className="mt-1 text-xs text-gray-600">Если у клиента есть заключённый договор, выберите его в мастере. При фиксированной оплате работа входит в договор, при оплате по факту ожидает счёта. Для внутренних задач без клиента и автоматических напоминаний действуют отдельные правила.</p>
           <div className="mt-2 grid gap-3 md:grid-cols-2">
             {CASE_BILLING_RULES.map(({ key, label }) => (
               <label key={key} className="min-w-0 font-medium">

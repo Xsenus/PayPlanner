@@ -87,6 +87,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var assigneeUserId = assignee?.Id ?? actorUserId;
         var assigneeName = assignee is null ? normalizedActorName : DisplayName(assignee);
         var assigneeEmail = assignee?.Email ?? string.Empty;
+        var preferred = (await ReadAssignmentAsync(db, clientCase, ct)).Employee;
         HashSet<int> ownComplaintIds = [];
         if (instance is null && clientCase.CourtComplaints.Count > 0)
         {
@@ -97,6 +98,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var settings = await CourtTaskSettings.LoadAsync(db, ct);
         var sources = BuildDeadlines(clientCase, ownComplaintIds, settings);
         var plan = await PlanTasksAsync(db, clientCase, owner.Value, sources, now, readOnly: false, ct);
+        var generatedIds = plan.Where(item => item.Generated is not null).Select(item => item.Generated!.Id).Distinct().ToArray();
+        var fixedAssignments = generatedIds.Length == 0 ? [] : await db.TaskJournalItems.AsNoTracking()
+            .Where(task => generatedIds.Contains(task.Id) && task.Comments.Any(c => c.Kind == "system" && c.Text == AssignedHistory)
+                && db.Users.Any(user => user.Id == task.AssigneeUserId && user.IsActive && user.IsApproved && !user.IsExternalContractor))
+            .Select(task => task.Id).ToHashSetAsync(ct);
         foreach (var item in plan)
         {
             if (item.Protected) continue;
@@ -241,12 +247,13 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     owner.Value,
                     taskDeadline,
                     dueAt,
-                    assigneeUserId,
-                    assigneeName,
-                    assigneeEmail,
+                    preferred?.Id ?? assigneeUserId,
+                    preferred is null ? assigneeName : DisplayName(preferred),
+                    preferred?.Email ?? assigneeEmail,
                     actorUserId,
                     normalizedActorName,
                     now);
+                if (preferred is not null) PinAssignment(task, actorUserId, normalizedActorName, now);
                 db.TaskJournalItems.Add(task);
                 if (task.Type == "courtHearing") billingEvents.Add(task);
                 if (deadline.IsAttendance) newAttendance.Add(task);
@@ -280,7 +287,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 changed = true;
             }
 
-            if (activeTask.AssigneeUserId != assigneeUserId || activeTask.AssigneeName != assigneeName)
+            if (!fixedAssignments.Contains(activeTask.Id)
+                && (activeTask.AssigneeUserId != assigneeUserId || activeTask.AssigneeName != assigneeName))
             {
                 activeTask.AssigneeUserId = assigneeUserId;
                 activeTask.AssigneeName = assigneeName;
@@ -758,6 +766,47 @@ public static partial class ClientCaseDeadlineTaskSyncService
         if (dueAt <= now.AddDays(1)) return "urgent";
         if (dueAt <= now.AddDays(3)) return "high";
         return "normal";
+    }
+
+    private const string AssignedHistory = "Исполнитель автозадачи выбран в карточке дела.";
+
+    private static void PinAssignment(TaskJournalItem task, int? actorId, string actorName, DateTime now)
+        => task.Comments.Add(CreateHistory(task.Id, actorId, actorName, AssignedHistory, now,
+            JsonSerializer.Serialize(new { after = task.AssigneeUserId })));
+
+    private static string AssignmentKey(int caseId) => $"cases.deadlineTaskAssignee.{caseId}";
+
+    private static IQueryable<User> Employees(PaymentContext db)
+        => db.Users.AsNoTracking().Where(u => u.IsActive && u.IsApproved && !u.IsExternalContractor);
+
+    private static async Task<User> RequireEmployeeAsync(PaymentContext db, int id, CancellationToken ct)
+        => await Employees(db).SingleOrDefaultAsync(u => u.Id == id, ct) ?? throw new DbUpdateConcurrencyException();
+
+    private static async Task<(int? Id, User? Employee)> ReadAssignmentAsync(PaymentContext db, ClientCase clientCase, CancellationToken ct)
+    {
+        if (clientCase.IsHiddenFromExecutor) return (null, null);
+        var key = AssignmentKey(clientCase.Id);
+        var value = await db.SystemSettings.AsNoTracking().Where(s => s.Key == key).Select(s => s.Value).SingleOrDefaultAsync(ct);
+        if (!int.TryParse(value, out var id) || id <= 0) return (null, null);
+        return (id, await Employees(db).SingleOrDefaultAsync(u => u.Id == id, ct));
+    }
+
+    private static async Task SaveAssignmentAsync(PaymentContext db, int caseId, int? id, DateTime now, CancellationToken ct)
+    {
+        var key = AssignmentKey(caseId);
+        var current = await db.SystemSettings.SingleOrDefaultAsync(s => s.Key == key, ct);
+        if (id is null)
+        {
+            if (current is not null) db.SystemSettings.Remove(current);
+            return;
+        }
+        if (current is null)
+        {
+            current = new SystemSetting { Key = key, CreatedAt = now };
+            db.SystemSettings.Add(current);
+        }
+        current.Value = id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        current.UpdatedAt = now;
     }
 
     private static async Task<User?> ResolveAssigneeAsync(PaymentContext db, ClientCase clientCase, int? actorUserId, CancellationToken ct)

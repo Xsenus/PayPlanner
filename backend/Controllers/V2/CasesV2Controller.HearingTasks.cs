@@ -62,7 +62,10 @@ public partial class CasesV2Controller
         int id, [FromBody] HearingTaskDecision? request, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Key) || request.Key.Length > 100
-            || request.HearingAt == default || request.DueAt == default || request.TaskId is <= 0
+            || request.Key != "case-assignee" && (request.HearingAt == default || request.DueAt == default)
+            || request.Key == "case-assignee" && (request.TaskId.HasValue || !request.RememberAssignee)
+            || request.Key != "case-assignee" && request.RememberAssignee && !request.AssigneeUserId.HasValue
+            || request.TaskId is <= 0 || request.AssigneeUserId is <= 0 || request.ExpectedDefaultId is <= 0
             || (request.TaskId.HasValue ? request.TaskVersion?.Length != 64 : request.TaskVersion is not null))
             return BadRequest(new { message = "Выберите актуальную задачу предстоящего заседания." });
         return await ReviewHearingTasksAsync(id, request, ct);
@@ -132,5 +135,6 @@ public partial class CasesV2Controller
 
     private static bool CanWriteHearingTask(SectionAccessContext? tasks, HearingTaskDecision request)
         => tasks?.Permission is { CanView: true } permission
+            && (!request.RememberAssignee || permission.CanCreate && (permission.CanEdit || permission.CanEditOthers))
             && (request.TaskId.HasValue ? permission.CanEdit || permission.CanEditOthers : permission.CanCreate);
 }

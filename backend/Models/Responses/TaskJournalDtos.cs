@@ -82,6 +82,7 @@ public sealed class TaskBillingInvoiceOptionDto
 
 public sealed class TaskBillingContextDto
 {
+    public bool RequireContractOnTaskCreation { get; set; }
     public int? ClientId { get; set; }
     public int? LegalEntityId { get; set; }
     public int ClientCaseId { get; set; }
@@ -377,6 +378,7 @@ public class TaskJournalSettingsDto
     public int ApprovalDueDays { get; set; } = 5;
     public string TaskCardWindowMode { get; set; } = "legacy";
     public string ContractTaskBillingMode { get; set; } = "retainContractTasks";
+    public bool RequireContractOnTaskCreation { get; set; } = true;
     public string CourtHearingBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CourtAttendanceBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CancelledTaskBillingClassification { get; set; } = TaskClientBillingClassification.Internal;

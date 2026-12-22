@@ -7,7 +7,12 @@ export function installTaskNotificationRefreshObserver(apiOrigin) {
   const expectRefresh = () => {
     window.__taskUploadNotificationRevision++;
   };
-  window.addEventListener('payplanner:user-notifications-changed', expectRefresh);
+  window.__taskUploadNotificationIds = new Set();
+  window.addEventListener('payplanner:user-notifications-changed', event => {
+    expectRefresh();
+    const id = event?.detail?.notificationId;
+    if (Number.isSafeInteger(id) && id > 0) window.__taskUploadNotificationIds.add(id);
+  });
   window.addEventListener('payplanner:task-journal-realtime-changed', expectRefresh);
   const originalFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {

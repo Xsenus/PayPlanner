@@ -245,6 +245,29 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('requires an explicit choice between concluded contracts in the %s card', async taskCardWindowMode => {
+    apiMock.getTaskBillingContext.mockResolvedValueOnce({
+      clientId: 10, clientCaseId: 100, requireContractOnTaskCreation: true,
+      contracts: [
+        { id: 1, number: 'А-1', billingMode: 'Actual', status: 'Concluded' },
+        { id: 2, number: 'Ф-2', billingMode: 'Fixed', status: 'Concluded' },
+        { id: 3, number: 'Ч-3', billingMode: 'Actual', status: 'Draft' },
+      ],
+    });
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode, requireContractOnTaskCreation: true } });
+    fireEvent.click(screen.getByRole('button', { name: /Добавить задачу/i }));
+    await screen.findByRole('heading', { name: 'Выберите клиента и дело' });
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Клиент' }));
+    fireEvent.click(within(await screen.findByRole('listbox', { name: 'Клиент' })).getByRole('option', { name: /Иванов Иван Иванович/ }));
+    fireEvent.change(screen.getByTestId('task-billing-wizard-case'), { target: { value: '100' } });
+    expect(screen.queryByRole('button', { name: 'Неоплачиваемая задача' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить договор' }));
+    expect(await screen.findByText('Укажите, по какому договору выполняется работа.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Внутренняя задача/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Платная задача/ })).toBeNull();
+    expect(screen.queryByText(/Ч-3/)).toBeNull();
+  });
+
   it('warns about a fixed-price contract before creating a client task', async () => {
     apiMock.getTaskBillingContext.mockResolvedValueOnce({
       clientId: 10,

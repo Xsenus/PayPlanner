@@ -2503,6 +2503,52 @@ public partial class TasksControllerTests : IDisposable
         Assert.NotNull((await db.TaskJournalItems.SingleAsync(task => task.Id == created.Id)).BillingDecisionAt);
     }
 
+    [Theory]
+    [InlineData(ContractBillingMode.Fixed, "fixed")]
+    [InlineData(ContractBillingMode.Actual, "unbilled")]
+    public async Task CreateTask_RequiresTheSelectedActiveContractUnlessAdministratorAllowsInternalWork(string mode, string expected)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "contract-rule@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Контрагент");
+        var matter = await CreateCaseAsync(db, client.Id, "Дело");
+        var contract = new Contract
+        {
+            Number = "C-100",
+            Title = "Договор",
+            Date = DateTime.UtcNow.Date.AddDays(-1),
+            BillingMode = mode,
+            Status = ContractStatus.Concluded,
+        };
+        db.ClientContracts.Add(new ClientContract { ClientId = client.Id, Contract = contract });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), actor);
+        var request = new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            ClientCaseId = matter.Id,
+            Title = "Проверить документы",
+            DueAt = DateTime.UtcNow.AddHours(2),
+            ClientBillingClassification = TaskClientBillingClassification.Internal,
+        };
+        Assert.IsType<BadRequestObjectResult>((await controller.CreateTask(request, default)).Result);
+        request.BillingContractId = contract.Id;
+        Assert.IsType<BadRequestObjectResult>((await controller.CreateTask(request, default)).Result);
+        Assert.Empty(await db.TaskJournalItems.ToListAsync());
+        request.ClientBillingClassification = TaskClientBillingClassification.Billable;
+        var created = Assert.IsType<CreatedResult>((await controller.CreateTask(request, default)).Result);
+        var dto = Assert.IsType<TaskJournalItemDto>(created.Value);
+        Assert.Equal(expected, dto.BillingStatus);
+        Assert.Equal(contract.Id, dto.BillingContractId);
+        Assert.Null(dto.BillingInvoiceId);
+        var change = await controller.UpdateSettings(new TaskJournalSettingsRequest { RequireContractOnTaskCreation = false }, default);
+        Assert.False(Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(change.Result).Value).RequireContractOnTaskCreation);
+        request.ClientBillingClassification = TaskClientBillingClassification.Internal;
+        request.BillingContractId = null;
+        var second = Assert.IsType<CreatedResult>((await controller.CreateTask(request, default)).Result);
+        Assert.Equal("internal", Assert.IsType<TaskJournalItemDto>(second.Value).BillingStatus);
+    }
+
     [Fact]
     public async Task CreateTask_PersistsActualBillingDecisionAndReturnsContractContext()
     {

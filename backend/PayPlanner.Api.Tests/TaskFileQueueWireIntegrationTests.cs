@@ -64,7 +64,7 @@ public sealed class TaskFileQueueWireIntegrationTests : IClassFixture<SqliteMigr
     {
         await using var endpoint = await LoopbackS3Endpoint.StartAsync();
         await using var runtime = await SyntheticWritableBackendProcess.StartAsync(cardMode ?? "legacy", workerEnabled: true, secondCopy: endpoint, template: sqliteTemplate);
-        await using var live = flow == "live" ? await SyntheticLiveNotificationGateway.StartAsync(runtime) : null;
+        await using var live = flow is "live" or "creation" ? await SyntheticLiveNotificationGateway.StartAsync(runtime) : null;
         using var login = await runtime.Client.PostAsJsonAsync("/api/auth/login", new { email = runtime.Email, password = runtime.Password });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         var authentication = await login.Content.ReadFromJsonAsync<LoginResponse>();

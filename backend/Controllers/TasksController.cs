@@ -98,6 +98,7 @@ public class TasksController : ControllerBase
     private const int DefaultApprovalDueDays = 5;
     private const string TaskCardWindowModeSettingKey = "tasks.taskCardWindowMode";
     private const string ContractTaskBillingModeSettingKey = "tasks.contractTaskBillingMode";
+    private const string RequireContractOnCreationKey = "tasks.requireContractOnTaskCreation";
     private const string RetainContractTasks = "retainContractTasks";
     private const string AllowFutureContractClassification = "allowFutureClassification";
     private const string ContractBillingNotIncluded = "notIncluded";
@@ -827,6 +828,8 @@ public class TasksController : ControllerBase
         }
         if (request.ContractTaskBillingMode is not null)
             await UpsertSystemSettingAsync(ContractTaskBillingModeSettingKey, request.ContractTaskBillingMode, now, ct);
+        if (request.RequireContractOnTaskCreation is bool requireContract)
+            await UpsertSystemSettingAsync(RequireContractOnCreationKey, requireContract ? "true" : "false", now, ct);
         if (request.CourtHearingBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
         if (request.CourtAttendanceBillingClassification is not null)
@@ -3879,16 +3882,7 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = "Выбранное дело не относится к указанному клиенту." });
         }
 
-        var today = DateTime.UtcNow.Date;
-        var contractsQuery = _db.Contracts
-            .AsNoTracking()
-            .Where(contract => contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated)
-            .Where(contract => contract.Date <= today)
-            .Where(contract => !contract.ValidUntil.HasValue || contract.ValidUntil.Value >= today);
-
-        contractsQuery = clientId is > 0
-            ? contractsQuery.Where(contract => contract.ClientContracts.Any(link => link.ClientId == clientId.Value))
-            : contractsQuery.Where(contract => contract.LegalEntityContracts.Any(link => link.LegalEntityId == legalEntityId!.Value));
+        var contractsQuery = CurrentTaskContracts(clientId, legalEntityId);
 
         var contracts = await contractsQuery
             .OrderByDescending(contract => contract.Status == ContractStatus.Concluded)
@@ -3908,12 +3902,26 @@ public class TasksController : ControllerBase
 
         return Ok(new TaskBillingContextDto
         {
+            RequireContractOnTaskCreation = contracts.Any(c => c.Status == ContractStatus.Concluded)
+                && ParseBoolSetting(await _db.SystemSettings.AsNoTracking().Where(s => s.Key == RequireContractOnCreationKey)
+                    .Select(s => s.Value).SingleOrDefaultAsync(ct), true),
             ClientId = clientId,
             LegalEntityId = legalEntityId,
             ClientCaseId = clientCase.Id,
             ClientCaseTitle = clientCase.Title,
             Contracts = contracts,
         });
+    }
+
+    private IQueryable<Contract> CurrentTaskContracts(int? clientId, int? legalEntityId)
+    {
+        var today = DateTime.UtcNow.Date;
+        var query = _db.Contracts.AsNoTracking()
+            .Where(c => c.Status != ContractStatus.Cancelled && c.Status != ContractStatus.Terminated)
+            .Where(c => c.Date <= today && (!c.ValidUntil.HasValue || c.ValidUntil.Value >= today));
+        return clientId is > 0
+            ? query.Where(c => c.ClientContracts.Any(link => link.ClientId == clientId.Value))
+            : query.Where(c => legalEntityId.HasValue && c.LegalEntityContracts.Any(link => link.LegalEntityId == legalEntityId.Value));
     }
 
     [HttpPost]
@@ -3962,6 +3970,15 @@ public class TasksController : ControllerBase
 
         var nextStatus = NormalizeEnumValue(request.Status, AllowedStatuses, "new");
         var settings = await GetTaskJournalSettingsAsync(ct);
+        if (settings.RequireContractOnTaskCreation && binding.ClientCaseId.HasValue && !request.IsInternal)
+        {
+            var concluded = CurrentTaskContracts(binding.ClientId, binding.LegalEntityId)
+                .Where(c => c.Status == ContractStatus.Concluded);
+            // No inferred contract: a counterparty can have several unrelated matters.
+            if (await concluded.AnyAsync(ct) && (!billing.ContractId.HasValue
+                || !await concluded.AnyAsync(c => c.Id == billing.ContractId.Value, ct)))
+                return BadRequest(new { message = "Выберите действующий заключённый договор. Для внутренней задачи без клиента уберите привязку к делу." });
+        }
         var cancellation = ResolveCancellation(null, nextStatus, request.CancellationReason);
         if (cancellation.Error is not null) return cancellation.Error;
         var requiresApproval = IsCompletionApprovalRequired(settings, CompletionAssigneeIds(participants));
@@ -7653,6 +7670,7 @@ public class TasksController : ControllerBase
                 item.Key == ApprovalDueDaysSettingKey ||
                 item.Key == TaskCardWindowModeSettingKey ||
                 item.Key == ContractTaskBillingModeSettingKey ||
+                item.Key == RequireContractOnCreationKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
                 item.Key == TaskBillingDefaults.CourtAttendanceKey ||
                 item.Key == TaskBillingDefaults.CancelledKey ||
@@ -7747,6 +7765,7 @@ public class TasksController : ControllerBase
             TaskCardWindowMode = NormalizeTaskCardWindowMode(settings.GetValueOrDefault(TaskCardWindowModeSettingKey)),
             ContractTaskBillingMode = settings.GetValueOrDefault(ContractTaskBillingModeSettingKey) == AllowFutureContractClassification
                 ? AllowFutureContractClassification : RetainContractTasks,
+            RequireContractOnTaskCreation = ParseBoolSetting(settings.GetValueOrDefault(RequireContractOnCreationKey), true),
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
             CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
             CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),

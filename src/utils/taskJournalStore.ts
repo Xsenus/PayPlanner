@@ -297,6 +297,7 @@ export interface TaskBillingContractOption {
 }
 
 export interface TaskBillingContext {
+  requireContractOnTaskCreation?: boolean;
   clientId?: number | null;
   legalEntityId?: number | null;
   clientCaseId: number;

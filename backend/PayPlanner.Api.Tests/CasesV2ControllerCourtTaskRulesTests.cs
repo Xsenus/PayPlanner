@@ -67,6 +67,56 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task CourtTaskRules_RememberedAssigneeIsUsedForNewTasksWithoutReassigningSiblingsOrCreatingDuplicates()
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var employee = await CreateUserAsync(db, "advocate@example.test", "Представитель");
+        await fixture.Sync();
+        var review = await fixture.Review();
+        Assert.True(review.CanSetDefault);
+        var row = Assert.Single(review.Items, item => item.Kind == "attendance");
+        Assert.NotNull(row.AssignmentVersion);
+        var assign = new HearingTaskDecision(row.Key, row.HearingAt, row.DueAt, row.TaskId, row.AssignmentVersion, employee.Id, true);
+        var updated = await fixture.Apply(assign);
+        Assert.Equal(employee.Id, updated.DefaultAssigneeId);
+        Assert.Equal(employee.FullName, updated.DefaultAssigneeName);
+        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, assign, default)).Result);
+        await fixture.Sync();
+        var tasks = await db.TaskJournalItems.AsNoTracking().Include(t => t.Participants).ToListAsync();
+        Assert.Equal(2, tasks.Count);
+        var assigned = Assert.Single(tasks, task => task.Id == row.TaskId);
+        Assert.Equal(employee.Id, assigned.AssigneeUserId);
+        Assert.Equal(employee.Id, Assert.Single(assigned.Participants, p => p.Role == "assignee").UserId);
+        Assert.Equal(fixture.User.Id, Assert.Single(tasks, t => t.Id != assigned.Id).AssigneeUserId);
+        Assert.Equal(fixture.User.Id, fixture.Case.ResponsibleUserId);
+        var reset = new HearingTaskDecision("case-assignee", default, default, RememberAssignee: true, ExpectedDefaultId: employee.Id);
+        Assert.Null((await fixture.Apply(reset)).DefaultAssigneeId);
+        await fixture.Sync();
+        Assert.Equal(employee.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == assigned.Id)).AssigneeUserId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CourtTaskRules_AssigneePreferenceChecksEmployeeAndRespectsCaseEditAccess(bool active)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db, true);
+        var employee = await CreateUserAsync(db, "case-staff@example.test", "Представитель");
+        employee.IsActive = active;
+        await db.SaveChangesAsync();
+        var choose = new HearingTaskDecision("case-assignee", default, default, AssigneeUserId: employee.Id, RememberAssignee: true);
+        if (active) Assert.Equal(employee.Id, (await fixture.Apply(choose)).DefaultAssigneeId);
+        else Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, choose, default)).Result);
+        await fixture.Sync();
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
+        Assert.All(await db.TaskJournalItems.ToListAsync(), task => Assert.Equal(active ? employee.Id : fixture.User.Id, task.AssigneeUserId));
+        await GrantSectionPermissionAsync(db, fixture.User, RolePermissionCatalog.Cases, canEdit: false);
+        Assert.IsType<ForbidResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, choose, default)).Result);
+    }
+
+    [Fact]
     public async Task CourtTaskRules_SettingsRequireLiveAdminValidateAllIntervalsAndRejectStaleSave()
     {
         await using var db = await CreateContextAsync();

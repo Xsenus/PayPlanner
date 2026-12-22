@@ -447,6 +447,27 @@ describe('CaseDetailPage', () => {
     expect(request).toHaveBeenCalledOnce();
   });
 
+  it('saves an arbitration card for the selected instance only and does not offer UID search', async () => {
+    await openCourtCommands();
+    fireEvent.change(screen.getByLabelText('Тип судопроизводства'), { target: { value: 'kad' } });
+    const source = screen.getByLabelText('Ссылка на источник');
+    const link = 'https://kad.arbitr.ru/Card/11111111-1111-1111-1111-111111111111';
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить ссылку КАД в инстанции' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Найти' }).disabled).toBe(true);
+    for (const value of [link.replace('kad.arbitr.ru', 'kad.arbitr.ru.example.test'), 'https://kad.arbitr.ru/', link.replace('https:', 'http:')]) {
+      fireEvent.change(source, { target: { value } });
+      expect(save.disabled).toBe(true);
+    }
+    fireEvent.change(source, { target: { value: link } });
+    expect(save.disabled).toBe(false);
+    const saved = { ...(await apiService.getCaseCourtInstances(15))[0], id: 81, instance: 'first', courtUrl: link };
+    vi.mocked(apiService.updateCaseCourtInstance).mockResolvedValueOnce(saved);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiService.updateCaseCourtInstance).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiService.updateCaseCourtInstance).mock.calls[0][2].courtUrl).toBe(link);
+    expect(await screen.findByText('Инстанция «Первая инстанция» сохранена.')).toBeTruthy();
+  });
+
   it('court current failure: source failure preserves entered data and allows one explicit retry', async () => {
     await openCourtCommands();
     const instanceForm = within(screen.getByRole('heading', { name: 'Инстанции судов' }).closest('section')!);
@@ -4518,6 +4539,16 @@ describe('CaseDetailPage', () => {
 
     const sourceSummary = await screen.findByLabelText('Судебная проверка: Проверен 18.05.2026');
     expect(sourceSummary.className).toContain('border-l-emerald-500');
+  });
+
+  it('flags conflicts in the latest completed check instead of showing an all-clear', async () => {
+    vi.mocked(apiService.getCaseCourtSyncLogs).mockResolvedValue([{
+      id: 64, clientCaseId: 15, status: 'external-sync-completed', occurredAt: '2026-12-22T01:28:00Z',
+      message: 'Судебный источник обновлен: требует проверки конфликтов: 3. Инициатор: Система.',
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    const summary = await screen.findByLabelText('Судебная проверка: Расхождения от 22.12.2026');
+    expect(summary.className).toContain('border-l-amber-500');
   });
 
   it('shows a later court sync error even when case history contains a successful phrase', async () => {

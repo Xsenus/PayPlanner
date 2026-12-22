@@ -22,9 +22,14 @@ export interface HearingTaskDecision {
   dueAt: string;
   taskId?: number;
   taskVersion?: string;
+  assigneeUserId?: number;
+  rememberAssignee?: boolean;
+  expectedDefaultId?: number | null;
 }
 
-export interface HearingTaskRow extends Omit<HearingTaskDecision, 'taskId' | 'taskVersion'> {
+export interface HearingTaskRow extends Pick<HearingTaskDecision, 'key' | 'hearingAt' | 'dueAt'> {
+  assigneeName?: string | null;
+  assignmentVersion?: string | null;
   kind: 'preparation' | 'attendance';
   allDay: boolean;
   sourceTitle: string;
@@ -37,6 +42,9 @@ export interface HearingTaskRow extends Omit<HearingTaskDecision, 'taskId' | 'ta
 }
 
 export interface HearingTaskReview {
+  canSetDefault?: boolean;
+  defaultAssigneeId?: number | null;
+  defaultAssigneeName?: string | null;
   caseId: number;
   items: HearingTaskRow[];
   showHearingWizard: boolean;

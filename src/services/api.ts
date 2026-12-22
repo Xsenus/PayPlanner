@@ -2438,6 +2438,7 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   taskCardWindowMode: 'legacy' | 'modern';
   approvalQuickActionMode: 'completionButton' | 'separateButton';
   contractTaskBillingMode?: ContractTaskBillingMode;
+  requireContractOnTaskCreation?: boolean;
   caseInactivityAutomationEnabled: boolean;
   caseInactivityDays: number;
   caseInactivityLimit: number;
@@ -2619,6 +2620,7 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   taskCardWindowMode: 'legacy' | 'modern';
   approvalQuickActionMode: 'completionButton' | 'separateButton';
   contractTaskBillingMode?: ContractTaskBillingMode;
+  requireContractOnTaskCreation?: boolean;
   caseInactivityAutomationEnabled: boolean;
   caseInactivityDays: number;
   caseInactivityLimit: number;
