@@ -40,6 +40,8 @@ vi.mock('../../services/api', () => ({
     confirmNextHearing: vi.fn(),
     getCurrentCaseAppealDecision: vi.fn(),
     createCaseAppealTask: vi.fn(),
+    getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) =>
+      ({ ...params, clientCaseTitle: 'Дело', contracts: [] })),
     createTaskJournalItem: vi.fn(),
     getCaseDocumentTemplates: vi.fn(),
     getTaskJournalItems: vi.fn(),
@@ -481,6 +483,27 @@ describe('CaseModal', () => {
       title: 'Оформить доверенность для участия в заседании',
     })));
     expect(await screen.findByText(/Задача создана/)).toBeTruthy();
+  });
+
+  it('chooses a contract above the open case before requesting authority', async () => {
+    const nextHearingAt = new Date(Date.now() + 7 * 86400000).toISOString();
+    const contract = { id: 72, title: 'Представительство', number: 'А-72', date: '2026-10-01', billingMode: 'Actual' as const, status: 'Concluded' };
+    vi.mocked(apiService.getTaskBillingContext).mockResolvedValueOnce({
+      clientCaseId: 1, clientId: 10, clientCaseTitle: 'Дело', requireContractOnTaskCreation: true,
+      contracts: [contract, { ...contract, id: 73, number: 'Ф-73', billingMode: 'Fixed' }],
+    });
+    const onClose = vi.fn();
+    render(<CaseModal isOpen onClose={onClose} caseData={createCase({ nextHearingAt, responsibleUserId: 7 })}
+      onSave={vi.fn()} canCreateTasks overlayClassName="z-[2300]" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Запросить доверенность' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Выбор договора по делу' });
+    expect(dialog.parentElement?.classList.contains('z-[2400]')).toBe(true);
+    expect(apiService.createTaskJournalItem).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Ф-73/ }));
+    await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      clientCaseId: 1, assigneeUserId: 7, billingContractId: 73, billingMode: 'Fixed', clientBillingClassification: 'billable',
+    })));
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('applies a custom overlay class when provided', () => {
@@ -1521,6 +1544,7 @@ describe('CaseModal', () => {
     else vi.mocked(apiService.createCaseAppealTask).mockReturnValueOnce(pending.promise);
     const props = { isOpen: true, caseData: createCase({ nextHearingAt: '2099-10-20T15:00:00Z', responsibleUserId: 7, courtDecisionAt: '2026-09-20', appealDeadlineAt: '2099-10-20' }), onClose: vi.fn(), onSave: vi.fn(), canCreateTasks: true, allowEdit: true, onOpenTask: vi.fn() };
     const view = render(<CaseModal {...props} />); fireEvent.click(await screen.findByRole('button', { name: kind === 'hearing' ? 'Запросить доверенность' : 'Обжаловать — создать задачу' }));
+    if (kind === 'hearing') await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
     fireEvent.keyDown(screen.getByLabelText('Название дела'), { key: 'Enter', ctrlKey: true }); expect(props.onSave).not.toHaveBeenCalled();
     view.rerender(<CaseModal {...props} allowEdit={false} canCreateTasks={false} />); await act(async () => {}); const reads = vi.mocked(apiService.getTaskJournalItems).mock.calls.length;

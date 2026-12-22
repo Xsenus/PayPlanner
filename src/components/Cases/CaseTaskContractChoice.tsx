@@ -14,7 +14,7 @@ export function ContractChoice({ choice }: { choice: Choice }) {
   const dialog = useRef<HTMLDivElement>(null);
   const keyDown = useModalFocusTrap(dialog, true, () => choice.finish(null));
   return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/40 p-4">
+    <div className="fixed inset-0 z-[2400] flex items-center justify-center bg-slate-950/40 p-4">
       <div ref={dialog} role="dialog" aria-modal="true" aria-label="Выбор договора по делу" onKeyDown={keyDown}
         className="max-h-[85vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
         <h2 className="text-lg font-bold text-slate-900">По какому договору создать задачу?</h2>
