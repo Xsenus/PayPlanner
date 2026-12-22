@@ -34,7 +34,7 @@ const commands = Object.freeze({
   'frontend-audit': ['npm audit --audit-level=moderate'],
   'date-audit': ['npm run audit:dates:test'],
   'surface-audit': ['npm run audit:surface:test', 'npm run audit:surface'],
-  'legal-flags-readiness': ['npm run test:legal-flags:strict -- --warn-on-feature-flags-summary-failure'],
+  'legal-flags-readiness': ['npm run test:legal-flags:strict'],
   'backend-format': ['dotnet format backend/PayPlanner.Api.sln --verify-no-changes --no-restore --verbosity minimal'],
   'backend-build': ['dotnet build backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-restore -c Release'],
   'backend-full': ['dotnet test backend/PayPlanner.Api.Tests/PayPlanner.Api.Tests.csproj --no-build --no-restore -c Release'],

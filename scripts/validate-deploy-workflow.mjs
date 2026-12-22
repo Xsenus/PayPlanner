@@ -271,7 +271,7 @@ export function validateDeployWorkflow(source) {
     'npm run typecheck', 'npm run audit:dates:test', 'npm run audit:encoding',
     'npm run audit:surface:test && npm run audit:surface', 'npm audit --audit-level=moderate',
     'npm run test:ci', 'npm run test:integration',
-    'npm run test:legal-flags:strict -- --warn-on-feature-flags-summary-failure', 'npm run build',
+    'npm run test:legal-flags:strict', 'npm run build',
     'tar -czf frontend.tar.gz -C "${{ env.OUT_DIR }}" fe',
   ];
   const fe = frontendCommands.map(value => command('frontend', value));
@@ -281,6 +281,9 @@ export function validateDeployWorkflow(source) {
   requireValue(fe.every(({ index }) => index < feUpload.index), 'Frontend gates/build must precede frontend upload');
   requireValue(fe.slice(1, 14).every(({ index }) => index > fe[0].index && index < fe[14].index), 'Frontend install/checks/build order');
   requireValue(fe[0].index < fe[1].index && fe[13].index < fe[14].index && fe[14].index < fe[15].index, 'Frontend install/legal/build/package order');
+  requireValue(workflow.env?.FE_API_URL === 'https://api.elitpravo.com/api'
+    && jobs.frontend.env?.FE_API_URL === undefined && fe[13].step.env?.FE_API_URL === undefined
+    && fe[14].step.env?.FE_API_URL === undefined, 'Release API must be the PayPlanner production endpoint');
   requireValue(fe[13].step.env?.PAYPLANNER_READINESS_API_URL === '${{ env.FE_API_URL }}', 'Legal readiness API configuration missing');
   requireValue(fe[14].step.env?.VITE_API_URL === '${{ env.FE_API_URL }}', 'Frontend build API configuration missing');
   const formatting = [format,

@@ -140,7 +140,7 @@ jobs:
       - name: Test legal feature flags readiness
         env:
           PAYPLANNER_READINESS_API_URL: ${{ env.FE_API_URL }}
-        run: npm run test:legal-flags:strict -- --warn-on-feature-flags-summary-failure
+        run: npm run test:legal-flags:strict
 
       - name: Build FE
         env:
