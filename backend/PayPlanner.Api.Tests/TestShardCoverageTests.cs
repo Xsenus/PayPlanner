@@ -147,6 +147,25 @@ public sealed class TestShardCoverageTests
     }
 
     [Fact]
+    public void ChatRecoveryDeadlineRunsExclusivelyForBothProviders()
+    {
+        using var f = new Fixture();
+        var method = $"{typeof(InternalChatControllerTests).FullName}.{nameof(InternalChatControllerTests.ChatSendRecoveryHostedWorkerUsesFreshScopeAfterCopyProcessing)}";
+        var rows = new[] { false, true }.Select(postgres =>
+            new DiscoveredCase(Guid.NewGuid(), method, $"{method}(postgres: {postgres})")).ToArray();
+        var profile = ExecutionProfile.Bounded() with { ReviewedMethods = [method] };
+        var other = Enumerable.Range(0, 3).Select(i => new DiscoveredCase(Guid.NewGuid(), $"Tests.Other.Check{i}", $"other {i}"));
+        var plan = ShardPlan.Create(f.Plan.Revision, f.Plan.AssemblyPath, f.Plan.Artifacts, rows.Concat(other), 4,
+            [new MethodTiming(method, 3 * TimeSpan.TicksPerSecond, rows.Length)], profile, weightExclusiveLoad: true);
+        ShardPlan.Validate(plan);
+        Assert.Equal("exclusive", ExecutionScheduling.Lane(plan, method));
+        var scheduled = plan.Cases.Where(row => row.FullyQualifiedName == method).ToArray();
+        Assert.Equal(rows.Select(row => row.Id).Order(), scheduled.Select(row => row.Id).Order());
+        var shard = Assert.Single(scheduled.Select(row => row.Shard).Distinct());
+        Assert.Equal($"FullyQualifiedName={method}", ShardPlan.Filter(plan, shard));
+    }
+
+    [Fact]
     public void TimingPlanSeparatesSlowMethodsWithoutLosingTheoryRowsOrNewMethods()
     {
         using var f = new Fixture();

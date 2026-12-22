@@ -21,6 +21,8 @@ public sealed record ExecutionProfile(int SchemaVersion, long FastThresholdTicks
         Names(
             "CaseDocumentRetirementBrowserTests.RealBrowserRetiresOwnedAttemptAndSeparatelyUploadsDocumentAndVersion",
             "DatabaseBackupServiceS3Tests.RestoredFullModelQualifiesProtectedSettingsWithCopiedKeysWithoutSourceRing",
+            // Keep the recovery worker's 15-second publication deadline independent of a second test host.
+            "InternalChatControllerTests.ChatSendRecoveryHostedWorkerUsesFreshScopeAfterCopyProcessing",
             "InternalChatManagedWireTests.RealBrowserChatYandexCopiesKeepChangedDraftAcrossReloadAndExplicitResume",
             "ManagedCaseDocumentWireTests.RealBrowserCourtYandexCopiesKeepControlsAndShowPendingThenReadySummary",
             "ManagedCaseDocumentWireTests.RealBrowserFinancialLostReadyAcknowledgementDiscoversOriginalWinnerWithoutNewPost",
