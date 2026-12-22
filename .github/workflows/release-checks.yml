@@ -238,7 +238,7 @@ jobs:
 
       - name: Verify all Migrations style formatting
         env:
-          DOTNET_GCHeapHardLimit: "240000000"
+          DOTNET_GCHeapHardLimit: "300000000"
           CompilerResponseFile: ${{ github.workspace }}/scripts/compiler-serial.rsp
         run: dotnet format style backend/PayPlanner.Api.Migrations/PayPlanner.Api.Migrations.csproj --verify-no-changes --no-restore --verbosity diagnostic
 

@@ -61,6 +61,10 @@ const weakenings = [
   ['allow deployment before hosted checks finish', data => { data.entry.jobs.deploy.needs.splice(1, 1); }],
   ['cancel the delivery before its guarded abort has a time budget', data => { data.entry.jobs.deploy['timeout-minutes'] = '30'; }],
   ['skip a mandatory compile or formatting command', data => { data.checks.jobs['backend-format'].steps.pop(); }],
+  ['reduce the heap available for all migration style diagnostics', data => {
+    const style = data.checks.jobs['backend-format'].steps.find(step => step.name === 'Verify all Migrations style formatting');
+    style.env.DOTNET_GCHeapHardLimit = '240000000';
+  }],
   ['change the reviewed backend compiler profile', data => {
     data.checks.jobs['backend-build'].steps.find(step => step.name === 'Build backend with analyzers').env.DOTNET_PROCESSOR_COUNT = '4';
   }],
