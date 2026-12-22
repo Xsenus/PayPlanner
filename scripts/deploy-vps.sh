@@ -93,6 +93,7 @@ if current_baseline:
         'bb0d3ee40d888e0275d4d22f1d819fb8dda4d05d':'ac4668595b2d6cea3f4d9d51518ed7f9003c7bc77a95bf4a537c8c47396bcf54',
         '6917f53b1bb7dfaf4c37f5022e500215901ef5ac':'bcd9261052da40456699cb2ca746bfa0223c861adbbaed0f1f5f00af2a463161',
         'fc809afec7489199ee8e3551732490f2bfe73b1e':'cf31d10e87904d425882b183b2b23e46ebc418f5f495fa87de8887501c4788a8',
+        '1bf2edb90dce31347de9197b9aac94444fb44c55':'867b45456a12a9ff6a5eb00b5286f5c3a7b6afb56fe7a8d4a00ed9421994cc41',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -155,6 +156,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='44c6661b54a7b617b75f65f57be84194f326c23b9309411a9976f4ea12c91286','Wrong 993 rollback archive')
     if old=='fc809afec7489199ee8e3551732490f2bfe73b1e':
         need(check['rollbackSha256']=='1d38cac035c145bdbcfd753f03e6dbc53dde7ebc007add3d9a7d13d5ea93e9e3','Wrong 994 rollback archive')
+    if old=='1bf2edb90dce31347de9197b9aac94444fb44c55':
+        need(check['rollbackSha256']=='1288525592e488959a2c8abe236f2550055c67f66a6f3a6169c3f59e58efeb06','Wrong 995 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
     if 'retainedDeltaCoverage' in h:
         need(indices=={0,2},'Unexpected extra coverage')
