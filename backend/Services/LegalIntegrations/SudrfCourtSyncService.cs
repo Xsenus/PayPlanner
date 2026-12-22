@@ -328,8 +328,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             GetValue(labelValues, "номер дела в суде нижестоящей инстанции"),
             GetValue(labelValues, "номер дела нижестоящего суда"),
             GetValue(labelValues, "номер дела в первой инстанции"));
-        var sourceText = StripTags(html);
-        var instance = ResolveInstance(sourceUri, caseNumber, sourceText);
+        var instance = ResolveInstance(sourceUri, caseNumber);
         var explicitUid = FirstNotEmpty(
             GetValue(labelValues, "уникальный идентификатор дела"),
             GetValue(labelValues, "уникальный идентификатор дела (уид)"),
@@ -1140,7 +1139,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
         return string.Empty;
     }
 
-    private static string ResolveInstance(Uri sourceUri, string caseNumber, string pageText)
+    private static string ResolveInstance(Uri sourceUri, string caseNumber)
     {
         if (CassationCaseNumberRegex().IsMatch(caseNumber))
         {
@@ -1163,9 +1162,8 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             return "appeal";
         }
 
-        return pageText.Contains("апелля", StringComparison.OrdinalIgnoreCase)
-            ? "appeal"
-            : "first";
+        // A complaint in the movement history does not identify the current court.
+        return "unknown";
     }
 
     private static string BuildMovementSummary(string title, DateTime? scheduledAt, string place, string result, string reason)

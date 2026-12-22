@@ -477,7 +477,9 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     throw new DbUpdateConcurrencyException();
                 generated.TagsJson = SerializeList(DeserializeList(generated.TagsJson).Select(tag =>
                     tag == BuildDeadlineTag(row.Key) ? BuildDeadlineTag(donor.Deadline.Key) : tag));
-                generated.Description = BuildDescription(clientCase, donor.Deadline);
+                var donorTitle = BuildTaskTitle(clientCase, owner.Value, donor.Deadline);
+                if (UsesAutomaticHearingTitle(generated)) generated.Title = donorTitle;
+                generated.Description = BuildDescription(clientCase, donor.Deadline, donorTitle);
                 generated.UpdatedAt = now;
                 AddHistory(db, generated, actorId, actorName,
                     "После выбора ручной задачи автозадача связана с другим заседанием на то же время.",

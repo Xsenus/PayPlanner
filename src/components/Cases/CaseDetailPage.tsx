@@ -1946,6 +1946,13 @@ function CaseDetailScreen({
   const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
   const [searchingCourtSync, setSearchingCourtSync] = useState(false);
   const [bindingCourtSyncSource, setBindingCourtSyncSource] = useState(false);
+  const bindingTrigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (bindingCourtSyncSource) return;
+    const trigger = bindingTrigger.current;
+    bindingTrigger.current = null;
+    if (trigger?.isConnected && !trigger.disabled && document.activeElement === document.body) trigger.focus();
+  }, [bindingCourtSyncSource]);
   const [savingCourtInstance, setSavingCourtInstance] = useState(false);
   const [savingCourtComplaint, setSavingCourtComplaint] = useState(false);
   const [editingCourtComplaint, setEditingCourtComplaint] = useState<ClientCaseCourtComplaint | null>(null);
@@ -3784,6 +3791,10 @@ function CaseDetailScreen({
     if (!currentCourtRows.current.searchResults.includes(result)) return;
     const related = result.relatedSourceUrl;
     const bindingInstance = related ? result.instance : activeCourtInstance;
+    if (result.requiresInstanceConfirmation && (related || result.instance !== bindingInstance)) {
+      setError('Выберите нужную инстанцию и повторите поиск судебной карточки.');
+      return;
+    }
     const manualRelated = !!related && bindingInstance === activeCourtInstance;
     const existingTargetId = manualRelated && savedCourtInstance?.id ? savedCourtInstance.id : undefined;
     const initialDraft = buildCourtInstanceDraft(savedCourtInstance);
@@ -3834,22 +3845,28 @@ function CaseDetailScreen({
           variant: 'primary',
         }), operation.isCurrent);
         if (!approved || !canBindRelated()) return;
-      } else if (result.requiresReview) {
+      } else if (result.requiresReview || result.requiresInstanceConfirmation) {
         const replacementLabels = result.differences
           .filter((difference) => difference.kind === 'replace')
           .map((difference) => difference.label);
+        const instanceWarning = result.requiresInstanceConfirmation
+          ? `Сайт суда не подтвердил инстанцию. Проверьте исходную карточку. Вы выбрали «${result.instanceLabel}».` : '';
+        const replacements = result.requiresReview
+          ? `Судебная карточка отличается по полям: ${replacementLabels.join(', ')}. Проверьте сравнение в карточке результата перед продолжением.` : '';
         const approved = await awaitOwnedUiResult(() => confirm({
           signal: controller.signal,
-          title: 'Заменить данные дела?',
-          description: `Судебная карточка отличается по полям: ${replacementLabels.join(', ')}. Проверьте сравнение в карточке результата перед продолжением.`,
-          confirmLabel: 'Подтвердить замену',
+          title: result.requiresReview ? 'Заменить данные дела?' : 'Подтвердить выбранную инстанцию?',
+          description: [instanceWarning, replacements].filter(Boolean).join(' '),
+          confirmLabel: result.requiresInstanceConfirmation
+            ? (result.requiresReview ? 'Подтвердить инстанцию и замену' : 'Подтвердить инстанцию') : 'Подтвердить замену',
           cancelLabel: 'Отмена',
           variant: 'primary',
         }), operation.isCurrent);
-        if (!approved) return;
+        if (!approved || !operation.isCurrent() || !currentCourtRows.current.searchResults.includes(result)) return;
       }
       const binding = await awaitOwnedUiResult(() => apiService.bindCaseCourtSyncCase(caseItem.id, {
         instance: bindingInstance,
+        ...(result.requiresInstanceConfirmation ? { confirmedInstance: bindingInstance } : {}),
         ...(related ? { relatedSourceUrl: related } : {}),
         ...(existingTargetId ? { expectedRelatedInstanceId: existingTargetId } : {}),
         ...(relatedDraft ? { relatedDraft } : {}),
@@ -5706,7 +5723,10 @@ function CaseDetailScreen({
               onActiveCourtInstanceChange={changeCourtInstance}
               onCourtInstanceDraftChange={(value) => { if (courtContextIsCurrent() && !childCaseOwner.busy) { courtDetachReady.current = false; updateCourtSearchResults([]); setCourtInstanceDraft(value); } }}
               onSearchCourtSyncCases={() => void searchCourtSyncCases()}
-              onBindCourtSyncCase={(result) => void bindCourtSyncCase(result)}
+              onBindCourtSyncCase={(result, trigger) => {
+                bindingTrigger.current = trigger;
+                void bindCourtSyncCase(result);
+              }}
               onCourtComplaintDraftChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) { courtDetachReady.current = false; setCourtComplaintDraft(value); } }}
               onSaveCourtInstance={() => void saveCourtInstance()}
               onSaveCourtComplaint={() => void saveCourtComplaint()}
@@ -8860,7 +8880,7 @@ function CourtPanel({
   onActiveCourtInstanceChange: (value: string, result?: ClientCaseCourtSyncSearchResult) => void;
   onCourtInstanceDraftChange: (draft: CourtInstanceDraft) => void;
   onSearchCourtSyncCases: () => void;
-  onBindCourtSyncCase: (result: ClientCaseCourtSyncSearchResult) => void;
+  onBindCourtSyncCase: (result: ClientCaseCourtSyncSearchResult, trigger: HTMLButtonElement) => void;
   onCourtComplaintDraftChange: (draft: CourtComplaintDraft) => void;
   onSaveCourtInstance: () => void;
   onSaveCourtComplaint: () => void;
@@ -9524,6 +9544,11 @@ function CourtPanel({
                       <span className="rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-blue-700">{result.instanceLabel}</span>
                     </div>
                     {result.summary ? <p className="mt-1 text-sm text-slate-600">{result.summary}</p> : null}
+                    {result.requiresInstanceConfirmation ? (
+                      <p role="status" className="mt-1 text-sm font-medium text-amber-800">
+                        Сайт суда не подтвердил инстанцию. Сверьте её с карточкой суда. Чтобы сменить инстанцию, выберите другую вкладку и повторите поиск.
+                      </p>
+                    ) : null}
                     {result.relatedSourceUrl ? <p className="mt-1 text-sm font-medium text-blue-800">УИД совпадает. Карточка сохранится отдельно от основного источника.</p> : null}
                     {result.higherCourtMessage ? <p role="status" className="mt-2 text-sm font-medium text-blue-800">{result.higherCourtMessage}</p> : null}
                     <div className="mt-2 flex flex-wrap gap-2 text-xs text-slate-500">
@@ -9577,7 +9602,7 @@ function CourtPanel({
                           ))}
                         </div>
                       </div>
-                    ) : (
+                    ) : result.requiresInstanceConfirmation ? null : (
                       <div className="mt-3 text-xs font-medium text-emerald-700">Данные карточки совпадают с делом.</div>
                     )}
                   </div>
@@ -9585,10 +9610,10 @@ function CourtPanel({
                     <span className="text-xs font-medium text-blue-800">Уже привязана отдельно. Для обновления нажмите «Проверить источник».</span>
                   ) : <button
                     type="button"
-                    onClick={() => void onBindCourtSyncCase(result)}
+                    onClick={event => onBindCourtSyncCase(result, event.currentTarget)}
                     disabled={!canEdit || (bindingCourtSyncSource || !result.canFetch)}
                     className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
-                    {bindingCourtSyncSource ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    {bindingCourtSyncSource ? <Loader2 className="h-4 w-4 motion-safe:animate-spin" /> : <Check className="h-4 w-4" />}
                     {result.relatedSourceUrl ? 'Привязать инстанцию' : 'Привязать'}
                   </button>}
                 </div>

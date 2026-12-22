@@ -170,8 +170,8 @@ public partial class CasesV2ControllerTests
         Assert.All(tasks, task => Assert.Equal("courtHearing", task.Type));
         var prep = Assert.Single(tasks, task => task.DueAt == hearing.AddDays(-3));
         var attendance = Assert.Single(tasks, task => task.DueAt == hearing);
-        Assert.Equal("Подготовиться к заседанию", prep.Title);
-        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Equal("СИНТЕТИЧЕСКИЙ К. - ПОДГ. К С/З ДЕЛО №Суд-47", prep.Title);
+        Assert.Equal("СИНТЕТИЧЕСКИЙ К. - С/З ДЕЛО №Суд-47", attendance.Title);
         Assert.Contains("case-deadline:attendance-", attendance.TagsJson, StringComparison.Ordinal);
         Assert.Null(attendance.BillingInvoiceId);
         Assert.Null(attendance.BillingContractId);

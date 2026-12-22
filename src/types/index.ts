@@ -1818,6 +1818,7 @@ export interface ClientCaseCourtSyncSearchResult {
   summary: string;
   previewMilestones?: { date: string; title: string }[];
   canFetch: boolean;
+  requiresInstanceConfirmation?: boolean;
   requiresReview: boolean;
   differences: ClientCaseCourtSyncDifference[];
 }
@@ -1843,6 +1844,7 @@ export interface ClientCaseCourtSyncBindRequest {
   judicialUid?: string | null;
   judgeName?: string | null;
   confirmDifferences?: boolean;
+  confirmedInstance?: string;
 }
 
 export interface ClientCaseCourtSyncBinding {

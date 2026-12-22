@@ -3,6 +3,7 @@ export interface CourtTaskRules {
   preparationEnabled: boolean;
   preparationDays: number;
   attendanceEnabled: boolean;
+  compactHearingTitles: boolean;
   deadlinesEnabled: boolean;
   appealsEnabled: boolean;
   appealFollowupDays: number;

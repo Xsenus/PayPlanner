@@ -12,6 +12,41 @@ namespace PayPlanner.Api.Tests;
 
 public partial class CasesV2ControllerTests
 {
+    [Fact]
+    public async Task CourtBind_UncertainInstanceRequiresExactChoiceAndKeepsItOnNextCheck()
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        var source = new Services.LegalIntegrations.Models.SudrfCourtCaseData
+        {
+            Instance = "unknown",
+            CaseNumber = request.CourtCaseNumber!,
+            JudicialUid = request.JudicialUid!,
+            SourceUrl = request.SourceUrl!,
+            CourtName = request.CourtName!,
+        };
+        var provider = new CourtCoreProvider(() => Task.CompletedTask) { Response = _ => source };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        foreach (var confirmation in new[] { null, "appeal", "first" })
+        {
+            request.ConfirmedInstance = confirmation;
+            if (confirmation == "first") request.CourtCaseNumber = "изменённый номер";
+            Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+            Assert.Equal(before, await CourtBindingStateAsync(db));
+        }
+        request.CourtCaseNumber = source.CaseNumber;
+        Assert.IsType<OkObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+        Assert.Equal("unknown", source.Instance);
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>((await controller.RunCourtSync(clientCase.Id, null, default)).Result);
+        var stored = await db.ClientCaseCourtInstances.AsNoTracking()
+            .SingleAsync(row => row.ClientCaseId == clientCase.Id && row.CourtUrl == source.SourceUrl);
+        Assert.Equal("first", stored.Instance);
+        Assert.Equal("unknown", source.Instance);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]

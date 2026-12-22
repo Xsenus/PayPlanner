@@ -93,7 +93,7 @@ export function TomorrowCourtHearingsDialog({ userId, enabled, onOpenCase, onOpe
                 <div className="truncate text-sm font-semibold text-slate-900">{hearing.caseTitle}</div>
                 <div className="text-xs text-slate-600">{hearing.courtName || 'Суд не указан'}{hearing.judgeName ? ` · ${hearing.judgeName}` : ' · судья не указан'}{hearing.courtroom ? ` · зал ${hearing.courtroom}` : ''}</div>
                 <div className={`text-xs font-semibold ${hearing.documentsPrepared ? 'text-emerald-700' : 'text-amber-700'}`}>
-                  {hearing.documentsPrepared ? 'Контрольная задача подготовки завершена' : 'Контрольная задача «Подготовиться к заседанию» не завершена.'}
+                  {hearing.documentsPrepared ? 'Контрольная задача подготовки завершена' : 'Контрольная задача подготовки не завершена.'}
                 </div>
                 <div className={`text-xs font-semibold ${hearing.materialsReviewed ? 'text-emerald-700' : 'text-amber-700'}`}>
                   {hearing.materialsReviewed ? 'Материалы к этому заседанию проверены' : 'Материалы не подтверждены в чек-листе дела.'}

@@ -5,13 +5,16 @@ import type { CourtTaskRules } from '../../types/courtTaskRules';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 
-const toggles = [
+const taskToggles = [
   ['preparationEnabled', 'Подготовка к заседанию'],
   ['attendanceEnabled', 'Участие в заседании'],
+  ['compactHearingTitles', 'Краткие названия с клиентом и номером дела для заседаний и подготовки'],
   ['deadlinesEnabled', 'Процессуальные сроки'],
   ['appealsEnabled', 'Обжалование и контроль жалоб'],
   ['writsEnabled', 'Получение и подача исполнительных листов'],
   ['otherEnabled', 'Общий срок дела и подача иска'],
+] as const;
+const sourceToggles = [
   ['showHearingWizard', 'Открывать мастер при обнаружении неразобранных заседаний'],
   ['suggestHigherCourt', 'Предлагать поиск следующей инстанции'],
   ['syncLinkedInstances', 'Проверять также подтверждённые ссылки других инстанций'],
@@ -26,7 +29,7 @@ const intervals = [
 
 function validated(data: CourtTaskRules) {
   if (!data || typeof data.version !== 'string'
-    || toggles.some(([field]) => typeof data[field] !== 'boolean')
+    || [...taskToggles, ...sourceToggles].some(([field]) => typeof data[field] !== 'boolean')
     || intervals.some(([field]) => !Number.isInteger(data[field]) || data[field] < 1 || data[field] > 90)) {
     throw new Error('Сервер не подтвердил правила судебных задач. Обновите настройки.');
   }
@@ -88,7 +91,7 @@ export function CourtTaskRuleSettings() {
       <div className="mt-3 grid gap-4 lg:grid-cols-2">
         <fieldset disabled={busy} className="space-y-2">
           <legend className="font-medium">Создавать автоматически</legend>
-          {toggles.slice(0, 6).map(([field, label]) => <label key={field} className="flex items-center gap-2">
+          {taskToggles.map(([field, label]) => <label key={field} className="flex items-center gap-2">
             <SystemCheckbox checked={draft[field]} onChange={e => { setDraft({ ...draft, [field]: e.target.checked }); setSaved(false); }} />
             {label}
           </label>)}
@@ -104,7 +107,7 @@ export function CourtTaskRuleSettings() {
       </div>
       <fieldset disabled={busy} className="mt-4 space-y-2 border-t pt-3">
         <legend className="font-medium">Подсказки и проверка источников</legend>
-        {toggles.slice(6).map(([field, label]) => <label key={field} className="flex items-center gap-2">
+        {sourceToggles.map(([field, label]) => <label key={field} className="flex items-center gap-2">
           <SystemCheckbox checked={draft[field]} onChange={e => { setDraft({ ...draft, [field]: e.target.checked }); setSaved(false); }} />
           {label}
         </label>)}

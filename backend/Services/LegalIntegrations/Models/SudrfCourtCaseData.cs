@@ -4,7 +4,7 @@ public sealed record CourtSourceMilestone(DateOnly Date, string Title);
 
 public sealed record HigherCourtHint(string Instance, IReadOnlyList<string> Links, IReadOnlyList<string> CourtNames);
 
-public sealed class SudrfCourtCaseData
+public sealed record SudrfCourtCaseData
 {
     public string SourceUrl { get; init; } = string.Empty;
     public string CourtName { get; init; } = string.Empty;

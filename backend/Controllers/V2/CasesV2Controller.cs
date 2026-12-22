@@ -9161,6 +9161,19 @@ public partial class CasesV2Controller : ControllerBase
         }
         catch (SudrfCourtSyncException ex) { syncError = ex.Message; }
         ct.ThrowIfCancellationRequested();
+        if (request?.ConfirmedInstance is not null && courtData is null)
+            return Conflict(new { message = "Не удалось повторно проверить судебную карточку. Повторите поиск перед привязкой." });
+        var manualInstance = courtData?.Instance == "unknown";
+        if (manualInstance && courtData is not null)
+        {
+            if (request is null || request.Instance != normalizedInstance || request.ConfirmedInstance != normalizedInstance
+                || !string.Equals(sourceUrl, courtData.SourceUrl, StringComparison.Ordinal)
+                || NormalizeOptional(request.CourtCaseNumber) != NormalizeOptional(courtData.CaseNumber)
+                || judicialUid != NormalizeOptional(courtData.JudicialUid))
+                return Conflict(new { message = "Сайт суда не подтвердил инстанцию. Повторите поиск и подтвердите выбор для этой карточки." });
+            // Never mutate the shared provider cache when applying a user's choice.
+            courtData = courtData with { Instance = normalizedInstance, HigherCourt = null };
+        }
         if (courtData is not null && provider.Key == "sudrf" && normalizedInstance is ("first" or "appeal" or "cassation")
             && NormalizeCourtInstance(courtData.Instance) != normalizedInstance)
         {
@@ -9181,6 +9194,9 @@ public partial class CasesV2Controller : ControllerBase
             var currentInstance = await LoadCourtBindingInstanceAsync(id, normalizedInstance, ct);
             if (CourtBindingInstanceState.Capture(currentInstance) != expected.InstanceState)
                 return Conflict(new { message = "Сведения судебной инстанции изменились. Обновите дело и подтвердите актуальную привязку." });
+            if (manualInstance && await _db.ClientCaseCourtInstances.AnyAsync(row => row.ClientCaseId == id
+                && row.Instance != normalizedInstance && row.CourtUrl == sourceUrl, ct))
+                return Conflict(new { message = "Эта ссылка уже сохранена у другой инстанции. Проверьте привязку." });
             currentCase.CourtName = courtName;
             currentCase.CourtCaseNumber = courtCaseNumber;
             if (judicialUid is not null) currentCase.JudicialUid = Truncate(judicialUid, 120);
@@ -9373,16 +9389,33 @@ public partial class CasesV2Controller : ControllerBase
             }
             ct.ThrowIfCancellationRequested();
             var needsReview = Conflict(new { message = ReviewHearingMessage });
+            const string instanceMessage = "Сайт суда не подтвердил инстанцию. В разделе «Суд» выберите инстанцию и подтвердите привязку карточки.";
+            var reviewInstance = Conflict(new { message = instanceMessage });
             var acceptance = await WithCurrentCourtCheckAsync(id, expectedSource, async currentCase =>
             {
                 if (CourtSyncCaseState.Capture(currentCase) != expectedCourtFields
                     || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, primaryUrl: courtData.SourceUrl))
                     return Conflict(new { message = "Судебные сведения дела изменились во время ожидания. Обновите дело перед повторной проверкой." });
+                if (courtData.Instance == "unknown")
+                {
+                    var matches = await _db.ClientCaseCourtInstances.AsNoTracking()
+                        .Where(row => row.ClientCaseId == id && row.CourtUrl == currentCase.CourtUrl)
+                        .Select(row => new { row.Instance, row.JudicialUid, row.CourtCaseNumber }).Take(2).ToListAsync(ct);
+                    if (matches is not [var saved] || !CourtInstanceOrder.Contains(saved.Instance, StringComparer.Ordinal)
+                        || !string.Equals(courtData.SourceUrl, currentCase.CourtUrl, StringComparison.Ordinal)
+                        || ConflictingCourtSyncIdentity(saved.JudicialUid, courtData.JudicialUid)
+                        || ConflictingCourtSyncIdentity(saved.CourtCaseNumber, courtData.CaseNumber))
+                        return reviewInstance;
+                    courtData = courtData with { Instance = saved.Instance, HigherCourt = null };
+                }
                 if (await NeedsHearingReviewAsync(expectedEvents, courtData, checkedAt, ct)) return needsReview;
                 var sourceTimeZone = await ResolveCourtSyncSourceTimeZoneAsync(currentCase, ct);
                 _db.SetAuditReason($"Обновление дела #{currentCase.Id} из судебного источника {courtSyncProvider.Label}.");
                 return Ok(await PrepareSudrfCourtSyncAsync(currentCase, courtData, sourceTimeZone, actorName, checkedAt, ct, queuePublicationChanges: true));
             }, ct);
+            if (ReferenceEquals(acceptance, reviewInstance))
+                return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
+                    instanceMessage, courtSyncProvider.Label, expectedEvents, expectedCourtFields);
             if (ReferenceEquals(acceptance, needsReview))
                 return await RecordCourtCheckAsync(id, expectedSource, checkedAt, actorName, manualOnly, manualCommentSuffix, ct,
                     ReviewHearingMessage, courtSyncProvider.Label, expectedEvents, expectedCourtFields);
@@ -15416,6 +15449,7 @@ public partial class CasesV2Controller : ControllerBase
             CanFetch = item.CanFetch,
             AlreadyLinked = alreadyLinked,
             PreviewMilestones = item.PreviewMilestones,
+            RequiresInstanceConfirmation = item.RequiresInstanceConfirmation,
             Differences = differences,
             RequiresReview = differences.Any(static difference => difference.Kind == "replace"),
         };
@@ -16553,6 +16587,7 @@ public partial class CasesV2Controller : ControllerBase
         public string Summary { get; set; } = string.Empty;
         public bool CanFetch { get; set; }
         public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; set; } = [];
+        public bool RequiresInstanceConfirmation { get; set; }
         public bool RequiresReview { get; set; }
         public IReadOnlyList<ClientCaseCourtSyncDifferenceDto> Differences { get; set; } = [];
     }
@@ -16580,6 +16615,7 @@ public partial class CasesV2Controller : ControllerBase
         public string? JudicialUid { get; set; }
         public string? JudgeName { get; set; }
         public bool ConfirmDifferences { get; set; }
+        public string? ConfirmedInstance { get; set; }
     }
 
     public sealed class ClientCaseCourtSyncBindingDto

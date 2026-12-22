@@ -68,6 +68,43 @@ public partial class CasesV2ControllerTests
         return new CourtTaskFixture(db, actor, clientCase, start);
     }
 
+    [Theory]
+    [InlineData(false, "ИВАНОВА А.С.")]
+    [InlineData(true, "ООО «СУД И ПРАВО»")]
+    public async Task HearingTitles_RespectNumbersManualEditsAndOldSettings(bool legal, string label)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db, legal);
+        if (legal) fixture.Case.LegalEntity!.ShortName = "ООО «Суд и право»";
+        else fixture.Case.Client!.Name = "Иванова  Анна Сергеевна";
+        fixture.Case.CourtCaseNumber = "2-123/2026";
+        var policy = new SystemSetting
+        {
+            Key = CourtTaskSettings.Key,
+            Value = new CourtTaskSettings().Serialize().Replace("\"compactHearingTitles\":true,", "", StringComparison.Ordinal),
+        };
+        Assert.DoesNotContain("compactHearingTitles", policy.Value);
+        db.SystemSettings.Add(policy);
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        var attendance = await db.TaskJournalItems.SingleAsync(task => task.DueAt == fixture.HearingAt);
+        var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt != fixture.HearingAt);
+        Assert.Equal($"{label} - С/З ДЕЛО №2-123/2026", attendance.Title);
+        Assert.Equal($"{label} - ПОДГ. К С/З ДЕЛО №2-123/2026", preparation.Title);
+        attendance.Title = "Взять подлинники и доверенность";
+        fixture.Case.CourtCaseNumber = "№ 2-456/2026";
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        Assert.Equal($"{label} - ПОДГ. К С/З ДЕЛО №2-456/2026", preparation.Title);
+        policy.Value = new CourtTaskSettings { CompactHearingTitles = false }.Serialize();
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        await fixture.Sync();
+        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        Assert.Equal("Взять подлинники и доверенность", attendance.Title);
+        Assert.Equal(2, await db.TaskJournalItems.CountAsync());
+    }
+
     public class HearingAssignmentNotifications : DispatchProxy
     {
         public PaymentContext Db { get; set; } = null!;
@@ -354,7 +391,7 @@ public partial class CasesV2ControllerTests
         Assert.True(Assert.Single(created.Items, row => row.Kind == "preparation").CanCreate);
         var task = Assert.Single(await db.TaskJournalItems.ToListAsync());
         Assert.Equal(slot.DueAt, task.DueAt);
-        Assert.Equal("Участвовать в судебном заседании", task.Title);
+        Assert.Equal($"КЛИЕНТ - С/З ДЕЛО CRM №{fixture.Case.Id}", task.Title);
         var historyCount = await db.TaskJournalComments.CountAsync();
         await fixture.Apply(decision);
         Assert.Equal(historyCount, await db.TaskJournalComments.CountAsync());

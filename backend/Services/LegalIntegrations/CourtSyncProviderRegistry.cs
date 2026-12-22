@@ -53,6 +53,7 @@ public sealed record CourtSyncCaseSearchResult(
     bool CanFetch)
 {
     public IReadOnlyList<CourtSourceMilestone> PreviewMilestones { get; init; } = [];
+    public bool RequiresInstanceConfirmation { get; init; }
     public HigherCourtHint? HigherCourt { get; init; }
 }
 
@@ -165,7 +166,7 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             ct);
 
         var requestedInstance = request.Instance?.Trim().ToLowerInvariant();
-        if (requestedInstance is ("first" or "appeal" or "cassation") && courtData.Instance != requestedInstance)
+        if (courtData.Instance != "unknown" && requestedInstance is ("first" or "appeal" or "cassation") && courtData.Instance != requestedInstance)
         {
             throw new SudrfCourtSyncException("По указанной ссылке найдена карточка другой инстанции. Укажите сайт суда выбранной инстанции.");
         }
@@ -176,6 +177,12 @@ public sealed class SudrfCourtSyncProvider : ICourtSyncCaseSearchProvider, ICour
             throw new SudrfCourtSyncException("Судебная карточка не подтверждает указанный УИД. Проверьте ссылку и идентификатор дела.");
         }
 
+        if (courtData.Instance == "unknown")
+        {
+            if (requestedInstance is not ("first" or "appeal" or "cassation" or "supreme"))
+                throw new SudrfCourtSyncException("Сайт суда не подтвердил инстанцию. Выберите её и повторите поиск.");
+            return [MapSearchResult(courtData) with { Instance = requestedInstance, RequiresInstanceConfirmation = true, HigherCourt = null }];
+        }
         return [MapSearchResult(courtData)];
     }
 

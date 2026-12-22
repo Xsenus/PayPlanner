@@ -14,6 +14,8 @@ public sealed record CourtTaskSettings
     [JsonRequired] public bool PreparationEnabled { get; init; } = true;
     [JsonRequired] public int PreparationDays { get; init; } = 3;
     [JsonRequired] public bool AttendanceEnabled { get; init; } = true;
+    // Older stored policies predate the naming option.
+    public bool CompactHearingTitles { get; init; } = true;
     [JsonRequired] public bool DeadlinesEnabled { get; init; } = true;
     [JsonRequired] public bool AppealsEnabled { get; init; } = true;
     [JsonRequired] public int AppealFollowupDays { get; init; } = 10;

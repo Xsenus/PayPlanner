@@ -7809,6 +7809,38 @@ describe('CaseDetailPage', () => {
     expect(JSON.parse(window.sessionStorage.getItem(detailViewStateKey(15)) || '{}').courtOverview).toBe(true);
   });
 
+  it('requires an explicit instance confirmation when the court only mentions an appeal in its history', async () => {
+    const sourceUrl = 'https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12';
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([{
+      sourceUrl, providerKey: 'sudrf', sourceType: 'sudrf', courtName: 'Тестовый суд',
+      courtCaseNumber: 'Т-1/2026', judicialUid: '', instance: 'first', instanceLabel: 'Первая инстанция',
+      title: 'Карточка с нестандартным номером', summary: 'Поступила апелляционная жалоба',
+      canFetch: true, requiresReview: false, requiresInstanceConfirmation: true, differences: [],
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
+    const sourceInput = await screen.findByPlaceholderText('https://...sudrf.ru/...');
+    await screen.findByDisplayValue('Арбитражный суд Самарской области');
+    fireEvent.change(sourceInput, { target: { value: sourceUrl } });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await screen.findByText(/Сайт суда не подтвердил инстанцию/u);
+    expect(screen.queryByText('Данные карточки совпадают с делом.')).toBeNull();
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('Первая инстанция'), confirmLabel: 'Подтвердить инстанцию',
+    })));
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
+    dialogMock.confirm.mockResolvedValueOnce(true);
+    await waitFor(() => expect((screen.getByRole('button', { name: /Привязать/u }) as HTMLButtonElement).disabled).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Привязать/u }));
+    fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));
+    await waitFor(() => expect(apiService.bindCaseCourtSyncCase).toHaveBeenCalledWith(15, expect.objectContaining({
+      sourceUrl, instance: 'first', confirmedInstance: 'first', confirmDifferences: false,
+    })));
+  });
+
   it('searches and binds an external court card from the court tab', async () => {
     vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([
       {

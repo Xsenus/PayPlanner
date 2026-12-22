@@ -344,6 +344,38 @@ public class SudrfCourtSyncServiceTests
         Assert.Contains(message, error.Message);
     }
 
+    [Theory]
+    [InlineData("", false, true)]
+    [InlineData("", true, true)]
+    [InlineData("Т-1/2026", false, true)]
+    [InlineData("Т-1/2026", true, true)]
+    [InlineData("2-1/2026", true, false, "first")]
+    [InlineData("33-1/2026", false, false, "appeal")]
+    [InlineData("88-1/2026", true, false, "cassation")]
+    public async Task SudrfProvider_DoesNotInferInstanceFromMovement(string number, bool complaint, bool requiresChoice, string instance = "first")
+    {
+        const string uid = "99TS0001-01-2026-000001-01";
+        const string url = "https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12";
+        var html = $$"""
+            <table class="cont1"><tr><th>Номер дела</th><td>{{number}}</td></tr>
+            <tr><th>Уникальный идентификатор дела</th><td>{{uid}}</td></tr></table>
+            <table class="cont2"><tr><th>Дата размещения</th><th>Событие</th><th>Дата события</th></tr>
+            <tr><td>15.11.2026</td><td>{{(complaint ? "Поступила апелляционная жалоба" : "Судебное заседание")}}</td><td>12.11.2026</td></tr></table>
+            """;
+        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+        var service = new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance);
+        var provider = new SudrfCourtSyncProvider(service);
+        var request = new CourtSyncCaseSearchRequest(url, JudicialUid: uid, Instance: instance);
+        var result = Assert.Single(await provider.SearchCasesAsync(request, default));
+        Assert.Equal(instance, result.Instance);
+        Assert.Equal(requiresChoice, result.RequiresInstanceConfirmation);
+        if (!requiresChoice) return;
+        Assert.Null(result.HigherCourt);
+        Assert.Equal("unknown", (await service.FetchCaseAsync(url, default, uid)).Instance);
+        Assert.True(Assert.Single(await provider.SearchCasesAsync(request with { Instance = "appeal" }, default)).RequiresInstanceConfirmation);
+        await Assert.ThrowsAsync<SudrfCourtSyncException>(() => provider.SearchCasesAsync(request with { Instance = null }, default));
+    }
+
     [Fact]
     public async Task SudrfProvider_ExposesOnlyImplementedOperationContracts()
     {
