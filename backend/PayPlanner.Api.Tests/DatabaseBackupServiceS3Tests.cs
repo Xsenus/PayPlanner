@@ -3068,6 +3068,47 @@ public sealed class DatabaseBackupServiceS3Tests
     }
 
     [Fact]
+    public async Task EnsureScheduledBackupsAsync_DoesNotCarryYesterdaysSchedulePastMidnight()
+    {
+        var midnight = new DateTimeOffset(DateTime.UtcNow.Date);
+        var clock = new BackupClock(midnight.AddSeconds(-1), midnight.AddSeconds(5));
+        await using var scope = await CreateScopeAsync(clock: clock);
+        var service = scope.Provider.GetRequiredService<DatabaseBackupService>();
+        await service.UpdateSettingsAsync(
+            automaticEnabled: true, scheduleLocal: "00:00,06:00,12:00,18:00", retentionDays: 14,
+            backupFormat: "sqlite", cancellationToken: CancellationToken.None);
+
+        Assert.Equal(0, await service.EnsureScheduledBackupsAsync());
+        Assert.Empty((await service.GetOverviewAsync()).Items);
+        Assert.Equal(1, await service.EnsureScheduledBackupsAsync());
+        var midnightBackup = Assert.Single((await service.GetOverviewAsync()).Items);
+        Assert.Contains("_auto_0000.", midnightBackup.FileName);
+        clock.Current = midnight.AddHours(6).AddSeconds(-1);
+        Assert.Equal(0, await service.EnsureScheduledBackupsAsync());
+        clock.Current = midnight.AddHours(6);
+        Assert.Equal(1, await service.EnsureScheduledBackupsAsync());
+        Assert.Equal(0, await service.EnsureScheduledBackupsAsync());
+        Assert.Contains((await service.GetOverviewAsync()).Items, item => item.FileName.Contains("_auto_0600.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EnsureScheduledBackupsAsync_RechecksLocalTimeAfterClockMovesBack()
+    {
+        var six = new DateTimeOffset(DateTime.UtcNow.Date).AddHours(6);
+        var clock = new BackupClock(six, six.AddMinutes(-1));
+        await using var scope = await CreateScopeAsync(clock: clock);
+        var service = scope.Provider.GetRequiredService<DatabaseBackupService>();
+        await service.UpdateSettingsAsync(
+            automaticEnabled: true, scheduleLocal: "06:00", retentionDays: 14,
+            backupFormat: "sqlite", cancellationToken: CancellationToken.None);
+
+        Assert.Equal(0, await service.EnsureScheduledBackupsAsync());
+        clock.Current = six;
+        Assert.Equal(1, await service.EnsureScheduledBackupsAsync());
+        Assert.Equal(0, await service.EnsureScheduledBackupsAsync());
+    }
+
+    [Fact]
     public async Task EnsureScheduledBackupsAsync_RetriesSlotWhenOnlyCopyIsCorrupt()
     {
         await using var scope = await CreateScopeAsync();
@@ -3263,7 +3304,21 @@ public sealed class DatabaseBackupServiceS3Tests
         Assert.Empty(Directory.EnumerateFiles(Path.Combine(scope.Root, "backups"), "*.fileset", SearchOption.AllDirectories));
     }
 
-    private static async Task<TestScope> CreateScopeAsync(IBackupDirectoryReader? directoryReader = null)
+    private sealed class BackupClock(DateTimeOffset initial, DateTimeOffset afterPoll) : TimeProvider
+    {
+        private bool _polled;
+        public DateTimeOffset Current { get; set; } = afterPoll;
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            if (_polled) return Current;
+            _polled = true;
+            return initial;
+        }
+    }
+
+    private static async Task<TestScope> CreateScopeAsync(IBackupDirectoryReader? directoryReader = null, TimeProvider? clock = null)
     {
         var root = Path.Combine(Path.GetTempPath(), $"payplanner-backup-s3-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -3288,6 +3343,7 @@ public sealed class DatabaseBackupServiceS3Tests
         services.AddSingleton<DataProtectionRecoveryInventory>();
         services.AddSingleton(providerInfo);
         if (directoryReader is not null) services.AddSingleton(directoryReader);
+        if (clock is not null) services.AddSingleton(clock);
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
