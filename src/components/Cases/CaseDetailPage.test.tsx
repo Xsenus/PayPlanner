@@ -126,6 +126,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseDocumentTypes: vi.fn(),
     getDocumentStatuses: vi.fn(),
     createTaskJournalCaseAutomationTask: vi.fn(),
+    getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) => ({ ...params, clientCaseTitle: 'Дело', contracts: [] })),
     createTaskJournalItem: vi.fn(),
     bulkUpdateCases: vi.fn(),
     generateCaseDocumentTemplate: vi.fn(),
@@ -8362,6 +8363,7 @@ describe('CaseDetailPage', () => {
     const view = render(<CaseDetailPage {...props} />); await screen.findByText('ЗЕМЦОВ - банкротство');
     if (kind === 'hearing') fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
     fireEvent.click(await screen.findByRole('button', { name: kind === 'hearing' ? 'Запланировать командировку' : 'Обжаловать — создать задачу' }));
+    if (kind === 'hearing') await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledTimes(1));
     view.rerender(<CaseDetailPage {...props} taskAccessKey="after" canViewTasks={false} canCreateTasks={false} canEdit={false} />); await act(async () => {});
     const reads = vi.mocked(apiService.getCaseV2).mock.calls.length;
     await act(async () => finish((kind === 'hearing' ? { id: 91, clientCaseId: 15 } : { id: 8, caseId: 15, choice: 'appeal', taskId: 91, decidedAt: '2026-11-02T00:00:00Z' }) as never));

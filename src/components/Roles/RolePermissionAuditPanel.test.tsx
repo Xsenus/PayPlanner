@@ -58,7 +58,7 @@ describe('RolePermissionAuditPanel', () => {
     render(<RolePermissionAuditPanel />);
 
     expect(await screen.findByText('Аудит готовности ролей')).toBeTruthy();
-    expect(screen.getByText('lawyer')).toBeTruthy();
+    expect(await screen.findByText('lawyer')).toBeTruthy();
     expect(screen.getByText(/Готово: 2 из 3\. Проблемы: 1\. Широкий доступ: 1\./)).toBeTruthy();
     expect(screen.getByText(/Strict-проверка: требуется согласовать роли с широкой видимостью данных \(1\)\./)).toBeTruthy();
     expect(await screen.findByText(/20\.05\.2026, 10:00/)).toBeTruthy();

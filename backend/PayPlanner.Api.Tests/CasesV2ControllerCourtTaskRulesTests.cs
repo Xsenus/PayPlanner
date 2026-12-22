@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -6,6 +7,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -66,6 +68,22 @@ public partial class CasesV2ControllerTests
         return new CourtTaskFixture(db, actor, clientCase, start);
     }
 
+    public class HearingAssignmentNotifications : DispatchProxy
+    {
+        public PaymentContext Db { get; set; } = null!;
+        public List<(string Method, int? Previous, string? Name, int? Current)> Calls { get; } = [];
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            Assert.Null(Db.Database.CurrentTransaction);
+            var task = Assert.IsType<TaskJournalItem>(args![0]);
+            Assert.Equal(task.AssigneeUserId, Db.TaskJournalItems.AsNoTracking().Single(t => t.Id == task.Id).AssigneeUserId);
+            var assigned = method!.Name == nameof(INotificationService.NotifyTaskAssignedAsync);
+            Calls.Add((method.Name, assigned ? null : (int?)args[1], assigned ? null : (string?)args[2], task.AssigneeUserId));
+            return Task.FromResult<IReadOnlyList<NotificationDelivery>>([]);
+        }
+    }
+
     [Fact]
     public async Task CourtTaskRules_RememberedAssigneeIsUsedForNewTasksWithoutReassigningSiblingsOrCreatingDuplicates()
     {
@@ -78,10 +96,27 @@ public partial class CasesV2ControllerTests
         var row = Assert.Single(review.Items, item => item.Kind == "attendance");
         Assert.NotNull(row.AssignmentVersion);
         var assign = new HearingTaskDecision(row.Key, row.HearingAt, row.DueAt, row.TaskId, row.AssignmentVersion, employee.Id, true);
-        var updated = await fixture.Apply(assign);
+        var thread = new InternalChatThread { Kind = InternalChatThreadKinds.Task, TaskJournalItemId = row.TaskId };
+        thread.Members.Add(new InternalChatMember { UserId = fixture.User.Id, Role = "owner" });
+        db.InternalChatThreads.Add(thread);
+        await db.SaveChangesAsync();
+        var service = DispatchProxy.Create<INotificationService, HearingAssignmentNotifications>();
+        var recorder = (HearingAssignmentNotifications)service;
+        recorder.Db = db;
+        var controller = CreateController(db, fixture.User, notificationService: service);
+        var updated = CourtTaskOk(await controller.ApplyHearingTask(fixture.Case.Id, assign, default));
         Assert.Equal(employee.Id, updated.DefaultAssigneeId);
         Assert.Equal(employee.FullName, updated.DefaultAssigneeName);
-        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, assign, default)).Result);
+        Assert.IsType<ConflictObjectResult>((await controller.ApplyHearingTask(fixture.Case.Id, assign, default)).Result);
+        var notice = Assert.Single(recorder.Calls);
+        Assert.Equal(nameof(INotificationService.NotifyTaskReassignedAsync), notice.Method);
+        Assert.Equal(fixture.User.Id, notice.Previous);
+        Assert.Equal(row.AssigneeName, notice.Name);
+        Assert.Equal(employee.Id, notice.Current);
+        var members = await db.InternalChatThreads.AsNoTracking().Where(t => t.Id == thread.Id)
+            .SelectMany(t => t.Members).Where(m => m.IsActive).ToListAsync();
+        Assert.Equal("member", Assert.Single(members, m => m.UserId == employee.Id).Role);
+        Assert.Equal("owner", Assert.Single(members, m => m.UserId == fixture.User.Id).Role);
         await fixture.Sync();
         var tasks = await db.TaskJournalItems.AsNoTracking().Include(t => t.Participants).ToListAsync();
         Assert.Equal(2, tasks.Count);

@@ -118,6 +118,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
 import { buildCaseTaskPayload, getCaseStageTaskTemplates, isPretrialCaseStage, type CaseStageTaskTemplate } from '../../utils/caseTaskPayload';
+import { useCaseTaskCreation } from './useCaseTaskCreation';
 import { buildCourtCaseProcessSummary, buildCourtInstanceStage, type CourtProcessSummaryTone } from '../../utils/courtCaseSummary';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, getEffectiveScheduleTime, parseInstant, toTimeZoneDateKey, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS, USER_TIME_ZONE_SETTING_KEY } from '../../utils/timeZoneOptions';
@@ -1996,6 +1997,7 @@ function CaseDetailScreen({
   const childCaseOwner = useNestedCaseOperationOwner(JSON.stringify(['case-detail-children', caseId, taskAccessKey, canEdit, canDelete, canViewFinance, canViewTasks, editPageOpen]),
     { ...screenOwner, begin: beginCaseOperation }, caseItem?.id === caseId);
   const savingCaseEdit = childCaseOwner.kind === 'case-edit:save';
+  const caseTasks = useCaseTaskCreation(JSON.stringify([childCaseOwner.scope, canCreateCaseTask]));
   const generatingDocument = childCaseOwner.kind === 'document:generateDocument';
   useEffect(() => () => documentGenerationRequest.current?.abort(), [childCaseOwner.scope]);
   const participantDeletePrompt = useRef<AbortController | null>(null);
@@ -4868,7 +4870,7 @@ function CaseDetailScreen({
     setCreatingTask(true);
     setError(null);
     try {
-      await apiService.createTaskJournalItem(buildCaseTaskPayload(caseItem, caseTimeZoneId));
+      if (!await caseTasks.create(buildCaseTaskPayload(caseItem, caseTimeZoneId))) return;
       setReloadToken((value) => value + 1);
       if (canViewTasks) {
         setActiveTab('tasks');
@@ -4888,7 +4890,7 @@ function CaseDetailScreen({
     setCreatingTask(true);
     setError(null);
     try {
-      await apiService.createTaskJournalItem(buildCaseTaskPayload(sourceCase, caseTimeZoneId, template));
+      if (!await caseTasks.create(buildCaseTaskPayload(sourceCase, caseTimeZoneId, template))) return;
       setReloadToken((value) => value + 1);
       if (canViewTasks) {
         setActiveTab('tasks');
@@ -5110,6 +5112,7 @@ function CaseDetailScreen({
 
   return (
     <div className={`min-h-screen bg-slate-50 p-3 lg:p-4 ${layout.container}`}>
+      {caseTasks.dialog}
       <div className={`grid items-start gap-3 ${layout.columns}`}>
         <div className="min-w-0 space-y-3">
           <header className="relative rounded-xl border border-slate-200 bg-white p-3 shadow-sm lg:p-4">

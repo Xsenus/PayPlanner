@@ -4907,7 +4907,7 @@ public class TasksController : ControllerBase
         await _db.SaveChangesAsync(ct);
         await updateTransaction.CommitAsync(ct);
         await updateTransaction.DisposeAsync();
-        await SynchronizeExistingTaskChatMembersAsync([entity], ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, [entity], ct);
         await AppendTaskChatSystemMessagesAsync([(entity.Id, (IReadOnlyList<string>)changeLabels)], access, ct);
         await NotifyRecurringTaskCreatedAsync(nextRecurringTask, access, ct);
         if (changeLabels.Count > 0)
@@ -5211,7 +5211,7 @@ public class TasksController : ControllerBase
             await SupersedeDeadlineRequestsAsync(new() { [id] = (oldDueAt, requestedDueAt) }, access, DateTime.UtcNow, ct);
         await _db.SaveChangesAsync(ct);
         await statusLease.CommitAsync(ct);
-        await SynchronizeExistingTaskChatMembersAsync([entity], ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, [entity], ct);
         await NotifyRecurringTaskCreatedAsync(nextRecurringTask, access, ct);
         if (statusChanged || resultChanged || dueAtChanged)
         {
@@ -5632,7 +5632,7 @@ public class TasksController : ControllerBase
             await updateTransaction.CommitAsync(ct);
             await updateTransaction.DisposeAsync();
         }
-        await SynchronizeExistingTaskChatMembersAsync(notifications.Select(item => item.Task).ToList(), ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, notifications.Select(item => item.Task).ToList(), ct);
         await AppendTaskChatSystemMessagesAsync(
             notifications.Select(item => (item.Task.Id, item.ChangeLabels)).ToList(),
             access,
@@ -10043,50 +10043,6 @@ public class TasksController : ControllerBase
         }
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-    }
-
-    private async Task SynchronizeExistingTaskChatMembersAsync(
-        IReadOnlyCollection<TaskJournalItem> tasks,
-        CancellationToken ct)
-    {
-        if (tasks.Count == 0) return;
-        var taskIds = tasks.Select(task => task.Id).Where(id => id > 0).Distinct().ToList();
-        var threads = await _db.InternalChatThreads
-            .Include(thread => thread.Members)
-            .Where(thread => thread.TaskJournalItemId.HasValue && taskIds.Contains(thread.TaskJournalItemId.Value))
-            .ToListAsync(ct);
-        if (threads.Count == 0) return;
-
-        var tasksById = tasks.ToDictionary(task => task.Id);
-        var now = DateTime.UtcNow;
-        foreach (var thread in threads)
-        {
-            if (!thread.TaskJournalItemId.HasValue || !tasksById.TryGetValue(thread.TaskJournalItemId.Value, out var task)) continue;
-            var desiredIds = task.Participants
-                .Where(participant => participant.UserId.HasValue && !participant.IsObserverSubscription)
-                .Select(participant => participant.UserId!.Value)
-                .ToHashSet();
-            if (task.AuthorUserId.HasValue) desiredIds.Add(task.AuthorUserId.Value);
-            if (task.AssigneeUserId.HasValue) desiredIds.Add(task.AssigneeUserId.Value);
-            foreach (var member in thread.Members)
-            {
-                member.IsActive = desiredIds.Contains(member.UserId)
-                    || member.Role == "guest" && member.IsActive;
-                if (desiredIds.Contains(member.UserId))
-                    member.Role = member.UserId == task.AuthorUserId ? "owner" : "member";
-                member.UpdatedAt = now;
-            }
-            foreach (var userId in desiredIds.Where(id => thread.Members.All(member => member.UserId != id)))
-                thread.Members.Add(new InternalChatMember
-                {
-                    UserId = userId,
-                    Role = userId == task.AuthorUserId ? "owner" : "member",
-                    JoinedAt = now
-                });
-            thread.Name = task.Title;
-            thread.UpdatedAt = now;
-        }
-        await _db.SaveChangesAsync(ct);
     }
 
     private static TaskJournalComment CreateTaskComment(
