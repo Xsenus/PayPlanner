@@ -10,7 +10,7 @@ import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 const auth = vi.hoisted(() => ({ id: 7, role: 4, zone: 'UTC' }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: auth.id, role: { id: auth.role } } }) }));
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => auth.zone }));
-vi.mock('../../services/api', () => ({ apiService: { createTaskJournalItem: vi.fn(), getCurrentCaseAppealDecision: vi.fn(), createCaseAppealTask: vi.fn() } }));
+vi.mock('../../services/api', () => ({ apiService: { getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) => ({ ...params, clientCaseTitle: 'Дело', contracts: [] })), createTaskJournalItem: vi.fn(), getCurrentCaseAppealDecision: vi.fn(), createCaseAppealTask: vi.fn() } }));
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (cause: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const item = { id: 42, clientId: 6, legalEntityId: null, title: 'Дело', status: 'Open', responsibleUserId: 8, nextHearingAt: '2099-10-20T15:00:00Z', courtDecisionAt: '2026-09-20T00:00:00', appealDeadlineAt: '2099-10-20T00:00:00' } as ClientCase;
 const decision = { id: 8, caseId: 42, choice: 'appeal', taskId: 91, decidedAt: '2026-09-24T00:00:00Z' } as CaseAppealDecision;
@@ -23,20 +23,24 @@ type Kind = typeof kinds[number];
 function Panel({ kind, current = item, allowed = true, saved = true, created, open }: { kind: Kind; current?: ClientCase; allowed?: boolean; saved?: boolean; created?: (id: number) => void; open?: (id: number) => void }) { return kind === 'hearing' ? <CasePreHearingActions caseItem={current} timeZoneId="UTC" canCreateTask={allowed} datesSaved={saved} onTaskCreated={created} onOpenTask={open} /> : <CaseAppealDecisionAction clientCase={current} canEdit={allowed} datesSaved={saved} onTaskCreated={created} onOpenTask={open} />; }
 const createButton = (kind: Kind) => screen.findByRole('button', { name: kind === 'hearing' ? 'Запросить доверенность' : 'Обжаловать — создать задачу' });
 function pendingWrite(kind: Kind) { const request = deferred<never>(); if (kind === 'hearing') vi.mocked(apiService.createTaskJournalItem).mockReturnValueOnce(request.promise); else vi.mocked(apiService.createCaseAppealTask).mockReturnValueOnce(request.promise); return request; }
+async function clickCreate(kind: Kind) {
+  const button = await createButton(kind);
+  await act(async () => { fireEvent.click(button); });
+}
 const result = (kind: Kind) => (kind === 'hearing' ? task : decision) as never;
 
 describe('case task action ownership', () => {
   it.each(kinds)('baseline %s discards an old write after switching case', async kind => {
     const pending = pendingWrite(kind); const created = vi.fn(); const open = vi.fn();
     const view = render(<Panel kind={kind} created={created} open={open} />);
-    fireEvent.click(await createButton(kind));
+    await clickCreate(kind);
     view.rerender(<Panel kind={kind} current={{ ...item, id: 43 }} created={created} open={open} />);
     await act(async () => pending.resolve(result(kind)));
     expect(created).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: 'Открыть задачу' })).toBeNull();
   });
   it.each(kinds)('baseline %s ignores a response after a new login before rendering', async kind => {
     const pending = pendingWrite(kind); const created = vi.fn(); render(<Panel kind={kind} created={created} />);
-    fireEvent.click(await createButton(kind)); session.replace(); await act(async () => pending.resolve(result(kind)));
+    await clickCreate(kind); session.replace(); await act(async () => pending.resolve(result(kind)));
     expect(created).not.toHaveBeenCalled(); expect(screen.queryByText(/Задача создана|Решено обжаловать/)).toBeNull();
   });
   it('baseline appeal drops a loaded choice when editing permission changes', async () => {
@@ -59,11 +63,11 @@ describe('extended case task boundaries', () => {
   ];
   it.each(kinds.flatMap(kind => changes.map(change => ({ kind, ...change }))))('$kind rejects a late write after $name changes', async ({ kind, apply }) => {
     const pending = pendingWrite(kind); const created = vi.fn(); const view = render(<Panel kind={kind} created={created} open={vi.fn()} />);
-    fireEvent.click(await createButton(kind)); view.rerender(<Panel kind={kind} current={apply(item)} created={created} open={vi.fn()} />);
+    await clickCreate(kind); view.rerender(<Panel kind={kind} current={apply(item)} created={created} open={vi.fn()} />);
     await act(async () => pending.resolve(result(kind))); expect(created).not.toHaveBeenCalled(); expect(screen.queryByRole('button', { name: 'Открыть задачу' })).toBeNull();
   });
   it.each(kinds.flatMap(kind => ['permission', 'unsaved', 'role', 'logout', 'unmount'].map(change => ({ kind, change }))))('$kind rejects late errors after $change', async ({ kind, change }) => {
-    const pending = pendingWrite(kind); const created = vi.fn(); const view = render(<Panel kind={kind} created={created} />); fireEvent.click(await createButton(kind));
+    const pending = pendingWrite(kind); const created = vi.fn(); const view = render(<Panel kind={kind} created={created} />); await clickCreate(kind);
     if (change === 'role') auth.role = 5;
     if (change === 'logout') session.replace('logout');
     if (change === 'unmount') view.unmount(); else view.rerender(<Panel kind={kind} allowed={change !== 'permission'} saved={change !== 'unsaved'} created={created} />);
@@ -73,6 +77,10 @@ describe('extended case task boundaries', () => {
     const pending = pendingWrite(kind); const callback = deferred<void>(); const created = vi.fn(() => callback.promise);
     render(<Panel kind={kind} created={created} open={vi.fn()} />); const button = await createButton(kind);
     act(() => { button.click(); button.click(); });
+    if (kind === 'hearing') {
+      expect(apiService.getTaskBillingContext).toHaveBeenCalledOnce();
+      await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledOnce());
+    }
     expect(kind === 'hearing' ? apiService.createTaskJournalItem : apiService.createCaseAppealTask).toHaveBeenCalledOnce();
     await act(async () => pending.resolve(result(kind))); expect(created).toHaveBeenCalledOnce();
     expect(screen.getByRole('button', { name: 'Открыть задачу' }).hasAttribute('disabled')).toBe(true);
@@ -80,24 +88,24 @@ describe('extended case task boundaries', () => {
     await act(async () => callback.resolve()); await waitFor(() => expect(screen.getByRole('button', { name: 'Открыть задачу' }).hasAttribute('disabled')).toBe(false));
   });
   it.each(kinds)('%s does not open a stale task after login without a render', async kind => {
-    const open = vi.fn(); render(<Panel kind={kind} open={open} />); fireEvent.click(await createButton(kind)); const button = await screen.findByRole('button', { name: 'Открыть задачу' });
+    const open = vi.fn(); render(<Panel kind={kind} open={open} />); await clickCreate(kind); const button = await screen.findByRole('button', { name: 'Открыть задачу' });
     session.replace(); fireEvent.click(button); expect(open).not.toHaveBeenCalled();
   });
   it.each(kinds)('%s keeps a confirmed task when refreshing the parent fails', async kind => {
-    render(<Panel kind={kind} created={() => Promise.reject(new Error('Список недоступен'))} open={vi.fn()} />); fireEvent.click(await createButton(kind));
+    render(<Panel kind={kind} created={() => Promise.reject(new Error('Список недоступен'))} open={vi.fn()} />); await clickCreate(kind);
     expect((await screen.findByRole('alert')).textContent).toContain('Список недоступен'); expect(screen.getByRole('button', { name: 'Открыть задачу' })).toBeTruthy();
     expect(kind === 'hearing' ? apiService.createTaskJournalItem : apiService.createCaseAppealTask).toHaveBeenCalledOnce();
   });
   it.each(kinds)('%s uses the latest callback without another read or write', async kind => {
     const pending = pendingWrite(kind); const old = vi.fn(); const current = vi.fn(); const open = vi.fn(); const view = render(<Panel kind={kind} created={old} open={open} />);
-    fireEvent.click(await createButton(kind)); view.rerender(<Panel kind={kind} created={current} open={open} />); session.refresh();
+    await clickCreate(kind); view.rerender(<Panel kind={kind} created={current} open={open} />); session.refresh();
     await act(async () => pending.resolve(result(kind))); expect(old).not.toHaveBeenCalled(); expect(current).toHaveBeenCalledExactlyOnceWith(91);
     expect(apiService.getCurrentCaseAppealDecision).toHaveBeenCalledTimes(kind === 'appeal' ? 1 : 0);
   });
   it.each(kinds)('%s rejects a response for another case', async kind => {
     if (kind === 'hearing') vi.mocked(apiService.createTaskJournalItem).mockResolvedValueOnce({ ...task, clientCaseId: 43 } as never);
     else vi.mocked(apiService.createCaseAppealTask).mockResolvedValueOnce({ ...decision, caseId: 43 });
-    const created = vi.fn(); render(<Panel kind={kind} created={created} />); fireEvent.click(await createButton(kind));
+    const created = vi.fn(); render(<Panel kind={kind} created={created} />); await clickCreate(kind);
     await screen.findByRole('alert'); expect(created).not.toHaveBeenCalled(); expect(screen.queryByText(/Задача создана|Решено обжаловать/)).toBeNull();
   });
   it.each(kinds)('%s does not dispatch a saved handler after login', async kind => {
@@ -139,7 +147,7 @@ describe('extended case task boundaries', () => {
   it.each(kinds)('%s shares a parent lock with sibling actions and respects synchronous close', async kind => {
     const pending = pendingWrite(kind); const created = vi.fn(); const sibling = vi.fn();
     function Parent() { const owner = useDocumentDeliveryOwner('task-parent'); return <><button onClick={() => { const operation = owner.begin('sibling'); if (operation) { sibling(); operation.finish(); } }}>Другая команда</button><button onClick={owner.invalidate}>Закрыть родителя</button>{kind === 'hearing' ? <CasePreHearingActions actionOwner={owner} caseItem={item} timeZoneId="UTC" canCreateTask onTaskCreated={created} /> : <CaseAppealDecisionAction actionOwner={owner} clientCase={item} canEdit onTaskCreated={created} />}</>; }
-    render(<Parent />); fireEvent.click(await createButton(kind)); fireEvent.click(screen.getByRole('button', { name: 'Другая команда' })); expect(sibling).not.toHaveBeenCalled();
+    render(<Parent />); await clickCreate(kind); fireEvent.click(screen.getByRole('button', { name: 'Другая команда' })); expect(sibling).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть родителя' })); await act(async () => pending.resolve(result(kind))); expect(created).not.toHaveBeenCalled();
   });
 });
@@ -154,7 +162,7 @@ describe('additional task read validation', () => {
   it.each(kinds)('%s rejects a nonpositive task identifier', async kind => {
     if (kind === 'hearing') vi.mocked(apiService.createTaskJournalItem).mockResolvedValueOnce({ ...task, id: 0 } as never);
     else vi.mocked(apiService.createCaseAppealTask).mockResolvedValueOnce({ ...decision, taskId: 0 });
-    const created = vi.fn(); render(<Panel kind={kind} created={created} />); fireEvent.click(await createButton(kind)); await screen.findByRole('alert'); expect(created).not.toHaveBeenCalled();
+    const created = vi.fn(); render(<Panel kind={kind} created={created} />); await clickCreate(kind); await screen.findByRole('alert'); expect(created).not.toHaveBeenCalled();
   });
   it('keeps an existing task readable without the right to edit the case', async () => {
     vi.mocked(apiService.getCurrentCaseAppealDecision).mockResolvedValueOnce(decision); const open = vi.fn(); render(<Panel kind="appeal" allowed={false} open={open} />);

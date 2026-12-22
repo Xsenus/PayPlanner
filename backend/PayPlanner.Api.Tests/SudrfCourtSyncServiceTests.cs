@@ -344,6 +344,101 @@ public class SudrfCourtSyncServiceTests
         Assert.Contains(message, error.Message);
     }
 
+    [Theory]
+    [InlineData("<h1>ДЕЛО № 33-7/2030</h1>")]
+    [InlineData("<div align=center class=casenumber>Дело № 33-7/2030</div>")]
+    public void SudrfCard_UsesOnlyTheMainHeadingBeforeHistory(string heading)
+    {
+        var data = SudrfCourtSyncService.ParseCaseHtml(heading
+            + "<div id='cont1'></div><div id='cont2'><h1>Дело №88-4/2030</h1></div>", new Uri("https://test--sam.sudrf.ru/"));
+        Assert.Equal("33-7/2030", data.CaseNumber);
+        Assert.Equal("appeal", data.Instance);
+    }
+
+    [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("<h1>Дело №2-1/2026</h1>", "", "2-1/2026", false)]
+    [InlineData("", "2-2/2026", "2-2/2026", false)]
+    public async Task SudrfProvider_IgnoresPreviousProceedingNumber(string header, string primary, string expected, bool confirm)
+    {
+        const string uid = "99TS0001-01-2026-000001-01";
+        const string url = "https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12";
+        var html = $$"""
+            {{header}}
+            <div id="cont1"><table><tr><th>Номер дела</th><td>{{primary}}</td></tr>
+            <tr><th>Уникальный идентификатор дела</th><td>{{uid}}</td></tr></table></div>
+            <div id="cont2"><table><caption>Предыдущее производство</caption>
+            <tr><th>Номер дела</th><td>33-17/2026</td></tr></table></div>
+            """;
+        var parsed = SudrfCourtSyncService.ParseCaseHtml(html, new Uri(url));
+        Assert.Equal(expected, parsed.CaseNumber);
+        Assert.Equal(confirm ? "unknown" : "first", parsed.Instance);
+        if (confirm)
+        {
+            // A UID without a number or movement is not a usable case card.
+            using var emptyClient = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+            var empty = new SudrfCourtSyncService(emptyClient, NullLogger<SudrfCourtSyncService>.Instance);
+            await Assert.ThrowsAsync<SudrfCourtSyncException>(() => empty.FetchCaseAsync(url, default));
+        }
+        html += """
+            <div id="cont3"><table><tr><th>Дата размещения</th><th>Событие</th><th>Дата события</th></tr>
+            <tr><td>15.11.2026</td><td>Судебное заседание</td><td>12.11.2026</td></tr></table></div>
+            """;
+        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+        var service = new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance);
+        var provider = new SudrfCourtSyncProvider(service);
+        var request = new CourtSyncCaseSearchRequest(url, JudicialUid: uid, Instance: "first");
+        var card = await service.FetchCaseAsync(url, default, uid);
+        Assert.Equal(expected, card.CaseNumber);
+        Assert.Equal(confirm ? "unknown" : "first", card.Instance);
+        Assert.Equal(confirm, Assert.Single(await provider.SearchCasesAsync(request, default)).RequiresInstanceConfirmation);
+    }
+
+    [Theory]
+    [InlineData("", false, true)]
+    [InlineData("", true, true)]
+    [InlineData("", true, true, "first", ", предыдущее дело №33-17/2026")]
+    [InlineData("", false, true, "first", ", дело №88-12/2026")]
+    [InlineData("", true, true, "first", "<h3>Дело №33-17/2026</h3>")]
+    [InlineData("", false, true, "first", "<div class=casenumber>Дело №88-7/2030</div>")]
+    [InlineData("Т-1/2026", false, true)]
+    [InlineData("Т-1/2026", true, true)]
+    [InlineData("2-1/2026", true, false, "first")]
+    [InlineData("33-1/2026", false, false, "appeal")]
+    [InlineData("88-1/2026", true, false, "cassation")]
+    public async Task SudrfProvider_DoesNotInferInstanceFromMovement(string number, bool complaint, bool requiresChoice,
+        string instance = "first", string history = "")
+    {
+        const string uid = "99TS0001-01-2026-000001-01";
+        const string url = "https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12";
+        var html = $$"""
+            <table class="cont1"><tr><th>Номер дела</th><td>{{number}}</td></tr>
+            <tr><th>Уникальный идентификатор дела</th><td>{{uid}}</td></tr></table>
+            <table class="cont2"><tr><th>Дата размещения</th><th>Событие</th><th>Дата события</th></tr>
+            <tr><td>15.11.2026</td><td>{{(complaint ? "Поступила апелляционная жалоба" : "Судебное заседание")}}{{history}}</td><td>12.11.2026</td></tr></table>
+            """;
+        using var client = new HttpClient(new FixedResponseHandler(_ => Encoding.GetEncoding(1251).GetBytes(html)));
+        var service = new SudrfCourtSyncService(client, NullLogger<SudrfCourtSyncService>.Instance);
+        var provider = new SudrfCourtSyncProvider(service);
+        var request = new CourtSyncCaseSearchRequest(url, JudicialUid: uid, Instance: instance);
+        var result = Assert.Single(await provider.SearchCasesAsync(request, default));
+        Assert.Equal(instance, result.Instance);
+        Assert.Equal(requiresChoice, result.RequiresInstanceConfirmation);
+        var supreme = request with { Instance = "supreme" };
+        if (!requiresChoice)
+        {
+            await Assert.ThrowsAsync<SudrfCourtSyncException>(() => provider.SearchCasesAsync(supreme, default));
+            return;
+        }
+        Assert.True(Assert.Single(await provider.SearchCasesAsync(supreme, default)).RequiresInstanceConfirmation);
+        Assert.Null(result.HigherCourt);
+        var card = await service.FetchCaseAsync(url, default, uid);
+        Assert.Equal("unknown", card.Instance);
+        Assert.Equal(number, card.CaseNumber);
+        Assert.True(Assert.Single(await provider.SearchCasesAsync(request with { Instance = "appeal" }, default)).RequiresInstanceConfirmation);
+        await Assert.ThrowsAsync<SudrfCourtSyncException>(() => provider.SearchCasesAsync(request with { Instance = null }, default));
+    }
+
     [Fact]
     public async Task SudrfProvider_ExposesOnlyImplementedOperationContracts()
     {

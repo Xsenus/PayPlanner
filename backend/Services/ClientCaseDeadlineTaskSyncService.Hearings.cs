@@ -12,9 +12,12 @@ namespace PayPlanner.Api.Services;
 public sealed record HearingTaskCandidate(int Id, string Title, DateTime DueAt, string Version);
 public sealed record HearingTaskRow(string Key, string Kind, DateTime HearingAt, DateTime DueAt, bool AllDay,
     string SourceTitle, string? CourtCaseNumber, string? CourtInstance, string Status, int? TaskId,
-    bool CanCreate, IReadOnlyList<HearingTaskCandidate> Candidates);
-public sealed record HearingTaskReview(int CaseId, bool ShowHearingWizard, bool SuggestHigherCourt, IReadOnlyList<HearingTaskRow> Items);
-public sealed record HearingTaskDecision(string Key, DateTime HearingAt, DateTime DueAt, int? TaskId = null, string? TaskVersion = null);
+    bool CanCreate, IReadOnlyList<HearingTaskCandidate> Candidates,
+    string? AssigneeName = null, string? AssignmentVersion = null);
+public sealed record HearingTaskReview(int CaseId, bool ShowHearingWizard, bool SuggestHigherCourt, IReadOnlyList<HearingTaskRow> Items,
+    int? DefaultAssigneeId = null, string? DefaultAssigneeName = null, bool CanSetDefault = false, bool CanAssignOnCreate = false);
+public sealed record HearingTaskDecision(string Key, DateTime HearingAt, DateTime DueAt, int? TaskId = null, string? TaskVersion = null,
+    int? AssigneeUserId = null, bool RememberAssignee = false, int? ExpectedDefaultId = null);
 
 public static partial class ClientCaseDeadlineTaskSyncService
 {
@@ -37,6 +40,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
     {
         public CaseDeadline Deadline { get; } = deadline;
         public TaskJournalItem? Generated { get; } = generated;
+        public string? LastHearingMetadata { get; init; }
         public TaskJournalItem? Existing { get; set; }
         public List<TaskJournalItem> Candidates { get; } = [];
         public Dictionary<int, PlannedTask> Reassignments { get; } = [];
@@ -126,10 +130,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
             .Select(task => (Task: task, Tags: DeserializeList(task.TagsJson))).ToArray();
         var byTag = tagged.SelectMany(row => row.Tags.Select(tag => (tag, row.Task)))
             .ToLookup(row => row.tag, row => row.Task, StringComparer.OrdinalIgnoreCase);
-        var closedIds = generated.Where(task => task.Type == "courtHearing" && ClosedTaskStatuses.Contains(task.Status))
+        // Open preparations also need their last hearing instant when the lead time changes.
+        var hearingIds = generated.Where(task => task.Type == "courtHearing" && (!readOnly || ClosedTaskStatuses.Contains(task.Status)))
             .Select(task => task.Id).ToArray();
-        var closedSources = closedIds.Length == 0 ? new Dictionary<int, string?>()
-            : await db.TaskJournalItems.AsNoTracking().Where(task => closedIds.Contains(task.Id))
+        var hearingSources = hearingIds.Length == 0 ? new Dictionary<int, string?>()
+            : await db.TaskJournalItems.AsNoTracking().Where(task => hearingIds.Contains(task.Id))
                 .Select(task => new
                 {
                     task.Id,
@@ -149,7 +154,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     return task.DueAt == NormalizeDueAt(deadline.DueAt!.Value, deadline.DateOnly);
                 if (task.Status == "cancelled" && task.Result is CancelledHearingResult or DuplicateHearingResult)
                     return false; // A restored court source may require new work.
-                return closedSources.GetValueOrDefault(task.Id) is { } source
+                return hearingSources.GetValueOrDefault(task.Id) is { } source
                     ? source == (metadata ??= HearingMetadata(deadline))
                     : MatchesLegacyHearing(task, deadline);
             }
@@ -174,6 +179,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
             var generatedTask = tasks.FirstOrDefault();
             var slot = new PlannedTask(deadline, generatedTask)
             {
+                LastHearingMetadata = generatedTask is null ? null : hearingSources.GetValueOrDefault(generatedTask.Id),
                 Protected = deadline.TaskType == "courtHearing" && generatedTask is not null
                     && !ClosedTaskStatuses.Contains(generatedTask.Status) && Protected(generatedTask),
             };
@@ -310,7 +316,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
             } : null,
         })));
 
-    internal static async Task<(HearingTaskReview Review, bool Changed)> ReviewHearingsAsync(PaymentContext db,
+    internal sealed record HearingAssignment(TaskJournalItem Task, bool Created, int? PreviousUserId = null, string? PreviousName = null);
+
+    internal sealed record HearingResult(HearingTaskReview Review, bool Changed, HearingAssignment? Assignment = null);
+
+    internal static async Task<HearingResult> ReviewHearingsAsync(PaymentContext db,
         ClientCase clientCase, CourtTaskSettings settings, SectionAccessContext? access, bool editCase,
         string actorName, HearingTaskDecision? request, CancellationToken ct)
     {
@@ -319,16 +329,37 @@ public static partial class ClientCaseDeadlineTaskSyncService
         if (access?.Permission?.CanView != true || owner is null || IsFinishedCaseStatus(clientCase.Status))
         {
             if (request is not null) throw new DbUpdateConcurrencyException();
-            return (Empty(), false);
+            return new(Empty(), false);
         }
         var now = DateTime.UtcNow;
+        var preference = await ReadAssignmentAsync(db, clientCase, ct);
+        var canAssignOnCreate = editCase && !clientCase.IsHiddenFromExecutor && access.Permission.CanCreate;
+        var canSetDefault = canAssignOnCreate && (access.Permission.CanEdit || access.Permission.CanEditOthers);
+        var summary = Empty() with
+        {
+            CanSetDefault = canSetDefault,
+            CanAssignOnCreate = canAssignOnCreate,
+            DefaultAssigneeId = canSetDefault ? preference.Id : null,
+            DefaultAssigneeName = canSetDefault && preference.Employee is { } employee ? DisplayName(employee) : null,
+        };
+        if (request is { Key: "case-assignee" })
+        {
+            if (!canSetDefault || request.ExpectedDefaultId != preference.Id)
+                throw new DbUpdateConcurrencyException();
+            if (request.AssigneeUserId is int newId) await RequireEmployeeAsync(db, newId, ct);
+            await SaveAssignmentAsync(db, clientCase.Id, request.AssigneeUserId, now, ct);
+            db.SetAuditReason($"Исполнитель новых автозадач дела #{clientCase.Id}.");
+            await db.SaveChangesAsync(ct);
+            var refreshed = await ReviewHearingsAsync(db, clientCase, settings, access, editCase, actorName, null, ct);
+            return new(refreshed.Review, true);
+        }
         var sources = BuildDeadlines(clientCase, new HashSet<int>(), settings)
             .Where(source => source.TaskType == "courtHearing" && source.HearingAt.HasValue
                 && (source.DateOnly ? source.HearingAt.Value.Date >= now.Date : source.HearingAt > now)).ToArray();
         if (sources.Length == 0)
         {
             if (request is not null) throw new DbUpdateConcurrencyException();
-            return (Empty(), false);
+            return new(summary, false);
         }
         var plan = await PlanTasksAsync(db, clientCase, owner.Value, sources, now, readOnly: true, ct);
         var slots = plan.Where(slot => slot.IsUpcoming(now))
@@ -337,7 +368,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
             .Append(slot.Existing?.Id ?? 0)).Where(id => id > 0).Distinct().ToArray();
         var visibleIds = ids.Length == 0 ? new HashSet<int>() : await db.TaskJournalItems.AsNoTracking()
             .ApplyTaskVisibility(access.Visibility, db).Where(task => ids.Contains(task.Id)).Select(task => task.Id).ToHashSetAsync(ct);
-        var restrictExecutor = editCase && slots.Any(slot => slot.Candidates.Count > 0)
+        var restrictExecutor = editCase && slots.Any(slot => slot.Candidates.Count > 0 || slot.Generated != null)
             && await TaskModificationPolicy.RestrictExecutorAsync(db, ct);
 
         HearingTaskRow Map(PlannedTask slot)
@@ -355,24 +386,69 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     && TaskModificationPolicy.Allows(task, access.Visibility.UserId, access.Visibility.IsAdmin,
                         access.Permission.CanEdit, access.Permission.CanEditOthers, restrictExecutor))
                 .Select(task => new HearingTaskCandidate(task.Id, task.Title, slot.DueAt, CandidateVersion(task, slot))).ToArray();
+            var canAssign = visible && editCase && !clientCase.IsHiddenFromExecutor && existing == slot.Generated
+                && !slot.Protected && status == "existing" && existing!.Status == "new"
+                && string.IsNullOrEmpty(existing.Result) && existing.Participants.Count(p => p.Role == "assignee") <= 1
+                && TaskModificationPolicy.Allows(existing, access.Visibility.UserId, access.Visibility.IsAdmin,
+                    access.Permission.CanEdit, access.Permission.CanEditOthers, restrictExecutor);
             return new(hearing.Key, hearing.IsAttendance ? "attendance" : "preparation", slot.HearingAt, slot.DueAt,
                 hearing.DateOnly, string.IsNullOrWhiteSpace(hearing.SourceTitle) ? "Судебное заседание" : hearing.SourceTitle,
                 hearing.CourtEvent?.CourtCaseNumber, hearing.CourtEvent?.CourtInstance,
-                status, visible ? existing!.Id : null, editCase && access.Permission.CanCreate && existing is null, candidates);
+                status, visible ? existing!.Id : null, editCase && access.Permission.CanCreate && existing is null, candidates,
+                visible ? existing!.AssigneeName : null, canAssign ? CandidateVersion(existing!, slot) : null);
         }
 
-        var review = Empty() with { Items = slots.Select(Map).ToArray() };
-        if (request is null) return (review, false);
+        var review = summary with { Items = slots.Select(Map).ToArray() };
+        if (request is null) return new(review, false);
         var row = review.Items.SingleOrDefault(item => item.Key == request.Key
             && item.HearingAt == request.HearingAt && item.DueAt == request.DueAt);
         if (row is null || row.Status == "mismatch") throw new DbUpdateConcurrencyException();
         var selected = slots.Single(slot => slot.Deadline.Key == request.Key);
         var actorId = access.Visibility.UserId;
-        if (request.TaskId is int taskId)
+        HearingAssignment? assignment = null;
+        if (request.AssigneeUserId is int employeeId)
+        {
+            if (clientCase.IsHiddenFromExecutor || (request.RememberAssignee && (!canSetDefault || request.ExpectedDefaultId != preference.Id)))
+                throw new DbUpdateConcurrencyException();
+            var chosen = await RequireEmployeeAsync(db, employeeId, ct);
+            if (request.TaskId is int generatedId)
+            {
+                if (row.TaskId != generatedId || row.AssignmentVersion is null || request.TaskVersion != row.AssignmentVersion)
+                    throw new DbUpdateConcurrencyException();
+                var generated = await db.TaskJournalItems.Include(t => t.Participants)
+                    .SingleAsync(t => t.Id == generatedId && t.ClientCaseId == clientCase.Id, ct);
+                if (CandidateVersion(generated, selected) != row.AssignmentVersion
+                    || generated.Participants.Any(p => p.UserId == employeeId && p.Role != "assignee"))
+                    throw new DbUpdateConcurrencyException();
+                var before = generated.AssigneeUserId;
+                if (before != chosen.Id)
+                    assignment = new(generated, false, before, generated.AssigneeName);
+                generated.AssigneeUserId = chosen.Id;
+                generated.AssigneeName = DisplayName(chosen);
+                UpsertPrimaryAssignee(generated, chosen.Id, generated.AssigneeName, chosen.Email, now);
+                generated.UpdatedAt = now;
+                AddHistory(db, generated, actorId, actorName, AssignedHistory, now,
+                    JsonSerializer.Serialize(new { before, after = chosen.Id, request.RememberAssignee }));
+            }
+            else
+            {
+                if (!canAssignOnCreate || !row.CanCreate) throw new DbUpdateConcurrencyException();
+                var task = BuildTask(clientCase, owner.Value, selected.Deadline, row.DueAt, chosen.Id,
+                    DisplayName(chosen), chosen.Email, actorId, actorName, now);
+                task.Comments.Single().Text = WizardHistory;
+                PinAssignment(task, actorId, actorName, now);
+                assignment = new(task, true);
+                db.TaskJournalItems.Add(task);
+                await TaskBillingDefaults.ApplyAsync(db, [task], now, ct,
+                    selected.Deadline.IsAttendance ? new HashSet<TaskJournalItem> { task } : null);
+            }
+            if (request.RememberAssignee) await SaveAssignmentAsync(db, clientCase.Id, employeeId, now, ct);
+        }
+        else if (request.TaskId is int taskId)
         {
             if (row.TaskId == taskId && row.Candidates.Count == 0
                 && selected.Existing != selected.Generated
-                && HasTag(selected.Existing!, BuildDeadlineTag(row.Key))) return (review, false);
+                && HasTag(selected.Existing!, BuildDeadlineTag(row.Key))) return new(review, false);
             if (!row.Candidates.Any(task => task.Id == taskId && task.Version == request.TaskVersion))
                 throw new DbUpdateConcurrencyException();
 
@@ -404,7 +480,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     throw new DbUpdateConcurrencyException();
                 generated.TagsJson = SerializeList(DeserializeList(generated.TagsJson).Select(tag =>
                     tag == BuildDeadlineTag(row.Key) ? BuildDeadlineTag(donor.Deadline.Key) : tag));
-                generated.Description = BuildDescription(clientCase, donor.Deadline);
+                var donorTitle = BuildTaskTitle(clientCase, owner.Value, donor.Deadline);
+                var manualTitle = !UsesAutomaticHearingTitle(generated);
+                if (!manualTitle) generated.Title = donorTitle;
+                generated.Description = BuildDescription(clientCase, donor.Deadline, donorTitle, manualTitle);
                 generated.UpdatedAt = now;
                 AddHistory(db, generated, actorId, actorName,
                     "После выбора ручной задачи автозадача связана с другим заседанием на то же время.",
@@ -418,19 +497,23 @@ public static partial class ClientCaseDeadlineTaskSyncService
         else
         {
             if (selected.Existing is not null && selected.Existing == selected.Generated && row.Status == "existing")
-                return (review, false);
+                return new(review, false);
             if (!row.CanCreate) throw new DbUpdateConcurrencyException();
-            var assignee = await ResolveAssigneeAsync(db, clientCase, actorId, ct);
+            var assignee = preference.Employee ?? await ResolveAssigneeAsync(db, clientCase, actorId, ct);
             var task = BuildTask(clientCase, owner.Value, selected.Deadline, row.DueAt, assignee?.Id ?? actorId,
                 assignee is null ? actorName : DisplayName(assignee), assignee?.Email ?? "", actorId, actorName, now);
             task.Comments.Single().Text = WizardHistory;
+            if (preference.Employee is not null) PinAssignment(task, actorId, actorName, now);
+            assignment = new(task, true);
             db.TaskJournalItems.Add(task);
             await TaskBillingDefaults.ApplyAsync(db, [task], now, ct,
                 selected.Deadline.IsAttendance ? new HashSet<TaskJournalItem> { task } : null);
         }
         db.SetAuditReason($"Задача судебного заседания по делу #{clientCase.Id}.");
         await db.SaveChangesAsync(ct);
+        if (assignment is { Created: false })
+            await TaskChatMembership.SynchronizeExistingAsync(db, [assignment.Task], ct);
         var updated = await ReviewHearingsAsync(db, clientCase, settings, access, editCase, actorName, null, ct);
-        return (updated.Review, true);
+        return new(updated.Review, true, assignment);
     }
 }

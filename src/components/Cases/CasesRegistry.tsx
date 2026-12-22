@@ -17,6 +17,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import type { ActResponsible, ClientCase, ClientCaseAccessRequest } from '../../types';
 import { buildCaseTaskPayload } from '../../utils/caseTaskPayload';
+import { useCaseTaskCreation } from './useCaseTaskCreation';
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
@@ -589,6 +590,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [bulkReminderState, setBulkReminderState] = useState<'keep' | 'on' | 'off'>('keep');
   const [bulkReminderReason, setBulkReminderReason] = useState('');
   const [creatingTaskCaseId, setCreatingTaskCaseId] = useState<number | null>(null);
+  const caseTasks = useCaseTaskCreation(registryScope);
   const [controlCaseId, setControlCaseId] = useState<number | null>(null);
   const [courtSyncCaseId, setCourtSyncCaseId] = useState<number | null>(null);
   const timeZoneId = useUserTimeZone();
@@ -1285,11 +1287,12 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const createTaskForCase = async (item: ClientCase) => {
+    if (creatingTaskCaseId !== null) return;
     setCreatingTaskCaseId(item.id);
     setError(null);
     setNotice(null);
     try {
-      await apiService.createTaskJournalItem(buildCaseTaskPayload(item, timeZoneId));
+      if (!await caseTasks.create(buildCaseTaskPayload(item, timeZoneId))) return;
       setNotice('Задача по делу создана.');
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -1549,7 +1552,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             <button
               type="button"
               onClick={() => void createTaskForCase(item)}
-              disabled={creatingTaskCaseId === item.id}
+              disabled={creatingTaskCaseId !== null}
               aria-label="Создать задачу по делу"
               title="Создать задачу по делу"
               className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-emerald-200 text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50">
@@ -1743,6 +1746,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
+      {caseTasks.dialog}
       <div className="mx-auto max-w-[1500px] space-y-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
@@ -2533,7 +2537,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             type="button"
             role="menuitem"
             onClick={() => runContextMenuAction(() => void createTaskForCase(caseContextMenu.item))}
-            disabled={creatingTaskCaseId === caseContextMenu.item.id}
+            disabled={creatingTaskCaseId !== null}
             className="flex w-full items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
             <ClipboardPlus className="h-4 w-4 text-emerald-700" /> Создать задачу
           </button>

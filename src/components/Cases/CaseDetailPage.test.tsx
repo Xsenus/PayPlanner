@@ -126,6 +126,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseDocumentTypes: vi.fn(),
     getDocumentStatuses: vi.fn(),
     createTaskJournalCaseAutomationTask: vi.fn(),
+    getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) => ({ ...params, clientCaseTitle: 'Дело', contracts: [] })),
     createTaskJournalItem: vi.fn(),
     bulkUpdateCases: vi.fn(),
     generateCaseDocumentTemplate: vi.fn(),
@@ -445,6 +446,27 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(screen.queryByText('ЗЕМЦОВ - банкротство')).toBeNull());
     fireEvent.click(button);
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('saves an arbitration card for the selected instance only and does not offer UID search', async () => {
+    await openCourtCommands();
+    fireEvent.change(screen.getByLabelText('Тип судопроизводства'), { target: { value: 'kad' } });
+    const source = screen.getByLabelText('Ссылка на источник');
+    const link = 'https://kad.arbitr.ru/Card/11111111-1111-1111-1111-111111111111';
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить ссылку КАД в инстанции' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Найти' }).disabled).toBe(true);
+    for (const value of [link.replace('kad.arbitr.ru', 'kad.arbitr.ru.example.test'), 'https://kad.arbitr.ru/', link.replace('https:', 'http:')]) {
+      fireEvent.change(source, { target: { value } });
+      expect(save.disabled).toBe(true);
+    }
+    fireEvent.change(source, { target: { value: link } });
+    expect(save.disabled).toBe(false);
+    const saved = { ...(await apiService.getCaseCourtInstances(15))[0], id: 81, instance: 'first', courtUrl: link };
+    vi.mocked(apiService.updateCaseCourtInstance).mockResolvedValueOnce(saved);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiService.updateCaseCourtInstance).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiService.updateCaseCourtInstance).mock.calls[0][2].courtUrl).toBe(link);
+    expect(await screen.findByText('Инстанция «Первая инстанция» сохранена.')).toBeTruthy();
   });
 
   it('court current failure: source failure preserves entered data and allows one explicit retry', async () => {
@@ -4520,6 +4542,16 @@ describe('CaseDetailPage', () => {
     expect(sourceSummary.className).toContain('border-l-emerald-500');
   });
 
+  it('flags conflicts in the latest completed check instead of showing an all-clear', async () => {
+    vi.mocked(apiService.getCaseCourtSyncLogs).mockResolvedValue([{
+      id: 64, clientCaseId: 15, status: 'external-sync-completed', occurredAt: '2026-12-22T01:28:00Z',
+      message: 'Судебный источник обновлен: требует проверки конфликтов: 3. Инициатор: Система.',
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    const summary = await screen.findByLabelText('Судебная проверка: Расхождения от 22.12.2026');
+    expect(summary.className).toContain('border-l-amber-500');
+  });
+
   it('shows a later court sync error even when case history contains a successful phrase', async () => {
     vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({
       eventHistory: '18.05.2026 10:30: Ручная проверка судебного источника зафиксирована.',
@@ -7777,6 +7809,38 @@ describe('CaseDetailPage', () => {
     expect(JSON.parse(window.sessionStorage.getItem(detailViewStateKey(15)) || '{}').courtOverview).toBe(true);
   });
 
+  it('requires an explicit instance confirmation when the court only mentions an appeal in its history', async () => {
+    const sourceUrl = 'https://test--sam.sudrf.ru/modules.php?name=sud_delo&name_op=case&case_id=12';
+    vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([{
+      sourceUrl, providerKey: 'sudrf', sourceType: 'sudrf', courtName: 'Тестовый суд',
+      courtCaseNumber: 'Т-1/2026', judicialUid: '', instance: 'first', instanceLabel: 'Первая инстанция',
+      title: 'Карточка с нестандартным номером', summary: 'Поступила апелляционная жалоба',
+      canFetch: true, requiresReview: false, requiresInstanceConfirmation: true, differences: [],
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
+    const sourceInput = await screen.findByPlaceholderText('https://...sudrf.ru/...');
+    await screen.findByDisplayValue('Арбитражный суд Самарской области');
+    fireEvent.change(sourceInput, { target: { value: sourceUrl } });
+    fireEvent.click(screen.getByRole('button', { name: /Найти/u }));
+    await screen.findByText(/Сайт суда не подтвердил инстанцию/u);
+    expect(screen.queryByText('Данные карточки совпадают с делом.')).toBeNull();
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: expect.stringContaining('Первая инстанция'), confirmLabel: 'Подтвердить инстанцию',
+    })));
+    expect(apiService.bindCaseCourtSyncCase).not.toHaveBeenCalled();
+    dialogMock.confirm.mockResolvedValueOnce(true);
+    await waitFor(() => expect((screen.getByRole('button', { name: /Привязать/u }) as HTMLButtonElement).disabled).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Привязать/u }));
+    fireEvent.click(screen.getByRole('button', { name: /Привязать/u }));
+    await waitFor(() => expect(apiService.bindCaseCourtSyncCase).toHaveBeenCalledWith(15, expect.objectContaining({
+      sourceUrl, instance: 'first', confirmedInstance: 'first', confirmDifferences: false,
+    })));
+  });
+
   it('searches and binds an external court card from the court tab', async () => {
     vi.mocked(apiService.searchCaseCourtSyncCases).mockResolvedValueOnce([
       {
@@ -8331,6 +8395,7 @@ describe('CaseDetailPage', () => {
     const view = render(<CaseDetailPage {...props} />); await screen.findByText('ЗЕМЦОВ - банкротство');
     if (kind === 'hearing') fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
     fireEvent.click(await screen.findByRole('button', { name: kind === 'hearing' ? 'Запланировать командировку' : 'Обжаловать — создать задачу' }));
+    if (kind === 'hearing') await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledTimes(1));
     view.rerender(<CaseDetailPage {...props} taskAccessKey="after" canViewTasks={false} canCreateTasks={false} canEdit={false} />); await act(async () => {});
     const reads = vi.mocked(apiService.getCaseV2).mock.calls.length;
     await act(async () => finish((kind === 'hearing' ? { id: 91, clientCaseId: 15 } : { id: 8, caseId: 15, choice: 'appeal', taskId: 91, decidedAt: '2026-11-02T00:00:00Z' }) as never));

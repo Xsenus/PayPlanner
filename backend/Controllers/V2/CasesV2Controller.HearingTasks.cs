@@ -62,7 +62,10 @@ public partial class CasesV2Controller
         int id, [FromBody] HearingTaskDecision? request, CancellationToken ct)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Key) || request.Key.Length > 100
-            || request.HearingAt == default || request.DueAt == default || request.TaskId is <= 0
+            || request.Key != "case-assignee" && (request.HearingAt == default || request.DueAt == default)
+            || request.Key == "case-assignee" && (request.TaskId.HasValue || !request.RememberAssignee)
+            || request.Key != "case-assignee" && request.RememberAssignee && !request.AssigneeUserId.HasValue
+            || request.TaskId is <= 0 || request.AssigneeUserId is <= 0 || request.ExpectedDefaultId is <= 0
             || (request.TaskId.HasValue ? request.TaskVersion?.Length != 64 : request.TaskVersion is not null))
             return BadRequest(new { message = "Выберите актуальную задачу предстоящего заседания." });
         return await ReviewHearingTasksAsync(id, request, ct);
@@ -82,6 +85,8 @@ public partial class CasesV2Controller
         }
 
         HearingTaskReview? result = null;
+        ClientCaseDeadlineTaskSyncService.HearingAssignment? assignment = null;
+        var committed = false;
         var denied = false;
         async Task<bool> ReviewAsync()
         {
@@ -113,24 +118,37 @@ public partial class CasesV2Controller
             var outcome = await ClientCaseDeadlineTaskSyncService.ReviewHearingsAsync(
                 _db, clientCase, settings, tasks, cases.Permission.CanEdit, User.GetDisplayName(), request, ct);
             result = outcome.Review;
+            assignment = outcome.Assignment;
             return outcome.Changed;
         }
 
         try
         {
             if (request is null) await ReviewAsync();
-            else if (await CaseTaskSyncScope.RunAsync(_db, id, ReviewAsync, ct))
-                await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+            else committed = await CaseTaskSyncScope.RunAsync(_db, id, ReviewAsync, ct);
         }
         catch (Exception error) when (CaseTaskSyncScope.IsRolledBackConflict(error))
         {
             return Conflict(new { message = "Заседание или задача изменились. Обновите список и проверьте выбор." });
         }
         if (denied) return Forbid();
+        if (committed)
+        {
+            await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+            if (_notificationService is not null && assignment is not null && User.GetUserId() is int actorId)
+            {
+                if (assignment.Created)
+                    await _notificationService.NotifyTaskAssignedAsync(assignment.Task, User.GetDisplayName(), actorId, ct);
+                else
+                    await _notificationService.NotifyTaskReassignedAsync(assignment.Task, assignment.PreviousUserId,
+                        assignment.PreviousName, ["Исполнитель"], User.GetDisplayName(), actorId, cancellationToken: ct);
+            }
+        }
         return result is null ? NotFound() : Ok(result);
     }
 
     private static bool CanWriteHearingTask(SectionAccessContext? tasks, HearingTaskDecision request)
         => tasks?.Permission is { CanView: true } permission
+            && (!request.RememberAssignee || permission.CanCreate && (permission.CanEdit || permission.CanEditOthers))
             && (request.TaskId.HasValue ? permission.CanEdit || permission.CanEditOthers : permission.CanCreate);
 }

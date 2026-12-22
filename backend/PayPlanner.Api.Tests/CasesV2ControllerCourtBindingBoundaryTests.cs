@@ -13,6 +13,112 @@ namespace PayPlanner.Api.Tests;
 public partial class CasesV2ControllerTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtBind_UnavailableSourceCannotReuseAnotherInstancesLink(bool occupied)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        request.Instance = "supreme";
+        db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
+        {
+            ClientCaseId = clientCase.Id,
+            Instance = "first",
+            CourtUrl = occupied ? request.SourceUrl! : "https://court.test/another",
+        });
+        await db.SaveChangesAsync();
+        var provider = new CourtCoreProvider(() => throw new Services.LegalIntegrations.SudrfCourtSyncException("unavailable")) { Key = "sudrf" };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        var result = await controller.BindCourtSyncCase(clientCase.Id, request, default);
+        if (!occupied)
+        {
+            Assert.IsType<OkObjectResult>(result.Result);
+            return;
+        }
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal(before, await CourtBindingStateAsync(db));
+    }
+
+    [Theory]
+    [InlineData("first", "2-7/2030")]
+    [InlineData("appeal", "33-7/2030")]
+    [InlineData("cassation", "88-7/2030")]
+    public async Task CourtBind_SupremeRejectsKnownDifferentSudrfInstanceBeforeWriting(string instance, string number)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        request.Instance = "supreme";
+        request.CourtCaseNumber = number;
+        var provider = new CourtCoreProvider(() => Task.CompletedTask)
+        {
+            Key = "sudrf",
+            Response = binding => new() { Instance = instance, CaseNumber = number, SourceUrl = binding.SourceUrl, JudicialUid = request.JudicialUid! },
+        };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+        Assert.Equal(before, await CourtBindingStateAsync(db));
+    }
+
+    [Theory]
+    [InlineData("https://court.test/other", "Т-1/2026")]
+    [InlineData("https://court.test/bound", "33-9/2026")]
+    public async Task CourtBind_ConfirmedCardMustStillMatchWhenInstanceBecomesKnown(string url, string number)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        request.Instance = request.ConfirmedInstance = "appeal";
+        request.CourtCaseNumber = "Т-1/2026";
+        var provider = new CourtCoreProvider(() => Task.CompletedTask)
+        {
+            Response = _ => new() { Instance = "appeal", CaseNumber = number, SourceUrl = url, JudicialUid = request.JudicialUid! },
+        };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+        Assert.Equal(before, await CourtBindingStateAsync(db));
+    }
+
+    [Fact]
+    public async Task CourtBind_UncertainInstanceRequiresExactChoiceAndKeepsItOnNextCheck()
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        var source = new Services.LegalIntegrations.Models.SudrfCourtCaseData
+        {
+            Instance = "unknown",
+            CaseNumber = request.CourtCaseNumber!,
+            JudicialUid = request.JudicialUid!,
+            SourceUrl = request.SourceUrl!,
+            CourtName = request.CourtName!,
+        };
+        var provider = new CourtCoreProvider(() => Task.CompletedTask) { Response = _ => source };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        foreach (var confirmation in new[] { null, "appeal", "first" })
+        {
+            request.ConfirmedInstance = confirmation;
+            if (confirmation == "first") request.CourtCaseNumber = "изменённый номер";
+            Assert.IsType<ConflictObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+            Assert.Equal(before, await CourtBindingStateAsync(db));
+        }
+        request.CourtCaseNumber = source.CaseNumber;
+        Assert.IsType<OkObjectResult>((await controller.BindCourtSyncCase(clientCase.Id, request, default)).Result);
+        Assert.Equal("unknown", source.Instance);
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>((await controller.RunCourtSync(clientCase.Id, null, default)).Result);
+        var stored = await db.ClientCaseCourtInstances.AsNoTracking()
+            .SingleAsync(row => row.ClientCaseId == clientCase.Id && row.CourtUrl == source.SourceUrl);
+        Assert.Equal("first", stored.Instance);
+        Assert.Equal("unknown", source.Instance);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

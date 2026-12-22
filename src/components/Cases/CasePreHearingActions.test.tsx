@@ -12,7 +12,7 @@ import type { ClientCase } from '../../types';
 import { CasePreHearingActions } from './CasePreHearingActions';
 
 vi.mock('../../services/api', () => ({
-  apiService: { createTaskJournalItem: vi.fn() },
+  apiService: { getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) => ({ ...params, clientCaseTitle: 'Дело', contracts: [] })), createTaskJournalItem: vi.fn() },
 }));
 
 const caseItem = {
@@ -28,6 +28,44 @@ describe('CasePreHearingActions', () => {
   beforeEach(() => {
     vi.mocked(apiService.createTaskJournalItem).mockReset();
     vi.mocked(apiService.createTaskJournalItem).mockResolvedValue({ id: 91, clientCaseId: 42 } as never);
+  });
+
+  const contract = { id: 31, number: 'А-31', title: 'Сопровождение', billingMode: 'Actual' as const, status: 'Concluded', date: '2026-09-01' };
+  const context = { clientId: 6, clientCaseId: 42, clientCaseTitle: 'Дело', requireContractOnTaskCreation: true };
+
+  it('uses the only concluded contract for a travel task and ignores drafts', async () => {
+    vi.mocked(apiService.getTaskBillingContext).mockResolvedValueOnce({
+      ...context, contracts: [{ ...contract, id: 30, status: 'Draft' }, contract],
+    });
+    render(<CasePreHearingActions caseItem={caseItem} timeZoneId="UTC" canCreateTask />);
+    fireEvent.click(screen.getByRole('button', { name: 'Запланировать командировку' }));
+    await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      clientCaseId: 42, billingContractId: 31, billingMode: 'Actual', clientBillingClassification: 'billable',
+    })));
+  });
+
+  it('requires a deliberate selection between contracts and does not save on cancellation', async () => {
+    const options = { ...context, contracts: [contract, { ...contract, id: 32, number: 'Б-32', billingMode: 'Fixed' as const }] };
+    vi.mocked(apiService.getTaskBillingContext).mockResolvedValueOnce(options).mockResolvedValueOnce(options);
+    render(<CasePreHearingActions caseItem={caseItem} timeZoneId="UTC" canCreateTask />);
+    const create = screen.getByRole('button', { name: 'Запросить доверенность' });
+    fireEvent.click(create);
+    fireEvent.click(await screen.findByRole('button', { name: 'Отмена' }));
+    await waitFor(() => expect((create as HTMLButtonElement).disabled).toBe(false));
+    expect(apiService.createTaskJournalItem).not.toHaveBeenCalled();
+    fireEvent.click(create);
+    fireEvent.click(await screen.findByRole('button', { name: /Б-32/ }));
+    await waitFor(() => expect(apiService.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      clientCaseId: 42, billingContractId: 32, billingMode: 'Fixed', clientBillingClassification: 'billable',
+    })));
+  });
+
+  it('rejects contract details belonging to a different case', async () => {
+    vi.mocked(apiService.getTaskBillingContext).mockResolvedValueOnce({ ...context, clientCaseId: 43, contracts: [contract] });
+    render(<CasePreHearingActions caseItem={caseItem} timeZoneId="UTC" canCreateTask />);
+    fireEvent.click(screen.getByRole('button', { name: 'Запросить доверенность' }));
+    await screen.findByRole('alert');
+    expect(apiService.createTaskJournalItem).not.toHaveBeenCalled();
   });
 
   it('creates a linked task and offers direct navigation', async () => {

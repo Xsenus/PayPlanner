@@ -80,6 +80,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseAccessRequests: vi.fn(),
     resolveCaseAccessRequest: vi.fn(),
     createTaskJournalCaseAutomationTask: vi.fn(),
+    getTaskBillingContext: vi.fn(async (params: { clientCaseId: number; clientId?: number; legalEntityId?: number }) => ({ ...params, clientCaseTitle: 'Дело', contracts: [] })),
     createTaskJournalItem: vi.fn(),
     runCaseCourtSync: vi.fn(),
     createCaseV2: vi.fn(),

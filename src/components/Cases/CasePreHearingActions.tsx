@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useNestedCaseOperationOwner, type CaseOperationParent, type NestedCaseOperationOwner } from '../../hooks/useNestedCaseOperationOwner';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 
-import { apiService } from '../../services/api';
+import { useCaseTaskCreation } from './useCaseTaskCreation';
 import type { ClientCase } from '../../types';
 import { buildCasePreHearingTaskPayload, type CasePreHearingAction } from '../../utils/caseTaskPayload';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
@@ -24,6 +24,7 @@ export function CasePreHearingActions(props: Props) {
 }
 function OwnedPreHearingActions({ caseItem, timeZoneId, canCreateTask, datesSaved = true, onTaskCreated, onOpenTask, owner }: Props & { owner: NestedCaseOperationOwner }) {
   const [createdTaskId, setCreatedTaskId] = useState<number | null>(null);
+  const caseTasks = useCaseTaskCreation(owner.scope);
   const [error, setError] = useState<string | null>(null);
   const callbacks = useRef({ onTaskCreated, onOpenTask }); callbacks.current = { onTaskCreated, onOpenTask };
   const hearingAt = Date.parse(caseItem.nextHearingAt ?? '');
@@ -36,7 +37,9 @@ function OwnedPreHearingActions({ caseItem, timeZoneId, canCreateTask, datesSave
     setError(null); setCreatedTaskId(null);
     let confirmed = false;
     try {
-      const task = await awaitOwnedUiResult(() => apiService.createTaskJournalItem(buildCasePreHearingTaskPayload(caseItem, action, timeZoneId)), operation.isCurrent);
+      const task = await awaitOwnedUiResult(() => caseTasks.create(buildCasePreHearingTaskPayload(caseItem, action, timeZoneId),
+        () => operation.isCurrent() && available()), operation.isCurrent);
+      if (task === null) return;
       if (!task || !Number.isSafeInteger(task.id) || task.id <= 0 || task.clientCaseId !== caseItem.id) throw new Error('Не удалось подтвердить задачу текущего дела. Обновите список задач перед повторным созданием.');
       confirmed = true; setCreatedTaskId(task.id);
       await awaitOwnedUiResult(async () => { await callbacks.current.onTaskCreated?.(task.id); }, operation.isCurrent);
@@ -53,6 +56,7 @@ function OwnedPreHearingActions({ caseItem, timeZoneId, canCreateTask, datesSave
   return (
     <section className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-sm text-slate-800">
       <h3 className="font-semibold">Подготовка к заседанию</h3>
+      {caseTasks.dialog}
       <p className="mt-1 text-xs text-slate-600">Если нужны доверенность или поездка в другой город, создайте связанную задачу ответственному по делу. Срок будет не позднее заседания.</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => void create('authority')} disabled={disabled} className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50">

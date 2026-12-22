@@ -6733,7 +6733,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var attendance = Assert.Single(tasks, item => item.TagsJson.Contains($"case-deadline:attendance-court-event-{courtEvent.Id}", StringComparison.Ordinal));
         Assert.Equal(allDay ? hearingAt.AddHours(9) : hearingAt, attendance.DueAt);
         Assert.Equal(owner.Id, attendance.AssigneeUserId);
-        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Equal($"КЛИЕНТ - С/З ДЕЛО CRM №{clientCase.Id}", attendance.Title);
         var originalDueAt = allDay ? hearingAt.AddDays(-3).AddHours(9) : hearingAt.AddDays(-3);
         var expectedDate = crossesMidnight ? hearingAt.AddDays(1) : hearingAt;
         var expectedLine = $"Заседание назначено на {expectedDate:dd.MM.yyyy}{(expectedTime.Length == 0 ? "" : $" {expectedTime}")}.";
@@ -6808,7 +6808,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("courtHearing", hearingTask.Type);
         Assert.Equal(responsible.Id, hearingTask.AssigneeUserId);
         Assert.Equal(new DateTime(2026, 7, 7, 9, 30, 0, DateTimeKind.Utc), hearingTask.DueAt);
-        Assert.Equal("Подготовиться к заседанию", hearingTask.Title);
+        Assert.Equal("КЛИЕНТ П.С. - ПОДГ. К С/З ДЕЛО №А55-200/2026", hearingTask.Title);
         Assert.Contains("Заседание назначено на 10.07.2026 09:30", hearingTask.Description);
 
         var newHearingAt = new DateTime(2026, 7, 12, 9, 30, 0, DateTimeKind.Utc);
@@ -6841,7 +6841,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Contains("\"action\":\"rescheduled\"", rescheduled.MetadataJson, StringComparison.Ordinal);
         var rescheduledTask = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == hearingTask.Id);
         Assert.Equal(newHearingAt.AddDays(-3), rescheduledTask.DueAt);
-        Assert.Equal("Учесть новую дату, проверить готовность", rescheduledTask.Title);
+        Assert.Equal("КЛИЕНТ П.С. - ПОДГ. К С/З (ПЕРЕНОС) ДЕЛО №А55-200/2026", rescheduledTask.Title);
 
         var reclassifiedResult = await controller.UpdateCourtEvent(
             clientCase.Id,
@@ -6895,8 +6895,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var preparation = await tasks.SingleAsync(item => item.DueAt == start.AddDays(-3));
         Assert.Contains("case-deadline:attendance-", attendance.TagsJson, StringComparison.Ordinal);
         Assert.Equal("courtHearing", attendance.Type);
-        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
-        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        Assert.Equal($"КЛИЕНТ - С/З ДЕЛО CRM №{clientCase.Id}", attendance.Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З ДЕЛО CRM №{clientCase.Id}", preparation.Title);
         Assert.Null(attendance.BillingInvoiceId);
         Assert.Null(attendance.BillingContractId);
         if (source == "event") Assert.Contains("Зал 7", attendance.Description, StringComparison.Ordinal);
@@ -6912,10 +6912,10 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await db.SaveChangesAsync();
         Assert.True(await SyncAsync());
         Assert.Equal(moved, attendance.DueAt);
-        Assert.Equal("Участвовать в судебном заседании", attendance.Title);
+        Assert.Equal($"КЛИЕНТ - С/З ДЕЛО CRM №{clientCase.Id}", attendance.Title);
         Assert.Equal("done", preparation.Status);
         var nextPreparation = await tasks.SingleAsync(item => item.DueAt == start);
-        Assert.Equal("Учесть новую дату, проверить готовность", nextPreparation.Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З (ПЕРЕНОС) ДЕЛО CRM №{clientCase.Id}", nextPreparation.Title);
         Assert.False(await SyncAsync());
 
         attendance.Status = "done";
@@ -6932,7 +6932,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.True(await SyncAsync());
         Assert.Equal("done", attendance.Status);
         var nextAttendance = await tasks.SingleAsync(item => item.DueAt == later);
-        Assert.Equal("Участвовать в судебном заседании", nextAttendance.Title);
+        Assert.Equal($"КЛИЕНТ - С/З ДЕЛО CRM №{clientCase.Id}", nextAttendance.Title);
         clientCase.NextHearingAt = null;
         hearing.MovementStatus = "cancelled";
         deadline.Status = "cancelled";
@@ -7012,7 +7012,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, CancellationToken.None);
         var preparation = await db.TaskJournalItems.SingleAsync(item => item.ClientCaseId == clientCase.Id);
         Assert.Equal(new DateTime(2026, 11, 17, 10, 0, 0, DateTimeKind.Utc), preparation.DueAt);
-        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З ДЕЛО CRM №{clientCase.Id}", preparation.Title);
         preparation.Status = "done";
         await db.SaveChangesAsync();
 
@@ -7026,17 +7026,17 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(2, tasks.Count);
         Assert.Equal("done", tasks[0].Status);
         Assert.Equal(new DateTime(2026, 11, 24, 10, 0, 0, DateTimeKind.Utc), tasks[1].DueAt);
-        Assert.Equal("Учесть новую дату, проверить готовность", tasks[1].Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З (ПЕРЕНОС) ДЕЛО CRM №{clientCase.Id}", tasks[1].Title);
 
         await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, CancellationToken.None);
-        Assert.Equal("Учесть новую дату, проверить готовность", tasks[1].Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З (ПЕРЕНОС) ДЕЛО CRM №{clientCase.Id}", tasks[1].Title);
         Assert.Equal(2, await db.TaskJournalItems.CountAsync(item => item.ClientCaseId == clientCase.Id));
 
         hearing.ScheduledAt = hearing.ScheduledAt.AddDays(1);
         await db.SaveChangesAsync();
         await ClientCaseDeadlineTaskSyncService.SyncAsync(db, clientCase.Id, lawyer.Id, lawyer.FullName, CancellationToken.None);
         Assert.Equal(new DateTime(2026, 11, 25, 10, 0, 0, DateTimeKind.Utc), tasks[1].DueAt);
-        Assert.Equal("Учесть новую дату, проверить готовность", tasks[1].Title);
+        Assert.Equal($"КЛИЕНТ - ПОДГ. К С/З (ПЕРЕНОС) ДЕЛО CRM №{clientCase.Id}", tasks[1].Title);
     }
 
     [Fact]

@@ -35,6 +35,7 @@ public class TaskJournalSettingsRequest
     public int ApprovalDueDays { get; set; } = 5;
     public string? TaskCardWindowMode { get; set; } = "legacy";
     public string? ContractTaskBillingMode { get; set; }
+    public bool? RequireContractOnTaskCreation { get; set; }
     public string? CourtHearingBillingClassification { get; set; }
     public string? CourtAttendanceBillingClassification { get; set; }
     public string? CancelledTaskBillingClassification { get; set; }

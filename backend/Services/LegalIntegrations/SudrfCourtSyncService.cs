@@ -318,9 +318,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             caseOutcome);
         var courtActs = ExtractCourtActs(movements, sourceUri, caseOutcome, decisionAt);
         var nextHearing = ResolveNextHearing(movements, nowUtc ?? DateTime.UtcNow);
-        var caseNumber = FirstNotEmpty(
-            GetValue(labelValues, "номер дела"),
-            ExtractCaseNumber(html));
+        var caseNumber = ExtractCaseNumber(html);
         var courtName = FirstNotEmpty(ExtractCourtName(html), GetValue(labelValues, "суд"));
         var category = FirstNotEmpty(GetValue(labelValues, "категория дела"), GetValue(labelValues, "категория"));
         var judgeName = FirstNotEmpty(GetValue(labelValues, "судья"), GetValue(labelValues, "докладчик"));
@@ -328,8 +326,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             GetValue(labelValues, "номер дела в суде нижестоящей инстанции"),
             GetValue(labelValues, "номер дела нижестоящего суда"),
             GetValue(labelValues, "номер дела в первой инстанции"));
-        var sourceText = StripTags(html);
-        var instance = ResolveInstance(sourceUri, caseNumber, sourceText);
+        var instance = ResolveInstance(sourceUri, caseNumber);
         var explicitUid = FirstNotEmpty(
             GetValue(labelValues, "уникальный идентификатор дела"),
             GetValue(labelValues, "уникальный идентификатор дела (уид)"),
@@ -1111,9 +1108,26 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
 
     private static string ExtractCaseNumber(string html)
     {
-        var text = StripTags(html);
-        var match = CaseNumberRegex().Match(text);
-        return match.Success ? NormalizeText(match.Groups["number"].Value) : string.Empty;
+        // Later sections can repeat the exact same field label for a previous
+        // proceeding. Only cont1 belongs to the current case.
+        foreach (var block in ExtractContentBlocks(html, "cont1"))
+        {
+            var next = CaseContentStartRegex().Match(block);
+            var primary = next.Success ? block[..next.Index] : block;
+            var number = GetValue(ExtractCaseLabelValues([primary]), "номер дела");
+            if (!string.IsNullOrWhiteSpace(number)) return number;
+        }
+
+        // Only the card heading can substitute for a missing number field. Movement
+        // history and lower court references may contain other valid case numbers.
+        var content = CaseContentStartRegex().Match(html);
+        var header = content.Success ? html[..content.Index] : html;
+        foreach (Match heading in CaseHeadingRegex().Matches(header))
+        {
+            var match = CaseNumberRegex().Match(NormalizeText(heading.Groups["heading"].Value));
+            if (match.Success) return NormalizeText(match.Groups["number"].Value);
+        }
+        return string.Empty;
     }
 
     private static string ExtractJudicialUid(string html)
@@ -1140,7 +1154,7 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
         return string.Empty;
     }
 
-    private static string ResolveInstance(Uri sourceUri, string caseNumber, string pageText)
+    private static string ResolveInstance(Uri sourceUri, string caseNumber)
     {
         if (CassationCaseNumberRegex().IsMatch(caseNumber))
         {
@@ -1163,9 +1177,8 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
             return "appeal";
         }
 
-        return pageText.Contains("апелля", StringComparison.OrdinalIgnoreCase)
-            ? "appeal"
-            : "first";
+        // A complaint in the movement history does not identify the current court.
+        return "unknown";
     }
 
     private static string BuildMovementSummary(string title, DateTime? scheduledAt, string place, string result, string reason)
@@ -1258,7 +1271,13 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     [GeneratedRegex(@"<title\b[^>]*>(?<title>.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex TitleRegex();
 
-    [GeneratedRegex(@"ДЕЛО\s*№\s*(?<number>[^\r\n<]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""<(?:div|table)\b[^>]*\s(?:class|id)\s*=\s*(?:["'][^"']*\bcont\d+\b|cont\d+\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CaseContentStartRegex();
+
+    [GeneratedRegex("""<(?:h1\b[^>]*|div\b[^>]*\sclass\s*=\s*["']?casenumber(?=["'\s>])[^>]*)>(?<heading>[^<]{1,512})</(?:h1|div)\s*>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CaseHeadingRegex();
+
+    [GeneratedRegex(@"^ДЕЛО\s*№\s*(?<number>[^\r\n<]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CaseNumberRegex();
 
     [GeneratedRegex(@"judicial_uid=(?<uid>[0-9A-ZА-Яa-zа-я\-_]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

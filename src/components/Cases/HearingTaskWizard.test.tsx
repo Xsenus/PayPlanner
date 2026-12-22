@@ -6,7 +6,7 @@ import { apiService } from '../../services/api';
 import { HearingTaskWizard } from './HearingTaskWizard';
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 7, role: { id: 4 } } }) }));
-vi.mock('../../services/api', () => ({ apiService: { getHearingTaskReview: vi.fn(), resolveHearingTask: vi.fn() } }));
+vi.mock('../../services/api', () => ({ apiService: { getHearingTaskReview: vi.fn(), resolveHearingTask: vi.fn(), getTaskJournalAssignees: vi.fn() } }));
 let session: ReturnType<typeof documentCopyTestSession>;
 const hearingAt = '2099-10-15T04:00:00Z';
 const row = { key: 'attendance-court-event-1', kind: 'attendance' as const, status: 'missing' as const, taskId: null,
@@ -22,6 +22,56 @@ beforeEach(() => {
 afterEach(() => session.restore());
 
 describe('HearingTaskWizard', () => {
+  it('allows a one-time assignment without permission to remember an executor', async () => {
+    const current = { ...review, canAssignOnCreate: true, canSetDefault: false, items: [{ ...row, canCreate: true, candidates: [] }] };
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue(current);
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([{ id: 9, name: 'Представитель', email: '' }]);
+    vi.mocked(apiService.resolveHearingTask).mockResolvedValue(current);
+    render(<HearingTaskWizard {...props} />);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Создать с выбором исполнителя' }));
+    await dialog.findByRole('option', { name: 'Представитель' });
+    expect(dialog.queryByLabelText('Запомнить исполнителя для этого дела')).toBeNull();
+    expect(dialog.queryByText('Настроить исполнителя по делу')).toBeNull();
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: '9' } });
+    fireEvent.click(dialog.getByText('Создать и назначить'));
+    await waitFor(() => expect(apiService.resolveHearingTask).toHaveBeenCalledWith(6, expect.objectContaining({
+      key: row.key, assigneeUserId: 9, rememberAssignee: false,
+    })));
+  });
+
+  it.each([true, false])('assigns the exact generated task without creating another one, remember=%s', async remember => {
+    const current: HearingTaskReview = { ...review, canSetDefault: true, items: [{
+      ...row, status: 'existing', taskId: 81, candidates: [], assigneeName: 'Ответственный', assignmentVersion: 'version',
+    }] };
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue(current);
+    vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([
+      { id: 9, name: 'Представитель', email: '' }, { id: 10, name: 'Подрядчик', email: '', isExternalContractor: true },
+    ]);
+    vi.mocked(apiService.resolveHearingTask).mockResolvedValue({ ...current, defaultAssigneeId: remember ? 9 : null });
+    render(<HearingTaskWizard {...props} />);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Сменить исполнителя' }));
+    await dialog.findByRole('option', { name: 'Представитель' });
+    expect(dialog.queryByText('Подрядчик')).toBeNull();
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: '9' } });
+    if (remember) fireEvent.click(dialog.getByLabelText('Запомнить исполнителя для этого дела'));
+    fireEvent.click(dialog.getByText('Сохранить исполнителя'));
+    await dialog.findByText('Исполнитель обновлён.');
+    expect(apiService.resolveHearingTask).toHaveBeenCalledExactlyOnceWith(6, {
+      key: row.key, hearingAt, dueAt: hearingAt, taskId: 81, taskVersion: 'version',
+      assigneeUserId: 9, rememberAssignee: remember, expectedDefaultId: null,
+    });
+    expect(dialog.queryByText('Создать задачу')).toBeNull();
+  });
+
+  it('does not fetch staff for read-only users', async () => {
+    render(<HearingTaskWizard {...props} canWrite={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Задачи заседаний/ }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(apiService.getTaskJournalAssignees).not.toHaveBeenCalled();
+  });
+
   it.each([45, null])('flags an outdated protected task for manual review without offering duplicates (%s)', async taskId => {
     const onOpenTask = vi.fn();
     vi.mocked(apiService.getHearingTaskReview).mockResolvedValue({ ...review,

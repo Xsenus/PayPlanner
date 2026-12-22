@@ -302,7 +302,8 @@ function getDecisionText(notification: UserNotificationDto, kind: ForcedTaskDeci
   }
 
   if (kind === 'completedApproval') {
-    return notification.bodyPreview || 'Задача согласована и завершена. Работа принята, задача закрыта.';
+    // Stored templates can include client names from before access was revoked.
+    return 'Задача согласована и завершена. Работа принята, задача закрыта.';
   }
 
   return getRevisionText(notification);
@@ -374,6 +375,62 @@ function sortQueueItems(left: ForcedTaskQueueItem, right: ForcedTaskQueueItem): 
   return leftTime - rightTime || left.notification.id - right.notification.id;
 }
 
+type TaskContextPermissions = Pick<ReturnType<typeof useRolePermissions>, 'tasks' | 'clients' | 'legalEntities' | 'cases'>;
+
+function CompletedApprovalContext({ notification, permissions }: {
+  notification: UserNotificationDto;
+  permissions: TaskContextPermissions;
+}) {
+  const [task, setTask] = useState<Pick<TaskJournalItem, 'title' | 'assigneeName' | 'clientName' | 'legalEntityName' | 'clientCaseTitle'> | null>(null);
+  const taskId = notification.taskId;
+  const canRead = permissions.tasks?.canView;
+  const canReadClient = permissions.clients?.canView;
+  const canReadCompany = permissions.legalEntities?.canView;
+  const canReadCase = permissions.cases?.canView;
+  useEffect(() => {
+    if (!canRead || !taskId) return;
+    const session = captureNotificationSession();
+    if (!session) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && isAuthSessionIdentityCurrent(session);
+    void apiService.getTaskJournalItem(taskId, { cache: 'no-store', signal })
+      .then(async item => {
+        if (!current() || item.id !== taskId) return;
+        const { title, assigneeName, clientId, legalEntityId, clientCaseId } = item;
+        setTask({ title, assigneeName });
+        // A task can stay visible after access to its client or case has been revoked.
+        // Resolve only the open notification, using each record's own authorization.
+        const [client, company, matter] = await Promise.all([
+          canReadClient && clientId ? apiService.getClient(clientId, { signal }).catch(() => null) : null,
+          canReadCompany && legalEntityId ? apiService.getLegalEntity(legalEntityId, { signal }).catch(() => null) : null,
+          canReadCase && clientCaseId ? apiService.getCaseV2(clientCaseId, { signal }).catch(() => null) : null,
+        ]);
+        if (current()) setTask({ title, assigneeName,
+          clientName: client && client.id === clientId ? client.name : undefined,
+          legalEntityName: company && company.id === legalEntityId ? company.shortName : undefined,
+          clientCaseTitle: matter && matter.id === clientCaseId ? matter.title : undefined,
+        });
+      })
+      .catch(() => { /* The notification can still be acknowledged after access is revoked. */ });
+    return () => controller.abort();
+  }, [canRead, canReadClient, canReadCompany, canReadCase, taskId]);
+
+  const client = permissions.clients?.canView && task?.clientName?.trim();
+  const company = permissions.legalEntities?.canView && task?.legalEntityName?.trim();
+  const caseTitle = permissions.cases?.canView && task?.clientCaseTitle?.trim();
+  return (
+    <div className="mt-2 space-y-1 break-words text-sm text-slate-700">
+      <p className="font-semibold">{taskId ? `Задача №${taskId}` : 'Задача'}</p>
+      {canRead && task?.title?.trim() && <p>{task.title.trim()}</p>}
+      {client && <p>Клиент — {client}</p>}
+      {company && <p>Организация — {company}</p>}
+      {caseTitle && <p>Дело — {caseTitle}</p>}
+      {canRead && task?.assigneeName?.trim() && <p>Исполнитель — {task.assigneeName.trim()}</p>}
+    </div>
+  );
+}
+
 export function ForcedTaskRevisionModal(props: ForcedTaskRevisionModalProps) {
   const { user } = useAuth();
   const permissions = useRolePermissions(user?.role?.id);
@@ -400,12 +457,13 @@ export function ForcedTaskRevisionModal(props: ForcedTaskRevisionModalProps) {
   }, []);
   const ownerKey = JSON.stringify([
     user?.id, user?.role?.id, user?.departmentId, user?.department, permissions.tasks, permissions.cases,
+    permissions.clients, permissions.legalEntities,
     Boolean(props.onOpenTask), Boolean(props.onOpenCaseTasks), authSignalEpoch, session ?? lastSessionRef.current,
   ]);
-  return user ? <UserForcedTaskRevisionModal key={ownerKey} userId={user.id} {...props} /> : null;
+  return user ? <UserForcedTaskRevisionModal key={ownerKey} userId={user.id} permissions={permissions} {...props} /> : null;
 }
 
-function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: ForcedTaskRevisionModalProps & { userId: number }) {
+function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCaseTasks }: ForcedTaskRevisionModalProps & { userId: number; permissions: TaskContextPermissions }) {
   const [items, setItems] = useState<ForcedTaskQueueItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [acknowledgingId, setAcknowledgingId] = useState<number | null>(null);
@@ -1601,7 +1659,10 @@ function UserForcedTaskRevisionModal({ userId, onOpenTask, onOpenCaseTasks }: Fo
                 {queueCountText}
               </p>
             ) : null}
-            <p className="mt-2 line-clamp-2 text-sm text-slate-500">{getTaskTitle(current)}</p>
+            {decisionKind === 'completedApproval'
+              ? <CompletedApprovalContext key={JSON.stringify([current.id, current.taskId, permissions.tasks?.canView,
+                  permissions.clients?.canView, permissions.legalEntities?.canView, permissions.cases?.canView])} notification={current} permissions={permissions} />
+              : <p className="mt-2 line-clamp-2 text-sm text-slate-500">{getTaskTitle(current)}</p>}
             {content.description ? <p className="mt-2 text-sm leading-6 text-slate-600">{content.description}</p> : null}
           </div>
           <SnoozeMenu disabled={acknowledgingId === current.id} onSnooze={snoozeCurrent} />

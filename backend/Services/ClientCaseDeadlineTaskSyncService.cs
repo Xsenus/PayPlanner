@@ -87,6 +87,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var assigneeUserId = assignee?.Id ?? actorUserId;
         var assigneeName = assignee is null ? normalizedActorName : DisplayName(assignee);
         var assigneeEmail = assignee?.Email ?? string.Empty;
+        var preferred = (await ReadAssignmentAsync(db, clientCase, ct)).Employee;
         HashSet<int> ownComplaintIds = [];
         if (instance is null && clientCase.CourtComplaints.Count > 0)
         {
@@ -97,6 +98,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
         var settings = await CourtTaskSettings.LoadAsync(db, ct);
         var sources = BuildDeadlines(clientCase, ownComplaintIds, settings);
         var plan = await PlanTasksAsync(db, clientCase, owner.Value, sources, now, readOnly: false, ct);
+        var generatedIds = plan.Where(item => item.Generated is not null).Select(item => item.Generated!.Id).Distinct().ToArray();
+        var fixedAssignments = generatedIds.Length == 0 ? [] : await db.TaskJournalItems.AsNoTracking()
+            .Where(task => generatedIds.Contains(task.Id) && task.Comments.Any(c => c.Kind == "system" && c.Text == AssignedHistory)
+                && db.Users.Any(user => user.Id == task.AssigneeUserId && user.IsActive && user.IsApproved && !user.IsExternalContractor))
+            .Select(task => task.Id).ToHashSetAsync(ct);
         foreach (var item in plan)
         {
             if (item.Protected) continue;
@@ -230,7 +236,12 @@ public static partial class ClientCaseDeadlineTaskSyncService
             }
             var taskDeadline = deadline.TaskType == "courtHearing" && !deadline.IsAttendance
                 && activeTask is not null
-                && (activeTask.DueAt != dueAt || activeTask.Title == RescheduledHearingTaskTitle)
+                && ((item.LastHearingMetadata is { } previous
+                        ? previous != HearingMetadata(deadline)
+                        : LegacyHearingMoved(clientCase, deadline, activeTask.Description))
+                    || (activeTask.Title == RescheduledHearingTaskTitle && UsesAutomaticHearingTitle(activeTask))
+                    || activeTask.Description?.EndsWith($"Контроль: {RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true
+                    || activeTask.Description?.Contains($"\n{RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true)
                     ? deadline with { Title = RescheduledHearingTaskTitle }
                     : deadline;
             if (activeTask is null || ClosedTaskStatuses.Contains(activeTask.Status))
@@ -241,12 +252,13 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     owner.Value,
                     taskDeadline,
                     dueAt,
-                    assigneeUserId,
-                    assigneeName,
-                    assigneeEmail,
+                    preferred?.Id ?? assigneeUserId,
+                    preferred is null ? assigneeName : DisplayName(preferred),
+                    preferred?.Email ?? assigneeEmail,
                     actorUserId,
                     normalizedActorName,
                     now);
+                if (preferred is not null) PinAssignment(task, actorUserId, normalizedActorName, now);
                 db.TaskJournalItems.Add(task);
                 if (task.Type == "courtHearing") billingEvents.Add(task);
                 if (deadline.IsAttendance) newAttendance.Add(task);
@@ -256,8 +268,11 @@ public static partial class ClientCaseDeadlineTaskSyncService
 
             var changed = false;
             changed |= SetIfChanged(activeTask, static (task, value) => task.ObjectName = value, activeTask.ObjectName, BuildObjectName(owner.Value.Name, clientCase.Title));
-            changed |= SetIfChanged(activeTask, static (task, value) => task.Title = value, activeTask.Title, taskDeadline.Title);
-            changed |= SetIfChanged(activeTask, static (task, value) => task.Description = value, activeTask.Description ?? string.Empty, BuildDescription(clientCase, taskDeadline));
+            var automaticTitle = BuildTaskTitle(clientCase, owner.Value, taskDeadline);
+            var manualTitle = deadline.TaskType == "courtHearing" && !UsesAutomaticHearingTitle(activeTask);
+            if (!manualTitle)
+                changed |= SetIfChanged(activeTask, static (task, value) => task.Title = value, activeTask.Title, automaticTitle);
+            changed |= SetIfChanged(activeTask, static (task, value) => task.Description = value, activeTask.Description ?? string.Empty, BuildDescription(clientCase, taskDeadline, automaticTitle, manualTitle));
             changed |= SetIfChanged(activeTask, static (task, value) => task.Type = value, activeTask.Type, deadline.TaskType);
             changed |= SetIfChanged(activeTask, static (task, value) => task.Priority = value, activeTask.Priority, ResolvePriority(dueAt, now));
             changed |= SetIfChanged(activeTask, static (task, value) => task.Status = value, activeTask.Status, activeTask.Status == "cancelled" ? "new" : activeTask.Status);
@@ -280,7 +295,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 changed = true;
             }
 
-            if (activeTask.AssigneeUserId != assigneeUserId || activeTask.AssigneeName != assigneeName)
+            if (!fixedAssignments.Contains(activeTask.Id)
+                && (activeTask.AssigneeUserId != assigneeUserId || activeTask.AssigneeName != assigneeName))
             {
                 activeTask.AssigneeUserId = assigneeUserId;
                 activeTask.AssigneeName = assigneeName;
@@ -317,6 +333,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
     {
         var tag = BuildDeadlineTag(deadline.Key);
         var isControlReminder = deadline.TaskType == "control";
+        var title = BuildTaskTitle(clientCase, owner, deadline);
         var task = new TaskJournalItem
         {
             ClientId = owner.ClientId,
@@ -327,8 +344,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 : TaskClientBillingClassification.Legacy,
             BillingDecisionAt = isControlReminder ? now : null,
             ObjectName = BuildObjectName(owner.Name, clientCase.Title),
-            Title = deadline.Title,
-            Description = BuildDescription(clientCase, deadline),
+            Title = title,
+            Description = BuildDescription(clientCase, deadline, title),
             AssigneeUserId = assigneeUserId,
             AssigneeName = assigneeName,
             AuthorUserId = actorUserId ?? assigneeUserId,
@@ -494,6 +511,9 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 opponentFiledAppeal ? hearing?.ScheduledAt : null,
                 hearing?.AllDay ?? false, 90, "control", "апелляция", hearing, hearing?.ScheduledAt));
         }
+        if (settings.CompactHearingTitles)
+            for (var i = 0; i < result.Count; i++)
+                if (result[i].TaskType == "courtHearing") result[i] = result[i] with { CompactTitle = true };
         return result;
     }
 
@@ -635,7 +655,68 @@ public static partial class ClientCaseDeadlineTaskSyncService
         };
     }
 
-    private static string BuildDescription(ClientCase clientCase, CaseDeadline deadline)
+    private static bool LegacyHearingMoved(ClientCase clientCase, CaseDeadline deadline, string? description)
+    {
+        // Old preparations stored the hearing in the description, not in the system
+        // comment. A preparation deadline alone says nothing about a change of hearing.
+        const string prefix = "Заседание назначено на ";
+        if (description is null || deadline.HearingAt is not { } at) return false;
+        var line = description.Split('\n').LastOrDefault(value => value.StartsWith(prefix, StringComparison.Ordinal));
+        if (line is null) return false;
+        var previous = line[prefix.Length..].TrimEnd('\r', '.');
+        var current = FormatHearingAt(clientCase, deadline, at);
+        if (previous == current) return false;
+        // Compare only the precision known for both dates. A time added on the
+        // same court calendar day is not a move. UTC cannot establish local dates.
+        const string date = "dd.MM.yyyy";
+        const string local = "dd.MM.yyyy HH:mm 'по местному времени суда'";
+        const string utc = "dd.MM.yyyy HH:mm 'UTC'";
+        static bool TryRead(string value, string format, out DateTime parsed)
+            => DateTime.TryParseExact(value, format, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out parsed);
+
+        if (TryRead(previous, utc, out var before))
+            return TryRead(current, utc, out var afterUtc) && before != afterUtc;
+
+        var previousDayOnly = TryRead(previous, date, out before);
+        if (!previousDayOnly && !TryRead(previous, local, out before)) return false;
+        var currentDayOnly = TryRead(current, date, out var after);
+        if (!currentDayOnly && !TryRead(current, local, out after)) return false;
+        return previousDayOnly || currentDayOnly ? before.Date != after.Date : before != after;
+    }
+
+    private const string ManualHearingTitle = "Название задачи задано вручную.";
+
+    private static bool UsesAutomaticHearingTitle(TaskJournalItem task)
+        => task.Description is { } description && (description.StartsWith("Контроль: ", StringComparison.Ordinal)
+                || description.Contains("\nКонтроль: ", StringComparison.Ordinal))
+            ? !description.Contains($"\n{ManualHearingTitle}", StringComparison.Ordinal)
+                && description.EndsWith($"Контроль: {task.Title}.", StringComparison.Ordinal)
+            : task.Title is AttendanceTitle or "Подготовиться к заседанию" or RescheduledHearingTaskTitle;
+
+    private static string BuildTaskTitle(ClientCase clientCase, CaseOwner owner, CaseDeadline deadline)
+    {
+        if (!deadline.CompactTitle || deadline.TaskType != "courtHearing") return deadline.Title;
+        var names = owner.Name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var client = string.Join(" ", names);
+        if (owner.ClientId.HasValue && names.Length is 2 or 3)
+        {
+            var initials = names.Skip(1).SelectMany(name => name.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                .Take(2).Select(name => System.Globalization.StringInfo.GetNextTextElement(name) + ".");
+            client = $"{names[0]} {string.Concat(initials)}".Trim();
+        }
+        if (client.Length > 160) client = string.Concat(client.AsSpan(0, char.IsHighSurrogate(client[159]) ? 159 : 160), "…");
+        var number = deadline.CourtEvent?.CourtCaseNumber?.Trim();
+        if (string.IsNullOrEmpty(number) && (deadline.CourtEvent is null || ReplacesPrimaryHearing(clientCase, deadline.CourtEvent)))
+            number = clientCase.CourtCaseNumber?.Trim();
+        number = number?.TrimStart('№').TrimStart();
+        var reference = string.IsNullOrEmpty(number) ? $"ДЕЛО CRM №{clientCase.Id}" : $"ДЕЛО №{number}";
+        var action = deadline.IsAttendance ? "С/З"
+            : deadline.Title == RescheduledHearingTaskTitle ? "ПОДГ. К С/З (ПЕРЕНОС)" : "ПОДГ. К С/З";
+        return $"{(client.Length == 0 ? "" : client.ToUpperInvariant() + " - ")}{action} {reference}";
+    }
+
+    private static string BuildDescription(ClientCase clientCase, CaseDeadline deadline, string? automaticTitle = null, bool manualTitle = false)
     {
         var parts = new List<string>
         {
@@ -713,7 +794,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
             parts.Add($"Заседание назначено на {FormatHearingAt(clientCase, deadline, hearingAt)}.");
         }
 
-        parts.Add($"Контроль: {deadline.Title}.");
+        if (deadline.CompactTitle) parts.Add($"{deadline.Title}.");
+        // The policy can temporarily generate the very same text the employee chose.
+        if (manualTitle) parts.Add(ManualHearingTitle);
+        parts.Add($"Контроль: {automaticTitle ?? deadline.Title}.");
         return string.Join(Environment.NewLine, parts);
     }
 
@@ -758,6 +842,47 @@ public static partial class ClientCaseDeadlineTaskSyncService
         if (dueAt <= now.AddDays(1)) return "urgent";
         if (dueAt <= now.AddDays(3)) return "high";
         return "normal";
+    }
+
+    private const string AssignedHistory = "Исполнитель автозадачи выбран в карточке дела.";
+
+    private static void PinAssignment(TaskJournalItem task, int? actorId, string actorName, DateTime now)
+        => task.Comments.Add(CreateHistory(task.Id, actorId, actorName, AssignedHistory, now,
+            JsonSerializer.Serialize(new { after = task.AssigneeUserId })));
+
+    private static string AssignmentKey(int caseId) => $"cases.deadlineTaskAssignee.{caseId}";
+
+    private static IQueryable<User> Employees(PaymentContext db)
+        => db.Users.AsNoTracking().Where(u => u.IsActive && u.IsApproved && !u.IsExternalContractor);
+
+    private static async Task<User> RequireEmployeeAsync(PaymentContext db, int id, CancellationToken ct)
+        => await Employees(db).SingleOrDefaultAsync(u => u.Id == id, ct) ?? throw new DbUpdateConcurrencyException();
+
+    private static async Task<(int? Id, User? Employee)> ReadAssignmentAsync(PaymentContext db, ClientCase clientCase, CancellationToken ct)
+    {
+        if (clientCase.IsHiddenFromExecutor) return (null, null);
+        var key = AssignmentKey(clientCase.Id);
+        var value = await db.SystemSettings.AsNoTracking().Where(s => s.Key == key).Select(s => s.Value).SingleOrDefaultAsync(ct);
+        if (!int.TryParse(value, out var id) || id <= 0) return (null, null);
+        return (id, await Employees(db).SingleOrDefaultAsync(u => u.Id == id, ct));
+    }
+
+    private static async Task SaveAssignmentAsync(PaymentContext db, int caseId, int? id, DateTime now, CancellationToken ct)
+    {
+        var key = AssignmentKey(caseId);
+        var current = await db.SystemSettings.SingleOrDefaultAsync(s => s.Key == key, ct);
+        if (id is null)
+        {
+            if (current is not null) db.SystemSettings.Remove(current);
+            return;
+        }
+        if (current is null)
+        {
+            current = new SystemSetting { Key = key, CreatedAt = now };
+            db.SystemSettings.Add(current);
+        }
+        current.Value = id.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        current.UpdatedAt = now;
     }
 
     private static async Task<User?> ResolveAssigneeAsync(PaymentContext db, ClientCase clientCase, int? actorUserId, CancellationToken ct)
@@ -917,7 +1042,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
         bool ResumeOnInvalidatedHearing = false,
         string? CompletionResult = null,
         string? DeadlineType = null,
-        string? SourceTitle = null)
+        string? SourceTitle = null,
+        bool CompactTitle = false)
     {
         public bool IsAttendance => Key.StartsWith(AttendanceKeyPrefix, StringComparison.Ordinal);
     }

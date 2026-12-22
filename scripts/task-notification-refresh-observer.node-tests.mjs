@@ -24,12 +24,26 @@ function browser(fetchImpl = async () => new Response(summaryBody)) {
   });
   return {
     window, calls,
-    notify: () => listeners.get('payplanner:user-notifications-changed')(),
+    notify: detail => listeners.get('payplanner:user-notifications-changed')({ detail }),
     journalChanged: () => listeners.get('payplanner:task-journal-realtime-changed')(),
     refreshStarted: () => window.__taskUploadUnreadSummaryStartedRevision >= window.__taskUploadNotificationRevision,
     refreshed: () => window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision,
   };
 }
+
+test('only the selected publication and a subsequent summary qualify before reload', async () => {
+  const b = browser();
+  b.notify({ notificationId: 66 });
+  b.notify({ notificationId: '70' });
+  b.notify({ notificationId: 0 });
+  await b.window.fetch(summaryUrl);
+  assert.deepEqual([...b.window.__taskUploadNotificationIds], [66]);
+  b.notify({ notificationId: 70 });
+  assert.equal(b.window.__taskUploadNotificationIds.has(70), true);
+  assert.equal(b.refreshed(), false);
+  await b.window.fetch(summaryUrl);
+  assert.equal(b.refreshed(), true);
+});
 
 test('a journal change during the notification read still needs a subsequent completed summary', async () => {
   const b = browser();

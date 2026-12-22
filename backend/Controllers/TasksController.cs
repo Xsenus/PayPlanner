@@ -98,6 +98,7 @@ public class TasksController : ControllerBase
     private const int DefaultApprovalDueDays = 5;
     private const string TaskCardWindowModeSettingKey = "tasks.taskCardWindowMode";
     private const string ContractTaskBillingModeSettingKey = "tasks.contractTaskBillingMode";
+    private const string RequireContractOnCreationKey = "tasks.requireContractOnTaskCreation";
     private const string RetainContractTasks = "retainContractTasks";
     private const string AllowFutureContractClassification = "allowFutureClassification";
     private const string ContractBillingNotIncluded = "notIncluded";
@@ -827,6 +828,8 @@ public class TasksController : ControllerBase
         }
         if (request.ContractTaskBillingMode is not null)
             await UpsertSystemSettingAsync(ContractTaskBillingModeSettingKey, request.ContractTaskBillingMode, now, ct);
+        if (request.RequireContractOnTaskCreation is bool requireContract)
+            await UpsertSystemSettingAsync(RequireContractOnCreationKey, requireContract ? "true" : "false", now, ct);
         if (request.CourtHearingBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
         if (request.CourtAttendanceBillingClassification is not null)
@@ -3879,16 +3882,7 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = "Выбранное дело не относится к указанному клиенту." });
         }
 
-        var today = DateTime.UtcNow.Date;
-        var contractsQuery = _db.Contracts
-            .AsNoTracking()
-            .Where(contract => contract.Status != ContractStatus.Cancelled && contract.Status != ContractStatus.Terminated)
-            .Where(contract => contract.Date <= today)
-            .Where(contract => !contract.ValidUntil.HasValue || contract.ValidUntil.Value >= today);
-
-        contractsQuery = clientId is > 0
-            ? contractsQuery.Where(contract => contract.ClientContracts.Any(link => link.ClientId == clientId.Value))
-            : contractsQuery.Where(contract => contract.LegalEntityContracts.Any(link => link.LegalEntityId == legalEntityId!.Value));
+        var contractsQuery = CurrentTaskContracts(clientId, legalEntityId);
 
         var contracts = await contractsQuery
             .OrderByDescending(contract => contract.Status == ContractStatus.Concluded)
@@ -3908,12 +3902,26 @@ public class TasksController : ControllerBase
 
         return Ok(new TaskBillingContextDto
         {
+            RequireContractOnTaskCreation = contracts.Any(c => c.Status == ContractStatus.Concluded)
+                && ParseBoolSetting(await _db.SystemSettings.AsNoTracking().Where(s => s.Key == RequireContractOnCreationKey)
+                    .Select(s => s.Value).SingleOrDefaultAsync(ct), true),
             ClientId = clientId,
             LegalEntityId = legalEntityId,
             ClientCaseId = clientCase.Id,
             ClientCaseTitle = clientCase.Title,
             Contracts = contracts,
         });
+    }
+
+    private IQueryable<Contract> CurrentTaskContracts(int? clientId, int? legalEntityId)
+    {
+        var today = DateTime.UtcNow.Date;
+        var query = _db.Contracts.AsNoTracking()
+            .Where(c => c.Status != ContractStatus.Cancelled && c.Status != ContractStatus.Terminated)
+            .Where(c => c.Date <= today && (!c.ValidUntil.HasValue || c.ValidUntil.Value >= today));
+        return clientId is > 0
+            ? query.Where(c => c.ClientContracts.Any(link => link.ClientId == clientId.Value))
+            : query.Where(c => legalEntityId.HasValue && c.LegalEntityContracts.Any(link => link.LegalEntityId == legalEntityId.Value));
     }
 
     [HttpPost]
@@ -3962,6 +3970,15 @@ public class TasksController : ControllerBase
 
         var nextStatus = NormalizeEnumValue(request.Status, AllowedStatuses, "new");
         var settings = await GetTaskJournalSettingsAsync(ct);
+        if (settings.RequireContractOnTaskCreation && binding.ClientCaseId.HasValue && !request.IsInternal)
+        {
+            var concluded = CurrentTaskContracts(binding.ClientId, binding.LegalEntityId)
+                .Where(c => c.Status == ContractStatus.Concluded);
+            // No inferred contract: a counterparty can have several unrelated matters.
+            if (await concluded.AnyAsync(ct) && (!billing.ContractId.HasValue
+                || !await concluded.AnyAsync(c => c.Id == billing.ContractId.Value, ct)))
+                return BadRequest(new { message = "Выберите действующий заключённый договор. Для внутренней задачи без клиента уберите привязку к делу." });
+        }
         var cancellation = ResolveCancellation(null, nextStatus, request.CancellationReason);
         if (cancellation.Error is not null) return cancellation.Error;
         var requiresApproval = IsCompletionApprovalRequired(settings, CompletionAssigneeIds(participants));
@@ -4890,7 +4907,7 @@ public class TasksController : ControllerBase
         await _db.SaveChangesAsync(ct);
         await updateTransaction.CommitAsync(ct);
         await updateTransaction.DisposeAsync();
-        await SynchronizeExistingTaskChatMembersAsync([entity], ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, [entity], ct);
         await AppendTaskChatSystemMessagesAsync([(entity.Id, (IReadOnlyList<string>)changeLabels)], access, ct);
         await NotifyRecurringTaskCreatedAsync(nextRecurringTask, access, ct);
         if (changeLabels.Count > 0)
@@ -5194,7 +5211,7 @@ public class TasksController : ControllerBase
             await SupersedeDeadlineRequestsAsync(new() { [id] = (oldDueAt, requestedDueAt) }, access, DateTime.UtcNow, ct);
         await _db.SaveChangesAsync(ct);
         await statusLease.CommitAsync(ct);
-        await SynchronizeExistingTaskChatMembersAsync([entity], ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, [entity], ct);
         await NotifyRecurringTaskCreatedAsync(nextRecurringTask, access, ct);
         if (statusChanged || resultChanged || dueAtChanged)
         {
@@ -5615,7 +5632,7 @@ public class TasksController : ControllerBase
             await updateTransaction.CommitAsync(ct);
             await updateTransaction.DisposeAsync();
         }
-        await SynchronizeExistingTaskChatMembersAsync(notifications.Select(item => item.Task).ToList(), ct);
+        await TaskChatMembership.SynchronizeExistingAsync(_db, notifications.Select(item => item.Task).ToList(), ct);
         await AppendTaskChatSystemMessagesAsync(
             notifications.Select(item => (item.Task.Id, item.ChangeLabels)).ToList(),
             access,
@@ -7653,6 +7670,7 @@ public class TasksController : ControllerBase
                 item.Key == ApprovalDueDaysSettingKey ||
                 item.Key == TaskCardWindowModeSettingKey ||
                 item.Key == ContractTaskBillingModeSettingKey ||
+                item.Key == RequireContractOnCreationKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
                 item.Key == TaskBillingDefaults.CourtAttendanceKey ||
                 item.Key == TaskBillingDefaults.CancelledKey ||
@@ -7747,6 +7765,7 @@ public class TasksController : ControllerBase
             TaskCardWindowMode = NormalizeTaskCardWindowMode(settings.GetValueOrDefault(TaskCardWindowModeSettingKey)),
             ContractTaskBillingMode = settings.GetValueOrDefault(ContractTaskBillingModeSettingKey) == AllowFutureContractClassification
                 ? AllowFutureContractClassification : RetainContractTasks,
+            RequireContractOnTaskCreation = ParseBoolSetting(settings.GetValueOrDefault(RequireContractOnCreationKey), true),
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
             CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
             CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),
@@ -10024,50 +10043,6 @@ public class TasksController : ControllerBase
         }
         await _db.SaveChangesAsync(ct);
         if (transaction is not null) await transaction.CommitAsync(ct);
-    }
-
-    private async Task SynchronizeExistingTaskChatMembersAsync(
-        IReadOnlyCollection<TaskJournalItem> tasks,
-        CancellationToken ct)
-    {
-        if (tasks.Count == 0) return;
-        var taskIds = tasks.Select(task => task.Id).Where(id => id > 0).Distinct().ToList();
-        var threads = await _db.InternalChatThreads
-            .Include(thread => thread.Members)
-            .Where(thread => thread.TaskJournalItemId.HasValue && taskIds.Contains(thread.TaskJournalItemId.Value))
-            .ToListAsync(ct);
-        if (threads.Count == 0) return;
-
-        var tasksById = tasks.ToDictionary(task => task.Id);
-        var now = DateTime.UtcNow;
-        foreach (var thread in threads)
-        {
-            if (!thread.TaskJournalItemId.HasValue || !tasksById.TryGetValue(thread.TaskJournalItemId.Value, out var task)) continue;
-            var desiredIds = task.Participants
-                .Where(participant => participant.UserId.HasValue && !participant.IsObserverSubscription)
-                .Select(participant => participant.UserId!.Value)
-                .ToHashSet();
-            if (task.AuthorUserId.HasValue) desiredIds.Add(task.AuthorUserId.Value);
-            if (task.AssigneeUserId.HasValue) desiredIds.Add(task.AssigneeUserId.Value);
-            foreach (var member in thread.Members)
-            {
-                member.IsActive = desiredIds.Contains(member.UserId)
-                    || member.Role == "guest" && member.IsActive;
-                if (desiredIds.Contains(member.UserId))
-                    member.Role = member.UserId == task.AuthorUserId ? "owner" : "member";
-                member.UpdatedAt = now;
-            }
-            foreach (var userId in desiredIds.Where(id => thread.Members.All(member => member.UserId != id)))
-                thread.Members.Add(new InternalChatMember
-                {
-                    UserId = userId,
-                    Role = userId == task.AuthorUserId ? "owner" : "member",
-                    JoinedAt = now
-                });
-            thread.Name = task.Title;
-            thread.UpdatedAt = now;
-        }
-        await _db.SaveChangesAsync(ct);
     }
 
     private static TaskJournalComment CreateTaskComment(
