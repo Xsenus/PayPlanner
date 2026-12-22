@@ -345,10 +345,23 @@ public class SudrfCourtSyncServiceTests
     }
 
     [Theory]
+    [InlineData("<h1>ДЕЛО № 33-7/2030</h1>")]
+    [InlineData("<div align=center class=casenumber>Дело № 33-7/2030</div>")]
+    public void SudrfCard_UsesOnlyTheMainHeadingBeforeHistory(string heading)
+    {
+        var data = SudrfCourtSyncService.ParseCaseHtml(heading
+            + "<div id='cont1'></div><div id='cont2'><h1>Дело №88-4/2030</h1></div>", new Uri("https://test--sam.sudrf.ru/"));
+        Assert.Equal("33-7/2030", data.CaseNumber);
+        Assert.Equal("appeal", data.Instance);
+    }
+
+    [Theory]
     [InlineData("", false, true)]
     [InlineData("", true, true)]
     [InlineData("", true, true, "first", ", предыдущее дело №33-17/2026")]
     [InlineData("", false, true, "first", ", дело №88-12/2026")]
+    [InlineData("", true, true, "first", "<h3>Дело №33-17/2026</h3>")]
+    [InlineData("", false, true, "first", "<div class=casenumber>Дело №88-7/2030</div>")]
     [InlineData("Т-1/2026", false, true)]
     [InlineData("Т-1/2026", true, true)]
     [InlineData("2-1/2026", true, false, "first")]

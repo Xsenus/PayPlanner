@@ -481,8 +481,9 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 generated.TagsJson = SerializeList(DeserializeList(generated.TagsJson).Select(tag =>
                     tag == BuildDeadlineTag(row.Key) ? BuildDeadlineTag(donor.Deadline.Key) : tag));
                 var donorTitle = BuildTaskTitle(clientCase, owner.Value, donor.Deadline);
-                if (UsesAutomaticHearingTitle(generated)) generated.Title = donorTitle;
-                generated.Description = BuildDescription(clientCase, donor.Deadline, donorTitle);
+                var manualTitle = !UsesAutomaticHearingTitle(generated);
+                if (!manualTitle) generated.Title = donorTitle;
+                generated.Description = BuildDescription(clientCase, donor.Deadline, donorTitle, manualTitle);
                 generated.UpdatedAt = now;
                 AddHistory(db, generated, actorId, actorName,
                     "После выбора ручной задачи автозадача связана с другим заседанием на то же время.",

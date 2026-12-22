@@ -106,14 +106,25 @@ public partial class CasesV2ControllerTests
     }
 
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(2, true)]
-    public async Task HearingTitles_CompareHearingInsteadOfPreparationDeadline(int shiftDays, bool moved)
+    [InlineData(0, false, false)]
+    [InlineData(2, true, false)]
+    [InlineData(0, false, true)]
+    [InlineData(2, true, true)]
+    public async Task HearingTitles_CompareHearingInsteadOfPreparationDeadline(int shiftDays, bool moved, bool legacy)
     {
         await using var db = await CreateContextAsync();
         var fixture = await SeedCourtTaskRules(db);
         await fixture.Sync();
         var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt != fixture.HearingAt);
+        if (legacy)
+        {
+            var comments = await db.TaskJournalComments.Where(row => row.TaskJournalItemId == preparation.Id
+                && row.Kind == "system" && row.MetadataJson.Contains("hearingSource")).ToListAsync();
+            Assert.NotEmpty(comments);
+            foreach (var comment in comments) comment.MetadataJson = "{}";
+            preparation.Title = "Подготовиться к заседанию";
+            preparation.Description = $"Заседание назначено на {fixture.HearingAt:dd.MM.yyyy HH:mm} UTC.\nКонтроль: {preparation.Title}.";
+        }
         fixture.Case.NextHearingAt = fixture.HearingAt.AddDays(shiftDays);
         db.SystemSettings.Add(new SystemSetting
         {
@@ -137,6 +148,12 @@ public partial class CasesV2ControllerTests
         var preparation = await db.TaskJournalItems.SingleAsync(task => task.DueAt != fixture.HearingAt);
         preparation.Title = "Подготовиться к заседанию";
         fixture.Case.CourtCaseNumber = "2-55/2026";
+        var policy = new SystemSetting { Key = CourtTaskSettings.Key, Value = new CourtTaskSettings { CompactHearingTitles = false }.Serialize() };
+        db.SystemSettings.Add(policy);
+        await db.SaveChangesAsync();
+        await fixture.Sync();
+        Assert.Equal("Подготовиться к заседанию", preparation.Title);
+        policy.Value = new CourtTaskSettings { CompactHearingTitles = true }.Serialize();
         await db.SaveChangesAsync();
         await fixture.Sync();
         Assert.Equal("Подготовиться к заседанию", preparation.Title);

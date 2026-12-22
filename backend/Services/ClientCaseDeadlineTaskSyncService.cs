@@ -238,7 +238,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 && activeTask is not null
                 && ((item.LastHearingMetadata is { } previous
                         ? previous != HearingMetadata(deadline)
-                        : activeTask.DueAt != dueAt)
+                        : LegacyHearingMoved(clientCase, deadline, activeTask.Description))
                     || (activeTask.Title == RescheduledHearingTaskTitle && UsesAutomaticHearingTitle(activeTask))
                     || activeTask.Description?.EndsWith($"Контроль: {RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true
                     || activeTask.Description?.Contains($"\n{RescheduledHearingTaskTitle}.", StringComparison.Ordinal) == true)
@@ -269,11 +269,10 @@ public static partial class ClientCaseDeadlineTaskSyncService
             var changed = false;
             changed |= SetIfChanged(activeTask, static (task, value) => task.ObjectName = value, activeTask.ObjectName, BuildObjectName(owner.Value.Name, clientCase.Title));
             var automaticTitle = BuildTaskTitle(clientCase, owner.Value, taskDeadline);
-            // The last generated caption stays in the system description, so an employee's
-            // own title survives changes of hearing date, client, number and naming policy.
-            if (deadline.TaskType != "courtHearing" || UsesAutomaticHearingTitle(activeTask))
+            var manualTitle = deadline.TaskType == "courtHearing" && !UsesAutomaticHearingTitle(activeTask);
+            if (!manualTitle)
                 changed |= SetIfChanged(activeTask, static (task, value) => task.Title = value, activeTask.Title, automaticTitle);
-            changed |= SetIfChanged(activeTask, static (task, value) => task.Description = value, activeTask.Description ?? string.Empty, BuildDescription(clientCase, taskDeadline, automaticTitle));
+            changed |= SetIfChanged(activeTask, static (task, value) => task.Description = value, activeTask.Description ?? string.Empty, BuildDescription(clientCase, taskDeadline, automaticTitle, manualTitle));
             changed |= SetIfChanged(activeTask, static (task, value) => task.Type = value, activeTask.Type, deadline.TaskType);
             changed |= SetIfChanged(activeTask, static (task, value) => task.Priority = value, activeTask.Priority, ResolvePriority(dueAt, now));
             changed |= SetIfChanged(activeTask, static (task, value) => task.Status = value, activeTask.Status, activeTask.Status == "cancelled" ? "new" : activeTask.Status);
@@ -656,10 +655,33 @@ public static partial class ClientCaseDeadlineTaskSyncService
         };
     }
 
+    private static bool LegacyHearingMoved(ClientCase clientCase, CaseDeadline deadline, string? description)
+    {
+        // Old preparations stored the hearing in the description, not in the system
+        // comment. A preparation deadline alone says nothing about a change of hearing.
+        const string prefix = "Заседание назначено на ";
+        if (description is null || deadline.HearingAt is not { } at) return false;
+        var line = description.Split('\n').LastOrDefault(value => value.StartsWith(prefix, StringComparison.Ordinal));
+        if (line is null) return false;
+        var previous = line[prefix.Length..].TrimEnd('\r', '.');
+        var current = FormatHearingAt(clientCase, deadline, at);
+        if (previous == current) return false;
+        foreach (var format in new[] { "dd.MM.yyyy", "dd.MM.yyyy HH:mm 'UTC'", "dd.MM.yyyy HH:mm 'по местному времени суда'" })
+        {
+            if (DateTime.TryParseExact(previous, format, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var before)
+                && DateTime.TryParseExact(current, format, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var after))
+                return before != after;
+        }
+        return false;
+    }
+
+    private const string ManualHearingTitle = "Название задачи задано вручную.";
+
     private static bool UsesAutomaticHearingTitle(TaskJournalItem task)
         => task.Description is { } description && (description.StartsWith("Контроль: ", StringComparison.Ordinal)
                 || description.Contains("\nКонтроль: ", StringComparison.Ordinal))
-            ? description.EndsWith($"Контроль: {task.Title}.", StringComparison.Ordinal)
+            ? !description.Contains($"\n{ManualHearingTitle}", StringComparison.Ordinal)
+                && description.EndsWith($"Контроль: {task.Title}.", StringComparison.Ordinal)
             : task.Title is AttendanceTitle or "Подготовиться к заседанию" or RescheduledHearingTaskTitle;
 
     private static string BuildTaskTitle(ClientCase clientCase, CaseOwner owner, CaseDeadline deadline)
@@ -684,7 +706,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
         return $"{(client.Length == 0 ? "" : client.ToUpperInvariant() + " - ")}{action} {reference}";
     }
 
-    private static string BuildDescription(ClientCase clientCase, CaseDeadline deadline, string? automaticTitle = null)
+    private static string BuildDescription(ClientCase clientCase, CaseDeadline deadline, string? automaticTitle = null, bool manualTitle = false)
     {
         var parts = new List<string>
         {
@@ -763,6 +785,8 @@ public static partial class ClientCaseDeadlineTaskSyncService
         }
 
         if (deadline.CompactTitle) parts.Add($"{deadline.Title}.");
+        // The policy can temporarily generate the very same text the employee chose.
+        if (manualTitle) parts.Add(ManualHearingTitle);
         parts.Add($"Контроль: {automaticTitle ?? deadline.Title}.");
         return string.Join(Environment.NewLine, parts);
     }

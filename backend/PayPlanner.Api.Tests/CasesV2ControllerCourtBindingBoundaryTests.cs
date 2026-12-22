@@ -13,6 +13,35 @@ namespace PayPlanner.Api.Tests;
 public partial class CasesV2ControllerTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtBind_UnavailableSourceCannotReuseAnotherInstancesLink(bool occupied)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, clientCase) = await SeedCourtSearchAsync(db);
+        var request = CourtBindingRequest();
+        request.Instance = "supreme";
+        db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
+        {
+            ClientCaseId = clientCase.Id,
+            Instance = "first",
+            CourtUrl = occupied ? request.SourceUrl! : "https://court.test/another",
+        });
+        await db.SaveChangesAsync();
+        var provider = new CourtCoreProvider(() => throw new Services.LegalIntegrations.SudrfCourtSyncException("unavailable")) { Key = "sudrf" };
+        var controller = CourtCoreController(db, user, provider, new CourtCoreStorage(), NewCourtBindingNotifications(db), new CourtCoreRealtime(db));
+        var before = await CourtBindingStateAsync(db);
+        var result = await controller.BindCourtSyncCase(clientCase.Id, request, default);
+        if (!occupied)
+        {
+            Assert.IsType<OkObjectResult>(result.Result);
+            return;
+        }
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal(before, await CourtBindingStateAsync(db));
+    }
+
+    [Theory]
     [InlineData("first", "2-7/2030")]
     [InlineData("appeal", "33-7/2030")]
     [InlineData("cassation", "88-7/2030")]

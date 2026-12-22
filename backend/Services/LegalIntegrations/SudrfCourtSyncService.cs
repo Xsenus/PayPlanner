@@ -1112,7 +1112,9 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     {
         // Only the card heading can substitute for a missing number field. Movement
         // history and lower court references may contain other valid case numbers.
-        foreach (Match heading in CaseHeadingRegex().Matches(html))
+        var content = CaseContentStartRegex().Match(html);
+        var header = content.Success ? html[..content.Index] : html;
+        foreach (Match heading in CaseHeadingRegex().Matches(header))
         {
             var match = CaseNumberRegex().Match(NormalizeText(heading.Groups["heading"].Value));
             if (match.Success) return NormalizeText(match.Groups["number"].Value);
@@ -1261,7 +1263,10 @@ public sealed partial class SudrfCourtSyncService : ISudrfCourtSyncService
     [GeneratedRegex(@"<title\b[^>]*>(?<title>.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)]
     private static partial Regex TitleRegex();
 
-    [GeneratedRegex("""<(?:h[1-6]\b[^>]*|div\b[^>]*\sclass\s*=\s*["']?casenumber(?=["'\s>])[^>]*)>(?<heading>[^<]{1,512})</(?:h[1-6]|div)\s*>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""<(?:div|table)\b[^>]*\s(?:class|id)\s*=\s*(?:["'][^"']*\bcont\d+\b|cont\d+\b)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CaseContentStartRegex();
+
+    [GeneratedRegex("""<(?:h1\b[^>]*|div\b[^>]*\sclass\s*=\s*["']?casenumber(?=["'\s>])[^>]*)>(?<heading>[^<]{1,512})</(?:h1|div)\s*>""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CaseHeadingRegex();
 
     [GeneratedRegex(@"^ДЕЛО\s*№\s*(?<number>[^\r\n<]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

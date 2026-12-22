@@ -9197,13 +9197,15 @@ public partial class CasesV2Controller : ControllerBase
             var currentInstance = await LoadCourtBindingInstanceAsync(id, normalizedInstance, ct);
             if (CourtBindingInstanceState.Capture(currentInstance) != expected.InstanceState)
                 return Conflict(new { message = "Сведения судебной инстанции изменились. Обновите дело и подтвердите актуальную привязку." });
-            if (manualInstance && await _db.ClientCaseCourtInstances.AnyAsync(row => row.ClientCaseId == id
-                && row.Instance != normalizedInstance && row.CourtUrl == sourceUrl, ct))
+            var bindingUrl = Truncate(sourceUrl, 1000);
+            var resolvedUrl = NormalizeOptional(courtData?.SourceUrl) ?? bindingUrl;
+            if (await _db.ClientCaseCourtInstances.AnyAsync(row => row.ClientCaseId == id
+                && row.Instance != normalizedInstance && (row.CourtUrl == bindingUrl || row.CourtUrl == resolvedUrl), ct))
                 return Conflict(new { message = "Эта ссылка уже сохранена у другой инстанции. Проверьте привязку." });
             currentCase.CourtName = courtName;
             currentCase.CourtCaseNumber = courtCaseNumber;
             if (judicialUid is not null) currentCase.JudicialUid = Truncate(judicialUid, 120);
-            currentCase.CourtUrl = Truncate(sourceUrl, 1000);
+            currentCase.CourtUrl = bindingUrl;
             if (currentInstance is null)
             {
                 currentInstance = new ClientCaseCourtInstance
