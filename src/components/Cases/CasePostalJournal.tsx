@@ -366,8 +366,8 @@ function PostalItem({ row, caseId, timeZoneId, history, saving, onHistory, onEdi
           )}
         </div>
       )}
-      {expanded || history ? (
-        <div id={detailsId} className="mb-2 ml-10 space-y-2 text-sm text-slate-700 [overflow-wrap:anywhere] sm:ml-[8.5rem]">
+      <div id={detailsId} hidden={!expanded && !history} className="mb-2 ml-10 space-y-2 text-sm text-slate-700 [overflow-wrap:anywhere] sm:ml-[8.5rem]">
+        {expanded || history ? <>
           {row.note ? <p className="whitespace-pre-wrap">{row.note}</p> : null}
           <p className="text-xs text-slate-500">
             {tracked ? 'Отслеживание' : 'Записано вручную'} · {formatDateTimeInTimeZone(row.createdAt, timeZoneId)}{row.authorName ? ` · ${row.authorName}` : ''}
@@ -381,8 +381,8 @@ function PostalItem({ row, caseId, timeZoneId, history, saving, onHistory, onEdi
               </button> : null}
             </div>
           ) : null}
-        </div>
-      ) : null}
+        </> : null}
+      </div>
     </li>
   );
 }
