@@ -9,8 +9,48 @@ type ChatTextOptions<T extends ChatMentionPerson> = {
   hideUnknownMentionId?: boolean;
 };
 
+const plainTokenPattern = () => /(https?:\/\/[^\s]+|№\s*\d+\b|#\d+\b|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+const mentionTokenPattern = () => /(@\[\d+\]|@\d+\b)/g;
+
+function splitMentions<T extends ChatMentionPerson>(text: string, { peopleById, hideUnknownMentionId }: ChatTextOptions<T>) {
+  const mentions = [...text.matchAll(mentionTokenPattern())];
+  if (mentions.length === 0) return [text];
+
+  // Retain the existing plain-token precedence, including code and emphasis.
+  const protectedUrls = [...text.matchAll(plainTokenPattern())]
+    .filter(match => /^https?:\/\//.test(match[0]))
+    .filter(match => !hideUnknownMentionId || [...match[0].matchAll(mentionTokenPattern())].every(mention => {
+      const id = Number(mention[0].match(/\d+/)?.[0]);
+      // Preserve the existing redaction of unknown mentions, even in a URL.
+      return Boolean(peopleById?.get(id));
+    }))
+    .map(match => ({ start: match.index!, end: match.index! + match[0].length }));
+
+  const parts: string[] = [];
+  let cursor = 0;
+  let urlIndex = 0;
+  for (const mention of mentions) {
+    const index = mention.index!;
+    while (urlIndex < protectedUrls.length && protectedUrls[urlIndex].end <= index) urlIndex += 1;
+    const url = protectedUrls[urlIndex];
+    if (url && url.start <= index && index < url.end) {
+      // Keep the entire recognized URL separate so neighboring mention fragments
+      // cannot reclassify it as emphasis or code during the second tokenization.
+      if (cursor < url.end) {
+        parts.push(text.slice(cursor, url.start), text.slice(url.start, url.end));
+        cursor = url.end;
+      }
+      continue;
+    }
+    parts.push(text.slice(cursor, index), mention[0]);
+    cursor = index + mention[0].length;
+  }
+  parts.push(text.slice(cursor));
+  return parts;
+}
+
 function renderInlineFormattedText<T extends ChatMentionPerson>(text: string, { peopleById, onOpenTask, onOpenPerson, hideUnknownMentionId }: ChatTextOptions<T>): ReactNode {
-  const mentions = text.split(/(@\[\d+\]|@\d+\b)/g);
+  const mentions = splitMentions(text, { peopleById, hideUnknownMentionId });
   return mentions.map((part, partIndex) => {
     const mention = /^@(?:\[(\d+)\]|(\d+))$/.exec(part);
     if (mention) {
@@ -68,7 +108,7 @@ export function ChatMessageText<T extends ChatMentionPerson>({ text, ...options 
 }
 
 function renderPlainFormattedText(text: string, onOpenTask?: (taskId: number) => void): ReactNode {
-  const tokens = text.split(/(https?:\/\/[^\s]+|№\s*\d+\b|#\d+\b|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g);
+  const tokens = text.split(plainTokenPattern());
   return tokens.map((token, index) => {
     if (/^https?:\/\//.test(token)) return <a key={index} href={token} target="_blank" rel="noreferrer" className="underline">{token}</a>;
     if (onOpenTask && /^(?:№\s*|#)\d+$/.test(token)) {
