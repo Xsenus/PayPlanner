@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { ClientCaseCourtParty } from '../../types';
 
@@ -26,6 +26,25 @@ export function CourtPartiesSummary({ parties, loading, error, onRetry }: {
   const [visibleCount, setVisibleCount] = useState(PREVIEW_SIZE);
   const visibleParties = activeParties.slice(0, visibleCount);
   const remaining = Math.max(0, activeParties.length - visibleParties.length);
+
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const collapseButton = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<{ from: HTMLButtonElement; to: 'more' | 'collapse' } | null>(null);
+
+  const rememberFocus = (from: HTMLButtonElement, to: 'more' | 'collapse') => {
+    pendingFocus.current = from.ownerDocument.activeElement === from ? { from, to } : null;
+  };
+
+  useLayoutEffect(() => {
+    // Transfer only the focus owned by the explicit action that removed its control.
+    const handoff = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!handoff || handoff.from.isConnected) return;
+    const doc = handoff.from.ownerDocument;
+    const target = handoff.to === 'more' ? moreButton.current : collapseButton.current;
+    if (doc.activeElement !== doc.body || !target?.isConnected || target.ownerDocument !== doc || target.disabled) return;
+    target.focus();
+  });
 
   return (
     <section aria-label="Участники процесса" className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
@@ -58,8 +77,12 @@ export function CourtPartiesSummary({ parties, loading, error, onRetry }: {
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-500">Показано {visibleParties.length} из {activeParties.length}</span>
               <div className="flex flex-wrap gap-2">
-                {remaining > 0 && <button type="button" onClick={() => setVisibleCount(count => count + PAGE_SIZE)} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-blue-700 hover:bg-blue-50">Показать ещё {Math.min(PAGE_SIZE, remaining)}</button>}
-                {visibleCount > PREVIEW_SIZE && <button type="button" onClick={() => setVisibleCount(PREVIEW_SIZE)} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-50">Свернуть список</button>}
+                {remaining > 0 && <button ref={moreButton} type="button" onClick={event => {
+                  if (remaining <= PAGE_SIZE) rememberFocus(event.currentTarget, 'collapse');
+                  else pendingFocus.current = null;
+                  setVisibleCount(count => count + PAGE_SIZE);
+                }} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-blue-700 hover:bg-blue-50">Показать ещё {Math.min(PAGE_SIZE, remaining)}</button>}
+                {visibleCount > PREVIEW_SIZE && <button ref={collapseButton} type="button" onClick={event => { rememberFocus(event.currentTarget, 'more'); setVisibleCount(PREVIEW_SIZE); }} className="rounded-lg border border-slate-200 px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-50">Свернуть список</button>}
               </div>
             </div>
           )}
