@@ -65,6 +65,37 @@ describe('TaskCalendarSelection employee labels', () => {
     expect(boxes.map((box) => box.checked)).toEqual([false, false, true, false, false]);
   });
 
+  it('distinguishes equivalent Unicode names and literal collisions without rewriting displayed names', async () => {
+    const composed = 'Андрей';
+    const decomposed = 'Андреи\u0306';
+    expect(composed).not.toBe(decomposed);
+    expect(composed.normalize('NFC')).toBe(decomposed.normalize('NFC'));
+    const directory = [
+      person(7, composed), person(8, decomposed),
+      person(9, decomposed + ' (№7)'), person(10, composed + ' (№7) (№9)'),
+      person(11, 'Ольга Орлова'), person(12, 'A'), person(13, '\uFF21'),
+    ];
+    const onChange = vi.fn();
+    const view = render(<TaskCalendarSelection assignees={directory} selection={empty} onChange={onChange} />);
+    const { user, people } = await openPeople();
+    const labels = [
+      composed + ' (№7)', decomposed + ' (№8)',
+      decomposed + ' (№7) (№9)', composed + ' (№7) (№9) (№10)',
+      'Ольга Орлова', 'A', '\uFF21',
+    ];
+    const boxes = people.getAllByRole<HTMLInputElement>('checkbox');
+    expect(boxes.map((box) => box.labels?.[0]?.textContent)).toEqual(labels);
+    for (const [i, name] of labels.entries()) {
+      expect(people.getByRole('checkbox', { name: accessibleName => accessibleName.normalize('NFC') === name.normalize('NFC') })).toBe(boxes[i]);
+    }
+    await user.click(people.getByRole('checkbox', { name: accessibleName => accessibleName.normalize('NFC') === labels[1].normalize('NFC') }));
+    const selected = { ...empty, userIds: [8] };
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenCalledWith(selected);
+    view.rerender(<TaskCalendarSelection assignees={directory} selection={selected} onChange={onChange} />);
+    expect(boxes.map((box) => box.checked)).toEqual([false, true, false, false, false, false, false]);
+  });
+
   it('removes the suffix once the directory contains only one of the namesakes', async () => {
     const selection = { ...empty, userIds: [8] };
     const onChange = vi.fn();

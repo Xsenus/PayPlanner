@@ -3,7 +3,7 @@ import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { resolveCalendarSelection, normalizeCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
 
-const employeeNameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru');
+const employeeNameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru').normalize('NFC');
 
 const qualifiedEmployeeLabel = (employee: TaskJournalAssignee) => `${employee.name} (№${employee.id})`;
 
