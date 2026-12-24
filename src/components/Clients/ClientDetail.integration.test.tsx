@@ -2162,6 +2162,45 @@ describe('ClientDetail integration', () => {
     expect(within(savedNotes).queryByRole('textbox')).toBeNull();
   });
 
+  it.each([
+    { description: 'editable blank notes', canEdit: true, comment: ' \n\t\u00a0', legacyNotes: '\t \n ', expected: ['Не указано', 'Не указано'] },
+    { description: 'read-only blank notes', canEdit: false, comment: ' \n\t\u00a0', legacyNotes: '\t \n ', expected: ['Не указано', 'Не указано'] },
+    { description: 'blank comment and meaningful legacy note', canEdit: true, comment: ' \n\t\u00a0', legacyNotes: '  История\n<script>текст</script>\t ', expected: ['Не указано', '  История\n<script>текст</script>\t '] },
+    { description: 'meaningful comment and blank legacy note', canEdit: true, comment: '  Комментарий\nПродолжение\t ', legacyNotes: '\t \n ', expected: ['  Комментарий\nПродолжение\t ', 'Не указано'] },
+  ])('shows a fallback only for whitespace notes: $description', async ({ canEdit, comment, legacyNotes, expected }) => {
+    const user = userEvent.setup();
+    Object.assign(permissionsResult.clients, { canEdit });
+    vi.mocked(apiService.getClient).mockResolvedValue(createClient({ comment, legacyNotes }));
+    const { container } = render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
+
+    const assertReadView = async () => {
+      const notes = await screen.findByLabelText('Заметки клиента');
+      expect([...notes.querySelectorAll('dd')].map((element) => element.textContent)).toEqual(expected);
+      expect(within(notes).queryByRole('textbox')).toBeNull();
+      expect(notes.querySelector('script')).toBeNull();
+    };
+    await assertReadView();
+    if (canEdit) {
+      await user.click(screen.getByRole('button', { name: 'Редактировать' }));
+      const commentInput = container.querySelector<HTMLTextAreaElement>('textarea[name="comment"]');
+      const legacyInput = container.querySelector<HTMLTextAreaElement>('textarea[name="legacyNotes"]');
+      expect(commentInput?.value).toBe(comment);
+      expect(legacyInput?.value).toBe(legacyNotes);
+      expect(commentInput?.disabled).toBe(false);
+      expect(legacyInput?.disabled).toBe(false);
+      await user.clear(commentInput!);
+      await user.type(commentInput!, 'Отменённый черновик');
+      await user.click(screen.getByRole('button', { name: 'Отмена' }));
+      await assertReadView();
+      expect(screen.queryByDisplayValue('Отменённый черновик')).toBeNull();
+    } else {
+      expect(screen.queryByRole('button', { name: 'Редактировать' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+      expect(container.querySelector('textarea[name="comment"], textarea[name="legacyNotes"]')).toBeNull();
+    }
+    expect(apiService.updateClient).not.toHaveBeenCalled();
+  });
+
   it('preserves edited notes after a save failure and sends the same text on retry', async () => {
     const user = userEvent.setup();
     const updatedComment = 'Сохранить после повтора';
