@@ -61,8 +61,8 @@ export function TaskJournalColumnSettings({ settings, sortBy, sortDir, onSortSel
           Колонки
         </button>
       </div>
-      {open ? (
-        <div id={panelId}>
+      <div id={panelId} hidden={!open}>
+        {open ? (
           <TableColumnSettings
             title="Колонки журнала задач"
             description="Отметьте нужные колонки. Меняйте порядок стрелками или перетаскиванием, а ширину — за границу заголовка в таблице. Настройки сохраняются для вас."
@@ -78,8 +78,8 @@ export function TaskJournalColumnSettings({ settings, sortBy, sortDir, onSortSel
             onDragEnd={settings.handleColumnDragEnd}
             onReset={settings.resetTableSettings}
           />
-        </div>
-      ) : null}
+        ) : null}
+      </div>
     </section>
   );
 }
