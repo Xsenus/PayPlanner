@@ -3,6 +3,41 @@ import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { resolveCalendarSelection, normalizeCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
 
+const employeeNameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru');
+
+const qualifiedEmployeeLabel = (employee: TaskJournalAssignee) => `${employee.name} (№${employee.id})`;
+
+function employeeIdsNeedingSuffix(assignees: TaskJournalAssignee[]) {
+  const byName = new Map<string, TaskJournalAssignee[]>();
+  for (const employee of assignees) {
+    const key = employeeNameKey(employee.name);
+    const group = byName.get(key);
+    if (group) group.push(employee);
+    else byName.set(key, [employee]);
+  }
+
+  const qualified = new Set<number>();
+  const queue: TaskJournalAssignee[] = [];
+  const add = (employee: TaskJournalAssignee) => {
+    if (qualified.has(employee.id)) return;
+    qualified.add(employee.id);
+    queue.push(employee);
+  };
+
+  for (const group of byName.values()) {
+    if (group.length > 1) group.forEach(add);
+  }
+
+  // A literal name can match another employee's generated label. Qualify that
+  // name too, following any further collisions; each employee is queued once.
+  for (let index = 0; index < queue.length; index += 1) {
+    const labelKey = employeeNameKey(qualifiedEmployeeLabel(queue[index]));
+    byName.get(labelKey)?.forEach(add);
+  }
+  return qualified;
+}
+
+
 export function TaskCalendarSelection({ selection, assignees, onChange, loading = false, error, onRetry }: {
   selection: CalendarSelection;
   assignees: TaskJournalAssignee[];
@@ -13,6 +48,7 @@ export function TaskCalendarSelection({ selection, assignees, onChange, loading 
 }) {
   const id = useId();
   const selected = new Set(resolveCalendarSelection(selection, assignees));
+  const idsNeedingSuffix = employeeIdsNeedingSuffix(assignees);
   const roles = new Map<number, string>();
   const departments = new Map<number, string>();
   const namedDepartments = new Map<string, string>();
@@ -71,7 +107,9 @@ export function TaskCalendarSelection({ selection, assignees, onChange, loading 
                 else users.delete(assignee.id);
                 onChange({ all: false, userIds: Array.from(users), roleIds: [], departmentIds: [], departmentNames: [] });
               }} />
-              <span className="min-w-0 break-words">{assignee.name}</span>
+              <span className="min-w-0 break-words">
+                {idsNeedingSuffix.has(assignee.id) ? qualifiedEmployeeLabel(assignee) : assignee.name}
+              </span>
             </label>
           ))}
         </fieldset>
