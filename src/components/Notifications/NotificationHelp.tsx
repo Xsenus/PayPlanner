@@ -15,7 +15,7 @@ const ADMIN_WEB_PUSH_GUIDE_ITEMS = [
 
 export function UserPushHelp() {
   return (
-    <div
+    <section
       aria-label="Подсказка по Push-уведомлениям"
       className="mt-3 rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-xs leading-5 text-blue-900"
     >
@@ -85,13 +85,13 @@ export function UserPushHelp() {
           </section>
         </div>
       </details>
-    </div>
+    </section>
   );
 }
 
 export function AdminWebPushGuide() {
   return (
-    <div
+    <section
       aria-label="Инструкция администратора по Web Push"
       className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700"
     >
@@ -134,6 +134,6 @@ export function AdminWebPushGuide() {
           </p>
         </div>
       </details>
-    </div>
+    </section>
   );
 }
