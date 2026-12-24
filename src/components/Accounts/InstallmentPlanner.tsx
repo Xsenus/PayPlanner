@@ -1,7 +1,7 @@
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { CalendarDays, CreditCard, Loader2, ReceiptText, Trash2, UserRoundSearch, Wallet } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import { useClientCases } from '../../hooks/useClientCases';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -180,6 +180,7 @@ function summaryAmountCardClass(kind: 'loan' | 'pay' | 'overpay' | 'monthly'): s
 }
 
 export function InstallmentPlanner(props: InstallmentPlannerProps) {
+  const scheduleHeadingId = useId();
   const { confirm } = useDialog();
   const toast = useToast();
   const isInvoiceMode = props.mode === 'invoice';
@@ -999,7 +1000,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
           </section>
         ) : recurring ? (
           <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4">
-            <h3 className="font-semibold text-slate-900">График платежей</h3>
+            <h3 id={scheduleHeadingId} className="font-semibold text-slate-900">График платежей</h3>
             {recurring.plan ? (
               <>
                 <div className="my-3 flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -1010,7 +1011,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
                   </button>
                 </div>
                 <div className="max-h-[52vh] overflow-auto">
-                  <table className="w-full text-right text-sm tabular-nums">
+                  <table aria-labelledby={scheduleHeadingId} className="w-full text-right text-sm tabular-nums">
                     <thead className="sticky top-0 bg-slate-50">
                       <tr>
                         <th className="p-2 text-left">Дата</th>
@@ -1055,7 +1056,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
           <div className="mt-4 rounded-2xl border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">График платежей</h3>
+                <h3 id={scheduleHeadingId} className="text-base font-semibold text-slate-900">График платежей</h3>
                 <p className="mt-0.5 text-sm text-slate-500">
                   {planDraft
                     ? `Платежей в графике: ${planDraft.items.length}`
@@ -1081,7 +1082,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
               </div>
             ) : (
               <div className="max-h-[52vh] overflow-auto">
-                <table className="w-full min-w-[760px] table-fixed">
+                <table aria-labelledby={scheduleHeadingId} className="w-full min-w-[760px] table-fixed">
                   <thead className="sticky top-0 z-10 bg-slate-50">
                     <tr className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
                       <th className="w-14 px-3 py-2.5 text-left">№</th>
