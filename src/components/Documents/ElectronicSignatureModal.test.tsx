@@ -44,6 +44,43 @@ describe('ElectronicSignatureModal', () => {
     apiServiceMock.prepareElectronicSignatureEnvelope.mockResolvedValue(preparedSnapshot);
   });
 
+  it.each(['provider-future-state', 'constructor', '__proto__'])('shows an unknown envelope state (%s) neutrally without starting any operation', async (status) => {
+    apiServiceMock.getElectronicSignatureHistory.mockResolvedValueOnce([{ ...preparedSnapshot, status }]);
+    const preparePdf = vi.fn();
+    render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={preparePdf} onClose={vi.fn()} />);
+
+    const article = within(await screen.findByRole('article', { name: 'Снимок PDF #21' }));
+    expect(article.getByRole('heading', { name: 'Снимок PDF #21 · Неизвестный статус' })).toBeTruthy();
+    expect(article.queryByRole('button', { name: 'Отменить' })).toBeNull();
+    expect(article.getByRole('button', { name: 'Архив' })).toBeTruthy();
+    expect(preparePdf).not.toHaveBeenCalled();
+    expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+    expect(apiServiceMock.cancelElectronicSignatureEnvelope).not.toHaveBeenCalled();
+    expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the existing labels for known envelope states and the prepared-only history action', async () => {
+    const known = [
+      ['draft', 'Черновик'], ['prepared', 'Подготовлено'], ['sending', 'Отправляется'], ['pending', 'Ожидает подписания'],
+      ['completed', 'Подписано'], ['declined', 'Отказ'], ['expired', 'Истекло'], ['cancelled', 'Отменено'],
+      ['failed', 'Ошибка'], ['verification-failed', 'Ошибка проверки'],
+    ] as const;
+    apiServiceMock.getElectronicSignatureHistory.mockResolvedValueOnce(known.map(([status], index) => ({
+      ...preparedSnapshot, id: 21 + index, publicId: `fixture-${index}`, status,
+    })));
+    render(<ElectronicSignatureModal documentType="invoice" documentId={15} documentName="Счёт 15" clientId={3} preparePdf={vi.fn()} onClose={vi.fn()} />);
+
+    for (const [index, [status, label]] of known.entries()) {
+      const article = within(await screen.findByRole('article', { name: `Снимок PDF #${21 + index}` }));
+      expect(article.getByRole('heading', { name: `Снимок PDF #${21 + index} · ${label}` })).toBeTruthy();
+      expect(article.queryByRole('button', { name: 'Отменить' }) !== null).toBe(status === 'prepared');
+      expect(article.getByRole('button', { name: 'Архив' })).toBeTruthy();
+    }
+    expect(apiServiceMock.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+    expect(apiServiceMock.cancelElectronicSignatureEnvelope).not.toHaveBeenCalled();
+    expect(apiServiceMock.downloadElectronicSignatureEvidencePackage).not.toHaveBeenCalled();
+  });
+
   describe('delivery ownership', () => {
     const deferred = <T,>() => {
       let resolve!: (value: T) => void;
