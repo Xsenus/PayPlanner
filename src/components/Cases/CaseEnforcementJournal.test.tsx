@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseJournalRow } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -65,10 +65,63 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(screen.queryByText(/пока нет записей/)).toBeNull();
     expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
     expect(screen.queryByText(/пока нет записей/)).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
     fireEvent.click(button('Повторить загрузку'));
-    expect(await screen.findByText('По делу пока нет записей ФССП.')).toBeTruthy();
+    expect(await screen.findByText('По делу пока нет записей ФССП.')).toBe(screen.getByRole('status'));
     expect(screen.getByText(/Исполнительный лист подан в ФССП 04.09.2026/).textContent).toContain('вручную');
     expect(screen.queryByText(first.action)).toBeNull();
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('keeps the loading status element when a confirmed empty register is received', async () => {
+    let resolve!: (value: ReturnType<typeof page>) => void;
+    api.getCaseJournal.mockReturnValueOnce(new Promise<ReturnType<typeof page>>(done => { resolve = done; }));
+    render(<CaseEnforcementJournal {...props} />);
+    const status = screen.getByRole('status');
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    expect(status.textContent).toBe('Загрузка журнала ФССП…');
+    expect(screen.queryByText('По делу пока нет записей ФССП.')).toBeNull();
+    await act(async () => { resolve(page()); });
+    expect(await screen.findByText('По делу пока нет записей ФССП.')).toBe(status);
+    expect(screen.getAllByRole('status')).toEqual([status]);
+    expect(document.activeElement).toBe(search);
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('uses the existing empty result wording for a confirmed all-events filter', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(first)).mockResolvedValueOnce({ ...page(), allEvents: true });
+    render(<CaseEnforcementJournal {...props} />);
+    expect(await screen.findByText(first.action)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+    const filter = screen.getByRole('checkbox', { name: 'Все события' }) as HTMLInputElement;
+    filter.focus();
+    fireEvent.click(filter);
+    expect(await screen.findByText('По выбранным условиям записей нет.')).toBe(screen.getByRole('status'));
+    expect(filter.checked).toBe(true);
+    expect(document.activeElement).toBe(filter);
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2]).toMatchObject({ allEvents: true, page: 1 });
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('announces an empty history without treating it as an empty register', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(first)).mockResolvedValueOnce(page());
+    render(<CaseEnforcementJournal {...props} canEdit={false} />);
+    const item = await expand(first);
+    fireEvent.click(item.getByRole('button', { name: 'История производства' }));
+    expect(await screen.findByText('Нет доступных событий производства.')).toBe(screen.getByRole('status'));
+    expect(screen.queryByText('По делу пока нет записей ФССП.')).toBeNull();
+    expect(button('К журналу')).toBeTruthy();
+    expect(api.getCaseJournal.mock.calls.at(-1)?.[2]).toMatchObject({ entryId: first.entryId, page: 1 });
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
+  it('keeps denied reads as an alert, not a confirmed empty read result', async () => {
+    api.getCaseJournal.mockRejectedValueOnce(new Error('HTTP 403 - Forbidden'));
+    render(<CaseEnforcementJournal {...props} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Нет доступа');
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByText(/пока нет записей|условиям записей нет|Нет доступных событий/)).toBeNull();
     expect(api.saveCaseJournal).not.toHaveBeenCalled();
   });
 
@@ -157,7 +210,7 @@ describe('Журнал ФССП в карточке дела', () => {
     choose(/^Порядок событий/, 'Сначала старые');
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '  77032  ' } });
     expect(screen.queryByText(latest.action)).toBeNull();
-    expect(await screen.findByText('По выбранным условиям записей нет.')).toBeTruthy();
+    expect(await screen.findByText('По выбранным условиям записей нет.')).toBe(screen.getByRole('status'));
     expect(api.getCaseJournal).toHaveBeenLastCalledWith(42, 'enforcement',
       expect.objectContaining({ page: 1, pageSize: 20, status: 'partial', search: '77032', order: 'asc' }), expect.any(AbortSignal));
   });
