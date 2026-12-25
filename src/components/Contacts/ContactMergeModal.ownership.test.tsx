@@ -38,6 +38,82 @@ describe('Contact merge operation owner', () => {
     confirm.mockResolvedValue(true);
   });
 
+  it('announces the confirmed duplicate group count, without selecting or merging contacts', async () => {
+    const pending = deferred<ContactDirectoryItemDto[]>();
+    vi.mocked(apiService.getContacts).mockReturnValueOnce(pending.promise);
+    render(<ContactMergeModal {...props()} />);
+    const status = screen.getByRole('status', { name: 'Результат поиска дублей' });
+    expect(status.textContent).toBe('');
+    expect(screen.getByText('Ищем возможные дубли…')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: /Возможные совпадения/ })).toBeNull();
+    await act(async () => pending.resolve([
+      { ...contact(1), emails: ['cnt01-pair@contacts.test'] },
+      { ...contact(2), emails: ['cnt01-pair@contacts.test'] },
+    ]));
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' })).toBe(status);
+    expect(status.textContent).toBe('Групп возможных совпадений: 1.');
+    expect(screen.getByRole('heading', { name: 'Возможные совпадения: 1' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Основная карточка' })).toHaveProperty('value', '');
+    expect(screen.getByRole('combobox', { name: 'Дубль в архив' })).toHaveProperty('value', '');
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('announces a genuine zero only after a successful retry, not during loading or on error', async () => {
+    const initial = deferred<ContactDirectoryItemDto[]>();
+    const retry = deferred<ContactDirectoryItemDto[]>();
+    vi.mocked(apiService.getContacts).mockReturnValueOnce(initial.promise).mockReturnValueOnce(retry.promise);
+    render(<ContactMergeModal {...props()} />);
+    const status = screen.getByRole('status', { name: 'Результат поиска дублей' });
+    expect(status.textContent).toBe('');
+    await act(async () => initial.reject(new Error('synthetic read error')));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' })).toBe(status);
+    expect(status.textContent).toBe('');
+    expect(screen.queryByRole('heading', { name: 'Возможные совпадения: 0' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить контакты повторно' }));
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' })).toBe(status);
+    expect(status.textContent).toBe('');
+    expect(screen.getByText('Ищем возможные дубли…')).toBeTruthy();
+    await act(async () => retry.resolve([]));
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' })).toBe(status);
+    expect(status.textContent).toBe('Групп возможных совпадений: 0.');
+    expect(screen.getByRole('heading', { name: 'Возможные совпадения: 0' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(apiService.getContacts).toHaveBeenCalledTimes(2);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('does not announce groups from a previous scope after the new directory settles', async () => {
+    const old = deferred<ContactDirectoryItemDto[]>();
+    const current = deferred<ContactDirectoryItemDto[]>();
+    vi.mocked(apiService.getContacts).mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const p = props();
+    const view = render(<ContactMergeModal {...p} />);
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' }).textContent).toBe('');
+    const oldSignal = vi.mocked(apiService.getContacts).mock.calls[0][1]?.signal;
+    view.rerender(<ContactMergeModal {...p} ownerScope="own" />);
+    const status = screen.getByRole('status', { name: 'Результат поиска дублей' });
+    expect(status.textContent).toBe('');
+    await act(async () => current.resolve([contact(3)]));
+    expect(status.textContent).toBe('Групп возможных совпадений: 0.');
+    await act(async () => old.resolve([
+      { ...contact(1), emails: ['old-scope@contacts.test'] },
+      { ...contact(2), emails: ['old-scope@contacts.test'] },
+    ]));
+    expect(oldSignal?.aborted).toBe(true);
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' })).toBe(status);
+    expect(status.textContent).toBe('Групп возможных совпадений: 0.');
+    expect(apiService.getContacts).toHaveBeenCalledTimes(2);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
   it('merge owner: disabled access starts no directory read', () => {
     render(<ContactMergeModal {...props()} enabled={false} />);
     expect(apiService.getContacts).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog')).toBeNull();
