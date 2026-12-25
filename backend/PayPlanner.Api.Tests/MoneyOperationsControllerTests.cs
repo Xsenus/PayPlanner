@@ -3934,7 +3934,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         var task = await db.TaskJournalItems.SingleAsync();
         Assert.Equal(actor.Id, task.AssigneeUserId);
         Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
-        Assert.InRange(task.DueAt, task.CreatedAt.AddHours(23), task.CreatedAt.AddDays(4));
+        var actorZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, actor.Id);
+        WorkingDayAssertions.DueAfter(task.CreatedAt, task.DueAt, 1, actorZone);
         Assert.Contains("счёт № 32", task.Description);
         Assert.Contains(reason.Reason!, task.Description);
         Assert.Equal(task.Id, (await db.BankLateInvoiceReceipts.SingleAsync(item => item.MoneyOperationId == operations[0].Id)).RefundTaskId);
@@ -3998,7 +3999,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal("control", followUp.Type);
         Assert.Contains($"№ {debitId}", followUp.Description);
         Assert.Equal("""["atDue"]""", followUp.RemindersJson);
-        Assert.InRange(followUp.DueAt, followUp.CreatedAt.AddHours(23), followUp.CreatedAt.AddDays(4));
+        WorkingDayAssertions.DueAfter(followUp.CreatedAt, followUp.DueAt, 1, actorZone);
         Assert.Equal(2, await db.TaskJournalItems.CountAsync());
         Assert.IsType<BadRequestObjectResult>(await controller.Ignore(debitId, default));
         var debitRollback = Assert.IsType<BankStatementImportRollbackResultDto>(Assert.IsType<OkObjectResult>(
@@ -4305,7 +4306,8 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(actorId, task.AssigneeUserId);
         Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
         var delivery = await db.ClientReconciliationEmailDeliveries.AsNoTracking().SingleAsync(item => item.VersionId == archived.Id);
-        Assert.InRange(task.DueAt, delivery.CheckedAtUtc!.Value.AddDays(4.9), delivery.CheckedAtUtc.Value.AddDays(8));
+        var assigneeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(db, actorId);
+        WorkingDayAssertions.DueAfter(delivery.CheckedAtUtc!.Value, task.DueAt, 5, assigneeZone);
 
         var department = new DepartmentDictionaryItem { Name = "Подразделение для проверки просрочки" };
         var manager = new User
