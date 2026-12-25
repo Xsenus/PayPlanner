@@ -5,6 +5,22 @@ namespace PayPlanner.Api.Tests;
 
 public class ProceduralDeadlineCalculatorTests
 {
+    [Theory]
+    [InlineData(24, 2026, 12, 31)]
+    [InlineData(25, 2027, 1, 11)]
+    public void Calculate_FiveWorkingDaysAcrossNewYear(int decemberDay, int year, int month, int day)
+    {
+        var result = ProceduralDeadlineCalculator.Calculate(new ProceduralDeadlineCalculationRequest
+        {
+            StartAt = new DateTime(2026, 12, decemberDay, 0, 0, 0, DateTimeKind.Utc),
+            Rule = "workingDays",
+            DaysToAdd = 5,
+        });
+
+        Assert.Null(result.Error);
+        Assert.Equal(new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc), result.DeadlineAt);
+    }
+
     [Fact]
     public void CalculateByMonths_RollsFixedHolidayForward()
     {

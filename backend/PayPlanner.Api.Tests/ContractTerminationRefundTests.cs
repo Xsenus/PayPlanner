@@ -284,7 +284,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
         var preparationTask = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == preparation.TaskId);
         Assert.Equal(actor, preparationTask.AssigneeUserId);
         Assert.Equal(details.ClientCaseId, preparationTask.ClientCaseId);
-        Assert.Equal(AddWeekdays(newTask.CreatedAt, 1), preparationTask.DueAt);
+        WorkingDayAssertions.DueAfter(newTask.CreatedAt, preparationTask.DueAt, 1, TimeZoneInfo.Utc);
         Assert.Contains(receipt.Purpose, preparationTask.Description);
         Assert.DoesNotContain(recipientAccount, preparationTask.Description!);
         Assert.Single(await db.ContractTerminationRefundOrders.ToArrayAsync());
@@ -634,7 +634,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
             Assert.Equal("new", sendingTask.Status);
             Assert.Contains("atDue", sendingTask.RemindersJson);
             var settlement = new[] { process.CompletedAtUtc!.Value, refundTime ?? DateTime.MinValue, creditTime ?? DateTime.MinValue }.Max();
-            Assert.Equal(AddWeekdays(settlement, 1), sendingTask.DueAt);
+            WorkingDayAssertions.DueAfter(settlement, sendingTask.DueAt, 1, TimeZoneInfo.Utc);
             Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SEND_ACTIVATED").ToArrayAsync());
             TaskJournalItem? sendControlTask = null;
             if (sendReviewerId is int reviewer)
@@ -733,7 +733,7 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 Assert.Equal("Получить подписанный итоговый акт сверки", current.Title);
                 Assert.Equal("waiting", current.Status);
                 Assert.Equal("[]", current.RemindersJson);
-                Assert.Equal(AddWeekdays(checkedAt, 5), current.DueAt);
+                WorkingDayAssertions.DueAfter(checkedAt, current.DueAt, 5, TimeZoneInfo.Utc);
                 Assert.Equal(current.DueAt, await db.ContractTerminationFinalActDeliveries.Select(item => item.SignatureDueAtUtc).SingleAsync());
                 Assert.False((await TerminationFinalActTasks.SyncAsync(db, DateTime.UtcNow, 0, default)).Changed);
                 Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERM_FINAL_ACT_SIGNATURE_WAITING").ToArrayAsync());
@@ -828,16 +828,6 @@ public sealed class ContractTerminationRefundTests(PostgreSqlModelTemplate templ
                 configuration, NullLogger<TaskJournalReminderNotificationService>.Instance);
             Assert.True(await worker.RunOnceAsync() >= 0);
             return recorder.Reminders;
-        }
-
-        static DateTime AddWeekdays(DateTime start, int count)
-        {
-            while (count > 0)
-            {
-                start = start.AddDays(1);
-                if (start.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) count--;
-            }
-            return start;
         }
 
         async Task<PackageStorage> VerifyPackageAsync(byte[]? sentPdf, ClientCaseDocument? signedFile = null)
