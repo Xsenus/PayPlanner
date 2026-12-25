@@ -1,5 +1,17 @@
 # PayPlanner
 
+## PayPlanner VPS status in Codex Cloud
+
+When the user asks how the production server is doing (for example, “Проверь VPS” or “Как работает сервер?”), fetch a fresh, read-only summary through the PayPlanner Cloud environment's Tailscale connection. Use the default proxy. No SSH key or password is needed.
+
+```sh
+curl -fsS --max-time 12 http://payplanner-vps:9467/health
+```
+
+Report the UTC timestamp, states of `nginx`, `postgresql@18-main`, `payplanner` and `tailscaled`, one-minute load, available RAM, free swap and root disk space (MiB), and whether a reboot is pending. Service status alone cannot confirm a successful database query or a working CRM session.
+
+If the request fails or the JSON is incomplete, report what could not be verified. HTTP 403 means access was denied. A connection error alone does not establish an outage. Keep this check read-only. Do not request credentials, change the network, update packages, restart services, reboot or deploy as part of a status check.
+
 ## Start here
 
 - Follow the user's current scope. Check `git status -sb`, `git worktree list` and the actual base SHA first. Local `main` can lag behind `origin/main`. Work in an isolated branch from the agreed base. Leave other worktrees and uncommitted files intact.
