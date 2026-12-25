@@ -28,6 +28,51 @@ describe('TaskTimerPanel', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('announces confirmed timer state without announcing each elapsed tick', async () => {
+    api.getCurrentTaskTimer.mockReset();
+    let resolveInitial!: (value: typeof running) => void;
+    const initial = new Promise<typeof running>(resolve => { resolveInitial = resolve; });
+    api.getCurrentTaskTimer.mockReturnValueOnce(initial);
+    render(<TaskTimerPanel taskId={101} userId={4} canStart />);
+    const panel = within(screen.getByRole('region', { name: 'Фактическое время' }));
+    const state = panel.getByRole('status');
+    const expectState = (text: string) => {
+      expect(panel.getByRole('status')).toBe(state);
+      expect(panel.getAllByRole('status')).toHaveLength(1);
+      expect(state.textContent?.trim()).toBe(text);
+      expect(within(state).queryByText(/Прошло примерно:/)).toBeNull();
+    };
+
+    expectState('Состояние таймера не подтверждено.');
+    expect(panel.queryByRole('alert')).toBeNull();
+    await act(async () => { resolveInitial(running); await initial; });
+    expectState('Таймер этой задачи запущен.');
+    expect(state.contains(panel.getByText(/Прошло примерно:/))).toBe(false);
+
+    api.getCurrentTaskTimer.mockResolvedValueOnce({ ...running, taskId: null });
+    await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить состояние' })); });
+    expectState('У вас уже запущен таймер другой задачи.');
+    expect(panel.queryByRole('alert')).toBeNull();
+
+    api.getCurrentTaskTimer.mockResolvedValueOnce(null);
+    await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить состояние' })); });
+    expectState('Таймер не запущен.');
+    expect(panel.queryByText(/Прошло примерно:/)).toBeNull();
+
+    api.getCurrentTaskTimer.mockRejectedValueOnce(new Error('synthetic read error'));
+    await act(async () => { fireEvent.click(panel.getByRole('button', { name: 'Обновить состояние' })); });
+    expectState('Состояние таймера не подтверждено.');
+    expect(panel.getAllByRole('alert')).toHaveLength(1);
+    expect(panel.getByRole('alert').textContent).toBe('Не удалось загрузить состояние таймера.');
+    expect(state.contains(panel.getByRole('alert'))).toBe(false);
+
+    expect(api.getCurrentTaskTimer).toHaveBeenCalledTimes(4);
+    expect(api.startTaskTimer).not.toHaveBeenCalled();
+    expect(api.stopTaskTimer).not.toHaveBeenCalled();
+    expect(api.correctTaskTimer).not.toHaveBeenCalled();
+    expect(api.getTaskTimerHistory).not.toHaveBeenCalled();
+  });
+
   it('starts and stops the current employee timer', async () => {
     api.startTaskTimer.mockResolvedValue(running);
     api.stopTaskTimer.mockResolvedValue({ ...running, stoppedAtUtc: '2026-10-27T10:10:00Z' });
