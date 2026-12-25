@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageCapacityRecoverySettings } from './StorageCapacityRecoverySettings';
 
@@ -117,6 +117,43 @@ describe('StorageCapacityRecoverySettings', () => {
       hasMore: false, nextAfterKey: null, items: [eligible, partial],
     });
     mocks.confirm.mockResolvedValue(false);
+  });
+
+  it('names the three regions when both read-only previews are mounted together', async () => {
+    mocks.reconcileMarkers.mockResolvedValueOnce({ inspected: 0, eligible: 0, removed: 0, hasMore: false, items: [] });
+    render(<><StorageCapacityRecoverySettings /><StorageCapacityRecoverySettings releasedMarkers /></>);
+
+    const names = ['Резервы места для файлов', 'Проверка прерванных загрузок', 'Очистка служебных маркеров'];
+    const regions = names.map(name => screen.getByRole('region', { name }));
+    const ids = regions.map((region, index) => {
+      const heading = within(region).getByRole('heading', { name: names[index] });
+      expect(heading.id).not.toBe('');
+      expect(region.getAttribute('aria-labelledby')).toBe(heading.id);
+      return heading.id;
+    });
+    expect(new Set(ids).size).toBe(3);
+
+    const [health, recovery, markers] = regions.map(region => within(region));
+    expect((await health.findByText(/Ожидающих резервов всех загрузок:/)).querySelector('strong')?.textContent).toBe('2');
+    expect(health.getByText(/Из них для временных файлов:/).querySelector('strong')?.textContent).toBe('1');
+    expect(await recovery.findByText('Проверено: 2. Можно восстановить резервов: 1. Без изменений: 2.')).toBeTruthy();
+    expect(await markers.findByText('Проверено: 0. Можно очистить маркеров: 0. Без изменений: 0.')).toBeTruthy();
+    expect(recovery.getByText('Файл неполный — резерв сохранён')).toBeTruthy();
+    expect(markers.getByText('На этой странице освобождённых резервов нет.')).toBeTruthy();
+    expect(health.getByRole('button', { name: 'Обновить' })).toBeTruthy();
+    expect(markers.getByRole('button', { name: 'Обновить' })).toBeTruthy();
+    expect(recovery.getByRole('button', { name: 'Подтвердить восстановление (1)' })).toBeTruthy();
+    expect(markers.getByRole<HTMLButtonElement>('button', { name: 'Очистить маркеры' }).disabled).toBe(true);
+    for (const preview of [recovery, markers]) {
+      expect(preview.getByRole('button', { name: 'Назад' })).toBeTruthy();
+      expect(preview.getByRole('button', { name: 'Далее' })).toBeTruthy();
+    }
+    names.forEach((name, index) => expect(screen.getByRole('region', { name })).toBe(regions[index]));
+    expect(mocks.getHealth.mock.calls).toEqual([[]]);
+    expect(mocks.reconcile.mock.calls).toEqual([[{ afterKey: null, limit: 50 }]]);
+    expect(mocks.reconcileMarkers.mock.calls).toEqual([[{ afterKey: null, limit: 50 }]]);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.success).not.toHaveBeenCalled();
   });
 
   it('previews reservations without applying until the administrator confirms', async () => {

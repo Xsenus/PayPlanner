@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { apiService, type StorageCapacityHealthDto, type StorageStageRecoveryReportDto } from '../../services/api';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -32,6 +32,8 @@ async function reconcileReport(releasedMarkers: boolean, params: { apply?: boole
 }
 
 export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { releasedMarkers?: boolean } = {}) {
+  const healthHeadingId = useId();
+  const recoveryHeadingId = useId();
   const { confirm } = useDialog();
   const toast = useToast();
   const timeZone = useUserTimeZone();
@@ -103,10 +105,10 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
 
   return (
     <div className="space-y-3">
-      {!releasedMarkers && <section className="rounded-xl border border-slate-200 bg-white p-3">
+      {!releasedMarkers && <section aria-labelledby={healthHeadingId} className="rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="font-semibold text-slate-900">Резервы места для файлов</h4>
+            <h4 id={healthHeadingId} className="font-semibold text-slate-900">Резервы места для файлов</h4>
             <p className="text-sm text-slate-600">Сверка не удаляет файлы и не освобождает место у неполных загрузок.</p>
           </div>
           <button type="button" onClick={() => setRefreshId(value => value + 1)} disabled={loading || applying}
@@ -132,10 +134,10 @@ export function StorageCapacityRecoverySettings({ releasedMarkers = false }: { r
         )}
       </section>}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-3">
+      <section aria-labelledby={recoveryHeadingId} className="rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="font-semibold text-slate-900">{releasedMarkers ? 'Очистка служебных маркеров' : 'Проверка прерванных загрузок'}</h4>
+            <h4 id={recoveryHeadingId} className="font-semibold text-slate-900">{releasedMarkers ? 'Очистка служебных маркеров' : 'Проверка прерванных загрузок'}</h4>
             <p className="text-sm text-slate-600">{releasedMarkers
               ? 'Резервы, освобождённые более 10 минут назад, по 50 записей на странице. Очистка удаляет только служебные маркеры; файлы документов и бюджет хранения сохраняются.'
               : 'Показаны только временные файлы с резервом старше 10 минут, по 50 записей на странице.'}</p>
