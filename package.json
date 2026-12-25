@@ -98,7 +98,7 @@
     "braces": "$braces",
     "cross-spawn": "7.1.1",
     "minimatch": "11.0.13",
-    "postcss-selector-parser": "7.1.6",
+    "postcss-selector-parser": "7.1.8",
     "undici": "7.30.1",
     "zod": "4.6.7",
     "anymatch": {
@@ -121,6 +121,7 @@
     },
     "vitest": {
       "picomatch": "file:vendor/picomatch-repeat-guard/picomatch-4.0.7-payplanner.1.tgz"
-    }
+    },
+    "es-toolkit": "1.53.1"
   }
 }
