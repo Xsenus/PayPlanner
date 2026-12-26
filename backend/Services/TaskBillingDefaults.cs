@@ -6,11 +6,12 @@ using PayPlanner.Api.Models.Responses;
 
 namespace PayPlanner.Api.Services;
 
-// Call only for newly created hearings or an actual transition to cancelled.
+// Apply defaults only at creation or on an actual transition to cancelled.
 internal static class TaskBillingDefaults
 {
     internal const string CourtHearingKey = "tasks.courtHearingBillingClassification";
     internal const string CourtAttendanceKey = "tasks.courtAttendanceBillingClassification";
+    internal const string CaseFinalReportKey = "tasks.caseFinalReportBillingClassification";
     internal const string CancelledKey = "tasks.cancelledTaskBillingClassification";
 
     internal static bool IsValidSetting(string? value)
@@ -53,16 +54,29 @@ internal static class TaskBillingDefaults
         }
     }
 
+    internal static void ApplyNewCaseFinalReport(TaskJournalItem task, string? setting, DateTime now)
+    {
+        if (!task.IsCaseFinalReport || !IsUndecidedWithoutLinks(task)) return;
+        var classification = task.ClientId is > 0 || task.LegalEntityId is > 0
+            ? Read(setting) : TaskClientBillingClassification.Internal;
+        RecordDecision(task, classification, now, "итоговый отчёт по делу", CaseFinalReportKey);
+    }
+
     private static void ApplyDecision(TaskJournalItem task, string? hearing, string? cancelled, DateTime now, string hearingRule = CourtHearingKey)
     {
         var isCancelled = task.Status == "cancelled";
         // A court control reminder never becomes a chargeable service on cancellation.
         var control = ClientCaseDeadlineTaskSyncService.IsUnclassifiedControlReminder(task);
         var classification = control ? TaskClientBillingClassification.Internal : Read(isCancelled ? cancelled : hearing);
+        var reason = control ? "контрольный срок" : isCancelled ? "отмена задачи" : "судебное заседание";
+        RecordDecision(task, classification, now, reason, control ? "control" : isCancelled ? CancelledKey : hearingRule);
+    }
+
+    private static void RecordDecision(TaskJournalItem task, string classification, DateTime now, string reason, string rule)
+    {
         task.ClientBillingClassification = classification;
         task.BillingDecisionAt = now;
         var billable = classification == TaskClientBillingClassification.Billable;
-        var reason = control ? "контрольный срок" : isCancelled ? "отмена задачи" : "судебное заседание";
         task.Comments.Add(new TaskJournalComment
         {
             Kind = "system",
@@ -73,7 +87,7 @@ internal static class TaskBillingDefaults
                 kind = "billingDefault",
                 previousStatus = "legacy",
                 nextStatus = billable ? "unbilled" : "internal",
-                rule = control ? "control" : isCancelled ? CancelledKey : hearingRule,
+                rule,
             }),
             CreatedAt = now,
         });

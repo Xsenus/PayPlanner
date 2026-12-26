@@ -888,12 +888,13 @@ public partial class TasksControllerTests : IDisposable
         var admin = await CreateAdminUserAsync(db, "billing-defaults@example.test", "Администратор");
         var controller = CreateController(db, new RecordingNotificationService(), admin);
 
-        async Task AssertSettingsAsync(string hearing, string cancelled, string attendance = "internal")
+        async Task AssertSettingsAsync(string hearing, string cancelled, string attendance = "internal", string report = "internal")
         {
             var result = await controller.GetSettings(CancellationToken.None);
             var settings = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
             Assert.Equal(hearing, settings.CourtHearingBillingClassification);
             Assert.Equal(attendance, settings.CourtAttendanceBillingClassification);
+            Assert.Equal(report, settings.CaseFinalReportBillingClassification);
             Assert.Equal(cancelled, settings.CancelledTaskBillingClassification);
         }
 
@@ -911,29 +912,38 @@ public partial class TasksControllerTests : IDisposable
             CancelledTaskBillingClassification = "billable",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(second.Result);
+        await AssertSettingsAsync("billable", "billable", "billable");
+        var reportRule = await controller.UpdateSettings(new TaskJournalSettingsRequest
+        {
+            CaseFinalReportBillingClassification = "billable",
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(reportRule.Result);
         var legacy = await controller.UpdateSettings(new TaskJournalSettingsRequest
         {
             DailyOverdueReminderEnabled = false,
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(legacy.Result);
-        await AssertSettingsAsync("billable", "billable", "billable");
+        await AssertSettingsAsync("billable", "billable", "billable", "billable");
         var stored = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(item => item.Key, item => item.Value);
+        Assert.Equal("billable", stored["tasks.caseFinalReportBillingClassification"]);
         Assert.Equal("billable", stored["tasks.courtHearingBillingClassification"]);
         Assert.Equal("billable", stored["tasks.cancelledTaskBillingClassification"]);
 
         var last = await controller.UpdateSettings(new TaskJournalSettingsRequest
         {
             CourtHearingBillingClassification = "internal",
+            CaseFinalReportBillingClassification = "internal",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(last.Result);
         await AssertSettingsAsync("internal", "billable", "billable");
     }
 
     [Theory]
-    [InlineData("legacy", "billable")]
-    [InlineData("billable", "unbilled")]
-    [InlineData("", "internal")]
-    public async Task TaskBillingDefaults_InvalidClassificationRejectsWholeUpdate(string hearing, string cancelled)
+    [InlineData("legacy", "billable", "internal")]
+    [InlineData("billable", "unbilled", "internal")]
+    [InlineData("", "internal", "internal")]
+    [InlineData("billable", "internal", "legacy")]
+    public async Task TaskBillingDefaults_InvalidClassificationRejectsWholeUpdate(string hearing, string cancelled, string report)
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "billing-validation@example.test", "Администратор");
@@ -943,6 +953,7 @@ public partial class TasksControllerTests : IDisposable
         {
             CourtHearingBillingClassification = hearing,
             CancelledTaskBillingClassification = cancelled,
+            CaseFinalReportBillingClassification = report,
         }, CancellationToken.None);
 
         Assert.IsType<BadRequestObjectResult>(result.Result);
