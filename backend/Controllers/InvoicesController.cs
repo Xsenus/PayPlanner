@@ -1764,9 +1764,8 @@ public partial class InvoicesController : ControllerBase
             return lineItemServiceValidationError;
         }
 
-        if (request.LineItems is { Count: > 0 } && request.LineItems.Any(item => VatRates.Normalize(item.VatRate) != null)
-            && request.Amount != VatCalculator.DocumentTotal(request.LineItems.Select(item => new VatLine(item.Quantity, item.Price, item.VatRate))))
-            return BadRequest(new { message = "Сумма счёта должна совпадать с суммой округлённых позиций." });
+        if (ValidateInvoiceTotals(request) is { } totalsError)
+            return totalsError;
 
         var caseOwner = ResolveInvoiceCaseOwner(request);
         var clientCaseValidation = await ValidateInvoiceClientCasesAsync(caseOwner.ClientId, caseOwner.LegalEntityId, request, ct);
@@ -2036,9 +2035,8 @@ public partial class InvoicesController : ControllerBase
             return lineItemServiceValidationError;
         }
 
-        if (request.LineItems is { Count: > 0 } && request.LineItems.Any(item => VatRates.Normalize(item.VatRate) != null)
-            && request.Amount != VatCalculator.DocumentTotal(request.LineItems.Select(item => new VatLine(item.Quantity, item.Price, item.VatRate))))
-            return BadRequest(new { message = "Сумма счёта должна совпадать с суммой округлённых позиций." });
+        if (ValidateInvoiceTotals(request) is { } totalsError)
+            return totalsError;
 
         var caseOwner = ResolveInvoiceCaseOwner(request);
         var clientCaseValidation = await ValidateInvoiceClientCasesAsync(caseOwner.ClientId, caseOwner.LegalEntityId, request, ct);
@@ -5549,13 +5547,27 @@ public partial class InvoicesController : ControllerBase
         var rows = await _db.Payments.AsNoTracking()
             .Where(row => row.InvoiceId == invoiceEntityId && row.Id != representativeId)
             .OrderBy(row => row.Id)
-            .Select(row => new InvoiceInstallmentPaymentSnapshot(
-                row.Id, DateOnly.FromDateTime(row.Date), DateOnly.FromDateTime(row.PlannedDate),
-                row.Amount, row.PaidAmount, row.IsPaid, row.Status,
-                row.PaidDate.HasValue ? DateOnly.FromDateTime(row.PaidDate.Value) : null,
-                row.LastPaymentDate.HasValue ? DateOnly.FromDateTime(row.LastPaymentDate.Value) : null))
+            .Select(row => new
+            {
+                row.Id,
+                row.Date,
+                row.PlannedDate,
+                row.Amount,
+                row.PaidAmount,
+                row.IsPaid,
+                row.Status,
+                row.PaidDate,
+                row.LastPaymentDate,
+            })
             .ToListAsync(ct);
-        return rows.SequenceEqual(expected.OrderBy(row => row.Id));
+
+        // Npgsql cannot translate DateOnly.FromDateTime for PostgreSQL date columns.
+        var actual = rows.Select(row => new InvoiceInstallmentPaymentSnapshot(
+            row.Id, DateOnly.FromDateTime(row.Date), DateOnly.FromDateTime(row.PlannedDate),
+            row.Amount, row.PaidAmount, row.IsPaid, row.Status,
+            row.PaidDate.HasValue ? DateOnly.FromDateTime(row.PaidDate.Value) : null,
+            row.LastPaymentDate.HasValue ? DateOnly.FromDateTime(row.LastPaymentDate.Value) : null));
+        return actual.SequenceEqual(expected.OrderBy(row => row.Id));
     }
 
     private async Task<ActionResult?> SyncInstallmentPaymentsAsync(
@@ -6136,6 +6148,20 @@ public partial class InvoicesController : ControllerBase
     private static bool HasSingleCounterpartyOwner(int? clientId, int? legalEntityId)
         => (clientId.HasValue && clientId.Value > 0 && !legalEntityId.HasValue)
             || (legalEntityId.HasValue && legalEntityId.Value > 0 && !clientId.HasValue);
+
+    private BadRequestObjectResult? ValidateInvoiceTotals(UpsertInvoiceRequest request)
+    {
+        if (request.LineItems is { Count: > 0 } && request.LineItems.Any(item => VatRates.Normalize(item.VatRate) != null)
+            && request.Amount != VatCalculator.DocumentTotal(request.LineItems.Select(item => new VatLine(item.Quantity, item.Price, item.VatRate))))
+            return BadRequest(new { message = "Сумма счёта должна совпадать с суммой округлённых позиций." });
+
+        // Total is the original invoice amount. ToPay and individual payments can include interest or exclude an advance.
+        if (request.InstallmentPlan is { IsManual: false, Items.Count: > 0, Total: > 0 } plan
+            && plan.Total != request.Amount)
+            return BadRequest(new { message = "График рассчитан для другой суммы счёта. Пересчитайте рассрочку перед сохранением." });
+
+        return null;
+    }
 
     private static bool ShouldReplaceInstallmentPlan(UpsertInvoiceRequest request)
     {
