@@ -7986,13 +7986,23 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             .ToListAsync());
         Assert.Equal("new", report.Status);
         Assert.True(report.IsCaseFinalReport);
+        Assert.Equal(TaskClientBillingClassification.Internal, report.ClientBillingClassification);
+        Assert.Equal(report.CreatedAt, report.BillingDecisionAt);
+        Assert.Null(report.BillingInvoiceId);
+        Assert.Null(report.BillingContractId);
+        var decisionAt = report.BillingDecisionAt;
         userTaggedTask = await db.TaskJournalItems.SingleAsync(row => row.Id == userTaggedTask.Id);
         Assert.False(userTaggedTask.IsCaseFinalReport);
+        Assert.Null(userTaggedTask.BillingDecisionAt);
         Assert.Equal("done", userTaggedTask.Status);
         Assert.Equal(reportOwner.Id, report.AssigneeUserId);
         Assert.Equal(reportOwner.Id, Assert.Single(report.Participants).UserId);
         Assert.InRange(report.DueAt, before.AddDays(10), DateTime.UtcNow.AddDays(10).AddMinutes(1));
 
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.caseFinalReportBillingClassification", Value = "billable" },
+            new SystemSetting { Key = "tasks.cancelledTaskBillingClassification", Value = "billable" });
+        await db.SaveChangesAsync();
         Assert.IsType<OkObjectResult>(await controller.Update(clientCase.Id, closedModel, CancellationToken.None));
         Assert.Equal("new", report.Status);
         Assert.Single(await db.TaskJournalItems.Where(item => item.ClientCaseId == clientCase.Id
@@ -8009,12 +8019,31 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         clientCase = await db.ClientCases.SingleAsync(row => row.Id == clientCase.Id);
         report = await db.TaskJournalItems.Include(row => row.Participants).SingleAsync(row => row.Id == report.Id);
         Assert.Equal("cancelled", report.Status);
+        Assert.Equal(TaskClientBillingClassification.Internal, report.ClientBillingClassification);
+        Assert.Equal(decisionAt, report.BillingDecisionAt);
+        await AssertReportDecisionAsync(report, "internal");
 
         Assert.IsType<OkObjectResult>(await controller.Update(clientCase.Id, closedModel, CancellationToken.None));
         Assert.Equal(2, await db.TaskJournalItems.CountAsync(item => item.ClientCaseId == clientCase.Id
             && item.IsCaseFinalReport));
-        Assert.Equal(1, await db.TaskJournalItems.CountAsync(item => item.ClientCaseId == clientCase.Id
-            && item.IsCaseFinalReport && item.Status == "new"));
+        var next = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.ClientCaseId == clientCase.Id
+            && item.IsCaseFinalReport && item.Status == "new");
+        Assert.Equal(TaskClientBillingClassification.Billable, next.ClientBillingClassification);
+        Assert.Equal(next.CreatedAt, next.BillingDecisionAt);
+        Assert.Null(next.BillingInvoiceId);
+        Assert.Null(next.BillingContractId);
+        await AssertReportDecisionAsync(next, "unbilled");
+
+        async Task AssertReportDecisionAsync(TaskJournalItem task, string status)
+        {
+            var entry = await db.TaskJournalComments.AsNoTracking().SingleAsync(item =>
+                item.TaskJournalItemId == task.Id && item.MetadataJson.Contains("billingDefault"));
+            Assert.Equal("system", entry.Kind);
+            Assert.Equal(task.CreatedAt, entry.CreatedAt);
+            using var metadata = JsonDocument.Parse(entry.MetadataJson);
+            Assert.Equal("tasks.caseFinalReportBillingClassification", metadata.RootElement.GetProperty("rule").GetString());
+            Assert.Equal(status, metadata.RootElement.GetProperty("nextStatus").GetString());
+        }
     }
 
     [Fact]

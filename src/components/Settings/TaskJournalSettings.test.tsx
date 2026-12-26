@@ -489,12 +489,14 @@ describe('TaskJournalSettings', () => {
   describe('case task billing rules', () => {
     const hearing = 'При подготовке и ручном создании задачи «Судебное заседание»';
     const attendance = 'При создании задачи на участие в заседании';
+    const report = 'При создании задачи на итоговый отчёт по делу';
     const cancellation = 'При отмене задачи';
     const paid = 'Платная задача';
     const internal = 'Внутренняя задача';
     const initial = {
       ...settings, contractTaskBillingMode: 'allowFutureClassification',
-      courtHearingBillingClassification: 'billable', courtAttendanceBillingClassification: 'internal', cancelledTaskBillingClassification: 'internal',
+      courtHearingBillingClassification: 'billable', courtAttendanceBillingClassification: 'internal',
+      caseFinalReportBillingClassification: 'internal', cancelledTaskBillingClassification: 'internal',
     } satisfies TaskJournalSettingsDto;
     const control = (label: string) => screen.getByRole('combobox', { name: name => name.startsWith(`${label}. Выбрано:`) });
     const save = () => screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement;
@@ -508,7 +510,7 @@ describe('TaskJournalSettings', () => {
       await waitFor(() => expect(save().disabled).toBe(false));
     };
 
-    it('changes the three rules independently without changing the contract policy or existing settings', async () => {
+    it('changes the rules independently without changing the contract policy or existing settings', async () => {
       await open(initial);
       expect(control(hearing).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
@@ -521,19 +523,23 @@ describe('TaskJournalSettings', () => {
       expect(control(attendance).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
       choose(cancellation, paid);
+      expect(control(report).textContent).toContain(internal);
+      choose(report, paid);
       fireEvent.click(save());
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
       expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        courtHearingBillingClassification: 'internal', courtAttendanceBillingClassification: 'billable', cancelledTaskBillingClassification: 'billable',
+        courtHearingBillingClassification: 'internal', courtAttendanceBillingClassification: 'billable',
+        caseFinalReportBillingClassification: 'billable', cancelledTaskBillingClassification: 'billable',
         contractTaskBillingMode: 'allowFutureClassification', taskCardWindowMode: 'modern', executorCompletionAllowedUserIds: [7],
       }));
       expect(control(hearing).textContent).toContain(internal);
       expect(control(cancellation).textContent).toContain(paid);
+      expect(control(report).textContent).toContain(paid);
     });
 
     it('leaves missing and unknown server rules unset when saving unrelated changes', async () => {
       await open({ ...settings, cancelledTaskBillingClassification: 'future-policy' });
-      for (const label of [hearing, attendance, cancellation]) {
+      for (const label of [hearing, attendance, report, cancellation]) {
         expect(control(label).hasAttribute('disabled')).toBe(true);
         expect(control(label).textContent).toContain('Правило недоступно');
       }
@@ -544,6 +550,7 @@ describe('TaskJournalSettings', () => {
       expect(payload.contractTaskBillingMode).toBe('allowFutureClassification');
       expect(payload).not.toHaveProperty('courtHearingBillingClassification');
       expect(payload).not.toHaveProperty('courtAttendanceBillingClassification');
+      expect(payload).not.toHaveProperty('caseFinalReportBillingClassification');
       expect(payload).not.toHaveProperty('cancelledTaskBillingClassification');
     });
 
@@ -564,12 +571,14 @@ describe('TaskJournalSettings', () => {
       expect(apiMock.updateTaskJournalSettings.mock.calls[1][0]).not.toHaveProperty('cancelledTaskBillingClassification');
     });
 
-    it('retains both choices after a denied update and locks them during the request', async () => {
+    it('retains choices after a denied update and retries the selected report rule', async () => {
       await open(initial);
       let fail!: (error: Error) => void;
       apiMock.updateTaskJournalSettings.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
       choose(hearing, internal);
+      choose(report, paid);
       fireEvent.click(save());
+      expect(control(report).hasAttribute('disabled')).toBe(true);
       expect(control(cancellation).hasAttribute('disabled')).toBe(true);
       expect(control(hearing).hasAttribute('disabled')).toBe(true);
       await act(async () => { fail(new Error('HTTP 403: Настройки доступны администратору.')); });
@@ -577,7 +586,11 @@ describe('TaskJournalSettings', () => {
       expect(toastMock.success).not.toHaveBeenCalled();
       expect(control(hearing).textContent).toContain(internal);
       expect(control(cancellation).textContent).toContain(internal);
+      expect(control(report).textContent).toContain(paid);
       expect(save().disabled).toBe(false);
+      fireEvent.click(save());
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+      expect(apiMock.updateTaskJournalSettings.mock.calls[1][0].caseFinalReportBillingClassification).toBe('billable');
     });
 
     it('cannot overwrite stored settings with initial values after a failed load', async () => {

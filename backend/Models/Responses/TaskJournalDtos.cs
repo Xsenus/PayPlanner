@@ -381,6 +381,7 @@ public class TaskJournalSettingsDto
     public bool RequireContractOnTaskCreation { get; set; } = true;
     public string CourtHearingBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CourtAttendanceBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
+    public string CaseFinalReportBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CancelledTaskBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string ApprovalQuickActionMode { get; set; } = "completionButton";
     public bool CaseInactivityAutomationEnabled { get; set; } = true;

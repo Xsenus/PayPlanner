@@ -640,9 +640,10 @@ public class TasksController : ControllerBase
         }
         if (!TaskBillingDefaults.IsValidSetting(request.CourtHearingBillingClassification)
             || !TaskBillingDefaults.IsValidSetting(request.CourtAttendanceBillingClassification)
+            || !TaskBillingDefaults.IsValidSetting(request.CaseFinalReportBillingClassification)
             || !TaskBillingDefaults.IsValidSetting(request.CancelledTaskBillingClassification))
         {
-            return BadRequest(new { message = "Для заседаний и отменённых задач укажите платный или внутренний учёт." });
+            return BadRequest(new { message = "Для каждого правила учёта задач по делу выберите платную или внутреннюю задачу." });
         }
         var now = DateTime.UtcNow;
         var inactivityDays = Math.Clamp(request.CaseInactivityDays, 1, 365);
@@ -834,6 +835,8 @@ public class TasksController : ControllerBase
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
         if (request.CourtAttendanceBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtAttendanceKey, request.CourtAttendanceBillingClassification, now, ct);
+        if (request.CaseFinalReportBillingClassification is not null)
+            await UpsertSystemSettingAsync(TaskBillingDefaults.CaseFinalReportKey, request.CaseFinalReportBillingClassification, now, ct);
         if (request.CancelledTaskBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CancelledKey, request.CancelledTaskBillingClassification, now, ct);
         await UpsertSystemSettingAsync(RestrictExecutorEditingSettingKey, request.RestrictExecutorEditing ? "true" : "false", now, ct);
@@ -7673,6 +7676,7 @@ public class TasksController : ControllerBase
                 item.Key == RequireContractOnCreationKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
                 item.Key == TaskBillingDefaults.CourtAttendanceKey ||
+                item.Key == TaskBillingDefaults.CaseFinalReportKey ||
                 item.Key == TaskBillingDefaults.CancelledKey ||
                 item.Key == ApprovalQuickActionModeSettingKey ||
                 item.Key == TaskStickerStylesSettingKey ||
@@ -7768,6 +7772,7 @@ public class TasksController : ControllerBase
             RequireContractOnTaskCreation = ParseBoolSetting(settings.GetValueOrDefault(RequireContractOnCreationKey), true),
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
             CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
+            CaseFinalReportBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CaseFinalReportKey)),
             CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),
             ApprovalQuickActionMode = NormalizeApprovalQuickActionMode(settings.GetValueOrDefault(ApprovalQuickActionModeSettingKey)),
             CaseInactivityAutomationEnabled = ParseBoolSetting(settings.GetValueOrDefault(CaseInactivityAutomationEnabledSettingKey), true),

@@ -88,12 +88,17 @@ public static class ClientCaseFinalReportTaskService
             .Select(task => task.ClientCaseId!.Value)
             .Distinct()
             .ToListAsync(ct);
-        var existing = existingCaseIds.ToHashSet();
+        var missing = ids.Except(existingCaseIds).ToArray();
+        if (missing.Length == 0) return 0;
         var cases = await db.ClientCases
             .Include(item => item.Client)
             .Include(item => item.LegalEntity)
-            .Where(item => ids.Contains(item.Id))
+            .Where(item => missing.Contains(item.Id))
             .ToListAsync(ct);
+        var billingRule = await db.SystemSettings.AsNoTracking()
+            .Where(item => item.Key == TaskBillingDefaults.CaseFinalReportKey)
+            .Select(item => item.Value)
+            .SingleOrDefaultAsync(ct);
 
         var now = DateTime.UtcNow;
         var assigneeName = string.IsNullOrWhiteSpace(assignee.FullName) ? assignee.Email : assignee.FullName.Trim();
@@ -101,7 +106,6 @@ public static class ClientCaseFinalReportTaskService
         var created = 0;
         foreach (var clientCase in cases)
         {
-            if (!existing.Add(clientCase.Id)) continue;
             var ownerName = clientCase.Client?.Name
                 ?? clientCase.LegalEntity?.ShortName
                 ?? clientCase.LegalEntity?.FullName
@@ -152,6 +156,7 @@ public static class ClientCaseFinalReportTaskService
                 CreatedAt = now,
                 UpdatedAt = now,
             });
+            TaskBillingDefaults.ApplyNewCaseFinalReport(task, billingRule, now);
             db.TaskJournalItems.Add(task);
             created++;
         }

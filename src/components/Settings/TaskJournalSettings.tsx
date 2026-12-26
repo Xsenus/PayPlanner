@@ -29,6 +29,7 @@ const DEFAULT_ESCALATION: TaskOverdueEscalationSettings = { enabled: false, reci
 const CASE_BILLING_RULES = [
   { key: 'courtHearingBillingClassification', label: 'При подготовке и ручном создании задачи «Судебное заседание»' },
   { key: 'courtAttendanceBillingClassification', label: 'При создании задачи на участие в заседании' },
+  { key: 'caseFinalReportBillingClassification', label: 'При создании задачи на итоговый отчёт по делу' },
   { key: 'cancelledTaskBillingClassification', label: 'При отмене задачи' },
 ] as const;
 
@@ -638,7 +639,8 @@ export function TaskJournalSettings({
               </label>
             ))}
           </div>
-          <p className="mt-2 text-xs text-gray-600">Правила применяются, только если вид учёта ещё не выбран и у задачи нет финансовых связей. Ручной выбор имеет приоритет.</p>
+          <p className="mt-2 text-xs text-gray-600">По умолчанию при закрытии дела задача на итоговый отчёт создаётся как внутренняя (неоплачиваемая).</p>
+          <p className="mt-1 text-xs text-gray-600">Правила применяются, только если вид учёта ещё не выбран и у задачи нет финансовых связей. Ручной выбор имеет приоритет.</p>
           <p className="mt-1 text-xs text-gray-600">Сохранение настроек не пересчитывает существующие задачи и не создаёт счета.</p>
         </section>
 

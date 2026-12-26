@@ -2345,13 +2345,17 @@ export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassi
 interface CaseTaskBillingSettings {
   courtHearingBillingClassification?: 'billable' | 'internal';
   courtAttendanceBillingClassification?: 'billable' | 'internal';
+  caseFinalReportBillingClassification?: 'billable' | 'internal';
   cancelledTaskBillingClassification?: 'billable' | 'internal';
 }
 
 // An omitted setting leaves the stored rule untouched on older or newer servers.
 function knownCaseTaskBillingSettings<T extends CaseTaskBillingSettings>(settings: T): T {
   const result = { ...settings };
-  for (const key of ['courtHearingBillingClassification', 'courtAttendanceBillingClassification', 'cancelledTaskBillingClassification'] as const) {
+  for (const key of [
+    'courtHearingBillingClassification', 'courtAttendanceBillingClassification',
+    'caseFinalReportBillingClassification', 'cancelledTaskBillingClassification',
+  ] as const) {
     if (result[key] !== 'billable' && result[key] !== 'internal') delete result[key];
   }
   return result;
