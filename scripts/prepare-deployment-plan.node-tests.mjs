@@ -9,7 +9,7 @@ import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevis
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -661,6 +661,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.993', release993InstalledRevision, '1.14.994', '2026-12-21-payplanner-court-automation', 4, 274],
   ['1.14.994', release994InstalledRevision, '1.14.995', '2026-12-21-payplanner-schedule-invoice', 5, 274],
   ['1.14.995', release995InstalledRevision, '1.14.996', '2026-12-22-payplanner-court-assignment', 7, 274],
+  ['1.14.996', release996InstalledRevision, '1.14.997', '2026-12-26-payplanner-installment-update', 1, 274],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -931,8 +932,13 @@ test('1.14.995 preserves the installed migration rows and appends only the sched
 });
 
 test('1.14.996 preserves the installed migration rows and appends only the court assignment release', () => {
-  checkReleaseWithoutMigration('1.14.995', '1.14.994', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.995', '1.14.994', catalogStartingAt('2026-12-22-payplanner-court-assignment'),
     catalogStartingAt('2026-12-21-payplanner-schedule-invoice'));
+});
+
+test('1.14.997 preserves the installed migration rows and appends only the installment update release', () => {
+  checkReleaseWithoutMigration('1.14.996', '1.14.995', readFileSync(resolve('backend/AppReleases/releases.json')),
+    catalogStartingAt('2026-12-22-payplanner-court-assignment'));
 });
 
 function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) {

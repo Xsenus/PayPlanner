@@ -15,7 +15,7 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public class InvoicesControllerCrudTests
+public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
     private const string InvoiceMaxClientCasesSettingKey = "invoices.rules.maxClientCasesPerInvoice";
     private const string InvoiceMaxActsSettingKey = "invoices.rules.maxActsPerInvoice";
@@ -3326,6 +3326,135 @@ public class InvoicesControllerCrudTests
         Assert.Equal(legalEntityId, linkedAct.LegalEntityId);
         Assert.Equal(createdDto.Id, linkedAct.InvoiceId);
         Assert.Equal("INV-LEGAL-CASCADE", linkedAct.InvoiceNumber);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Save_RejectsAutomaticScheduleCalculatedForAnotherInvoiceAmount(bool update)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Schedule Editor", roleName: "admin");
+        var client = await CreateClientAsync(db, "Schedule Client");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 12, 25);
+        var plan = CreateInstallmentPlanRequest(90_000m, date, date, date.AddMonths(1), date.AddMonths(2));
+        var request = CreateRequest("INV-STALE-PLAN", client, date, 50_000m);
+        request.InstallmentPlan = plan;
+        if (!update)
+        {
+            Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+            Assert.Empty(await db.Invoices.AsNoTracking().ToListAsync());
+            Assert.Empty(await db.Payments.AsNoTracking().ToListAsync());
+            return;
+        }
+
+        var initial = CreateRequest(request.Number, client, date, 90_000m);
+        initial.InstallmentPlan = plan;
+        var created = await controller.Create(initial, CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+        var before = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId!.Value, invoice.Id);
+        request.ReplaceInstallmentPlan = true;
+        Assert.IsType<BadRequestObjectResult>((await controller.Update(invoice.Id, request, CancellationToken.None)).Result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(90_000m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == invoice.Id)).Amount);
+        var after = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId.Value, invoice.Id);
+        Assert.Equal(before.Select(row => (row.Id, row.Amount, row.PlannedDate)),
+            after.Select(row => (row.Id, row.Amount, row.PlannedDate)));
+    }
+
+    [Fact]
+    public async Task Create_AutomaticScheduleChecksInvoiceTotalBeforeAdvanceAndInterest()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Schedule Editor", roleName: "admin");
+        var client = await CreateClientAsync(db, "Schedule Client");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 12, 25);
+        var request = CreateRequest("INV-ADVANCE", client, date, 90_000m);
+        var plan = CreateInstallmentPlanRequest(request.Amount, date, date.AddMonths(1));
+        plan.DownPayment = 10_000m;
+        plan.AnnualRate = 12m;
+        plan.LoanAmount = plan.Items[0].Principal = 80_000m;
+        plan.Overpay = plan.Items[0].Interest = 800m;
+        plan.ToPay = 90_800m;
+        plan.BaseMonthlyPayment = plan.RoundedMonthlyPayment = plan.Items[0].Payment = 80_800m;
+        request.InstallmentPlan = plan;
+
+        var created = await controller.Create(request, CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+        var rows = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId!.Value, invoice.Id);
+        Assert.Equal(80_800m, Assert.Single(rows).Amount);
+        Assert.Equal(90_000m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == invoice.Id)).Amount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Update_ShortensUnpaidScheduleAndChangesInvoiceAmountInOneSave(bool postgres)
+    {
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
+        await using var db = lease is null ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(lease.ConnectionString).Options);
+        var actor = await CreateUserAsync(db, "Invoice Editor", roleName: "admin");
+        var client = await CreateClientAsync(db, "Schedule Client");
+        var caseId = await CreateClientCaseAsync(db, client, "Schedule Case");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 12, 25);
+        UpsertInvoiceRequest Schedule(int months)
+        {
+            var amount = 15_000m * months;
+            var request = CreateRequest("INV-RESCHEDULE", client, date, amount);
+            request.ClientCaseIds = [caseId];
+            request.ResponsibleIds = [actor];
+            request.LineItems = [new() { Name = "Service", Quantity = 1, Unit = "шт", Price = amount }];
+            request.InstallmentPlan = CreateInstallmentPlanRequest(amount, date,
+                Enumerable.Range(0, months).Select(date.AddMonths).ToArray());
+            request.DueDate = request.InstallmentPlan.Items[^1].Date;
+            return request;
+        }
+
+        var created = await controller.Create(Schedule(20), CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        db.ChangeTracker.Clear();
+        var before = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId!.Value, invoice.Id);
+        Assert.Equal(20, before.Count);
+        var edit = Schedule(10);
+        edit.ReplaceInstallmentPlan = true;
+        edit.ExpectedInstallmentPayments = before.Select(row => new InvoiceInstallmentPaymentSnapshot(
+            row.Id, DateOnly.FromDateTime(row.Date), DateOnly.FromDateTime(row.PlannedDate),
+            row.Amount, row.PaidAmount, row.IsPaid, row.Status, null, null)).ToList();
+
+        var original = edit.ExpectedInstallmentPayments[^1];
+        edit.ExpectedInstallmentPayments[^1] = original with { PlannedDate = original.PlannedDate.AddDays(1) };
+        var stale = await controller.Update(invoice.Id, edit, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(stale.Result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(300_000m, (await db.Payments.AsNoTracking().SingleAsync(row => row.Id == invoice.Id)).Amount);
+        Assert.Equal(20, (await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId.Value, invoice.Id)).Count);
+
+        edit.ExpectedInstallmentPayments[^1] = original;
+        var saved = await controller.Update(invoice.Id, edit, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(saved.Result);
+        db.ChangeTracker.Clear();
+        var current = await db.Payments.Include(row => row.InvoiceLineItems).SingleAsync(row => row.Id == invoice.Id);
+        Assert.Equal(150_000m, current.Amount);
+        Assert.Equal(150_000m, Assert.Single(current.InvoiceLineItems).Price);
+        Assert.Equal(date.AddMonths(9), current.PlannedDate);
+        var after = await LoadInstallmentPaymentsAsync(db, invoice.InvoiceEntityId.Value, invoice.Id);
+        Assert.Equal(before.Take(10).Select(row => row.Id), after.Select(row => row.Id));
+        Assert.Equal(edit.InstallmentPlan!.Items.Select(item => item.Date), after.Select(row => row.PlannedDate));
+        Assert.Equal(current.Amount, after.Sum(row => row.Amount));
+        Assert.All(after, row =>
+        {
+            Assert.Equal(15_000m, row.Amount);
+            Assert.Equal(0m, row.PaidAmount);
+            Assert.Equal(caseId, row.ClientCaseId);
+        });
     }
 
     [Fact]
