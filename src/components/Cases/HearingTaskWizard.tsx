@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CalendarCheck2, X } from 'lucide-react';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
@@ -71,10 +71,14 @@ export function HearingTaskWizard(props: Props) {
   const close = () => { if (!owner.busy) setShown(false); };
   const keyDown = useModalFocusTrap(panel, open, close);
 
-  useEffect(() => {
+  // Clear the previous review before the dialog can receive its first click.
+  useLayoutEffect(() => {
     setPicker(null);
     setEmployees([]);
     setEmployeeError(false);
+  }, [open, canWrite, data, capture]);
+
+  useEffect(() => {
     if (!open || !canWrite || !(data?.canSetDefault || data?.items.some(row => row.assignmentVersion || row.canCreate && data.canAssignOnCreate))) return;
     const controller = new AbortController();
     const token = capture();
