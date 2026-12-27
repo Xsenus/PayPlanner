@@ -1,3 +1,10 @@
+import { buildCaseFinanceCsv } from '../../utils/caseFinanceCsv';
+import {
+  type CaseFinanceFilters, filterCaseFinance, financePaymentDescription, formatDocumentKind, formatFinanceStatus,
+  formatFinanceType, getPaymentCalendarDate,
+} from '../../utils/caseFinanceFilters';
+import { downloadCsv } from '../../utils/csv';
+import { sumLineAmounts } from '../../utils/lineItemMoney';
 import { normalizeCourtSearch, parseJudicialUid } from '../../utils/courtSearch';
 import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
@@ -139,6 +146,7 @@ interface CaseDetailPageProps {
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
+  canExportPayments?: boolean;
   canViewTasks?: boolean;
   taskAccessKey?: string;
   caseAccessKey?: string;
@@ -765,41 +773,6 @@ function buildWorkOrderItemPayload(draft: WorkOrderItemDraft) {
   };
 }
 
-const PAYMENT_STATUS_LABELS: Record<string, string> = {
-  Pending: 'Ожидает',
-  Completed: 'Оплачен',
-  Overdue: 'Просрочен',
-  Processing: 'В обработке',
-  Cancelled: 'Отменен',
-  ClosedByTermination: 'Закрыт сторно',
-};
-
-const PAYMENT_TYPE_LABELS: Record<string, string> = {
-  Income: 'Доход',
-  Expense: 'Расход',
-};
-
-const DOCUMENT_KIND_LABELS: Record<string, string> = {
-  Invoice: 'Счет',
-  Accrual: 'Начисление',
-  Payment: 'Оплата',
-};
-
-function formatFinanceStatus(value?: string | null) {
-  if (!value) return '—';
-  return PAYMENT_STATUS_LABELS[value] ?? value;
-}
-
-function formatFinanceType(value?: string | null) {
-  if (!value) return '—';
-  return PAYMENT_TYPE_LABELS[value] ?? value;
-}
-
-function formatDocumentKind(value?: string | null) {
-  if (!value) return 'Документ';
-  return DOCUMENT_KIND_LABELS[value] ?? value;
-}
-
 type CaseFinancePayment = ClientCaseFinanceDetail['payments'][number];
 type CaseFinanceRead =
   | { status: 'ready'; detail: ClientCaseFinanceDetail }
@@ -838,10 +811,6 @@ const PAYMENT_CALENDAR_CLASSES: Record<PaymentCalendarState, string> = {
   reversed: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
-function getPaymentCalendarDate(payment: CaseFinancePayment) {
-  return payment.plannedDate || payment.date || payment.paidDate || '';
-}
-
 function getPaymentCalendarState(payment: CaseFinancePayment): PaymentCalendarState {
   if (payment.status === 'ClosedByTermination') {
     return 'reversed';
@@ -874,15 +843,6 @@ function isCurrentFinanceCalendar({ payments, calendar }: ClientCaseFinanceDetai
     && calendar.overdueCount === counts.overdue && calendar.cancelledCount === counts.cancelled;
 }
 
-function getPaymentCalendarMonthKey(payment: CaseFinancePayment) {
-  const date = new Date(getPaymentCalendarDate(payment));
-  if (Number.isNaN(date.getTime())) {
-    return 'unknown';
-  }
-
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-}
-
 function getPaymentCalendarMonthLabel(key: string) {
   if (key === 'unknown') {
     return 'Без даты';
@@ -893,11 +853,15 @@ function getPaymentCalendarMonthLabel(key: string) {
   return new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(date);
 }
 
+function sumCalendarMoney(payments: CaseFinancePayment[], field: 'amount' | 'paidAmount' | 'outstandingAmount') {
+  return sumLineAmounts(payments.map(payment => payment[field]), true);
+}
+
 function groupPaymentCalendar(payments: CaseFinancePayment[]) {
   const groups = new Map<string, CaseFinancePayment[]>();
 
   payments.forEach((payment) => {
-    const key = getPaymentCalendarMonthKey(payment);
+    const key = getPaymentCalendarDate(payment).slice(0, 7) || 'unknown';
     const group = groups.get(key);
     if (group) group.push(payment);
     else groups.set(key, [payment]);
@@ -907,9 +871,9 @@ function groupPaymentCalendar(payments: CaseFinancePayment[]) {
     key,
     label: getPaymentCalendarMonthLabel(key),
     items,
-    total: items.reduce((sum, payment) => sum + payment.amount, 0),
-    paid: items.reduce((sum, payment) => sum + payment.paidAmount, 0),
-    outstanding: items.reduce((sum, payment) => sum + payment.outstandingAmount, 0),
+    total: sumCalendarMoney(items, 'amount'),
+    paid: sumCalendarMoney(items, 'paidAmount'),
+    outstanding: sumCalendarMoney(items, 'outstandingAmount'),
     overdueCount: items.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length,
   }));
 }
@@ -1722,7 +1686,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const markedViewedCaseIdRef = viewed.current.marker;
   const accessScope = JSON.stringify([props.caseId, props.caseAccessKey, props.taskAccessKey,
     user?.id, user?.role?.id, user?.departmentId, user?.department,
-    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
+    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canExportPayments ?? false, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
     props.canBindYandexDiskFolder ?? false, session, explicitAccessRevision]);
@@ -1771,6 +1735,7 @@ function CaseDetailScreen({
   canEdit = true,
   canDelete = true,
   canViewFinance = true,
+  canExportPayments = false,
   canViewTasks = true,
   taskAccessKey = 'default',
   canCreateTasks = true,
@@ -5773,6 +5738,8 @@ function CaseDetailScreen({
             <FinancePanel
               caseItem={caseItem}
               read={financeRead}
+              canExportPayments={canUseFinance && canExportPayments}
+              canExportNow={() => Boolean(captureScreen())}
               onRetry={() => setFinanceReadAttempt(value => value + 1)}
               onOpenFinance={canUseFinance ? onOpenFinance : undefined}
               onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
@@ -7503,14 +7470,21 @@ function WorkOrderTextInput({
   );
 }
 
+type FinanceExportAccess = {
+  canExportPayments: boolean;
+  canExportNow: () => boolean;
+};
+
 function FinancePanel({
   caseItem,
   read,
+  canExportPayments,
+  canExportNow,
   onRetry,
   onOpenFinance,
   onCreateInvoice,
   onCreatePayment,
-}: {
+}: FinanceExportAccess & {
   caseItem: ClientCase;
   read: CaseFinanceRead | null;
   onRetry: () => void;
@@ -7557,7 +7531,7 @@ function FinancePanel({
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
         </div>
       ) : read.status === 'ready' ? (
-        <FinanceDetails detail={read.detail} />
+        <FinanceDetails detail={read.detail} canExportPayments={canExportPayments} canExportNow={canExportNow} />
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (
@@ -7577,17 +7551,20 @@ function FinancePanel({
 const FINANCE_PAGE_SIZES = [12, 24, 48];
 const CALENDAR_MONTH_PAGE_SIZES = [8, 12, 24];
 
-function FinancePages<T>({ items, label, unit, sizes = FINANCE_PAGE_SIZES, children }: {
+function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZES, children }: {
   items: T[];
+  filters: CaseFinanceFilters;
   label: string;
   unit: string;
   sizes?: number[];
   children: (item: T) => ReactNode;
 }) {
   const [pageSize, setPageSize] = useState(sizes[0]);
-  const [page, setPage] = useState(1);
+  // All lists restart together on a new selection, keeping their individual page sizes.
+  const [position, setPosition] = useState({ filters, page: 1 });
+  const setPage = (page: number) => setPosition({ filters, page });
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-  const currentPage = Math.min(page, totalPages);
+  const currentPage = position.filters === filters ? Math.min(position.page, totalPages) : 1;
   const start = (currentPage - 1) * pageSize;
 
   return (
@@ -7614,24 +7591,27 @@ function FinancePages<T>({ items, label, unit, sizes = FINANCE_PAGE_SIZES, child
   );
 }
 
-function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
-  const { totals, invoices, payments, contracts, calendar: calendarSummary } = detail;
+// Same bound as the payment journal. Never silently truncate a selection.
+const MAX_PAYMENT_EXPORT_ROWS = 5000;
+
+function FinanceDetails({ detail, canExportPayments, canExportNow }: FinanceExportAccess & { detail: ClientCaseFinanceDetail }) {
+  const { totals } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
-  const calendarPayments = [...payments].sort((left, right) => {
-    const leftTime = Date.parse(left.plannedDate || left.date);
-    const rightTime = Date.parse(right.plannedDate || right.date);
-    return (Number.isFinite(leftTime) ? leftTime : 0) - (Number.isFinite(rightTime) ? rightTime : 0);
-  });
-  const paymentCalendarGroups = groupPaymentCalendar(calendarPayments);
-  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
-  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
-  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? calendarPayments
-    .filter((payment) => getPaymentCalendarState(payment) === 'overdue')
-    .reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const paymentCalendarNextDate = calendarSummary?.nextPaymentDate ?? calendarPayments
-    .find((payment) => getPaymentCalendarState(payment) === 'planned')
-    ?.plannedDate;
+  const [filters, setFilters] = useState<CaseFinanceFilters>({ search: '', from: '', to: '' });
+  const selection = useMemo(() => filterCaseFinance(detail, filters), [detail, filters]);
+  const { active, invalid, contracts, invoices, payments } = selection;
+  const [failedExport, setFailedExport] = useState<CaseFinanceFilters | null>(null);
+  const tooManyPayments = payments.length > MAX_PAYMENT_EXPORT_ROWS;
+  const exportEnabled = canExportPayments && payments.length > 0 && !tooManyPayments && !invalid;
+  const exportPayments = () => {
+    if (!exportEnabled || !canExportNow()) return;
+    try {
+      downloadCsv(`case-${detail.caseId}-payments.csv`, buildCaseFinanceCsv(payments));
+      setFailedExport(null);
+    } catch {
+      setFailedExport(filters);
+    }
+  };
 
   return (
     <>
@@ -7641,22 +7621,99 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
         </div>
       ) : null}
 
+      <h3 className="text-sm font-semibold text-slate-800">Итоги по всему делу</h3>
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard label="Гонорар" value={formatMoney(totals.feeAmount)} />
-        <SummaryCard label="Счета" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
+        <SummaryCard label="Доходы" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
         <SummaryCard label="Оплачено" value={formatMoney(totals.incomePaid)} tone="emerald" />
         <SummaryCard label="Долг" value={formatMoney(totals.outstandingBalance)} tone={totals.outstandingBalance > 0 ? 'rose' : 'emerald'} />
         <SummaryCard label="Расходы" value={`${formatMoney(totals.expenseTotal)} · ${totals.expenseCount} шт.`} />
-        <SummaryCard label="Расходы оплачено" value={formatMoney(totals.expensePaid)} />
-        <SummaryCard label="Расходы долг" value={formatMoney(totals.expenseOutstanding)} tone={totals.expenseOutstanding > 0 ? 'amber' : 'emerald'} />
+        <SummaryCard label="Оплачено расходов" value={formatMoney(totals.expensePaid)} />
+        <SummaryCard label="Остаток расходов" value={formatMoney(totals.expenseOutstanding)} tone={totals.expenseOutstanding > 0 ? 'amber' : 'emerald'} />
         <SummaryCard label="Маржа" value={formatMoney(totals.paidMargin)} tone={totals.paidMargin >= 0 ? 'emerald' : 'rose'} />
       </div>
 
+      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_10rem_10rem]">
+          <label className="col-span-2 min-w-0 text-xs font-medium text-slate-600 lg:col-span-1">
+            Поиск по финансам
+            <input type="search" value={filters.search} placeholder="Номер, название, назначение или статус"
+              onChange={event => setFilters({ ...filters, search: event.target.value })}
+              className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-200 px-3 text-sm" />
+          </label>
+          <label className="min-w-0 text-xs font-medium text-slate-600">Период с
+            <SystemDateInput type="date" aria-label="Период с" value={filters.from} className="mt-1 w-full"
+              onChange={event => setFilters({ ...filters, from: event.target.value })} />
+          </label>
+          <label className="min-w-0 text-xs font-medium text-slate-600">Период по
+            <SystemDateInput type="date" aria-label="Период по" value={filters.to} className="mt-1 w-full"
+              onChange={event => setFilters({ ...filters, to: event.target.value })} />
+          </label>
+        </div>
+        <p className="text-xs text-slate-500">
+          Период включает обе даты. Для договоров и счетов учитывается дата документа, для платежей и календаря — плановая дата или дата документа, если плановой нет.
+          Итоги по всему делу не меняются.
+        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {invalid ? (
+            <p role="alert" className="text-sm text-rose-700">Дата начала периода позже даты окончания.</p>
+          ) : (
+            <p role="status" className="text-sm font-medium text-slate-700">
+              Договоров {contracts.length} · Счетов {invoices.length} · Платежей {payments.length}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={!active && !filters.search}
+              onClick={() => setFilters({ search: '', from: '', to: '' })}
+              className="rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:text-slate-400">
+              Сбросить фильтры
+            </button>
+            {canExportPayments && (
+              <button type="button" disabled={!exportEnabled} onClick={exportPayments}
+                className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+                <Download aria-hidden="true" className="h-4 w-4" /> Платежи в CSV
+              </button>
+            )}
+          </div>
+        </div>
+        {failedExport === filters && (
+          <p role="alert" className="text-sm text-rose-700">Не удалось скачать платежи. Попробуйте ещё раз.</p>
+        )}
+        {canExportPayments && tooManyPayments && (
+          <p className="text-sm text-amber-800">Для выгрузки выберите не более 5 000 платежей. Уточните поиск или период.</p>
+        )}
+      </div>
+      {!invalid && <FinanceResults detail={detail} selection={selection} filters={filters} />}
+    </>
+  );
+}
+
+function FinanceResults({ detail, selection, filters }: {
+  detail: ClientCaseFinanceDetail;
+  selection: ReturnType<typeof filterCaseFinance>;
+  filters: CaseFinanceFilters;
+}) {
+  const { contracts, invoices, payments, active } = selection;
+  const restricted = detail.hasCompletePaymentVisibility === false;
+  const calendarSummary = active ? null : detail.calendar;
+  const calendarPayments = useMemo(() => [...payments].sort((left, right) =>
+    getPaymentCalendarDate(left).localeCompare(getPaymentCalendarDate(right))), [payments]);
+  const paymentCalendarGroups = useMemo(() => groupPaymentCalendar(calendarPayments), [calendarPayments]);
+  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? sumCalendarMoney(payments, 'amount');
+  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? sumCalendarMoney(payments, 'paidAmount');
+  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? sumCalendarMoney(payments, 'outstandingAmount');
+  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? sumCalendarMoney(
+    payments.filter(payment => getPaymentCalendarState(payment) === 'overdue'), 'outstandingAmount');
+  const nextPayment = calendarPayments.find(payment => getPaymentCalendarState(payment) === 'planned' && getPaymentCalendarDate(payment));
+  const paymentCalendarNextDate = calendarSummary?.nextPaymentDate ?? (nextPayment && getPaymentCalendarDate(nextPayment));
+
+  return (
+    <>
       <div className="grid gap-3 xl:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
-          {contracts.length === 0 ? <FinanceEmpty label="Доступные вам договоры по делу не найдены." /> : null}
-          <FinancePages items={contracts} label="Страницы договоров" unit="Договоров">
+          {contracts.length === 0 ? <FinanceEmpty label={active && detail.contracts.length ? 'Нет договоров по выбранным условиям.' : 'Доступные вам договоры по делу не найдены.'} /> : null}
+          <FinancePages filters={filters} items={contracts} label="Страницы договоров" unit="Договоров">
             {contract => (
               <a key={contract.id} href={`/contracts/${contract.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
@@ -7674,8 +7731,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
 
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
-          {invoices.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
-          <FinancePages items={invoices} label="Страницы счетов" unit="Счетов">
+          {invoices.length === 0 ? <FinanceEmpty label={active && detail.invoices.length ? 'Нет счетов по выбранным условиям.' : restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
+          <FinancePages filters={filters} items={invoices} label="Страницы счетов" unit="Счетов">
             {invoice => (
               <a key={`${invoice.id}-${invoice.number}`} href={`/invoices/${invoice.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
@@ -7699,19 +7756,20 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
       <div className="grid gap-3 xl:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
-          {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <FinancePages items={payments} label="Страницы платежей" unit="Платежей">
+          {payments.length === 0 ? <FinanceEmpty label={active && detail.payments.length ? 'Нет платежей по выбранным условиям.' : restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
+          <FinancePages filters={filters} items={payments} label="Страницы платежей" unit="Платежей">
             {payment => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="font-semibold text-slate-900">{formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}</div>
-                    <div className="mt-1 text-sm text-slate-600">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
+                    <div className="mt-1 text-sm text-slate-600">{financePaymentDescription(payment)}</div>
                   </div>
                   <FinanceBadge label={formatFinanceStatus(payment.status)} />
                 </div>
                 <div className="mt-2 text-xs text-slate-500">
                   {toRuDate(payment.date)} · {formatMoney(payment.amount)}
+                  {getPaymentCalendarDate(payment) !== toDateInputValue(payment.date) ? ` · план на ${toRuDate(getPaymentCalendarDate(payment))}` : ''}
                   {payment.paymentSourceName ? ` · ${payment.paymentSourceName}` : ''}
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
                 </div>
@@ -7724,9 +7782,9 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Календарь оплат</h3>
-              <div className="mt-1 text-sm text-slate-500">Плановые и фактические оплаты по делу, сгруппированные по месяцам.</div>
+              <div className="mt-1 text-sm text-slate-500">{active ? 'Суммы по найденным платежам со всех страниц.' : 'Плановые и фактические оплаты по делу, сгруппированные по месяцам.'}</div>
             </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{calendarPayments.length} платежей</span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{formatRussianCount(calendarPayments.length, ['платёж', 'платежа', 'платежей'])}</span>
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-3">
             <FinanceMiniStat label="План оплат" value={formatMoney(paymentCalendarPlanTotal)} />
@@ -7739,8 +7797,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
             <FinanceMiniStat label="Просроченные" value={`${calendarSummary?.overdueCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length}`} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
-          <FinancePages items={paymentCalendarGroups} label="Страницы календаря оплат" unit="Месяцев" sizes={CALENDAR_MONTH_PAGE_SIZES}>
+          {calendarPayments.length === 0 ? <FinanceEmpty label={active && detail.payments.length ? 'Нет дат по выбранным условиям.' : restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
+          <FinancePages filters={filters} items={paymentCalendarGroups} label="Страницы календаря оплат" unit="Месяцев" sizes={CALENDAR_MONTH_PAGE_SIZES}>
             {group => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2">
@@ -7761,7 +7819,7 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                         {payment.paidDate ? <div className="mt-1 text-xs text-slate-500">Факт: {toRuDate(payment.paidDate)}</div> : null}
                       </div>
                       <div className="min-w-0">
-                        <div className="font-medium text-slate-700">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
+                        <div className="font-medium text-slate-700">{financePaymentDescription(payment)}</div>
                         <div className="mt-1 text-xs text-slate-500">
                           {formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}
                           {payment.invoiceNumber ? ` · счет №${payment.invoiceNumber}` : ''}
