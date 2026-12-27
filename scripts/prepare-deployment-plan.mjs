@@ -48,6 +48,13 @@ export const release993InstalledRevision = '6917f53b1bb7dfaf4c37f5022e500215901e
 export const release994InstalledRevision = 'fc809afec7489199ee8e3551732490f2bfe73b1e';
 export const release995InstalledRevision = '1bf2edb90dce31347de9197b9aac94444fb44c55';
 export const release996InstalledRevision = 'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d';
+export const correctionMigrations = [
+  '20261226111501_AddPaymentContractCorrectionsPostgreSql',
+  '20261226133001_AddInvoiceServiceChangesPostgreSql',
+  '20261227010001_AddPaymentServiceCorrectionsPostgreSql',
+].join('+');
+const correctionsCatalogSha = '6ebfb204833a9e852a6ad60a7b5c3a771ca5e823373b9c494e3d56736adec843';
+const correctionsReviewSha = 'c1d718ccf3b650f1221f7b3494049efa249aa6726dd44609628261342908feae';
 export const securityCenterMigration = '20261214080905_AddSecurityCenterPostgreSql';
 const securityCenterInstalledSha = 'bffca6b270a357e4d2cefa030ea3fde613b8346ca08056a998abfb9c86f2eedc';
 const securityCenterBaselineSha = '747e56c98bb625e010b04cee911af19ea0ec8044d4eaf113a4637a96c5336ddc';
@@ -158,22 +165,29 @@ export function validateReviewedBaseline(baseline, root) {
   const reviewedInstalled = andreyInstalledBaselines.get(baseline.previousRevision);
   const caseWorkflow = baseline.previousRevision === release972InstalledRevision
     && baseline.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+');
-  if (reviewedInstalled && !caseWorkflow) {
+  const corrections = baseline.expectedMigration === correctionMigrations;
+  if (corrections) {
+    assert.equal(baseline.previousRevision, release996InstalledRevision, 'Unexpected corrections source revision');
+    assert.equal(baseline.expectedBaselineMigrationRows.length, 274);
+    assert.equal(baseline.expectedReleaseCatalogSha256, correctionsCatalogSha);
+    assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1000', '1.14.999', '1.14.998', '1.14.997']);
+  }
+  if (reviewedInstalled && !caseWorkflow && !corrections) {
     assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
     return;
   }
-  if (securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
+  if (corrections || securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
     const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
-    const profile = securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
+    const profile = corrections ? 'corrections' : securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
     const reviewPath = join(root, `scripts/deploy-${profile}-review.json`);
     const reviewBytes = readFileSync(reviewPath);
     assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
     const review = JSON.parse(reviewBytes.toString('utf8'));
-    const expectedReview = securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
+    const expectedReview = corrections ? correctionsReviewSha : securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
     assert.equal(canonicalHash(review), expectedReview, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
+    assert.equal(review.migrationIds.length, corrections ? 3 : securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
     const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);
@@ -181,13 +195,16 @@ export function validateReviewedBaseline(baseline, root) {
     assert.equal(sha256(deltaBytes), fileHash(deltaPath), 'Reviewed unified schema changed while reading');
     assert.equal(sha256(Buffer.from(deltaBytes.toString('utf8').replaceAll('\r\n', '\n'))), review.schemaDeltaFileSha256,
       'Reviewed unified schema fixture changed');
-    if (securityCenter) {
-      assert.deepEqual(review.migrationIds, [securityCenterMigration]);
+    if (securityCenter || corrections) {
+      assert.deepEqual(review.migrationIds, corrections ? correctionMigrations.split('+') : [securityCenterMigration]);
+      assert.equal(review.postgresVersion, '180006');
       const delta = JSON.parse(deltaBytes.toString('utf8'));
-      assert.deepEqual(delta.migrations.added.map(row => row.MigrationId), [securityCenterMigration]);
+      assert.deepEqual(delta.migrations.added.map(row => row.MigrationId), review.migrationIds);
       for (const change of Object.values(delta)) assert.deepEqual(change.removed, [], 'Only additive schema changes permitted');
-      assert.ok(Object.hasOwn(review.migrationSourceFiles,
-        `backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${securityCenterMigration}.cs`));
+      for (const id of review.migrationIds) {
+        assert.ok(Object.hasOwn(review.migrationSourceFiles,
+          `backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${id}.cs`));
+      }
     }
     for (const [source, expected] of Object.entries(review.migrationSourceFiles)) {
       safeRelativePath(source);
@@ -335,6 +352,11 @@ export function createPlan({ root, archive, revision, operator, env = process.en
     // Never fall back to the installed-only evidence: 1.14.979 needs its migration.
     baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-security-center.json'), 'utf8'));
     assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
+  } else if (operator.expectedPreviousRevision === release996InstalledRevision
+      && existsSync(candidateCatalog) && fileHash(candidateCatalog) === correctionsCatalogSha) {
+    baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-corrections.json'), 'utf8'));
+    assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
+    assert.equal(baseline.expectedMigration, correctionMigrations, 'Exact corrections migration set required');
   } else if (installed) {
     const useWorkflow = operator.expectedPreviousRevision === release972InstalledRevision
       && existsSync(candidateCatalog) && fileHash(candidateCatalog) === caseWorkflowCatalogSha;

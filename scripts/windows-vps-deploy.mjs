@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import { audit976InstalledRevision, caseWorkflowFirstMigration, createPlan, fileHash, isAndreyInstalledRevision,
+import { audit976InstalledRevision, caseWorkflowFirstMigration, correctionMigrations, createPlan, fileHash, isAndreyInstalledRevision,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
   release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
@@ -50,6 +50,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.995-installed.json',
   'deployment-baseline-1.14.996-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
+  'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
   'deploy-stopped-delta.py', 'deploy-stopped-delta.test.py',
   'deploy-history-source-proof.py', 'deploy-stopped-source-proof.py',
@@ -365,7 +366,16 @@ export async function deploy(config, options = {}) {
           prepared.plan.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+')) {
         controlFiles.push('deploy-case-workflow-review.json', 'deploy-case-workflow-delta.json');
       }
-      if (prepared.plan.previousRevision === release978InstalledRevision || prepared.plan.expectedMigration === securityCenterMigration) {
+      // The same installed revision also has a historical, migration-free 1.14.997 plan.
+      const corrections = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-corrections.json')));
+      if (prepared.plan.expectedReleaseCatalogSha256 === corrections.expectedReleaseCatalogSha256 ||
+          prepared.plan.expectedMigration === correctionMigrations) {
+        assert.equal(prepared.plan.previousRevision, release996InstalledRevision, 'Corrections require installed 1.14.996');
+        assert.equal(prepared.plan.expectedMigration, correctionMigrations, 'Exact corrections migrations required');
+        assert.equal(prepared.plan.expectedReleaseCatalogSha256, corrections.expectedReleaseCatalogSha256, 'Corrections catalog differs');
+        controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
+          'deploy-corrections-review.json', 'deploy-corrections-delta.json');
+      } else if (prepared.plan.previousRevision === release978InstalledRevision || prepared.plan.expectedMigration === securityCenterMigration) {
         assert.equal(prepared.plan.previousRevision, release978InstalledRevision);
         assert.equal(prepared.plan.expectedMigration, securityCenterMigration);
         controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json');

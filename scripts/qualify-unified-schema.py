@@ -54,7 +54,8 @@ def measure(name, prior=None, source=baseline):
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(proof, "subprocess", SimpleNamespace(run=run)))
         stack.enter_context(patch.object(sys, "argv", args))
-        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=source["previousRevision"]))
+        stack.enter_context(patch.dict(os.environ, PAYPLANNER_DEPLOY_SOURCE_REVISION=source["previousRevision"],
+                                      PAYPLANNER_DEPLOY_CORRECTIONS="1" if source["expectedMigration"] == proof.CORRECTION_MIGRATIONS else "0"))
         proof.main()
     result = proof.read_json(path)
     assert set(result["projectionColumns"]) == set(source["expectedProtectedTables"])
@@ -62,6 +63,28 @@ def measure(name, prior=None, source=baseline):
         "relations", "constraints", "indexes", "triggers", "routines", "sequences", "policies", "types",
     }
     return result
+
+
+def measured_delta(before, after):
+    delta = {
+        "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
+        "migrations": proof.exact_delta(before["migrationRows"], after["migrationRows"]),
+    }
+    for category in before["schemaObjects"]:
+        delta[category] = proof.exact_delta(before["schemaObjects"][category], after["schemaObjects"][category])
+    owners = [x["owner"] for x in before["schemaObjects"]["relations"] if x["name"] == "__EFMigrationsHistory"]
+    assert len(owners) == 1
+    for category, change in delta.items():
+        if category == "triggers":
+            change["added"] = [proof.stable_added_trigger(row) for row in change["added"]]
+        for row in change["added"]:
+            if "owner" in row:
+                assert row["owner"] == owners[0]
+                row["owner"] = "__migration_owner__"
+        change["added"].sort(key=proof.canonical)
+    assert not delta["migrations"]["removed"]
+    migration_ids = [row["MigrationId"] for row in delta["migrations"]["added"]]
+    return delta, migration_ids
 
 
 server_version = query("SELECT to_json(current_setting('server_version_num'));")[0]
@@ -101,24 +124,7 @@ repeated = measure("repeated", "before")
 assert {k: v for k, v in repeated.items() if k != "utc"} == {
     k: v for k, v in after.items() if k != "utc"
 }, "Repeated migration must be a no-op"
-delta = {
-    "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
-    "migrations": proof.exact_delta(before["migrationRows"], after["migrationRows"]),
-}
-for category in before["schemaObjects"]:
-    delta[category] = proof.exact_delta(before["schemaObjects"][category], after["schemaObjects"][category])
-owners = [x["owner"] for x in before["schemaObjects"]["relations"] if x["name"] == "__EFMigrationsHistory"]
-assert len(owners) == 1
-for category, change in delta.items():
-    if category == "triggers":
-        change["added"] = [proof.stable_added_trigger(row) for row in change["added"]]
-    for row in change["added"]:
-        if "owner" in row:
-            assert row["owner"] == owners[0]
-            row["owner"] = "__migration_owner__"
-    change["added"].sort(key=proof.canonical)
-assert not delta["migrations"]["removed"]
-migration_ids = [row["MigrationId"] for row in delta["migrations"]["added"]]
+delta, migration_ids = measured_delta(before, after)
 assert migration_ids == ["20261214080905_AddSecurityCenterPostgreSql"]
 proof.validate_security_delta(delta)
 assert all(not change["removed"] for change in delta.values()), "Upgrade must be additive"
@@ -151,7 +157,11 @@ print(json.dumps(summary, indent=2))
 
 
 # Exercise the installed 274-row history separately from the historical security rehearsal.
-source = proof.read_json(scripts / 'deployment-baseline-1.14.996-installed.json')
+installed_996 = proof.read_json(scripts / 'deployment-baseline-1.14.996-installed.json')
+source = proof.read_json(scripts / 'deployment-baseline-corrections.json')
+for key in set(proof.BASELINE_KEYS) - {'expectedMigration', 'expectedReleaseCatalogSha256', 'expectedReleaseSeeds'}:
+    assert source[key] == installed_996[key], 'Installed source changed: ' + key
+assert source['expectedReleaseSeeds'][3:] == installed_996['expectedReleaseSeeds']
 before = measure('corrections-before', source=source)
 assert before['migrationRows'] == source['expectedBaselineMigrationRows']
 assert len(before['migrationRows']) == 274
@@ -165,25 +175,8 @@ for key in ('fingerprints', 'chatFingerprints', 'supplementalFingerprints', 'rel
 proof.require_security_fingerprints(before)
 proof.require_security_fingerprints(after)
 proof.compare_installed_act_annual_rows(before, after)
-proof.compare_unified_fingerprints(before, after, protected)
-delta = {
-    "columns": proof.exact_delta(before["schemaColumns"], after["schemaColumns"]),
-    "migrations": proof.exact_delta(before["migrationRows"], after["migrationRows"]),
-}
-for category in before["schemaObjects"]:
-    delta[category] = proof.exact_delta(before["schemaObjects"][category], after["schemaObjects"][category])
-owners = [x["owner"] for x in before["schemaObjects"]["relations"] if x["name"] == "__EFMigrationsHistory"]
-assert len(owners) == 1
-for category, change in delta.items():
-    if category == "triggers":
-        change["added"] = [proof.stable_added_trigger(row) for row in change["added"]]
-    for row in change["added"]:
-        if "owner" in row:
-            assert row["owner"] == owners[0]
-            row["owner"] = "__migration_owner__"
-    change["added"].sort(key=proof.canonical)
-assert not delta["migrations"]["removed"]
-migration_ids = [row["MigrationId"] for row in delta["migrations"]["added"]]
+proof.compare_unified_fingerprints(before, after, proof.correction_existing_tables())
+delta, migration_ids = measured_delta(before, after)
 
 assert migration_ids == [
     '20261226111501_AddPaymentContractCorrectionsPostgreSql',
@@ -196,7 +189,6 @@ assert set(proof.unified_new_tables(delta)) == {'InvoiceServiceChanges', 'Paymen
 for table in proof.unified_new_tables(delta):
     assert query(f'SELECT to_json(count(*)) FROM public."{table}"') == [0]
 delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
-proof.compare_payment_attempt_schema(before, after, delta_sha)
 summary = {
     'postgresVersion': server_version, 'revision': os.environ['GITHUB_SHA'],
     'previousRevision': source['previousRevision'], 'beforeMigrationCount': 274, 'afterMigrationCount': 277,
@@ -206,4 +198,9 @@ summary = {
 (evidence_dir / 'corrections-delta.json').write_text(json.dumps(delta, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
 (evidence_dir / 'corrections-qualification.json').write_text(json.dumps(summary, indent=2) + "\n", encoding='utf-8')
 print(json.dumps(summary, indent=2))
-assert delta == proof.read_json(scripts / 'deploy-corrections-delta.json'), 'Unreviewed corrections schema'
+assert proof.validate_candidate_plan(source) == migration_ids
+review = proof.reviewed_unified(source['expectedMigration'])
+assert delta == proof.reviewed_unified_delta(review), 'Unreviewed corrections schema'
+proof.compare_payment_attempt_schema(before, after, review['schemaDeltaSha256'])
+proof.compare_unified_rows(before, after, delta, True)
+proof.compare_unified_rows(before, again, delta, True)
