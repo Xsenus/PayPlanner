@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
@@ -6,7 +7,7 @@ namespace PayPlanner.Api.Services;
 
 public static class TaskContractorPaymentBackfillService
 {
-    private const string ContractorPaymentMarker = "[PayPlanner:TaskContractorPayment]";
+    internal const string ContractorPaymentMarker = "[PayPlanner:TaskContractorPayment]";
     private const string ContractorPaymentAutoNote = "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438 \u0441\u043e\u0437\u0434\u0430\u043d\u043e \u0438\u0437 \u0437\u0430\u0434\u0430\u0447\u0438.";
     private const string ContractorPaymentSystemNote = "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u043b\u0430\u0442\u0435\u0436 \u0438\u0441\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044e \u0438\u0437 \u0437\u0430\u0434\u0430\u0447\u0438.";
     private const string ContractorPaymentDescriptionPrefix = "\u041e\u043f\u043b\u0430\u0442\u0430 \u0438\u0441\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044e \u043f\u043e \u0437\u0430\u0434\u0430\u0447\u0435";
@@ -31,13 +32,31 @@ public static class TaskContractorPaymentBackfillService
             .ToListAsync(ct);
         var externalContractorIdSet = externalContractorIds.ToHashSet();
 
+        // A legacy expense may refer to its task only in the notes. Do not issue
+        // a second expense or infer a new link when the relationship is incomplete.
+        var missing = tasks
+            .Where(task => task.ContractorPayment is null && ShouldCreateGeneratedPayment(task, externalContractorIdSet))
+            .Select(task => task.Id)
+            .ToHashSet();
+        if (missing.Count > 0)
+        {
+            var notes = db.Payments.AsNoTracking()
+                .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
+                .Select(payment => payment.SystemNotes);
+            await foreach (var value in notes.AsAsyncEnumerable().WithCancellation(ct))
+            {
+                missing.ExceptWith(ReadContractorPaymentTaskIds(value));
+                if (missing.Count == 0) break;
+            }
+        }
+
         var changed = 0;
         foreach (var task in tasks)
         {
             var payment = task.ContractorPayment;
             if (payment is null)
             {
-                if (!TryCreateMissingGeneratedPayment(task, externalContractorIdSet, out var createdPayment))
+                if (!missing.Contains(task.Id) || !TryCreateMissingGeneratedPayment(task, externalContractorIdSet, out var createdPayment))
                 {
                     continue;
                 }
@@ -48,7 +67,7 @@ public static class TaskContractorPaymentBackfillService
                 continue;
             }
 
-            if (!IsGeneratedContractorPayment(task, payment))
+            if (InvoiceManagedPaymentRules.HasProtectedActivity(payment) || !IsGeneratedContractorPayment(task, payment))
             {
                 continue;
             }
@@ -221,21 +240,33 @@ public static class TaskContractorPaymentBackfillService
 
     private static bool IsGeneratedContractorPayment(TaskJournalItem task, Payment payment)
     {
-        if (ContainsMarker(payment.SystemNotes, task.Id))
+        if (payment.SystemNotes?.Contains(ContractorPaymentMarker + ":", StringComparison.Ordinal) == true)
         {
-            return true;
+            return ReadContractorPaymentTaskIds(payment.SystemNotes).Distinct().SequenceEqual([task.Id]);
         }
 
         return payment.Description.Contains(ContractorPaymentDescriptionPrefix, StringComparison.OrdinalIgnoreCase)
             && payment.Notes.Contains(ContractorPaymentAutoNote, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool ContainsMarker(string? systemNotes, int taskId)
-        => !string.IsNullOrWhiteSpace(systemNotes)
-           && systemNotes.Contains($"{ContractorPaymentMarker}:{taskId}", StringComparison.Ordinal);
+    internal static IEnumerable<int> ReadContractorPaymentTaskIds(string? notes)
+    {
+        if (string.IsNullOrEmpty(notes)) yield break;
+        var marker = ContractorPaymentMarker + ":";
+        var offset = 0;
+        while ((offset = notes.IndexOf(marker, offset, StringComparison.Ordinal)) >= 0)
+        {
+            var start = offset + marker.Length;
+            var end = start;
+            while (end < notes.Length && notes[end] is >= '0' and <= '9') end++;
+            if (end > start && int.TryParse(notes.AsSpan(start, end - start), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var id) && id > 0) yield return id;
+            offset = end;
+        }
+    }
 
-    private static string BuildContractorPaymentMarker(int taskId)
-        => $"{ContractorPaymentMarker}:{taskId}";
+    internal static string BuildContractorPaymentMarker(int taskId)
+        => ContractorPaymentMarker + ":" + taskId.ToString(CultureInfo.InvariantCulture);
 
     private static string BuildContractorPaymentDescription(TaskJournalItem task)
     {

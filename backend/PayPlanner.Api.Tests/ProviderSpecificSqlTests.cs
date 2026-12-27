@@ -151,6 +151,8 @@ public partial class ProviderSpecificSqlTests
     [InlineData("chat-case-wrong-provider")]
     [InlineData("chat-case-wrong-transaction")]
     [InlineData("chat-case-wrong-parameter")]
+    [InlineData("contractor-wrong-payment")]
+    [InlineData("contractor-no-refresh")]
     [InlineData("chat-case-without-lock")]
     public void ForUpdateRegistry_RejectsUnregisteredOrUnguardedSql(string mutation)
     {
@@ -158,6 +160,7 @@ public partial class ProviderSpecificSqlTests
         AssertRepositoryForUpdateSql(root);
         var relativePath = mutation switch
         {
+            "contractor-wrong-payment" or "contractor-no-refresh" => "backend/Controllers/TasksController.cs",
             "chat-case-wrong-provider" or "chat-case-wrong-transaction" or "chat-case-wrong-parameter" or "chat-case-without-lock"
                 => "backend/Services/InternalChatThreadLock.cs",
             "approval-wrong-provider" or "approval-without-transaction" or "approval-wrong-order"
@@ -208,6 +211,8 @@ public partial class ProviderSpecificSqlTests
             ? "" : File.ReadAllText(Path.Combine(root, relativePath));
         var changed = mutation switch
         {
+            "contractor-wrong-payment" => original.Replace("{paymentId.Value} FOR UPDATE", "{entity.Id} FOR UPDATE", StringComparison.Ordinal),
+            "contractor-no-refresh" => original.Replace("await entry.ReloadAsync(ct);", "", StringComparison.Ordinal),
             "chat-case-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
             "chat-case-wrong-transaction" => original.Replace("db.Database.CurrentTransaction is null", "false", StringComparison.Ordinal),
             "chat-case-wrong-parameter" => original.Replace("{taskId.Value} FOR SHARE", "{threadId} FOR SHARE", StringComparison.Ordinal),
@@ -1068,9 +1073,21 @@ public partial class ProviderSpecificSqlTests
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId.Value} FOR SHARE", ct);"""], "FOR SHARE");
 
         Assert.Equal(126, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(260, approved.Count);
+
+        var contractorStart = taskSource.IndexOf("private async Task<(Payment? Payment, bool Ambiguous)> ResolveContractorPaymentAsync(", StringComparison.Ordinal);
+        var contractorEnd = taskSource.IndexOf("private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(", contractorStart, StringComparison.Ordinal);
+        Assert.True(contractorStart >= 0 && contractorEnd > contractorStart);
+        AssertOrdered(taskSource[contractorStart..contractorEnd],
+            "if (_db.Database.IsNpgsql())", "if (_db.Database.CurrentTransaction is null)", "throw new InvalidOperationException(",
+            "{paymentId.Value} FOR UPDATE", "await entry.ReloadAsync(ct);", "return (payment, false);");
+        Approve("backend/Controllers/TasksController.cs", taskSource, "ResolveContractorPaymentAsync", contractorStart, contractorEnd,
+            ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {paymentId.Value} FOR UPDATE")"""]);
+
+        Assert.Equal(127, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(133, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(260, approved.Count);
+        Assert.Equal(261, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

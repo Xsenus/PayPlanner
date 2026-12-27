@@ -120,7 +120,7 @@ public class TasksController : ControllerBase
     private const string CaseInactivityAutomationRunLocalTimeSettingKey = "tasks.automation.caseControl.runLocalTime";
     private const string CaseInactivityAutomationScheduleTimeZoneSettingKey = "tasks.automation.caseControl.scheduleTimeZone";
     private const string CaseInactivityAutomationTag = CaseInactivityAutomationQuery.AutomationTag;
-    private const string ContractorPaymentMarker = "[PayPlanner:TaskContractorPayment]";
+    private const string ContractorPaymentMarker = TaskContractorPaymentBackfillService.ContractorPaymentMarker;
     private const string CalendarSyncSettingsKey = "calendarSync.settings";
     private const string ProfileTimeZoneSettingKey = "profile.timeZoneId";
     private static readonly IReadOnlyDictionary<string, TaskStickerStyle> DefaultTaskStickerStyles =
@@ -4187,9 +4187,15 @@ public class TasksController : ControllerBase
             };
             _db.TaskStatusNotificationOutboxes.Add(statusNotification);
         }
-        await _db.SaveChangesAsync(ct);
-        await SyncContractorPaymentAsync(entity, await ResolveContractorPaymentResultBaseDateAsync(null, nextStatus, entity.CreatedAt, ct), ct);
-        await _db.SaveChangesAsync(ct);
+        await using (var createTransaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null
+            ? await _db.Database.BeginTransactionAsync(ct)
+            : null)
+        {
+            await _db.SaveChangesAsync(ct);
+            await SyncContractorPaymentAsync(entity, await ResolveContractorPaymentResultBaseDateAsync(null, nextStatus, entity.CreatedAt, ct), ct);
+            await _db.SaveChangesAsync(ct);
+            if (createTransaction is not null) await createTransaction.CommitAsync(ct);
+        }
         await _notificationService.NotifyTaskAssignedAsync(entity, access.DisplayName, access.UserId, ct);
         await NotifyTaskScheduleConflictIfNeededAsync(entity, access, ct);
         await SafeSyncExternalCalendarTaskAsync(entity.Id, ct);
@@ -6115,20 +6121,7 @@ public class TasksController : ControllerBase
     }
 
     private static IEnumerable<int> ReadContractorPaymentTaskIds(string? notes)
-    {
-        if (string.IsNullOrEmpty(notes)) yield break;
-        var marker = ContractorPaymentMarker + ":";
-        var offset = 0;
-        while ((offset = notes.IndexOf(marker, offset, StringComparison.Ordinal)) >= 0)
-        {
-            var start = offset + marker.Length;
-            var end = start;
-            while (end < notes.Length && notes[end] is >= '0' and <= '9') end++;
-            if (end > start && int.TryParse(notes.AsSpan(start, end - start), NumberStyles.None,
-                    CultureInfo.InvariantCulture, out var id) && id > 0) yield return id;
-            offset = end;
-        }
-    }
+        => TaskContractorPaymentBackfillService.ReadContractorPaymentTaskIds(notes);
 
     private async Task<int> LockTaskContractBillingPolicyAsync(CancellationToken ct, bool shared = false)
     {
@@ -9202,7 +9195,8 @@ public class TasksController : ControllerBase
 
     private async Task SyncContractorPaymentAsync(TaskJournalItem entity, DateTime? resultBaseDate, CancellationToken ct)
     {
-        var payment = await ResolveContractorPaymentAsync(entity, ct);
+        var (payment, ambiguous) = await ResolveContractorPaymentAsync(entity, ct);
+        if (ambiguous) return;
         var shouldHavePayment = await ShouldCreateOrKeepContractorPaymentAsync(entity, ct);
 
         if (!shouldHavePayment)
@@ -9307,42 +9301,60 @@ public class TasksController : ControllerBase
         entity.ContractorPaymentId = payment.Id;
     }
 
-    private async Task<Payment?> ResolveContractorPaymentAsync(TaskJournalItem entity, CancellationToken ct)
+    private async Task<(Payment? Payment, bool Ambiguous)> ResolveContractorPaymentAsync(TaskJournalItem entity, CancellationToken ct)
     {
-        if (entity.ContractorPayment is not null)
+        var linkedId = entity.ContractorPaymentId ?? entity.ContractorPayment?.Id;
+        var paymentId = linkedId;
+        if (paymentId is null)
         {
-            var responsibles = _db.Entry(entity.ContractorPayment).Collection(payment => payment.Responsibles);
-            if (!responsibles.IsLoaded)
+            var marker = TaskContractorPaymentBackfillService.BuildContractorPaymentMarker(entity.Id);
+            var candidates = _db.Payments.AsNoTracking()
+                .Where(payment => payment.SystemNotes != null && (payment.SystemNotes.Contains(marker)
+                    || payment.SystemNotes.Contains(ContractorPaymentMarker + ":0")))
+                .Select(payment => new { payment.Id, payment.SystemNotes });
+            await foreach (var candidate in candidates.AsAsyncEnumerable().WithCancellation(ct))
             {
-                await responsibles.LoadAsync(ct);
+                var ids = ReadContractorPaymentTaskIds(candidate.SystemNotes).Distinct().ToArray();
+                if (!ids.Contains(entity.Id)) continue;
+                if (ids.Length > 1 || paymentId.HasValue) return (null, true);
+                paymentId = candidate.Id;
             }
-
-            return entity.ContractorPayment;
+            if (paymentId is null) return (null, false);
         }
 
-        if (entity.ContractorPaymentId.HasValue)
+        // A task lock does not serialize payment posting. Hold the payment through SaveChanges
+        // and refresh the entity even when it came from an earlier Include in this context.
+        if (_db.Database.IsNpgsql())
         {
-            var linked = await _db.Payments
-                .Include(payment => payment.Responsibles)
-                .FirstOrDefaultAsync(payment => payment.Id == entity.ContractorPaymentId.Value, ct);
-            if (linked is not null)
-            {
-                entity.ContractorPayment = linked;
-                return linked;
-            }
+            if (_db.Database.CurrentTransaction is null)
+                throw new InvalidOperationException("Contractor synchronization requires the task transaction.");
+            await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {paymentId.Value} FOR UPDATE")
+                .ToListAsync(ct);
         }
 
-        var marker = BuildContractorPaymentMarker(entity.Id);
-        var existing = await _db.Payments
-            .Include(payment => payment.Responsibles)
-            .FirstOrDefaultAsync(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(marker), ct);
-        if (existing is not null)
+        var payment = _db.Payments.Local.FindEntry(paymentId.Value)?.Entity;
+        if (payment is null)
         {
-            entity.ContractorPayment = existing;
-            entity.ContractorPaymentId = existing.Id;
+            payment = await _db.Payments.SingleOrDefaultAsync(item => item.Id == paymentId.Value, ct);
+            if (payment is null) return (null, true);
+        }
+        else
+        {
+            var entry = _db.Entry(payment);
+            if (entry.State != EntityState.Unchanged) return (null, true);
+            await entry.ReloadAsync(ct);
+            if (entry.State == EntityState.Detached) return (null, true);
         }
 
-        return existing;
+        if ((!linkedId.HasValue || payment.SystemNotes?.Contains(ContractorPaymentMarker + ":", StringComparison.Ordinal) == true)
+            && !ReadContractorPaymentTaskIds(payment.SystemNotes).Distinct().SequenceEqual([entity.Id]))
+            return (null, true);
+
+        var responsibles = _db.Entry(payment).Collection(item => item.Responsibles);
+        if (!responsibles.IsLoaded) await responsibles.LoadAsync(ct);
+        entity.ContractorPayment = payment;
+        entity.ContractorPaymentId = payment.Id;
+        return (payment, false);
     }
 
     private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(TaskJournalItem entity, CancellationToken ct)
@@ -9418,17 +9430,14 @@ public class TasksController : ControllerBase
     }
 
     private static bool CanChangeGeneratedContractorPayment(Payment payment)
-        => payment.PaidAmount <= 0m
-           && !payment.IsPaid
-           && payment.Status is not PaymentStatus.Completed;
-
-    private static string BuildContractorPaymentMarker(int taskId)
-        => $"{ContractorPaymentMarker}:{taskId}";
+        // A deliberately reopened task may reactivate its unpaid, cancelled draft.
+        => !InvoiceManagedPaymentRules.HasSettlementEvidence(payment)
+           && payment.Status != PaymentStatus.Processing;
 
     private static string BuildContractorPaymentSystemNotes(TaskJournalItem entity)
         => string.Join('\n', new[]
         {
-            BuildContractorPaymentMarker(entity.Id),
+            TaskContractorPaymentBackfillService.BuildContractorPaymentMarker(entity.Id),
             "Автоматический платеж исполнителю из задачи.",
         });
 

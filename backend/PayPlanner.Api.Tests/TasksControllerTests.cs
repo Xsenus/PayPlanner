@@ -10503,6 +10503,114 @@ public partial class TasksControllerTests : IDisposable
         Assert.Equal(GetDefaultProfileToday().AddDays(5), payment.Date);
     }
 
+    [Theory]
+    [InlineData("paidDate")]
+    [InlineData("lastPaymentDate")]
+    [InlineData("processing")]
+    [InlineData("prefix")]
+    [InlineData("ambiguous")]
+    [InlineData("foreignMarker")]
+    [InlineData("leadingZero")]
+    [InlineData("postedDuringEdit")]
+    [InlineData("postedDuringLookup")]
+    public async Task UpdateStatus_DoneProtectsOriginalContractorPaymentAndMatchesWholeTaskNumber(string scenario)
+    {
+        var concurrent = scenario is "postedDuringEdit" or "postedDuringLookup";
+        await using var template = concurrent ? new PostgreSqlModelTemplate() : null;
+        if (template is not null) await template.InitializeAsync();
+        await using var database = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var db = concurrent
+            ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database!.ConnectionString).Options)
+            : await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "task-author@example.com", "Author");
+        var worker = await CreateAdminUserAsync(db, "task-contractor@example.com", "Worker", isExternalContractor: true);
+        var client = await CreateClientAsync(db, "Client");
+        var day = new DateTime(2026, 7, 4, 0, 0, 0, DateTimeKind.Utc);
+        var status = scenario == "processing" ? PaymentStatus.Processing : PaymentStatus.Pending;
+        var payment = new Payment
+        {
+            Type = PaymentType.Expense,
+            Status = status,
+            Amount = 300m,
+            Date = day,
+            PlannedDate = day,
+            PaidDate = scenario is "paidDate" or "leadingZero" ? day : null,
+            LastPaymentDate = scenario == "lastPaymentDate" ? day : null,
+            Description = "Original payment",
+            SystemNotes = scenario switch
+            {
+                "leadingZero" => "[PayPlanner:TaskContractorPayment]:00042",
+                "prefix" or "foreignMarker" => "[PayPlanner:TaskContractorPayment]:420",
+                "ambiguous" => "[PayPlanner:TaskContractorPayment]:42 [PayPlanner:TaskContractorPayment]:420",
+                _ => "[PayPlanner:TaskContractorPayment]:42",
+            },
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        var task = new TaskJournalItem
+        {
+            Id = 42,
+            ClientId = client.Id,
+            AssigneeUserId = worker.Id,
+            AssigneeName = worker.FullName,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            ObjectName = client.Name,
+            Title = "Accept work",
+            DueAt = DateTime.UtcNow.AddHours(2),
+            Status = "approved",
+            ContractorPaymentEnabled = true,
+            ContractorPaymentAmount = 500m,
+            ContractorPaymentOnResult = true,
+            ContractorPaymentResultDelayDays = 5,
+            ContractorPaymentId = scenario is "prefix" or "ambiguous" or "leadingZero" or "postedDuringLookup" ? null : payment.Id,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        if (concurrent)
+        {
+            // Keep the draft in the task editor while a second connection posts the payout.
+            var draft = await db.Payments.SingleAsync(item => item.Id == payment.Id);
+            await using var writer = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(database!.ConnectionString).Options);
+            var posted = await writer.Payments.SingleAsync(item => item.Id == payment.Id);
+            posted.Status = PaymentStatus.Completed;
+            posted.IsPaid = true;
+            posted.PaidAmount = posted.Amount;
+            posted.PaidDate = day;
+            await writer.SaveChangesAsync();
+            Assert.Equal(PaymentStatus.Pending, draft.Status);
+        }
+
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var response = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        {
+            Status = "done",
+            Result = "Work accepted.",
+        }, CancellationToken.None);
+        var dto = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal("done", dto.Status);
+        var original = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == payment.Id);
+        Assert.Equal(300m, original.Amount);
+        Assert.Equal(concurrent ? PaymentStatus.Completed : status, original.Status);
+        Assert.Equal(concurrent, original.IsPaid);
+        Assert.Equal(concurrent ? 300m : 0m, original.PaidAmount);
+        Assert.Equal(day, original.Date);
+        Assert.Equal(concurrent ? day : payment.PaidDate, original.PaidDate);
+        Assert.Equal(payment.LastPaymentDate, original.LastPaymentDate);
+        Assert.Equal("Original payment", original.Description);
+        Assert.Equal(scenario == "prefix" ? 2 : 1, await db.Payments.CountAsync());
+        if (scenario == "prefix")
+        {
+            Assert.NotNull(dto.ContractorPaymentId);
+            Assert.NotEqual(payment.Id, dto.ContractorPaymentId);
+        }
+        else if (scenario == "ambiguous") Assert.Null(dto.ContractorPaymentId);
+        else Assert.Equal(payment.Id, dto.ContractorPaymentId);
+    }
+
     [Fact]
     public async Task UpdateStatus_DoneKeepsExistingContractorPaymentResponsible()
     {

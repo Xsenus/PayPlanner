@@ -597,9 +597,14 @@ if (!builder.Configuration.GetValue(RestoredRuntimeIsolation.EnabledKey, false))
         await RunStartupStepAsync(startupLogger, "PostgreSQL app release sync", async () => await AppReleaseSeedService.SyncAsync(pgContext, app.Environment.ContentRootPath));
         await RunStartupStepAsync(startupLogger, "PostgreSQL SMS credential protection", async () => await SmsCredentialProtectionBackfillService.EnsureProtectedAsync(pgContext, dataProtectionProvider));
         await RunStartupStepAsync(startupLogger, "PostgreSQL payment remainder transfer backfill", async () => await PaymentRemainderTransferBackfillService.EnsureLegacyLinksAsync(pgContext));
-        await RunStartupStepAsync(startupLogger, "PostgreSQL task contractor payment backfill", async () => await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(pgContext));
-        await RunStartupStepAsync(startupLogger, "PostgreSQL task billing classification backfill", async () => await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(pgContext));
-        await RunStartupStepAsync(startupLogger, "PostgreSQL legacy expense recipient backfill", async () => await LegacyExpensePaymentRecipientBackfillService.EnsureRecognizedRecipientsAsync(pgContext));
+        // Earlier startup steps may still track old payment rows. Use a fresh snapshot
+        // and reject a concurrent write instead of restoring stale draft details.
+        await using var backfillContext = await pgFactory.CreateDbContextAsync();
+        await using var backfillTransaction = await backfillContext.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+        await RunStartupStepAsync(startupLogger, "PostgreSQL task contractor payment backfill", async () => await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(backfillContext));
+        await RunStartupStepAsync(startupLogger, "PostgreSQL task billing classification backfill", async () => await TaskBillingClassificationBackfillService.EnsureLegacyTasksClassifiedAsync(backfillContext));
+        await RunStartupStepAsync(startupLogger, "PostgreSQL legacy expense recipient backfill", async () => await LegacyExpensePaymentRecipientBackfillService.EnsureRecognizedRecipientsAsync(backfillContext));
+        await backfillTransaction.CommitAsync();
     }
 }
 
