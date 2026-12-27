@@ -194,7 +194,7 @@ assert len(after['migrationRows']) == 277
 assert all(not change['removed'] for change in delta.values()), 'Only additive migrations allowed'
 assert set(proof.unified_new_tables(delta)) == {'InvoiceServiceChanges', 'PaymentContractCorrections', 'PaymentServiceCorrections'}
 for table in proof.unified_new_tables(delta):
-    assert query('SELECT to_json(count(*)) FROM public.' + proof.sql_ident(table)) == [0]
+    assert query(f'SELECT to_json(count(*)) FROM public."{table}"') == [0]
 delta_sha = hashlib.sha256(proof.canonical(delta).encode()).hexdigest()
 proof.compare_payment_attempt_schema(before, after, delta_sha)
 summary = {

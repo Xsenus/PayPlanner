@@ -937,7 +937,7 @@ test('1.14.996 preserves the installed migration rows and appends only the court
 });
 
 test('1.14.997 preserves the installed migration rows and appends only the installment update release', () => {
-  checkReleaseWithoutMigration('1.14.996', '1.14.995', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.996', '1.14.995', catalogStartingAt('2026-12-26-payplanner-installment-update'),
     catalogStartingAt('2026-12-22-payplanner-court-assignment'));
 });
 
