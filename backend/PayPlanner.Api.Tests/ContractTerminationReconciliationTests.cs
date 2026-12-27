@@ -259,6 +259,24 @@ public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTempla
         Assert.Equal(beforeTransfer.Balance + transferred.Amount - legacyRoot.Amount, afterTransfer.Balance);
         Assert.Contains(afterTransfer.Rows, row => row.Kind == "act" && row.SourceId == transferred.Id);
         Assert.DoesNotContain(afterTransfer.Rows, row => row.Kind == "act" && row.SourceId == pending.Id);
+        var laterSignature = (await db.Acts.FindAsync(transferred.Id))!;
+        laterSignature.Status = ActStatus.Signed;
+        laterSignature.WorkflowStatus = ActWorkflowStatus.Signed;
+        laterSignature.SignedAt = Feb(20);
+        var intervening = NewCorrection(legacyRoot, "2010/3", Feb(11), 610m, ActWorkflowStatus.Signed);
+        intervening.Status = ActStatus.Signed;
+        intervening.SignedAt = Feb(12);
+        db.Add(intervening);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Equal(afterTransfer.Balance, (await Preview(Feb(10))).Balance);
+        Assert.Equal(afterTransfer.Balance + intervening.Amount - transferred.Amount, (await Preview(Feb(14))).Balance);
+        var afterSignature = await Preview(Feb(20));
+        Assert.Contains(afterSignature.Rows, row => row.SourceId == intervening.Id && row.Date == DateOnly.FromDateTime(Feb(12))
+            && row.Debit == intervening.Amount - transferred.Amount);
+        Assert.Contains(afterSignature.Rows, row => row.SourceId == transferred.Id && row.Date == DateOnly.FromDateTime(Feb(20))
+            && row.Debit == transferred.Amount - intervening.Amount);
+
         var unissued = (await db.Acts.FindAsync(legacyRoot.Id))!;
         unissued.Status = ActStatus.Created;
         unissued.WorkflowStatus = ActWorkflowStatus.Draft;

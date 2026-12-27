@@ -96,8 +96,7 @@ public static class InvoiceActQueryExtensions
             }
             // Before the approval workflow, a transfer to the customer already counted
             // as issuance. A modern submission can never use this fallback.
-            var issuedAt = act.SentForSigningAt ?? act.SignedAt;
-            if (item.Modern || issuedAt > through) continue;
+            if (item.Modern) continue;
             var rank = item.Legacy ? act.SignedAt ?? act.SentForSigningAt ?? act.UpdatedAt ?? act.CreatedAt : (DateTime?)null;
             if (act.CancelledAt.HasValue)
             {
@@ -106,8 +105,15 @@ public static class InvoiceActQueryExtensions
                     && snapshot.OriginalActId == act.OriginalActId && snapshot.InvoiceId == act.InvoiceId)
                     rank = snapshot.LegacyRank;
             }
-            if (rank.HasValue)
-                result.Add(new(act, 0, rank.Value, issuedAt > act.Date ? issuedAt.Value : act.Date));
+            if (!rank.HasValue) continue;
+
+            // A later signature changes precedence only from the day it was received.
+            // Keep the earlier transfer as a separate milestone for historical balances.
+            if (act.SentForSigningAt is DateTime sent && act.SignedAt is DateTime signed && sent < signed && sent <= through)
+                result.Add(new(act, 0, sent, sent > act.Date ? sent : act.Date));
+            var issuedAt = act.SignedAt ?? act.SentForSigningAt ?? act.Date;
+            if (issuedAt <= through)
+                result.Add(new(act, 0, rank.Value, issuedAt > act.Date ? issuedAt : act.Date));
         }
         return result;
     }
