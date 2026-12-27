@@ -1611,7 +1611,7 @@ function AppContent() {
             onNavigationApplied={consumeCaseNavigation}
             caseAccessKey={JSON.stringify([
               permissionsLoaded, permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit,
-              permissions.yandexDisk, permissions.payments, permissions.contracts,
+              permissions.yandexDisk, permissions.payments, permissions.contracts, permissions.accounts, permissions.acts,
               [...new Set(user.companyIds ?? user.companies?.map(company => company.id))].sort((a, b) => a - b),
             ])}
             caseRefreshKey={taskAccessRevision}

@@ -35,7 +35,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -1895,6 +1895,11 @@ function CaseDetailScreen({
   // A previous tab's response must disappear before the next read effect runs.
   const financeRead = financeResult && financeResult.request === financeRequest ? financeResult.value : null;
   const financeDetail = financeRead?.status === 'ready' ? financeRead.detail : null;
+  const denyRegistryAccess = useCallback(() => {
+    if (!financeRequest || !captureScreen()) return;
+    onFinanceAccess(false);
+    setFinanceResult({ request: financeRequest, value: { status: 'denied' } });
+  }, [captureScreen, financeRequest, onFinanceAccess]);
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
   const [courtSyncLogRevision, setCourtSyncLogRevision] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
@@ -5738,6 +5743,8 @@ function CaseDetailScreen({
             <FinancePanel
               caseItem={caseItem}
               read={financeRead}
+              capture={captureScreen}
+              onAccessDenied={denyRegistryAccess}
               canExportPayments={canUseFinance && canExportPayments}
               canExportNow={() => Boolean(captureScreen())}
               onRetry={() => setFinanceReadAttempt(value => value + 1)}
@@ -7475,9 +7482,13 @@ type FinanceExportAccess = {
   canExportNow: () => boolean;
 };
 
+const CaseFinanceRegistry = lazy(() => import('./CaseFinanceRegistry').then(module => ({ default: module.CaseFinanceRegistry })));
+
 function FinancePanel({
   caseItem,
   read,
+  capture,
+  onAccessDenied,
   canExportPayments,
   canExportNow,
   onRetry,
@@ -7487,17 +7498,20 @@ function FinancePanel({
 }: FinanceExportAccess & {
   caseItem: ClientCase;
   read: CaseFinanceRead | null;
+  capture: CaseOperationParent['capture'];
+  onAccessDenied: () => void;
   onRetry: () => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
 }) {
+  const [registry, setRegistry] = useState(false);
   return (
     <section aria-label="Финансы дела" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Финансы дела</h2>
-          <div className="mt-1 text-sm text-slate-500">Счета, платежи и договоры по этому делу.</div>
+          <div className="mt-1 text-sm text-slate-500">Сводка, документы и сверка платежей по компаниям.</div>
         </div>
         {read && read.status !== 'denied' ? <div className="flex flex-wrap items-center gap-2">
           {onCreateInvoice ? (
@@ -7531,7 +7545,29 @@ function FinancePanel({
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
         </div>
       ) : read.status === 'ready' ? (
-        <FinanceDetails detail={read.detail} canExportPayments={canExportPayments} canExportNow={canExportNow} />
+        <>
+          <div className="inline-flex max-w-full rounded-xl border border-slate-200 bg-white p-1 text-sm font-semibold"
+            role="group" aria-label="Вид финансов дела">
+            <button type="button" aria-pressed={!registry} onClick={() => {
+              if (!registry) return;
+              setRegistry(false);
+              onRetry();
+            }} className="rounded-lg px-3 py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+              Сводка и календарь
+            </button>
+            <button type="button" aria-pressed={registry} onClick={() => setRegistry(true)}
+              className="rounded-lg px-3 py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+              Реестр и сверка
+            </button>
+          </div>
+          {registry ? (
+            <Suspense fallback={<LoadingBlock label="Загрузка реестра…" />}>
+              <CaseFinanceRegistry caseId={caseItem.id} capture={capture} onAccessDenied={onAccessDenied} />
+            </Suspense>
+          ) : (
+            <FinanceDetails detail={read.detail} canExportPayments={canExportPayments} canExportNow={canExportNow} />
+          )}
+        </>
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (

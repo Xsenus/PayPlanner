@@ -19,6 +19,7 @@ const reopenUnreadRegister = vi.hoisted(() => vi.fn<() => boolean>());
 const permissionsState = vi.hoisted(() => ({
   paymentsCanView: true,
   paymentsCanExport: true,
+  actsCanView: true,
   contractsViewScope: 'all' as 'all' | 'own',
   casesCanView: true,
   casesCanExport: true,
@@ -97,7 +98,7 @@ vi.mock('./hooks/useRolePermissions', () => {
         cases: { ...currentSection, canView: permissionsState.loaded && permissionsState.casesCanView, canExport: permissionsState.loaded && permissionsState.casesCanExport },
         requests: currentSection,
         accounts: { ...currentSection, canView: permissionsState.loaded && permissionsState.accountsCanView, canCreate: permissionsState.loaded && permissionsState.accountsCanCreate },
-        acts: currentSection,
+        acts: { ...currentSection, canView: permissionsState.loaded && permissionsState.actsCanView },
         payments: { ...currentSection, canView: permissionsState.loaded && permissionsState.paymentsCanView, canExport: permissionsState.loaded && permissionsState.paymentsCanExport },
         contracts: { ...currentSection, viewScope: permissionsState.contractsViewScope },
         dictionaries: currentSection,
@@ -358,6 +359,7 @@ describe('App calendar client navigation', () => {
     window.sessionStorage.clear();
     permissionsState.paymentsCanView = true;
     permissionsState.paymentsCanExport = true;
+    permissionsState.actsCanView = true;
     permissionsState.contractsViewScope = 'all';
     permissionsState.casesCanView = true;
     permissionsState.casesCanExport = true;
@@ -992,7 +994,7 @@ describe('App calendar client navigation', () => {
     expect(screen.getByTestId('case-access-key').textContent).toBe(previous);
   });
 
-  it.each(['clients', 'legalEntities', 'audit', 'yandexDisk', 'contracts'] as const)('case source admission baseline: %s changes invalidate the active case context', async section => {
+  it.each(['clients', 'legalEntities', 'audit', 'yandexDisk', 'contracts', 'accounts', 'acts'] as const)('case source admission baseline: %s changes invalidate the active case context', async section => {
     window.history.replaceState({}, '', '/cases/164');
     const view = render(<App />);
     const previous = (await screen.findByTestId('case-access-key')).textContent;
@@ -1001,6 +1003,8 @@ describe('App calendar client navigation', () => {
     if (section === 'audit') permissionsState.auditCanView = false;
     if (section === 'yandexDisk') permissionsState.yandexViewScope = 'own';
     if (section === 'contracts') permissionsState.contractsViewScope = 'own';
+    if (section === 'accounts') permissionsState.accountsCanView = false;
+    if (section === 'acts') permissionsState.actsCanView = false;
     view.rerender(<App />);
     expect(screen.getByTestId('case-access-key').textContent).not.toBe(previous);
   });

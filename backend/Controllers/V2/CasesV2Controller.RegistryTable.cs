@@ -176,6 +176,7 @@ public partial class CasesV2Controller
             Account = payment.Account,
             AccountDate = payment.AccountDate,
             InvoiceId = payment.InvoiceId,
+            SellerCompanyId = payment.SellerCompanyId,
             LegacyAccountNumber = payment.LegacyAccountNumber,
             LegacyAccountDate = payment.LegacyAccountDate,
             Amount = payment.Amount,

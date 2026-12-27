@@ -172,6 +172,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     closeCaseProceduralDeadline: vi.fn(),
     getCaseTimeline: vi.fn(),
     getCaseFinance: vi.fn(),
+    getCaseFinanceRegistry: vi.fn(),
     getCourtRecoveries: vi.fn(),
     setCourtRecoveryPayment: vi.fn(),
     removeCourtRecoveryPayment: vi.fn(),
@@ -4684,6 +4685,32 @@ describe('CaseDetailPage', () => {
     };
     beforeEach(() => {
       window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+    });
+
+    it('loads the registry only when requested, refreshes the summary on return and discards both views on denial', async () => {
+      const registry = vi.mocked(apiService.getCaseFinanceRegistry).mockReset();
+      registry.mockResolvedValueOnce({
+        caseId: 15, page: 1, pageSize: 20, total: 0, items: [], companies: [], totals: [], limited: false,
+      }).mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments onCreatePayment={vi.fn()} />);
+      const toggle = () => panel().getByRole('button', { name: 'Реестр и сверка' });
+      await screen.findByText('Счет №8');
+      expect(registry).not.toHaveBeenCalled();
+      fireEvent.click(toggle());
+      await screen.findByRole('region', { name: 'Записи реестра' });
+      expect(registry).toHaveBeenCalledTimes(1);
+      expect(registry.mock.calls[0][0]).toBe(15);
+      expect(panel().queryByRole('button', { name: 'Платежи в CSV' })).toBeNull();
+      expect(panel().queryByText('Счет №8')).toBeNull();
+      fireEvent.click(panel().getByRole('button', { name: 'Сводка и календарь' }));
+      await screen.findByText('Счет №8');
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(registry.mock.calls[0][2]?.signal?.aborted).toBe(true);
+      fireEvent.click(toggle());
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(panel().queryAllByRole('button')).toHaveLength(0);
+      expect(panel().queryByText(/private reason/u)).toBeNull();
     });
 
     it('filters before paging and exports every matching payment with the same calendar totals', async () => {

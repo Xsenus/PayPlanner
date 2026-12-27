@@ -13,6 +13,8 @@ const reads: { name: string; path: string; call: (options?: ReadOptions) => Prom
   { name: 'timeline', path: '/v2/cases/15/timeline', call: options => apiService.getCaseTimeline(15, options) },
   { name: 'conversation', path: '/v2/cases/15/conversation', call: options => apiService.getCaseConversation(15, options) },
   { name: 'finance', path: '/v2/cases/15/finance', call: options => apiService.getCaseFinance(15, options) },
+  { name: 'finance registry', path: '/v2/cases/15/finance/registry\\?page=2&pageSize=10&companyId=0&kind=act&sort=amountAsc',
+    call: options => apiService.getCaseFinanceRegistry(15, { page: 2, pageSize: 10, companyId: 0, kind: 'act', sort: 'amountAsc' }, options) },
   { name: 'sync logs', path: '/v2/cases/15/court-sync/logs', call: options => apiService.getCaseCourtSyncLogs(15, options) },
   { name: 'instances', path: '/v2/cases/15/court-instances', call: options => apiService.getCaseCourtInstances(15, options) },
   { name: 'events', path: '/v2/cases/15/court-events', call: options => apiService.getCaseCourtEvents(15, options) },
@@ -39,6 +41,19 @@ describe('court link transport', () => {
 });
 
 describe('case detail read transport', () => {
+  it('escapes finance registry search without changing the selected company or dates', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', fetch);
+    await apiService.getCaseFinanceRegistry(15, {
+      page: 1, pageSize: 20, search: ' Счёт №3 &companyId=8 ', companyId: 7, from: '2026-03-05', to: '2026-03-08',
+    });
+    const url = new URL(String(fetch.mock.calls[0][0]), 'https://example.test');
+    expect(url.searchParams.get('search')).toBe('Счёт №3 &companyId=8');
+    expect(url.searchParams.getAll('companyId')).toEqual(['7']);
+    expect(url.searchParams.get('from')).toBe('2026-03-05');
+    expect(url.searchParams.get('to')).toBe('2026-03-08');
+  });
+
   it.each(reads)('$name preserves legacy URL and JSON while forwarding a current signal without caching', async ({ path, call }) => {
     const body = { source: 'synthetic response' };
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(body));

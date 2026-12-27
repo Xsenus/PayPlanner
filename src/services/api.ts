@@ -8492,6 +8492,20 @@ export class ApiService {
     return this.request<ClientCaseSummary>(`/v2/cases/${caseId}/summary`);
   }
 
+  async getCaseFinanceRegistry(caseId: number, query: CaseFinanceRegistryQuery, options?: { signal?: AbortSignal }) {
+    options?.signal?.throwIfAborted();
+    const params = new URLSearchParams({ page: String(query.page), pageSize: String(query.pageSize) });
+    if (query.companyId != null) params.set('companyId', String(query.companyId));
+    if (query.search?.trim()) params.set('search', query.search.trim());
+    if (query.from) params.set('from', query.from);
+    if (query.to) params.set('to', query.to);
+    if (query.kind) params.set('kind', query.kind);
+    if (query.sort) params.set('sort', query.sort);
+    return this.request<CaseFinanceRegistryPage>(`/v2/cases/${caseId}/finance/registry?${params}`, {
+      signal: options?.signal, cache: 'no-store',
+    });
+  }
+
   async getCaseFinance(caseId: number, options?: { signal?: AbortSignal }) {
     options?.signal?.throwIfAborted();
     return this.request<ClientCaseFinanceDetail>(`/v2/cases/${caseId}/finance`, { signal: options?.signal, cache: 'no-store' });
@@ -11503,6 +11517,8 @@ import type {
   ClientCaseDocumentTemplateToken,
   RenderedCaseDocumentTemplate,
   ClientCaseFinanceDetail,
+  CaseFinanceRegistryPage,
+  CaseFinanceRegistryQuery,
   CourtRecoveryOverview,
   ClientCaseRelatedParty,
   ClientCaseSummary,

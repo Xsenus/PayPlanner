@@ -102,7 +102,7 @@ public static class BankStatementImportAccess
         var section = await db.ResolveSectionAccessAsync(user, RolePermissionCatalog.Payments, ct, requireApprovedUser: true);
         if (section is null) return null;
         var own = (await OwnCompanyRegistry.LoadIdsAsync(db, ct)).ToArray();
-        var allowed = section.Visibility.IsAdmin ? own : await db.UserCompanyAccesses.AsNoTracking()
+        var allowed = section.Visibility.IsAdmin || own.Length == 0 ? own : await db.UserCompanyAccesses.AsNoTracking()
             .Where(item => item.UserId == section.Visibility.UserId && own.Contains(item.LegalEntityId)
                 && item.User.IsEmployee && item.User.IsActive && item.User.IsApproved)
             .Select(item => item.LegalEntityId).ToArrayAsync(ct);
