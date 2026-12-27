@@ -27,7 +27,8 @@ public static class InvoiceActQueryExtensions
     private static IQueryable<Act> LegacyAccepted(PaymentContext db)
         => db.Acts.Where(c => c.OriginalActId != null &&
             (c.Status == ActStatus.Signed && c.WorkflowStatus == ActWorkflowStatus.Signed
-                || c.Status == ActStatus.Created && c.WorkflowStatus == ActWorkflowStatus.Approved));
+                || c.Status == ActStatus.Created && c.WorkflowStatus == ActWorkflowStatus.Approved
+                || c.Status == ActStatus.Transferred && c.WorkflowStatus == ActWorkflowStatus.OnSigning));
 
     internal static IQueryable<int> EffectiveActIds(this IQueryable<Act> originals, PaymentContext db, int? excludeCorrection = null)
     {
@@ -45,7 +46,7 @@ public static class InvoiceActQueryExtensions
         return originals.Where(root => root.OriginalActId == null)
             .Select(root => versions.Where(v => v.Act.OriginalActId == root.Id && v.Act.InvoiceId == root.InvoiceId)
                 .OrderByDescending(v => v.Decision)
-                .ThenByDescending(v => v.Act.SignedAt ?? v.Act.UpdatedAt ?? v.Act.CreatedAt)
+                .ThenByDescending(v => v.Act.SignedAt ?? v.Act.SentForSigningAt ?? v.Act.UpdatedAt ?? v.Act.CreatedAt)
                 .ThenByDescending(v => v.Act.Id)
                 .Select(v => (int?)v.Act.Id).FirstOrDefault() ?? root.Id);
     }
@@ -56,7 +57,7 @@ public static class InvoiceActQueryExtensions
     internal static async Task<CancellationSnapshot> BeforeCancellationAsync(this PaymentContext db, Act act, CancellationToken ct)
     {
         var legacy = await LegacyAccepted(db).AnyAsync(c => c.Id == act.Id, ct);
-        return new(act.OriginalActId, act.InvoiceId, legacy ? act.SignedAt ?? act.UpdatedAt ?? act.CreatedAt : null);
+        return new(act.OriginalActId, act.InvoiceId, legacy ? act.SignedAt ?? act.SentForSigningAt ?? act.UpdatedAt ?? act.CreatedAt : null);
     }
 
     // One bounded projection for all the revisions in a reconciliation. A cancellation must
@@ -93,17 +94,20 @@ public static class InvoiceActQueryExtensions
                 result.Add(new(act, decision, when, when > act.Date ? when : act.Date));
                 continue;
             }
-            if (item.Modern || act.SignedAt > through) continue;
-            var rank = item.Legacy ? act.SignedAt ?? act.UpdatedAt ?? act.CreatedAt : (DateTime?)null;
+            // Before the approval workflow, a transfer to the customer already counted
+            // as issuance. A modern submission can never use this fallback.
+            var issuedAt = act.SentForSigningAt ?? act.SignedAt;
+            if (item.Modern || issuedAt > through) continue;
+            var rank = item.Legacy ? act.SignedAt ?? act.SentForSigningAt ?? act.UpdatedAt ?? act.CreatedAt : (DateTime?)null;
             if (act.CancelledAt.HasValue)
             {
-                if (item.Snapshot is null) rank = act.SignedAt;
+                if (item.Snapshot is null) rank = act.SignedAt ?? act.SentForSigningAt;
                 else if (JsonSerializer.Deserialize<CancellationSnapshot>(item.Snapshot) is { } snapshot
                     && snapshot.OriginalActId == act.OriginalActId && snapshot.InvoiceId == act.InvoiceId)
                     rank = snapshot.LegacyRank;
             }
             if (rank.HasValue)
-                result.Add(new(act, 0, rank.Value, act.SignedAt > act.Date ? act.SignedAt.Value : act.Date));
+                result.Add(new(act, 0, rank.Value, issuedAt > act.Date ? issuedAt.Value : act.Date));
         }
         return result;
     }

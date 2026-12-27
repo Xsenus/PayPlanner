@@ -901,6 +901,11 @@ public class ActsControllerTests
         await Record(modern, "CorrectionCreated");
         await Record(submitted, "CorrectionSubmitted");
         await Current(original.Id);
+        var sent = await Version("TRANSFERRED", ActStatus.Transferred, ActWorkflowStatus.OnSigning);
+        await db.Acts.Where(a => a.Id == sent).ExecuteUpdateAsync(s => s.SetProperty(a => a.SentForSigningAt, date.AddHours(4)));
+        await Current(sent);
+        await Cancel(sent);
+        await Current(original.Id);
 
         var undated = await Version("NO-SIGNED-AT", ActStatus.Signed, ActWorkflowStatus.Signed);
         var approved = await Version("APPROVED", ActStatus.Created, ActWorkflowStatus.Approved);

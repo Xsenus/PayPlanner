@@ -134,12 +134,10 @@ public partial class ContractsController
                 && (v.Act.CancelledAt == null || v.Act.CancelledAt.Value.Date > day))?.Act ?? original;
 
             var current = ActiveOn(lastDay);
-            if (issued && (!cancelled || original.CancelledAt?.Date > lastDay)) currentIds.Add(current.Id);
-            if (!issued)
-            {
-                if (family.Any()) return (null, ReviewReconciliationLinks);
-                continue;
-            }
+            // Approval can issue a replacement even when its original stayed a draft.
+            if ((issued || current.Id != original.Id) && (!cancelled || original.CancelledAt?.Date > lastDay))
+                currentIds.Add(current.Id);
+            if (!issued && !family.Any()) continue;
             if (original.InvoiceId is int reference && byPaymentId.TryGetValue(reference, out var linked))
             {
                 if (currentIds.Contains(current.Id))
@@ -154,8 +152,9 @@ public partial class ContractsController
 
             // Only the change in the accepted amount is chargeable. Replay the actual
             // decision and cancellation days so a later report keeps every earlier balance.
-            Add(original.Date, "act", original.Id, original.Number, original.Amount, original.Amount, 0);
+            if (issued) Add(original.Date, "act", original.Id, original.Number, original.Amount, original.Amount, 0);
             var previous = original;
+            var previousAmount = issued ? original.Amount : 0m;
             var days = family.Select(v => v.Since.Date)
                 .Concat(family.Where(v => v.Act.CancelledAt.HasValue).Select(v => v.Act.CancelledAt!.Value.Date))
                 .Where(day => day <= lastDay).Distinct().Order();
@@ -167,15 +166,18 @@ public partial class ContractsController
                 if (day < original.Date.Date) return (null, ReviewReconciliationDates);
                 var restored = previous.CancelledAt?.Date == day;
                 var backdated = DateOnly.FromDateTime(version.Date) < from && DateOnly.FromDateTime(day) >= from;
+                var amount = version.Id == original.Id && !issued ? 0m : version.Amount;
                 Add(day, restored || backdated ? "adjustment" : "act", version.Id, version.Number,
-                    version.Amount, version.Amount - previous.Amount, 0);
+                    amount, amount - previousAmount, 0);
                 previous = version;
+                previousAmount = amount;
             }
             if (cancelled)
             {
                 if (original.CancelledAt is not DateTime cancelledAt || cancelledAt.Date < original.Date.Date)
                     return (null, ReviewReconciliationDates);
-                Add(cancelledAt, "adjustment", original.Id, original.Number, previous.Amount, -previous.Amount, 0);
+                if (previousAmount != 0m)
+                    Add(cancelledAt, "adjustment", original.Id, original.Number, previousAmount, -previousAmount, 0);
             }
         }
 
