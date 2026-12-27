@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
 import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
+  release1000InstalledRevision,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -17,10 +18,15 @@ const revision = 'a'.repeat(40);
 test('manual transfer never activates implicitly or accepts a substituted inventory', () => {
   const profile = 'offsite-manual-20260922-v1';
   const manifestSha256 = 'a'.repeat(64);
-  const operator = { historyProfile: profile, historyManifestSha256: manifestSha256 };
+  const operator = { historyProfile: profile, historyManifestSha256: manifestSha256, expectedPreviousRevision: release991InstalledRevision,
+    stoppedArchive: { directory: 'payplanner-deploy-A1b2C3', sha256: 'fea1a5f836f7aed2f114001b48f4945fe5700ee3a2285d6dac083e13d4fd3872' } };
+  const archiveSha256 = 'af4065316e53683467949f0767612594f84811c46fcc6ba0c6e2b9b403a20205';
   const history = { status: 'verified-complete-base-plus-two-deltas-history', qualifiedReleaseSha: revision,
     authorisedCandidate: revision, fullDiskReadbackVerifiedInClosedClient: true, sourceHardlinkRecords: [],
-    manualTransfer: { profile, manifestSha256, originalManifestBase64: Buffer.from('substitute').toString('base64') } };
+    previousRecoveryReceipt: { sha256: '2702b23997286c896864c652ba61750e1e4821112e06b8dc6ed021e45aaf306c' },
+    archiveReferences: [{ sha256: archiveSha256 }, { sha256: 'b'.repeat(64) }, { sha256: 'c'.repeat(64) }],
+    manualTransfer: { profile, manifestSha256, originalManifestBase64: Buffer.from('substitute').toString('base64'),
+      manualEntriesSha256: '4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654', archiveSha256 } };
   const check = (op, receipt) => validateManualTransfer(op, receipt, revision, release991InstalledRevision);
   assert.equal(check({}, {}), undefined);
   assert.throws(() => check({}, history), /Explicit operator selection required/);
@@ -30,6 +36,19 @@ test('manual transfer never activates implicitly or accepts a substituted invent
   assert.throws(() => check(operator, { ...history, fullDiskReadbackVerifiedInClosedClient: false }));
   assert.throws(() => check(operator, { ...history, sourceHardlinkRecords: ['other'] }));
   assert.throws(() => check(operator, history), /7b9dddf2/);
+
+  // The real inventory stays offsite. Only the correct independent archive gets as far as its digest check.
+  const current = { ...operator, expectedPreviousRevision: release1000InstalledRevision,
+    stoppedArchive: { ...operator.stoppedArchive, sha256: 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df' } };
+  const checkInstalled = (op, receipt = history) => validateManualTransfer(op, receipt, revision, release1000InstalledRevision);
+  assert.throws(() => checkInstalled(current), /7b9dddf2/);
+  assert.throws(() => checkInstalled(operator), /2fe00900/);
+  for (const sha256 of ['d'.repeat(64), '05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5']) {
+    assert.throws(() => checkInstalled({ ...current, stoppedArchive: { ...current.stoppedArchive, sha256 } }),
+      /Wrong 1\.14\.1000 rollback archive/);
+  }
+  assert.throws(() => checkInstalled(current, { ...history, archiveReferences: [history.archiveReferences[0], current.stoppedArchive] }),
+    /Rollback archive must be independent/);
 });
 test('admits only the replayed unified migration sources and catalog', () => {
   const root = resolve('.');
@@ -662,6 +681,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.994', release994InstalledRevision, '1.14.995', '2026-12-21-payplanner-schedule-invoice', 5, 274],
   ['1.14.995', release995InstalledRevision, '1.14.996', '2026-12-22-payplanner-court-assignment', 7, 274],
   ['1.14.996', release996InstalledRevision, '1.14.997', '2026-12-26-payplanner-installment-update', 1, 274],
+  ['1.14.1000', release1000InstalledRevision, '1.14.1001', '2026-12-27-payplanner-contractor-payment-case', 2, 277],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -842,6 +862,32 @@ test('1.14.996 to 1.14.1000 requires the three measured migrations, their source
     copyFileSync(resolve(file), join(input.root, file));
   }
   assert.equal(createPlan(input).plan.expectedMigration, correctionMigrations);
+});
+
+test('1.14.1001 preserves all three installed corrections and appends only the contractor payment release', () => {
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1000-installed.json')));
+  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-corrections.json')));
+  const delta = JSON.parse(readFileSync(resolve('scripts/deploy-corrections-delta.json')));
+  const catalog = catalogStartingAt('2026-12-27-payplanner-contractor-payment-case');
+  const oldCatalog = catalogStartingAt('2026-12-27-payplanner-termination-debt');
+  validateReviewedBaseline(installed, resolve('.'));
+  assert.equal(installed.previousRevision, '2fe009004d292d253496d43e5c26f4a1fcf4e51e');
+  assert.equal(sha256(oldCatalog), previous.expectedReleaseCatalogSha256);
+  assert.equal(sha256(catalog), installed.expectedReleaseCatalogSha256);
+  assert.deepEqual(JSON.parse(catalog), [...installed.expectedReleaseSeeds, ...JSON.parse(oldCatalog)]);
+  assert.deepEqual(delta.relations.added.filter(row => row.kind === 'r').map(row => row.name),
+    ['InvoiceServiceChanges', 'PaymentContractCorrections', 'PaymentServiceCorrections']);
+  assert.deepEqual(installed.expectedBaselineMigrationRows, [...previous.expectedBaselineMigrationRows, ...delta.migrations.added]);
+  assert.deepEqual(installed.expectedBaselineMigrations, installed.expectedBaselineMigrationRows.map(row => row.MigrationId));
+  assert.equal(sha256(Buffer.from(JSON.stringify(installed.expectedBaselineMigrations))), installed.expectedBaselineMigrationIdsSha256);
+  assert.deepEqual(installed.expectedProtectedTables, previous.expectedProtectedTables);
+  assert.deepEqual(installed.expectedAddedProtectedTables, []);
+  assert.equal(installed.expectedMigration, null);
+  for (const patch of [
+    { expectedMigration: correctionMigrations }, { expectedMigration: delta.migrations.added[0].MigrationId },
+    { expectedBaselineMigrationRows: previous.expectedBaselineMigrationRows }, { expectedBaselineMigrations: previous.expectedBaselineMigrations },
+    { previousRevision: release996InstalledRevision }, { expectedReleaseSeeds: previous.expectedReleaseSeeds },
+  ]) assert.throws(() => validateReviewedBaseline({ ...installed, ...patch }, resolve('.')));
 });
 
 test('1.14.980 preserves the installed security schema and appends only the invoice release', () => {
