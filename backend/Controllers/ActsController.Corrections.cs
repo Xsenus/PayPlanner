@@ -49,7 +49,7 @@ public partial class ActsController
 
     // The audit entry and document change share a transaction. Only the explicit
     // approval transition can create a decision. Later signing never reorders it.
-    private void RecordCorrection(Act act, string action, string description)
+    private void RecordCorrection(Act act, string action, string description, InvoiceActQueryExtensions.CancellationSnapshot? snapshot = null)
         => _db.ObjectAuditEvents.Add(new ObjectAuditEvent
         {
             ObjectType = "act",
@@ -59,7 +59,7 @@ public partial class ActsController
             ActorUserName = User.GetDisplayName(),
             CreatedAt = DateTime.UtcNow,
             Description = description,
-            MetadataJson = JsonSerializer.Serialize(new { act.OriginalActId, act.InvoiceId }),
+            MetadataJson = snapshot is null ? JsonSerializer.Serialize(new { act.OriginalActId, act.InvoiceId }) : JsonSerializer.Serialize(snapshot),
         });
 
     private async Task LockWorkflowAsync(FinancialSourceLease lease, int id, CancellationToken ct)
@@ -121,7 +121,7 @@ public partial class ActsController
         {
             if (!await CanRestorePreviousVersionAsync(act, originalId, ct))
                 return Conflict(new { message = "Для возврата предыдущей версии акта недостаточно свободных услуг или изменились позиции счёта. Проверьте связанные акты." });
-            RecordCorrection(act, "CorrectionCancelled", "Корректировка отменена.");
+            RecordCorrection(act, "CorrectionCancelled", "Корректировка отменена.", await _db.BeforeCancellationAsync(act, ct));
             return null;
         }
 

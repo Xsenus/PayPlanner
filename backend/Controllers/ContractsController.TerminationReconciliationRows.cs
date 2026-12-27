@@ -1,3 +1,4 @@
+using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
@@ -12,6 +13,8 @@ public partial class ContractsController
 
     private static (IReadOnlyList<ContractTerminationReconciliationRowDto>? Rows, string? Issue) BuildTerminationReconciliationRows(
         IReadOnlyList<Payment> invoices, IReadOnlyList<Payment> payments, IReadOnlyList<Act> acts,
+        IReadOnlyList<InvoiceActQueryExtensions.AcceptedActVersion> versions, HashSet<int> currentIds,
+        DateOnly from,
         IReadOnlyList<ReconciliationMovement> movements, IReadOnlyList<ClientBalanceTransaction> clientBalance,
         IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, IReadOnlySet<int> remainderIds,
         IReadOnlySet<int> retiredScheduleIds, DateOnly through,
@@ -117,43 +120,62 @@ public partial class ContractsController
         }
 
         var byPaymentId = payments.ToDictionary(item => item.Id);
-        var byActId = acts.ToDictionary(item => item.Id);
-        var latestAmounts = new Dictionary<int, decimal>();
-        foreach (var act in acts.OrderBy(item => item.Date).ThenBy(item => item.OriginalActId.HasValue).ThenBy(item => item.Id))
+        var families = versions.OrderByDescending(v => v.DecisionId).ThenByDescending(v => v.Rank)
+            .ThenByDescending(v => v.Act.Id).ToLookup(v => v.Act.OriginalActId!.Value);
+        foreach (var original in acts.Where(a => !a.OriginalActId.HasValue))
         {
-            var workflow = ActWorkflowStatus.Normalize(act.WorkflowStatus);
-            var cancelled = act.Status == ActStatus.Terminated || workflow == ActWorkflowStatus.Cancelled;
-            var issued = act.Status is ActStatus.Signed or ActStatus.Transferred || act.SignedAt.HasValue
-                || act.SentForSigningAt.HasValue || workflow is ActWorkflowStatus.Approved or ActWorkflowStatus.Signed or ActWorkflowStatus.OnSigning;
-            if (!issued) continue;
-            if (act.OriginalActId.HasValue && !byActId.ContainsKey(act.OriginalActId.Value))
-                return (null, ReviewReconciliationLinks);
-            if (act.InvoiceId is int reference && byPaymentId.TryGetValue(reference, out var linked))
+            var workflow = ActWorkflowStatus.Normalize(original.WorkflowStatus);
+            var cancelled = original.Status == ActStatus.Terminated || workflow == ActWorkflowStatus.Cancelled;
+            var issued = original.Status is ActStatus.Signed or ActStatus.Transferred || original.SignedAt.HasValue
+                || original.SentForSigningAt.HasValue || workflow is ActWorkflowStatus.Approved or ActWorkflowStatus.Signed or ActWorkflowStatus.OnSigning;
+            var family = families[original.Id];
+            var lastDay = through.ToDateTime(TimeOnly.MinValue);
+            Act ActiveOn(DateTime day) => family.FirstOrDefault(v => v.Since.Date <= day
+                && (v.Act.CancelledAt == null || v.Act.CancelledAt.Value.Date > day))?.Act ?? original;
+
+            var current = ActiveOn(lastDay);
+            if (issued && (!cancelled || original.CancelledAt?.Date > lastDay)) currentIds.Add(current.Id);
+            if (!issued)
             {
-                if (!cancelled)
+                if (family.Any()) return (null, ReviewReconciliationLinks);
+                continue;
+            }
+            if (original.InvoiceId is int reference && byPaymentId.TryGetValue(reference, out var linked))
+            {
+                if (currentIds.Contains(current.Id))
                 {
                     var invoiceId = invoicePaymentIds.Contains(reference) ? reference : invoiceHeaders.GetValueOrDefault(linked.InvoiceId ?? 0);
-                    if (invoiceId == 0 || invoiceAccruals.GetValueOrDefault(invoiceId) < act.Amount)
+                    if (invoiceId == 0 || invoiceAccruals.GetValueOrDefault(invoiceId) < current.Amount)
                         return (null, "Сверьте связанный акт со счётом. Начисление по счёту на выбранную дату не покрывает сумму акта.");
-                    Add(act.Date, "linkedAct", act.Id, act.Number, act.Amount, 0, 0);
+                    Add(current.Date, "linkedAct", current.Id, current.Number, current.Amount, 0, 0);
                 }
                 continue;
             }
-            var originalId = act.OriginalActId ?? act.Id;
-            if (act.OriginalActId.HasValue && !latestAmounts.ContainsKey(originalId))
-                return (null, ReviewReconciliationLinks);
-            var difference = act.Amount - latestAmounts.GetValueOrDefault(originalId);
-            if (!cancelled || act.CancelledAt is { } cancellation && DateOnly.FromDateTime(cancellation) > through)
+
+            // Only the change in the accepted amount is chargeable. Replay the actual
+            // decision and cancellation days so a later report keeps every earlier balance.
+            Add(original.Date, "act", original.Id, original.Number, original.Amount, original.Amount, 0);
+            var previous = original;
+            var days = family.Select(v => v.Since.Date)
+                .Concat(family.Where(v => v.Act.CancelledAt.HasValue).Select(v => v.Act.CancelledAt!.Value.Date))
+                .Where(day => day <= lastDay).Distinct().Order();
+            foreach (var day in days)
             {
-                Add(act.Date, "act", act.Id, act.Number, act.Amount, difference, 0);
-                latestAmounts[originalId] = act.Amount;
+                if (cancelled && original.CancelledAt?.Date <= day) break;
+                var version = ActiveOn(day);
+                if (version.Id == previous.Id) continue;
+                if (day < original.Date.Date) return (null, ReviewReconciliationDates);
+                var restored = previous.CancelledAt?.Date == day;
+                var backdated = DateOnly.FromDateTime(version.Date) < from && DateOnly.FromDateTime(day) >= from;
+                Add(day, restored || backdated ? "adjustment" : "act", version.Id, version.Number,
+                    version.Amount, version.Amount - previous.Amount, 0);
+                previous = version;
             }
-            else if (act.CancelledAt is not DateTime cancelledAt || cancelledAt.Date < act.Date.Date || act.OriginalActId.HasValue)
-                return (null, ReviewReconciliationDates);
-            else
+            if (cancelled)
             {
-                Add(act.Date, "act", act.Id, act.Number, act.Amount, act.Amount, 0);
-                Add(cancelledAt, "adjustment", act.Id, act.Number, act.Amount, -act.Amount, 0);
+                if (original.CancelledAt is not DateTime cancelledAt || cancelledAt.Date < original.Date.Date)
+                    return (null, ReviewReconciliationDates);
+                Add(cancelledAt, "adjustment", original.Id, original.Number, previous.Amount, -previous.Amount, 0);
             }
         }
 

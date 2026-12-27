@@ -51,7 +51,7 @@ public partial class ContractsController
     }
 
     private sealed record TerminationFinancialFacts(decimal NetPaid, ContractTerminationReconciliationRowDto[] Settlements,
-        IReadOnlyDictionary<int, decimal> InvoiceAccruals, Act[] Acts, bool HasOtherAccruals);
+        IReadOnlyDictionary<int, decimal> InvoiceAccruals, Act[] Acts, IReadOnlySet<int> IssuedActIds, bool HasOtherAccruals);
 
     private async Task<ActionResult<ReconciliationPreviewSource>> CalculateTerminationReconciliationAsync(
         Contract contract, DateOnly date, CancellationToken ct)
@@ -183,7 +183,22 @@ public partial class ContractsController
         var remainderIds = remainders.Select(item => item.PaymentId).ToHashSet();
         var replacement = await ReadTerminationRetiredInstallmentsAsync(id, invoiceIds, invoices, payments, ct);
         if (replacement.Result is { } scheduleError) return scheduleError;
-        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, movements, balanceRows,
+        if (acts.Any(a => a.OriginalActId is int parentId
+                && (!actById.TryGetValue(parentId, out var parent) || parent.OriginalActId.HasValue
+                    || parent.InvoiceId != a.InvoiceId)))
+            return Conflict(new { message = ReviewReconciliationLinks });
+        List<InvoiceActQueryExtensions.AcceptedActVersion> versions;
+        try
+        {
+            versions = await _db.ReadAcceptedActVersionsAsync(actById, through, ct);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return Conflict(new { message = ReviewReconciliationLinks });
+        }
+        var currentIds = new HashSet<int>();
+        var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, versions, currentIds,
+            from, movements, balanceRows,
             reversals, remainderIds, replacement.Value!, date, out var invoiceAccruals);
         if (issue is not null) return Conflict(new { message = issue });
         var financialRows = rows!;
@@ -201,7 +216,7 @@ public partial class ContractsController
         var netPaid = settlements.Sum(row => row.Kind is "refund" or "creditTransfer" ? -row.Debit : row.Credit);
         return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview)
         {
-            Facts = new(netPaid, settlements, invoiceAccruals, acts, financialRows.Any(row => row.Kind == "accrual" && row.Debit != 0m)),
+            Facts = new(netPaid, settlements, invoiceAccruals, acts, currentIds, financialRows.Any(row => row.Kind == "accrual" && row.Debit != 0m)),
         };
     }
 

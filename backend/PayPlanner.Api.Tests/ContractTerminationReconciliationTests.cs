@@ -156,10 +156,76 @@ public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTempla
         Assert.Single(february.Rows, row => row.Kind == "refund" && row.SourceId == refund.Id);
         Assert.Equal(ContractStatus.Concluded, (await db.Contracts.FindAsync(contract.Id))!.Status);
 
+        // The signed January correction predates the approval workflow. Both new versions
+        // are dated before the decisions, and the older document is approved last.
+        var earlier = NewCorrection(standaloneAct, "2002/2", Feb(1), 85m, ActWorkflowStatus.Approved);
+        var newer = NewCorrection(standaloneAct, "2002/3", Feb(2), 105m, ActWorkflowStatus.Signed);
+        newer.Status = ActStatus.Signed;
+        newer.SignedAt = Feb(19);
+        var rejected = NewCorrection(standaloneAct, "2002/4", Feb(3), 180m, ActWorkflowStatus.ApprovalRejected);
+        var unsigned = NewCorrection(standaloneAct, "2002/5", Feb(4), 190m, ActWorkflowStatus.NotSigned);
+        var linkedCorrection = NewCorrection(linkedAct, "2001/1", Feb(22), 300m, ActWorkflowStatus.Approved);
+        var versions = new[] { earlier, newer, rejected, unsigned, linkedCorrection };
+        db.Acts.AddRange(versions);
+        await db.SaveChangesAsync();
+        db.ObjectAuditEvents.AddRange(versions.Select(act => CorrectionEvent(act, "CorrectionCreated", act.Date)));
+        db.Add(CorrectionEvent(rejected, "CorrectionReturned", Feb(5)));
+        db.Add(CorrectionEvent(newer, "CorrectionApproved", Feb(17)));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await VerifyStandalone(Feb(16), correction);
+        await VerifyStandalone(Feb(17), newer);
+
+        // Equal timestamps force the audit event ID to decide, even after a later signature.
+        db.Add(CorrectionEvent(earlier, "CorrectionApproved", Feb(17)));
+        db.Add(CorrectionEvent(linkedCorrection, "CorrectionApproved", Feb(23)));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        await VerifyStandalone(Feb(19), earlier);
+        await CancelCorrection(earlier, Feb(20));
+        await VerifyStandalone(Feb(20), newer);
+        await CancelCorrection(newer, Feb(21));
+        await VerifyStandalone(Feb(21), correction);
+        await VerifyStandalone(Feb(19), earlier);
+
+        async Task SetStart(DateTime start)
+        {
+            (await db.Contracts.FindAsync(contract.Id))!.StartDate = start;
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
+
+        await SetStart(Feb(16));
+        var backdated = await Preview(Feb(19));
+        Assert.Equal(february.Balance, backdated.OpeningBalance);
+        Assert.Equal(earlier.Amount - correction.Amount, backdated.Adjustments);
+        Assert.Equal(february.Balance + earlier.Amount - correction.Amount, backdated.Balance);
+        await SetStart(Feb(20));
+        var restored = await Preview(Feb(21));
+        Assert.Equal(backdated.Balance, restored.OpeningBalance);
+        Assert.Equal(correction.Amount - earlier.Amount, restored.Adjustments);
+        Assert.Contains(restored.Rows, row => row.Kind == "adjustment" && row.Date == DateOnly.FromDateTime(Feb(20))
+            && row.SourceId == newer.Id && row.Debit == newer.Amount - earlier.Amount);
+        Assert.Contains(restored.Rows, row => row.Kind == "adjustment" && row.Date == DateOnly.FromDateTime(Feb(21))
+            && row.SourceId == correction.Id && row.Debit == correction.Amount - newer.Amount);
+        Assert.Equal(february.Balance, restored.Balance);
+        await SetStart(Jan(5));
+
         (await db.Acts.FindAsync(linkedAct.Id))!.Amount = 1_100m;
         await db.SaveChangesAsync();
         var unmatchedAct = Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliation(contract.Id, DateOnly.FromDateTime(Jan(31)), default)).Result);
         Assert.Contains("связанный акт со счётом", ConflictMessage(unmatchedAct));
+        var replaced = await Preview(Feb(23));
+        var effectiveLink = Assert.Single(replaced.Rows, row => row.Kind == "linkedAct");
+        Assert.Equal(linkedCorrection.Id, effectiveLink.SourceId);
+        Assert.Equal(linkedCorrection.Amount, effectiveLink.Amount);
+        Assert.Equal(0m, effectiveLink.Debit);
+        Assert.Equal(february.Balance, replaced.Balance);
+        await CancelCorrection(correction, Feb(24));
+        await CancelCorrection(standaloneAct, Feb(25));
+        var closed = await Preview(Feb(25));
+        Assert.Equal(february.Balance - correction.Amount, closed.Balance);
+        Assert.Equal(february.Balance, (await Preview(Feb(23))).Balance);
         (await db.Acts.FindAsync(linkedAct.Id))!.Amount = 350m;
         var corrupt = (await db.MoneyOperations.FindAsync(first.Id))!;
         corrupt.Currency = "EUR";
@@ -187,6 +253,44 @@ public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTempla
         await db.SaveChangesAsync();
         var unverifiable = Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliation(contract.Id, DateOnly.FromDateTime(Jan(31)), default)).Result);
         Assert.Contains("даты оплат", ConflictMessage(unverifiable));
+
+        Act NewCorrection(Act original, string number, DateTime date, decimal amount, string workflow)
+            => new()
+            {
+                OriginalActId = original.Id,
+                InvoiceId = original.InvoiceId,
+                Number = number,
+                Date = date,
+                Amount = amount,
+                SellerCompanyId = original.SellerCompanyId,
+                ClientId = original.ClientId,
+                LegalEntityId = original.LegalEntityId,
+                WorkflowStatus = workflow,
+                CreatedAt = date,
+            };
+
+        ObjectAuditEvent CorrectionEvent(Act act, string action, DateTime date)
+            => new() { ObjectType = "act", ObjectId = act.Id, Action = action, CreatedAt = date.AddHours(12) };
+
+        async Task CancelCorrection(Act version, DateTime date)
+        {
+            var act = (await db.Acts.FindAsync(version.Id))!;
+            act.Status = ActStatus.Terminated;
+            act.WorkflowStatus = ActWorkflowStatus.Cancelled;
+            act.CancelledAt = date.AddHours(12);
+            db.Add(CorrectionEvent(act, "CorrectionCancelled", date));
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
+
+        async Task VerifyStandalone(DateTime date, Act expected)
+        {
+            var preview = await Preview(date);
+            Assert.Equal(february.Balance - correction.Amount + expected.Amount, preview.Balance);
+            Assert.Contains(preview.Rows, row => row.Kind is "act" or "adjustment" && row.SourceId == expected.Id);
+            Assert.DoesNotContain(preview.Rows, row => row.Kind == "act"
+                && (row.SourceId == rejected.Id || row.SourceId == unsigned.Id));
+        }
 
         Payment InvoiceHeader(string number, DateTime date, decimal amount, decimal paid)
             => new()

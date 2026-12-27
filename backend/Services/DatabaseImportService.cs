@@ -582,6 +582,18 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
     private static async Task<DatabaseImportTableResultDto?> CheckPaymentReviewImportAsync(
         PaymentContext source, PaymentContext target, ImportMaps maps, CancellationToken ct)
     {
+        var correctionColumns = await GetSqliteTableColumnsAsync(source.Database.GetDbConnection(), "PaymentServiceCorrections", ct);
+        var correctionCount = correctionColumns.Count == 0 ? 0 : await source.PaymentServiceCorrections.CountAsync(ct);
+        if (correctionCount > 0)
+            return new DatabaseImportTableResultDto
+            {
+                Table = "PaymentServiceCorrections",
+                DisplayName = "Заявки на замену услуги платежа",
+                SourceRows = correctionCount,
+                Errors = 1,
+                Message = "Импорт остановлен. Платежи нужно перенести вместе с историей согласования замены услуг. Данные не изменены."
+            };
+
         var serviceColumns = await GetSqliteTableColumnsAsync(source.Database.GetDbConnection(), "InvoiceServiceChanges", ct);
         if (serviceColumns.Count > 0 && await source.InvoiceServiceChanges.AsNoTracking().AnyAsync(ct))
             return new DatabaseImportTableResultDto
@@ -613,6 +625,11 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
             };
 
         // Match protected rows by their actual destination IDs after foreign keys have been mapped.
+        // CopyPayment would replace CreatedAt and ServiceId, detaching the receipt from its review history.
+        var reviewedPaymentIds = target.PaymentServiceCorrections.AsNoTracking().Select(r => r.PaymentId).Distinct();
+        await foreach (var paymentId in reviewedPaymentIds.AsAsyncEnumerable().WithCancellation(ct))
+            maps.ReviewedPayments.Add(paymentId);
+
         var protectedRows = target.PaymentContractCorrections.AsNoTracking()
             .Select(r => new { r.PaymentId, r.InvoicePaymentId, r.InvoiceId, r.SourceContractId, r.TargetContractId }).Distinct();
         await foreach (var row in protectedRows.AsAsyncEnumerable().WithCancellation(ct))

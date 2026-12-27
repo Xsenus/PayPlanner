@@ -92,14 +92,23 @@ public partial class DatabaseImportServiceTests
     }
 
     [Theory]
-    [InlineData(true, true, false, false)]
-    [InlineData(false, true, false, false)]
-    [InlineData(false, false, true, false)]
-    [InlineData(true, true, false, true)]
-    [InlineData(false, true, false, true)]
-    [InlineData(false, false, true, true)]
-    public async Task ImportSqliteAsync_PaymentContractHistory_RejectsLossAndLeavesUnrelatedRowsAlone(
-        bool incoming, bool samePayment, bool allowed, bool serviceChange)
+    [InlineData("PaymentContractCorrections", true, true, false)]
+    [InlineData("PaymentContractCorrections", false, true, false)]
+    [InlineData("PaymentContractCorrections", false, false, true)]
+    [InlineData("InvoiceServiceChanges", true, true, false)]
+    [InlineData("InvoiceServiceChanges", false, true, false)]
+    [InlineData("InvoiceServiceChanges", false, false, true)]
+    [InlineData("PaymentServiceCorrections", true, false, false, "pending")]
+    [InlineData("PaymentServiceCorrections", true, false, false, "approved")]
+    [InlineData("PaymentServiceCorrections", true, false, false, "rejected")]
+    [InlineData("PaymentServiceCorrections", true, false, false, "withdrawn")]
+    [InlineData("PaymentServiceCorrections", false, true, false, "pending")]
+    [InlineData("PaymentServiceCorrections", false, true, false, "approved")]
+    [InlineData("PaymentServiceCorrections", false, true, false, "rejected")]
+    [InlineData("PaymentServiceCorrections", false, true, false, "withdrawn")]
+    [InlineData("PaymentServiceCorrections", false, false, true, "approved")]
+    public async Task ImportSqliteAsync_PaymentReviewHistory_RejectsLossAndLeavesUnrelatedRowsAlone(
+        string historyTable, bool incoming, bool samePayment, bool allowed, string status = "pending")
     {
         var path = Path.Combine(Path.GetTempPath(), $"payplanner-review-{Guid.NewGuid():N}.sqlite");
         await using var targetConnection = await CreateOpenConnectionAsync();
@@ -134,6 +143,29 @@ public partial class DatabaseImportServiceTests
             Reason = "Review"
         };
 
+        void AddHistory(PaymentContext db, Payment row)
+        {
+            if (historyTable == "InvoiceServiceChanges") db.InvoiceServiceChanges.Add(ServiceHistory(row.Id));
+            else if (historyTable == "PaymentContractCorrections") db.PaymentContractCorrections.Add(History(row.Id));
+            else db.PaymentServiceCorrections.Add(new PaymentServiceCorrection
+            {
+                Id = Guid.NewGuid(),
+                PaymentId = row.Id,
+                PaymentCreatedAt = row.CreatedAt,
+                Revision = 1,
+                OriginalServiceId = row.ServiceId,
+                TargetServiceId = 83,
+                TargetName = "Two",
+                RequestedByUserId = 1,
+                RequestedAt = date,
+                SourceVersion = new string('a', 64),
+                Reason = "Review",
+                Status = status,
+                DecisionByUserId = status switch { "pending" => null, "withdrawn" => 1, _ => 2 },
+                DecidedAt = status == "pending" ? null : date.AddHours(1)
+            });
+        }
+
         try
         {
             await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
@@ -147,14 +179,14 @@ public partial class DatabaseImportServiceTests
                 await source.SaveChangesAsync();
                 if (incoming)
                 {
-                    if (serviceChange) source.InvoiceServiceChanges.Add(ServiceHistory(row.Id));
-                    else source.PaymentContractCorrections.Add(History(row.Id));
+                    AddHistory(source, row);
                     await source.SaveChangesAsync();
                 }
                 else
                 {
                     await source.Database.ExecuteSqlRawAsync("DROP TABLE PaymentContractCorrections");
                     await source.Database.ExecuteSqlRawAsync("DROP TABLE InvoiceServiceChanges");
+                    await source.Database.ExecuteSqlRawAsync("DROP TABLE PaymentServiceCorrections");
                 }
             }
 
@@ -162,13 +194,13 @@ public partial class DatabaseImportServiceTests
             {
                 await target.Database.EnsureCreatedAsync();
                 var row = CreatePayment(date, 700m, "Protected");
+                if (samePayment) row.Id = 73; // The import key matches even when the databases use different IDs.
                 row.PaidAmount = 700m;
                 row.IsPaid = true;
                 row.Status = PaymentStatus.Completed;
                 target.Payments.Add(row);
                 await target.SaveChangesAsync();
-                if (serviceChange) target.InvoiceServiceChanges.Add(ServiceHistory(row.Id));
-                else target.PaymentContractCorrections.Add(History(row.Id));
+                AddHistory(target, row);
                 await target.SaveChangesAsync();
             }
 
@@ -177,16 +209,30 @@ public partial class DatabaseImportServiceTests
             if (!allowed)
             {
                 var problem = Assert.Single(result.Tables, t => t.Errors != 0);
-                var historyTable = serviceChange ? "InvoiceServiceChanges" : "PaymentContractCorrections";
                 Assert.Equal(incoming ? historyTable : "Payments", problem.Table);
                 Assert.Contains("согласования", problem.Message);
+                if (incoming)
+                {
+                    Assert.Single(result.Tables);
+                    Assert.Equal(1, problem.SourceRows);
+                }
             }
             await using var check = CreateContext(targetConnection);
             Assert.Equal(allowed, await check.Clients.AnyAsync(client => client.Name == "Import marker"));
             Assert.Equal(allowed ? 2 : 1, await check.Payments.CountAsync());
-            var protectedId = serviceChange ? (await check.InvoiceServiceChanges.SingleAsync()).InvoicePaymentId
-                : (await check.PaymentContractCorrections.SingleAsync()).PaymentId;
-            var original = await check.Payments.SingleAsync(row => row.Id == protectedId);
+            var original = await check.Payments.SingleAsync(row => row.Description == "Protected");
+            if (historyTable == "PaymentServiceCorrections")
+            {
+                var correction = await check.PaymentServiceCorrections.SingleAsync();
+                Assert.Equal(original.Id, correction.PaymentId);
+                Assert.Equal(original.CreatedAt, correction.PaymentCreatedAt);
+                Assert.Equal(original.ServiceId, correction.OriginalServiceId);
+                Assert.Equal(status, correction.Status);
+            }
+            else if (historyTable == "InvoiceServiceChanges")
+                Assert.Equal(original.Id, (await check.InvoiceServiceChanges.SingleAsync()).InvoicePaymentId);
+            else
+                Assert.Equal(original.Id, (await check.PaymentContractCorrections.SingleAsync()).PaymentId);
             Assert.Equal(PaymentStatus.Completed, original.Status);
             Assert.Equal(700m, original.PaidAmount);
         }

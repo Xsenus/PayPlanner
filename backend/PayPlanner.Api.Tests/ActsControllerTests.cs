@@ -832,6 +832,116 @@ public class ActsControllerTests
         await db.SaveChangesAsync();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CorrectionReview_RestoresLegacyInvoiceVersionsAfterExplicitDecisions(bool postgres)
+    {
+        await using var template = new PostgreSqlMigratedTemplate();
+        await using var scope = await ActAnnualTestScope.CreateAsync(template, postgres);
+        var db = scope.Db;
+        var original = scope.Source.Existing;
+        var date = new DateTime(2026, 4, 1);
+        var invoice = await CreateInvoiceAsync(db, "REV-LEGACY", date, scope.Source.OwnClient.Id,
+            [new InvoiceLineItem { Name = "Service", Quantity = 10m, Price = 100m }]);
+        original.InvoiceId = invoice.Id;
+        original.Status = ActStatus.Signed;
+        original.WorkflowStatus = ActWorkflowStatus.Signed;
+        await db.SaveChangesAsync();
+
+        async Task<int> Version(string number, ActStatus status, string workflow, DateTime? signedAt = null, int? invoiceId = null)
+        {
+            var act = new Act
+            {
+                Number = number,
+                Date = date,
+                Amount = 100m,
+                OriginalActId = original.Id,
+                InvoiceId = invoiceId ?? invoice.Id,
+                ClientId = original.ClientId,
+                ResponsibleId = original.ResponsibleId,
+                Status = status,
+                WorkflowStatus = workflow,
+                SignedAt = signedAt,
+                CreatedAt = date,
+            };
+            db.Acts.Add(act);
+            await db.SaveChangesAsync();
+            return act.Id;
+        }
+
+        async Task Record(int id, string action)
+        {
+            db.ObjectAuditEvents.Add(new ObjectAuditEvent { ObjectType = "act", ObjectId = id, Action = action, CreatedAt = date });
+            await db.SaveChangesAsync();
+        }
+
+        async Task Current(int expected, int? excluding = null)
+        {
+            db.ChangeTracker.Clear();
+            var ids = excluding.HasValue
+                ? db.Acts.Where(a => a.Id == original.Id).EffectiveActIds(db, excluding)
+                : db.EffectiveInvoiceActIds([invoice.Id]);
+            Assert.Equal(expected, await ids.SingleAsync());
+        }
+
+        async Task Cancel(int id)
+        {
+            var request = new CancelActRequest { Reason = "Вернуть предыдущую версию" };
+            Assert.IsType<OkObjectResult>((await scope.Source.Controller.Cancel(id, request, default)).Result);
+        }
+
+        await Version("DRAFT", ActStatus.Created, ActWorkflowStatus.Draft, date.AddDays(7));
+        await Version("PENDING", ActStatus.Created, ActWorkflowStatus.OnApproval);
+        await Version("REJECTED", ActStatus.Created, ActWorkflowStatus.ApprovalRejected);
+        await Version("CANCELLED", ActStatus.Terminated, ActWorkflowStatus.Cancelled, date.AddDays(8));
+        await Version("FOREIGN", ActStatus.Signed, ActWorkflowStatus.Signed, date.AddDays(9), scope.Source.Invoice.Id);
+        var modern = await Version("MODERN", ActStatus.Created, ActWorkflowStatus.Approved);
+        var submitted = await Version("SUBMITTED", ActStatus.Signed, ActWorkflowStatus.Signed, date.AddHours(12));
+        await Record(modern, "CorrectionCreated");
+        await Record(submitted, "CorrectionSubmitted");
+        await Current(original.Id);
+
+        var undated = await Version("NO-SIGNED-AT", ActStatus.Signed, ActWorkflowStatus.Signed);
+        var approved = await Version("APPROVED", ActStatus.Created, ActWorkflowStatus.Approved);
+        // Restore historical timestamps directly because SaveChanges also stamps UpdatedAt.
+        await db.Acts.Where(a => a.Id == modern).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatedAt, date));
+        await db.Acts.Where(a => a.Id == undated).ExecuteUpdateAsync(s => s
+            .SetProperty(a => a.CreatedAt, date.AddHours(60))
+            .SetProperty(a => a.UpdatedAt, (DateTime?)null));
+        await db.Acts.Where(a => a.Id == approved).ExecuteUpdateAsync(s => s.SetProperty(a => a.UpdatedAt, date.AddDays(2)));
+        var signed = await Version("SIGNED", ActStatus.Signed, ActWorkflowStatus.Signed, date.AddDays(3));
+        var tied = await Version("TIED", ActStatus.Signed, ActWorkflowStatus.Signed, date.AddDays(3));
+        var older = await Version("OLDER", ActStatus.Signed, ActWorkflowStatus.Signed, date.AddDays(1));
+        await Current(tied);
+        await Current(signed, excluding: tied);
+
+        await Record(submitted, "CorrectionApproved");
+        await Record(modern, "CorrectionApproved");
+        await Current(modern);
+        await Current(submitted, excluding: modern);
+        await Cancel(modern);
+        await Current(submitted);
+        await Cancel(submitted);
+        await Current(tied);
+        await Cancel(tied);
+        await Current(signed);
+        await Cancel(signed);
+        await Current(undated);
+        await Cancel(undated);
+        await Current(approved);
+        await Cancel(approved);
+        var corrections = await db.Acts.AsNoTracking().Where(a => a.OriginalActId == original.Id).ToDictionaryAsync(a => a.Id);
+        var beforeCancellation = corrections[approved].CancelledAt!.Value.AddDays(-1);
+        var history = await db.ReadAcceptedActVersionsAsync(corrections, beforeCancellation, CancellationToken.None);
+        var historicalApproval = Assert.Single(history, version => version.Act.Id == approved);
+        Assert.Equal(0, historicalApproval.DecisionId);
+        Assert.Equal(date.AddDays(2), historicalApproval.Rank);
+        await Current(older);
+        await Cancel(older);
+        await Current(original.Id);
+    }
+
     [Fact]
     public async Task CorrectionReview_UsesDecisionOrderAndRestoresThePreviousVersionOnCancel()
     {
