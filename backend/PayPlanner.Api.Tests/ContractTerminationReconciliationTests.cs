@@ -13,6 +13,21 @@ namespace PayPlanner.Api.Tests;
 public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Fact]
+    public void TerminationPackageLimitsDistinctPdfsWhileCheckingEveryRestoration()
+    {
+        var date = new DateOnly(2026, 1, 10);
+        var rows = Enumerable.Range(1, 100)
+            .Select(id => new ContractTerminationReconciliationRowDto(date, "act", id, $"A{id}", 100m, 100m, 0m))
+            .ToList();
+        var restored = rows[0] with { Date = date.AddDays(2), Kind = "adjustment", ActDocumentDate = date };
+        rows.Add(restored);
+        Assert.True(restored.ReferencesAct);
+        Assert.Equal(Enumerable.Range(1, 100), ContractsController.TerminationPackageActIds(rows));
+        rows.Add(rows[0] with { SourceId = 101, Number = "A101" });
+        Assert.Null(ContractsController.TerminationPackageActIds(rows));
+    }
+
+    [Fact]
     public void OldActRowsPreserveTheExactSignedJsonAndStillCheckDocumentDates()
     {
         const string json = """{"Date":"2026-01-10","Kind":"act","SourceId":15,"Number":"A1","Amount":100,"Debit":100,"Credit":0}""";

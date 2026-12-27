@@ -89,7 +89,8 @@ public partial class ContractsController
         var actRows = rows.Where(row => row.ReferencesAct).ToArray();
         if (actRows.Length == 0 && reconciliation.Preview.Charged + reconciliation.Preview.Adjustments > 0m)
             return Conflict(new { message = "В сохранённом акте сверки нет акта оказанных услуг. Проверьте документы, которыми закрывали расчёт." });
-        if (actRows.Length > TerminationPackageActLimit || proof.SizeBytes > TerminationPackageByteLimit || confirmation.SizeBytes > TerminationPackageByteLimit
+        var actIds = TerminationPackageActIds(actRows);
+        if (actIds is null || proof.SizeBytes > TerminationPackageByteLimit || confirmation.SizeBytes > TerminationPackageByteLimit
             || proof.SizeBytes + confirmation.SizeBytes + version.Pdf.Length > TerminationPackageByteLimit)
             return Conflict(new { message = TerminationPackageTooLarge });
         TerminationPackageFinalAct? finalAct = null;
@@ -105,7 +106,6 @@ public partial class ContractsController
             remaining -= signedSize;
         }
 
-        var actIds = actRows.Select(row => row.SourceId).Distinct().ToArray();
         var actDocuments = await ActDocumentPrint.IncludeDetails(_db.Acts.AsNoTracking().ApplyActVisibility(acts.Visibility)
                 .Where(act => actIds.Contains(act.Id))).AsSplitQuery().OrderBy(act => act.Id).ToArrayAsync(ct);
         if (actDocuments.Length != actIds.Length || actDocuments.Any(act =>
@@ -318,6 +318,13 @@ public partial class ContractsController
             }
             if (bytes != proof.SizeBytes) throw new IOException("Case document length changed.");
         }
+    }
+
+    internal static int[]? TerminationPackageActIds(IEnumerable<ContractTerminationReconciliationRowDto> actRows)
+    {
+        // Each PDF is rendered once. Keep all dated references for the evidence checks.
+        var ids = actRows.Select(row => row.SourceId).Distinct().Take(TerminationPackageActLimit + 1).ToArray();
+        return ids.Length > TerminationPackageActLimit ? null : ids;
     }
 
     private static T? ReadTerminationPackageJson<T>(string? json) where T : class
