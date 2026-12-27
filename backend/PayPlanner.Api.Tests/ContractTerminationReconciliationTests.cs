@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using PayPlanner.Api.Controllers;
@@ -11,6 +12,24 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Fact]
+    public void OldActRowsPreserveTheExactSignedJsonAndStillCheckDocumentDates()
+    {
+        const string json = """{"Date":"2026-01-10","Kind":"act","SourceId":15,"Number":"A1","Amount":100,"Debit":100,"Credit":0}""";
+        var row = JsonSerializer.Deserialize<ContractTerminationReconciliationRowDto>(json)!;
+        Assert.Equal(json, JsonSerializer.Serialize(row));
+        var act = new Act
+        {
+            Id = 15,
+            Number = "A1",
+            Amount = 100m,
+            Date = new DateTime(2026, 1, 10),
+        };
+        Assert.True(ContractsController.MatchesTerminationAct(act, row));
+        Assert.False(ContractsController.MatchesTerminationAct(act, row with { Kind = "adjustment" }));
+        Assert.False(ContractsController.MatchesTerminationAct(act, row with { Date = row.Date.AddDays(1) }));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
@@ -277,6 +296,14 @@ public sealed class ContractTerminationReconciliationTests(PostgreSqlModelTempla
         Assert.Contains(afterSignature.Rows, row => row.SourceId == transferred.Id && row.Date == DateOnly.FromDateTime(Feb(20))
             && row.Debit == transferred.Amount - intervening.Amount);
 
+        var packageRow = Assert.Single(afterSignature.Rows, row => row.ReferencesAct && row.SourceId == intervening.Id);
+        Assert.Equal(DateOnly.FromDateTime(Feb(11)), packageRow.ActDocumentDate);
+        var archivedRow = JsonSerializer.Deserialize<ContractTerminationReconciliationRowDto>(JsonSerializer.Serialize(packageRow))!;
+        Assert.True(ContractsController.MatchesTerminationAct(intervening, archivedRow));
+        Assert.False(ContractsController.MatchesTerminationAct(intervening, archivedRow with { ActDocumentDate = archivedRow.Date }));
+        Assert.False(ContractsController.MatchesTerminationAct(intervening, archivedRow with { Amount = archivedRow.Amount + 1 }));
+        Assert.True(ContractsController.MatchesTerminationAct(newer,
+            Assert.Single(restored.Rows, row => row.ReferencesAct && row.SourceId == newer.Id)));
         var unissued = (await db.Acts.FindAsync(legacyRoot.Id))!;
         unissued.Status = ActStatus.Created;
         unissued.WorkflowStatus = ActWorkflowStatus.Draft;

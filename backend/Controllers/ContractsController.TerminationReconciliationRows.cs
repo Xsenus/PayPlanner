@@ -167,8 +167,12 @@ public partial class ContractsController
                 var restored = previous.CancelledAt?.Date == day;
                 var backdated = DateOnly.FromDateTime(version.Date) < from && DateOnly.FromDateTime(day) >= from;
                 var amount = version.Id == original.Id && !issued ? 0m : version.Amount;
-                Add(day, restored || backdated ? "adjustment" : "act", version.Id, version.Number,
-                    amount, amount - previousAmount, 0);
+                var adjustment = restored || backdated;
+                var documentDate = DateOnly.FromDateTime(version.Date);
+                var includeDocument = (version.Id != original.Id || issued)
+                    && (adjustment || day != version.Date.Date);
+                Add(day, adjustment ? "adjustment" : "act", version.Id, version.Number,
+                    amount, amount - previousAmount, 0, includeDocument ? documentDate : null);
                 previous = version;
                 previousAmount = amount;
             }
@@ -226,10 +230,11 @@ public partial class ContractsController
             recordedCredits.Add(credit.Id);
         }
 
-        void Add(DateTime date, string kind, int id, string? number, decimal amount, decimal debit, decimal credit)
+        void Add(DateTime date, string kind, int id, string? number, decimal amount, decimal debit, decimal credit,
+            DateOnly? actDocumentDate = null)
         {
             var day = DateOnly.FromDateTime(date);
-            if (day <= through) rows.Add(new(day, kind, id, number, amount, debit, credit));
+            if (day <= through) rows.Add(new(day, kind, id, number, amount, debit, credit) { ActDocumentDate = actDocumentDate });
         }
     }
 
