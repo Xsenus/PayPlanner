@@ -881,6 +881,69 @@ public partial class TasksControllerTests : IDisposable
         Assert.Single(await db.SystemSettings.AsNoTracking().ToListAsync());
     }
 
+    [Theory]
+    [InlineData(null, "internal")]
+    [InlineData("internal", "internal")]
+    [InlineData("billable", "billable")]
+    [InlineData("invalid", "internal")]
+    public async Task FinalReportBilling_ChoosesOnceAtCreationWithoutFinancialLinks(string? rule, string expected)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateAdminUserAsync(db, "reports@example.test", "Администратор");
+        var clientCase = new ClientCase
+        {
+            Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+            Title = "Судебный спор",
+            Status = ClientCaseStatus.Closed,
+            CourtName = "Районный суд",
+            ResponsibleUserId = owner.Id,
+        };
+        db.ClientCases.Add(clientCase);
+        const string key = "tasks.caseFinalReportBillingClassification";
+        if (rule is not null)
+            db.SystemSettings.Add(new SystemSetting { Key = key, Value = rule });
+        await db.SaveChangesAsync();
+
+        async Task<int> CreateReportsAsync() => await ClientCaseFinalReportTaskService.CreateForClosedCasesAsync(
+            db, [clientCase.Id, clientCase.Id], owner, owner.Id, owner.FullName, CancellationToken.None);
+
+        Assert.Equal(1, await CreateReportsAsync());
+        await db.SaveChangesAsync();
+        var report = await db.TaskJournalItems.AsNoTracking().Include(item => item.Comments)
+            .SingleAsync(item => item.IsCaseFinalReport);
+        Assert.Equal(expected, report.ClientBillingClassification);
+        Assert.Equal(report.CreatedAt, report.BillingDecisionAt);
+        Assert.Null(report.BillingInvoiceId);
+        Assert.Null(report.BillingContractId);
+        Assert.Null(report.BillingModeSnapshot);
+        Assert.Equal("new", report.Status);
+        var entry = Assert.Single(report.Comments, item => item.MetadataJson.Contains(key));
+        Assert.Equal("system", entry.Kind);
+        using var metadata = JsonDocument.Parse(entry.MetadataJson);
+        Assert.Equal(expected == "billable" ? "unbilled" : "internal", metadata.RootElement.GetProperty("nextStatus").GetString());
+
+        var changed = expected == "internal" ? "billable" : "internal";
+        var setting = await db.SystemSettings.SingleOrDefaultAsync(row => row.Key == key);
+        if (setting is null) db.SystemSettings.Add(new SystemSetting { Key = key, Value = changed });
+        else setting.Value = changed;
+        await db.SaveChangesAsync();
+        Assert.Equal(0, await CreateReportsAsync());
+        await db.SaveChangesAsync();
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.IsCaseFinalReport);
+        Assert.Equal(expected, unchanged.ClientBillingClassification);
+        Assert.Equal(report.BillingDecisionAt, unchanged.BillingDecisionAt);
+
+        Assert.Equal(1, await ClientCaseFinalReportTaskService.CancelForReopenedCasesAsync(
+            db, [clientCase.Id], owner.Id, owner.FullName, CancellationToken.None));
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await CreateReportsAsync());
+        await db.SaveChangesAsync();
+        var reports = await db.TaskJournalItems.AsNoTracking().Where(item => item.IsCaseFinalReport).ToListAsync();
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(expected, Assert.Single(reports, item => item.Status == "cancelled").ClientBillingClassification);
+        Assert.Equal(changed, Assert.Single(reports, item => item.Status == "new").ClientBillingClassification);
+    }
+
     [Fact]
     public async Task TaskBillingDefaults_AdminChangesRulesIndependentlyAndLegacyPutPreservesBoth()
     {
@@ -888,12 +951,13 @@ public partial class TasksControllerTests : IDisposable
         var admin = await CreateAdminUserAsync(db, "billing-defaults@example.test", "Администратор");
         var controller = CreateController(db, new RecordingNotificationService(), admin);
 
-        async Task AssertSettingsAsync(string hearing, string cancelled, string attendance = "internal")
+        async Task AssertSettingsAsync(string hearing, string cancelled, string attendance = "internal", string report = "internal")
         {
             var result = await controller.GetSettings(CancellationToken.None);
             var settings = Assert.IsType<TaskJournalSettingsDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
             Assert.Equal(hearing, settings.CourtHearingBillingClassification);
             Assert.Equal(attendance, settings.CourtAttendanceBillingClassification);
+            Assert.Equal(report, settings.CaseFinalReportBillingClassification);
             Assert.Equal(cancelled, settings.CancelledTaskBillingClassification);
         }
 
@@ -908,6 +972,7 @@ public partial class TasksControllerTests : IDisposable
         var second = await controller.UpdateSettings(new TaskJournalSettingsRequest
         {
             CourtAttendanceBillingClassification = "billable",
+            CaseFinalReportBillingClassification = "billable",
             CancelledTaskBillingClassification = "billable",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(second.Result);
@@ -916,7 +981,7 @@ public partial class TasksControllerTests : IDisposable
             DailyOverdueReminderEnabled = false,
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(legacy.Result);
-        await AssertSettingsAsync("billable", "billable", "billable");
+        await AssertSettingsAsync("billable", "billable", "billable", "billable");
         var stored = await db.SystemSettings.AsNoTracking().ToDictionaryAsync(item => item.Key, item => item.Value);
         Assert.Equal("billable", stored["tasks.courtHearingBillingClassification"]);
         Assert.Equal("billable", stored["tasks.cancelledTaskBillingClassification"]);
@@ -926,7 +991,7 @@ public partial class TasksControllerTests : IDisposable
             CourtHearingBillingClassification = "internal",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(last.Result);
-        await AssertSettingsAsync("internal", "billable", "billable");
+        await AssertSettingsAsync("internal", "billable", "billable", "billable");
     }
 
     [Theory]
@@ -949,8 +1014,10 @@ public partial class TasksControllerTests : IDisposable
         Assert.Empty(await db.SystemSettings.AsNoTracking().ToListAsync());
     }
 
-    [Fact]
-    public async Task TaskBillingDefaults_RejectsUnknownAttendanceRule()
+    [Theory]
+    [InlineData("unknown", null)]
+    [InlineData(null, "legacy")]
+    public async Task TaskBillingDefaults_RejectsUnknownAttendanceOrReportRule(string? attendance, string? report)
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "attendance-rule@example.test", "Администратор");
@@ -958,7 +1025,8 @@ public partial class TasksControllerTests : IDisposable
         var result = await controller.UpdateSettings(new TaskJournalSettingsRequest
         {
             CourtHearingBillingClassification = "internal",
-            CourtAttendanceBillingClassification = "unknown",
+            CourtAttendanceBillingClassification = attendance,
+            CaseFinalReportBillingClassification = report,
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(result.Result);
         Assert.Empty(await db.SystemSettings.AsNoTracking().ToListAsync());
@@ -3961,6 +4029,238 @@ public partial class TasksControllerTests : IDisposable
         Assert.Contains(notification.ChangeLabels, item => item.Contains("Статус:", StringComparison.OrdinalIgnoreCase) && item.Contains("В работе", StringComparison.OrdinalIgnoreCase));
     }
 
+    private sealed class ReviewerAssignmentClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-60)]
+    public async Task DeadlineRequest_ReviewerVersionSurvivesClockRollback(int seconds)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateTaskUserAsync(db, "author-clock@example.test", "Автор", canEdit: true);
+        var worker = await CreateTaskUserAsync(db, "worker-clock@example.test", "Исполнитель", canEdit: true);
+        var fallback = await CreateAdminUserAsync(db, "manager-clock@example.test", "Руководитель");
+        var task = await CreateTaskAsync(db, author.Id, (await CreateClientAsync(db, "Клиент")).Id, worker.Id);
+        await EnableDirectDeadlinePolicyAsync(db, fallback.Id);
+        var notifications = new RecordingNotificationService();
+        var entry = await CreateController(db, notifications, worker).CreateDeadlineChangeRequest(task.Id,
+            new CreateTaskJournalDeadlineChangeRequest { RequestedDueAt = task.DueAt.AddDays(1), Reason = "Перенос срока" }, default);
+        Assert.IsType<CreatedResult>(entry.Result);
+        var clock = new ReviewerAssignmentClock(new DateTimeOffset(2099, 3, 4, 12, 0, 0, TimeSpan.Zero));
+        var dispatch = new TaskDeadlineReviewerDispatchProcessor(db, notifications, clock);
+        var original = clock.Now.UtcDateTime;
+        await db.TaskJournalDeadlineChangeRequests.ExecuteUpdateAsync(s => s.SetProperty(r => r.UpdatedAt, original));
+        db.ChangeTracker.Clear();
+        foreach (var active in new[] { false, true })
+        {
+            await db.Users.Where(u => u.Id == author.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.IsActive, active));
+            clock.Now = clock.Now.AddSeconds(seconds);
+            await dispatch.RefreshRoutesAsync(0, default);
+            var current = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+            Assert.Equal(active ? author.Id : fallback.Id, current.ReviewerUserId);
+            Assert.True(current.UpdatedAt > original);
+            Assert.Equal(0L, current.UpdatedAt!.Value.Ticks % TimeSpan.TicksPerMicrosecond);
+            original = current.UpdatedAt.Value;
+        }
+        await dispatch.RefreshRoutesAsync(0, default);
+        Assert.Equal(original, (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).UpdatedAt);
+    }
+
+    [Theory]
+    [InlineData("requester-author")]
+    [InlineData("own-author")]
+    [InlineData("bulk")]
+    [InlineData("bulk-no-fallback")]
+    [InlineData("bulk-unchanged")]
+    public async Task DeadlineRequest_ReevaluatesReviewerAgainstSavedParticipants(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "route-admin@example.test", "Администратор");
+        var author = await CreateAdminUserAsync(db, "route-author@example.test", "Постановщик");
+        var worker = await CreateAdminUserAsync(db, "route-worker@example.test", "Исполнитель");
+        var own = await CreateTaskUserAsync(db, "route-own@example.test", "Новый постановщик", canEdit: true);
+        var client = await CreateClientAsync(db, "Клиент");
+        var task = await CreateTaskAsync(db, author.Id, client.Id, worker.Id);
+        var dueAt = task.DueAt;
+        var restricted = scenario == "own-author";
+        db.SystemSettings.Add(new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = restricted ? "true" : "false" });
+        if (scenario != "bulk-no-fallback")
+            db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = admin.Id.ToString() });
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            RequestedByUserId = worker.Id,
+            RequestedByName = worker.FullName,
+            ReviewerUserId = author.Id,
+            ReviewerName = author.FullName,
+            UpdatedAt = new DateTime(2099, 3, 4, 12, 0, 0, DateTimeKind.Utc),
+            CurrentDueAt = dueAt,
+            RequestedDueAt = dueAt.AddDays(1),
+            Reason = "Перенос",
+            Status = "pending",
+            CreatedComment = new TaskJournalComment
+            {
+                TaskJournalItemId = task.Id,
+                AuthorName = worker.FullName,
+                Kind = "system",
+                Text = "Запрошен перенос",
+                MetadataJson = "{\"requiresIndependentReviewer\":true}",
+            },
+        };
+        db.TaskJournalDeadlineChangeRequests.Add(request);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, admin);
+        if (scenario.StartsWith("bulk", StringComparison.Ordinal))
+        {
+            var result = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
+            {
+                Ids = [task.Id],
+                AssigneeUserId = scenario == "bulk-unchanged" ? own.Id : author.Id,
+            }, default);
+            Assert.Equal(1, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        }
+        else
+        {
+            var result = await controller.UpdateTask(task.Id, new UpsertTaskJournalItemRequest
+            {
+                ClientId = client.Id,
+                Title = task.Title,
+                AssigneeUserId = worker.Id,
+                AuthorUserId = restricted ? own.Id : worker.Id,
+                DueAt = dueAt,
+                Status = task.Status,
+            }, default);
+            Assert.IsType<OkObjectResult>(result.Result);
+        }
+        db.ChangeTracker.Clear();
+        int? expected = scenario switch
+        {
+            "own-author" => own.Id,
+            "bulk-unchanged" => author.Id,
+            "bulk-no-fallback" => null,
+            _ => admin.Id,
+        };
+        var pending = await db.TaskJournalDeadlineChangeRequests.Include(item => item.CreatedComment).SingleAsync();
+        Assert.Equal(expected, pending.ReviewerUserId);
+        if (expected == author.Id) Assert.Equal(request.UpdatedAt, pending.UpdatedAt);
+        else Assert.True(pending.UpdatedAt > request.UpdatedAt);
+        Assert.Contains("\"requiresIndependentReviewer\":true", pending.CreatedComment!.MetadataJson);
+        Assert.Equal("pending", pending.Status);
+        Assert.Equal(dueAt, (await db.TaskJournalItems.SingleAsync()).DueAt);
+        Assert.Null(pending.DecidedByUserId);
+        Assert.False(pending.ReviewerDispatchPending);
+        if (expected is null || expected == author.Id)
+            Assert.Empty(notifications.DeadlineReviewers);
+        else
+            Assert.Equal(expected, Assert.Single(notifications.DeadlineReviewers));
+
+        if (scenario != "bulk") return;
+        db.ChangeTracker.Clear();
+        var previousReviewer = CreateController(db, notifications, author);
+        var decision = new ApproveTaskJournalDeadlineChangeRequest { ApprovedDueAt = request.RequestedDueAt };
+        var commentsBefore = await db.TaskJournalComments.CountAsync();
+        Assert.IsType<ForbidResult>((await previousReviewer.ApproveDeadlineChangeRequest(task.Id, request.Id, decision, default)).Result);
+        Assert.IsType<ForbidResult>((await previousReviewer.RejectDeadlineChangeRequest(task.Id, request.Id,
+            new RejectTaskJournalDeadlineChangeRequest { Comment = "Попытка прежнего согласующего" }, default)).Result);
+        Assert.Equal(commentsBefore, await db.TaskJournalComments.CountAsync());
+        Assert.Equal(dueAt, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+        Assert.Empty(notifications.DeadlineChangeApprovedTaskIds);
+        Assert.Empty(notifications.DeadlineChangeRejectedTaskIds);
+        db.ChangeTracker.Clear();
+        Assert.IsType<OkObjectResult>((await controller.ApproveDeadlineChangeRequest(task.Id, request.Id, decision, default)).Result);
+        Assert.IsType<BadRequestObjectResult>((await controller.ApproveDeadlineChangeRequest(task.Id, request.Id, decision, default)).Result);
+        Assert.Equal(request.RequestedDueAt, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+        Assert.Equal(admin.Id, (await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).DecidedByUserId);
+        Assert.Equal(task.Id, Assert.Single(notifications.DeadlineChangeApprovedTaskIds));
+    }
+
+    [Fact]
+    public async Task DeadlineRequest_BatchKeepsRequestsIndependentAndIsolatesFailedDelivery()
+    {
+        await using var db = await CreateContextAsync();
+        var manager = await CreateAdminUserAsync(db, "batch-manager@example.test", "Руководитель");
+        var author = await CreateAdminUserAsync(db, "batch-author@example.test", "Постановщик");
+        var worker = await CreateAdminUserAsync(db, "batch-worker@example.test", "Исполнитель");
+        var client = await CreateClientAsync(db, "Клиент");
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
+            new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = manager.Id.ToString() });
+        var ids = new List<int>();
+        foreach (var requester in new[] { worker, worker, manager })
+        {
+            var task = await CreateTaskAsync(db, author.Id, client.Id, requester.Id);
+            ids.Add(task.Id);
+            db.TaskJournalDeadlineChangeRequests.Add(new TaskJournalDeadlineChangeRequest
+            {
+                TaskJournalItemId = task.Id,
+                RequestedByUserId = requester.Id,
+                RequestedByName = requester.FullName,
+                ReviewerUserId = author.Id,
+                ReviewerName = author.FullName,
+                CurrentDueAt = task.DueAt,
+                RequestedDueAt = task.DueAt.AddDays(1),
+                Reason = "Перенос",
+                Status = "pending",
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var notifications = new RecordingNotificationService();
+        var controller = CreateController(db, notifications, manager);
+        var update = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
+        {
+            Ids = ids,
+            AssigneeUserId = author.Id,
+        }, default);
+        Assert.Equal(3, GetAnonymousInt(Assert.IsType<OkObjectResult>(update.Result).Value, "updated"));
+        Assert.Empty(notifications.DeadlineReviewers);
+        db.ChangeTracker.Clear();
+        var requests = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().OrderBy(item => item.Id).ToListAsync();
+        Assert.Equal(3, requests.Count);
+        Assert.All(requests.Take(2), request =>
+        {
+            Assert.Equal(manager.Id, request.ReviewerUserId);
+            Assert.True(request.ReviewerDispatchPending);
+        });
+        Assert.Null(requests[2].ReviewerUserId);
+        Assert.False(requests[2].ReviewerDispatchPending);
+
+        notifications.BeforeReviewerDelivery = id =>
+        {
+            if (id == requests[0].Id)
+            {
+                db.TaskJournalComments.Add(new TaskJournalComment
+                {
+                    TaskJournalItemId = ids[0],
+                    AuthorName = "Тест",
+                    Text = "Не должно сохраниться",
+                    Kind = "system",
+                });
+                throw new InvalidOperationException("Simulated failed delivery");
+            }
+            Assert.False(db.ChangeTracker.HasChanges());
+        };
+        var processor = new TaskDeadlineReviewerDispatchProcessor(db, notifications);
+        await processor.RefreshRoutesAsync(0, default);
+        Assert.Equal(1, await processor.ProcessBatchAsync(default));
+        Assert.Equal(manager.Id, Assert.Single(notifications.DeadlineReviewers));
+        var retry = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync(item => item.ReviewerDispatchPending);
+        Assert.Equal(requests[0].Id, retry.Id);
+        await db.TaskJournalDeadlineChangeRequests.Where(item => item.Id == retry.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ReviewerDispatchLeaseUntil, (DateTime?)null));
+        notifications.BeforeReviewerDelivery = null;
+        Assert.Equal(1, await processor.ProcessBatchAsync(default));
+        Assert.Equal(0, await processor.ProcessBatchAsync(default));
+        Assert.Equal(2, notifications.DeadlineReviewers.Count);
+        Assert.False(await db.TaskJournalComments.AnyAsync(item => item.Text == "Не должно сохраниться"));
+    }
+
     [Fact]
     public async Task UpdateTask_AllowsAdminToChangeAuthorAndPendingDeadlineReviewer()
     {
@@ -5028,6 +5328,186 @@ public partial class TasksControllerTests : IDisposable
         var result = await controller.GetDeadlineChangeRequests(hiddenTask.Id, CancellationToken.None);
 
         Assert.IsType<NotFoundResult>(result.Result);
+    }
+
+    [Theory]
+    [InlineData("applied")]
+    [InlineData("other-date")]
+    [InlineData("same-original")]
+    [InlineData("assigned")]
+    [InlineData("unprotected")]
+    [InlineData("decided")]
+    [InlineData("non-admin")]
+    [InlineData("wrong-task")]
+    [InlineData("lost-approval")]
+    [InlineData("ordinary-comment")]
+    [InlineData("restored-author")]
+    [InlineData("restored-fallback")]
+    public async Task DeadlineRequest_OnlyAdminCanRetireOrphanAlreadyAtRequestedDate(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "deadline-admin@example.test", "Администратор");
+        var requester = await CreateTaskUserAsync(db, "deadline-worker@example.test", "Автор", canEdit: true);
+        var client = await CreateClientAsync(db, "Клиент");
+        var task = await CreateTaskAsync(db, requester.Id, client.Id, admin.Id);
+        var actual = task.DueAt;
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            RequestedByUserId = requester.Id,
+            RequestedByName = requester.FullName,
+            ReviewerUserId = scenario == "assigned" ? admin.Id : null,
+            ReviewerName = scenario == "assigned" ? admin.FullName : string.Empty,
+            ReviewerDispatchPending = true,
+            CurrentDueAt = scenario == "same-original" ? actual : actual.AddDays(-2),
+            RequestedDueAt = scenario == "other-date" ? actual.AddMinutes(1) : actual,
+            Reason = "Нужен перенос",
+            Status = scenario == "decided" ? "rejected" : "pending",
+            CreatedComment = new TaskJournalComment
+            {
+                TaskJournalItemId = task.Id,
+                AuthorName = requester.FullName,
+                Kind = scenario == "ordinary-comment" ? "comment" : "system",
+                Text = "Запрошен перенос",
+                MetadataJson = scenario == "unprotected" ? "{}" : "{\"requiresIndependentReviewer\":true}",
+            },
+        };
+        db.TaskJournalDeadlineChangeRequests.Add(request);
+        await db.SaveChangesAsync();
+        var count = await db.TaskJournalComments.CountAsync();
+        db.ChangeTracker.Clear();
+        var controller = CreateController(db, new RecordingNotificationService(), scenario == "non-admin" ? requester : admin);
+        var get = await controller.GetDeadlineChangeRequest(task.Id, request.Id, default);
+        var details = Assert.IsType<TaskJournalDeadlineChangeRequestDto>(Assert.IsType<OkObjectResult>(get.Result).Value);
+        Assert.Equal(DateTime.SpecifyKind(actual, DateTimeKind.Utc).ToString("O"), details.ActualDueAt);
+        Assert.Equal(scenario is "applied" or "wrong-task" or "lost-approval" or "restored-author" or "restored-fallback", details.CanSupersedeAppliedRequest);
+        var list = await controller.GetDeadlineChangeRequests(task.Id, default);
+        var item = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<TaskJournalDeadlineChangeRequestDto>>(
+            Assert.IsType<OkObjectResult>(list.Result).Value));
+        Assert.Equal(details.CanSupersedeAppliedRequest, item.CanSupersedeAppliedRequest);
+        Assert.Equal(details.ActualDueAt, item.ActualDueAt);
+        if (scenario is "restored-author" or "restored-fallback")
+        {
+            var reviewer = await CreateAdminUserAsync(db, "restored@example.test", "Вернувшийся согласующий");
+            if (scenario == "restored-author")
+                await db.TaskJournalItems.Where(current => current.Id == task.Id)
+                    .ExecuteUpdateAsync(update => update.SetProperty(current => current.AuthorUserId, reviewer.Id));
+            else
+                db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() });
+            await db.SaveChangesAsync();
+            var refreshed = await controller.GetDeadlineChangeRequest(task.Id, request.Id, default);
+            var current = Assert.IsType<TaskJournalDeadlineChangeRequestDto>(Assert.IsType<OkObjectResult>(refreshed.Result).Value);
+            Assert.False(current.CanSupersedeAppliedRequest);
+            Assert.Equal(reviewer.Id, current.ReviewerUserId);
+            var refreshedList = await controller.GetDeadlineChangeRequests(task.Id, default);
+            var row = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<TaskJournalDeadlineChangeRequestDto>>(
+                Assert.IsType<OkObjectResult>(refreshedList.Result).Value));
+            Assert.False(row.CanSupersedeAppliedRequest);
+            Assert.Equal(reviewer.Id, row.ReviewerUserId);
+            Assert.Null((await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerUserId);
+        }
+        if (scenario == "lost-approval")
+        {
+            await db.Users.Where(user => user.Id == admin.Id).ExecuteUpdateAsync(
+                update => update.SetProperty(user => user.IsApproved, false));
+            var refreshed = await controller.GetDeadlineChangeRequest(task.Id, request.Id, default);
+            Assert.False(Assert.IsType<TaskJournalDeadlineChangeRequestDto>(
+                Assert.IsType<OkObjectResult>(refreshed.Result).Value).CanSupersedeAppliedRequest);
+        }
+        var response = await controller.SupersedeAppliedDeadlineRequest(
+            scenario == "wrong-task" ? task.Id + 100 : task.Id, request.Id, default);
+        if (scenario == "applied")
+        {
+            var archived = Assert.IsType<TaskJournalDeadlineChangeRequestDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+            Assert.Equal("superseded", archived.Status);
+            Assert.False(archived.CanSupersedeAppliedRequest);
+            Assert.IsType<ConflictObjectResult>((await controller.SupersedeAppliedDeadlineRequest(task.Id, request.Id, default)).Result);
+            Assert.Single(await db.TaskJournalComments.AsNoTracking()
+                .Where(entry => entry.MetadataJson.Contains("deadlineChangeSuperseded")).ToListAsync());
+        }
+        else if (scenario is "non-admin" or "lost-approval") Assert.IsType<ForbidResult>(response.Result);
+        else if (scenario == "wrong-task") Assert.IsType<NotFoundResult>(response.Result);
+        else Assert.IsType<ConflictObjectResult>(response.Result);
+
+        var persisted = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(scenario == "applied" ? "superseded" : request.Status, persisted.Status);
+        Assert.Equal(scenario != "applied", persisted.ReviewerDispatchPending);
+        Assert.Null(persisted.DecidedAt);
+        Assert.Null(persisted.DecidedByUserId);
+        Assert.Null(persisted.DecisionDueAt);
+        Assert.Null(persisted.DecisionCommentId);
+        Assert.Equal(actual, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+        Assert.Equal(count + (scenario == "applied" ? 1 : 0), await db.TaskJournalComments.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("also-executor")]
+    [InlineData("replacement")]
+    [InlineData("current-policy")]
+    [InlineData("previous-policy")]
+    [InlineData("unrestricted")]
+    [InlineData("history")]
+    public async Task DeadlineRequest_UsesCurrentReviewerWithoutChangingSavedAssignment(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "author@example.test", "Постановщик");
+        var worker = await CreateTaskUserAsync(db, "worker@example.test", "Исполнитель", canEdit: true);
+        var substitute = await CreateAdminUserAsync(db, "substitute@example.test", "Руководитель");
+        var task = await CreateTaskAsync(db, author.Id, null, worker.Id);
+        var marked = scenario is not ("current-policy" or "unrestricted");
+        var restricted = scenario is not ("previous-policy" or "unrestricted");
+        var backup = scenario is "replacement" or "current-policy";
+        if (restricted)
+            await EnableDirectDeadlinePolicyAsync(db, backup ? substitute.Id : worker.Id);
+        db.TaskJournalParticipants.Add(new TaskJournalParticipant
+        {
+            TaskJournalItemId = task.Id,
+            UserId = author.Id,
+            Role = "assignee",
+            DisplayName = author.FullName,
+        });
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            RequestedByUserId = worker.Id,
+            RequestedByName = worker.FullName,
+            ReviewerUserId = author.Id,
+            ReviewerName = author.FullName,
+            CurrentDueAt = task.DueAt,
+            RequestedDueAt = task.DueAt.AddDays(3),
+            Reason = "Изменение срока",
+            Status = scenario == "history" ? "rejected" : "pending",
+            CreatedComment = new TaskJournalComment
+            {
+                TaskJournalItemId = task.Id,
+                AuthorName = worker.FullName,
+                Kind = "system",
+                Text = "Запрошен перенос",
+                MetadataJson = marked ? "{\"requiresIndependentReviewer\":true}" : "{}",
+            },
+        };
+        db.TaskJournalDeadlineChangeRequests.Add(request);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = CreateController(db, new RecordingNotificationService(), author);
+        var detail = await controller.GetDeadlineChangeRequest(task.Id, request.Id, default);
+        var list = await controller.GetDeadlineChangeRequests(task.Id, default);
+        var row = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<TaskJournalDeadlineChangeRequestDto>>(
+            Assert.IsType<OkObjectResult>(list.Result).Value));
+        var item = Assert.IsType<TaskJournalDeadlineChangeRequestDto>(Assert.IsType<OkObjectResult>(detail.Result).Value);
+        var expected = scenario is "history" or "unrestricted" ? author : backup ? substitute : null;
+        foreach (var result in new[] { item, row })
+        {
+            Assert.Equal(expected?.Id, result.ReviewerUserId);
+            Assert.Equal(expected?.FullName ?? string.Empty, result.ReviewerName);
+            Assert.Equal(marked || restricted, result.RequiresIndependentReviewer);
+            Assert.False(result.CanSupersedeAppliedRequest);
+        }
+        Assert.False(db.ChangeTracker.HasChanges());
+        var saved = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(author.Id, saved.ReviewerUserId);
+        Assert.Equal(request.Status, saved.Status);
+        Assert.Equal(task.DueAt, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
     }
 
     [Fact]
@@ -13083,8 +13563,15 @@ public partial class TasksControllerTests : IDisposable
             return Task.FromResult<IReadOnlyList<NotificationDelivery>>(Array.Empty<NotificationDelivery>());
         }
 
+        public List<int?> DeadlineReviewers { get; } = [];
+        public Action<int>? BeforeReviewerDelivery { get; set; }
+
         public Task<IReadOnlyList<NotificationDelivery>> NotifyTaskDeadlineReviewerAssignedAsync(TaskJournalItem task, TaskJournalDeadlineChangeRequest request, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<NotificationDelivery>>(Array.Empty<NotificationDelivery>());
+        {
+            BeforeReviewerDelivery?.Invoke(request.Id);
+            DeadlineReviewers.Add(request.ReviewerUserId);
+            return Task.FromResult<IReadOnlyList<NotificationDelivery>>(Array.Empty<NotificationDelivery>());
+        }
 
         public Task<IReadOnlyList<NotificationDelivery>> NotifyTaskDeadlineChangeRequestedAsync(TaskJournalItem task, TaskJournalDeadlineChangeRequest request, CancellationToken cancellationToken = default)
         {

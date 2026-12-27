@@ -1,4 +1,6 @@
-import type { Contract, ContractBillingMode, ContractTerminationInvoice } from '../types';
+import type { Contract, ContractBillingMode, ContractTerminationCheck, ContractTerminationInvoice } from '../types';
+import { toRuDate } from './dateUtils';
+import { formatCurrencySmart } from './formatters';
 
 export type ContractExecutionState = 'actual' | 'pending' | 'in_progress' | 'completed' | 'overrun';
 
@@ -18,6 +20,31 @@ export function getContractBillingModeLabel(mode: ContractBillingMode): string {
 
 export const hasOpenTerminationInstallments = (invoice: ContractTerminationInvoice) =>
   invoice.status !== 'Cancelled' && invoice.installments.some(item => item.outstandingAmount > 0);
+
+// Only propose terms if the visible installments account for the entire confirmed balance.
+export function installmentSettlementText(check: ContractTerminationCheck): string | undefined {
+  const total = check.unpaidInvoiceAmount;
+  if (!check.hasUnpaidInvoices || !check.invoices?.length || !total || total <= 0) return;
+  const open = check.invoices.filter(invoice => invoice.status !== 'Cancelled' && invoice.outstandingAmount !== 0);
+  if (!open.length || open.length !== check.unpaidInvoiceCount) return;
+  const lines = [`Остаток задолженности составляет ${formatCurrencySmart(total).full}.`];
+  let cents = 0;
+  for (const invoice of open) {
+    if (!invoice.outstandingAmount || invoice.needsVerification || invoice.installmentSuspension) return;
+    const payments = invoice.installments.filter(item => item.outstandingAmount > 0);
+    const amount = payments.reduce((sum, item) => sum + Math.round(item.outstandingAmount * 100), 0);
+    if (!amount || amount !== Math.round(invoice.outstandingAmount * 100)) return;
+    cents += amount;
+    for (const item of payments) {
+      const date = toRuDate(item.dueDate);
+      if (!date || (item.status !== 'Pending' && item.status !== 'Overdue')) return;
+      lines.push(`Срок оплаты ${date} — ${formatCurrencySmart(item.outstandingAmount).full}.`);
+    }
+  }
+  if (!Number.isSafeInteger(cents) || cents !== Math.round(total * 100)) return;
+  const text = lines.join('\n');
+  return text.length <= 2000 ? text : undefined;
+}
 
 export function getContractEffectiveAmount(contract: Pick<Contract, 'billingMode' | 'amount' | 'invoiceAmountTotal'>): number | null {
   if (contract.billingMode === 'Actual') {

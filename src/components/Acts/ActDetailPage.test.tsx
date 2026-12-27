@@ -99,6 +99,7 @@ vi.mock('../../services/api', () => ({
     getElectronicSignatureHistory: vi.fn().mockResolvedValue([]),
     getDocumentImagePrintDefaults: vi.fn().mockResolvedValue({ includeLogo: false, includeSeal: false, includeSignature: false }),
     getAct: getActMock,
+    getInvoiceLinksFrom: vi.fn(),
     getClients: getClientsMock,
     getActResponsibles: getActResponsiblesMock,
     getDocumentStatuses: getDocumentStatusesMock,
@@ -181,6 +182,29 @@ describe('ActDetailPage', () => {
         expect(signal.aborted).toBe(true); expect(screen.queryByText('Прежний закрытый статус')).toBeNull(); expect(getDocumentStatusesMock).toHaveBeenCalledTimes(change === 'view' ? 1 : 2);
       } finally { session.restore(); }
     });
+  it('reads the saved document chain only on demand from the visible act', async () => {
+    getActMock.mockResolvedValue({
+      id: 35, number: '35', date: '2026-04-14', amount: 100, status: 'Created', type: 'Income',
+      clientId: 7, invoiceId: 618, invoiceNumber: 'INV-618', lineItems: [],
+    });
+    getClientsMock.mockResolvedValue({ items: [] });
+    getActResponsiblesMock.mockResolvedValue({ items: [] });
+    const read = vi.mocked(apiService.getInvoiceLinksFrom).mockResolvedValue({
+      invoice: { id: 618, kind: 'invoice', number: 'INV-618', handling: 'draft', contractIds: [] },
+      acts: [{ id: 35, kind: 'act', number: '35', handling: 'draft', contractIds: [] }],
+      payments: [{ id: 29, kind: 'payment', number: 'P-29', handling: 'correction', contractIds: [] }],
+      contracts: {}, truncated: false,
+    });
+    render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+    const toggle = await screen.findByRole('button', { name: 'Связанные документы' });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(await screen.findByText('Платёж № P-29')).toBeTruthy();
+    expect(screen.getByText('Открытый документ')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith('act', 35, expect.any(AbortSignal));
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('does not open linked client or invoice when related sections are hidden by role', async () => {
     rolePermissionsMock.accounts.canView = false;
     rolePermissionsMock.clients.canView = false;
@@ -219,6 +243,7 @@ describe('ActDetailPage', () => {
 
     expect(getClientsMock).not.toHaveBeenCalled();
     expect(screen.getByText('Счет №INV-618')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Связанные документы' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Счет №INV-618/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Клиент без доступа' })).toBeNull();
     expect(onOpenClient).not.toHaveBeenCalled();

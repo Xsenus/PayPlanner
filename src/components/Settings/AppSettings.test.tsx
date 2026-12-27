@@ -213,7 +213,10 @@ describe('AppSettings', () => {
     }
   });
 
-  it('lets the administrator persist both payment options alongside the current invoice limits', async () => {
+  it.each([false, true])('saves invoice rules with reviewer changes only when selected (%s)', async (editReviewers) => {
+    const people = vi.spyOn(apiService, 'getActResponsibles')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue([{ id: 7, fullName: 'Сотрудник' }, { id: 11, fullName: 'Руководитель' }]);
     const existing = { maxClientCasesPerInvoice: 3, maxActsPerInvoice: 2, installmentCaseMode: 'FromInvoice' as const, closePaymentAfterSave: false };
     const numbering = vi.spyOn(apiService, 'getInvoiceNumberingSettings').mockResolvedValue({ startNumber: 1, allocationStrategy: 'max-plus-one' });
     const load = vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue(existing);
@@ -225,6 +228,16 @@ describe('AppSettings', () => {
       const closeSelect = screen.getByText('После подтверждённой полной оплаты').closest('label')!.querySelector('select')!;
       expect(caseSelect.value).toBe('FromInvoice');
       expect(closeSelect.value).toBe('keep');
+      expect(people).not.toHaveBeenCalled();
+      if (editReviewers) {
+        fireEvent.click(screen.getByRole('button', { name: 'Настроить согласование актов' }));
+        fireEvent.click(await screen.findByRole('button', { name: /Не удалось загрузить сотрудников/ }));
+        for (const [label, value] of [['Согласующий сотрудник', '7'], ['Замещающий руководитель', '11']]) {
+          const select = (await screen.findByText(label)).closest('label')!.querySelector('select')!;
+          fireEvent.change(select, { target: { value } });
+          expect(select.value).toBe(value);
+        }
+      }
       fireEvent.change(caseSelect, { target: { value: 'WhenInvoiceEmpty' } });
       fireEvent.change(closeSelect, { target: { value: 'close' } });
       const save = screen.getByRole('button', { name: 'Сохранить правила счетов и платежей' });
@@ -235,9 +248,13 @@ describe('AppSettings', () => {
       expect(write).not.toHaveBeenCalled();
       confirmSettings.mockResolvedValueOnce(true);
       fireEvent.click(save);
-      await waitFor(() => expect(write).toHaveBeenCalledWith({ ...existing, installmentCaseMode: 'WhenInvoiceEmpty', closePaymentAfterSave: true }));
+      await waitFor(() => expect(write).toHaveBeenCalledWith({
+        ...existing, installmentCaseMode: 'WhenInvoiceEmpty', closePaymentAfterSave: true,
+        ...(editReviewers ? { correctionReviewerUserId: 7, correctionManagerUserId: 11 } : {}),
+      }));
       expect(await screen.findByText('Правила счетов и платежей сохранены')).toBeTruthy();
     } finally {
+      people.mockRestore();
       numbering.mockRestore();
       load.mockRestore();
       write.mockRestore();

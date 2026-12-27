@@ -21,6 +21,7 @@ type Props = {
   settlementRevision: number;
   owner: DocumentDeliveryRead;
   disabled: boolean;
+  debtLocked: boolean;
   overpaymentChoice: 'refund' | 'balance' | 'offset' | 'split';
   onOverpaymentChoice: (choice: 'refund' | 'balance' | 'offset' | 'split') => void;
   onConfirmed: (version: string, step?: SavedContractTerminationDraft['step']) => void;
@@ -68,7 +69,7 @@ function workState(source: ContractTerminationWorkReview) {
   }))];
 }
 
-export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled,
+export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion, settlementRevision, owner, disabled, debtLocked,
   overpaymentChoice, onOverpaymentChoice, onConfirmed, onWorkingChanged }: Props) {
   const [source, setSource] = useState<ContractTerminationWorkReview>();
   const [rows, setRows] = useState<Row[]>([]);
@@ -375,8 +376,8 @@ export function ContractTerminationWorkPanel({ contractId, draftId, draftVersion
             </div>
           : null}
         {source.saved?.settlement === 'debt' && !preview && !source.needsReview && (!source.dispute || source.dispute.resolvedAtUtc)
-          ? <ContractTerminationDebtPanel key={debtReload} contractId={contractId} draftId={draftId} draftVersion={draftVersion}
-            settlementRevision={settlementRevision} owner={owner} disabled={locked} onKeep={debt => void keepDebt(debt)}
+          ? <ContractTerminationDebtPanel key={debtReload + ':' + settlementRevision} contractId={contractId} draftId={draftId} draftVersion={draftVersion}
+            settlementRevision={settlementRevision} owner={owner} disabled={locked || debtLocked} onKeep={debt => void keepDebt(debt)}
             onCreateRemainder={(debt, dueDate) => void createRemainderInvoice(debt, dueDate)}
             onReplaceSchedule={(debt, dueDate) => void replaceSchedule(debt, dueDate)} />
           : null}

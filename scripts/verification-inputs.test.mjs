@@ -1,11 +1,11 @@
 // @vitest-environment node
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, it } from 'vitest';
+import { afterEach, describe, it, vi } from 'vitest';
 import { assertUnchanged, snapshotVerificationInputs } from './verification-inputs.mjs';
 
 const execute = promisify(execFile);
@@ -13,6 +13,7 @@ const roots = [];
 const envName = 'PAYPLANNER_VERIFICATION_TEST_PRIVATE_VALUE';
 const previousEnv = process.env[envName];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   if (previousEnv === undefined) delete process.env[envName]; else process.env[envName] = previousEnv;
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
@@ -21,7 +22,15 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'pp-verification-inputs-'));
   roots.push(root);
   const git = async (...args) => execute('git', args, { cwd: root, windowsHide: true });
-  await git('init', '-q');
+  // Git can inherit a caller's worktree, index or common directory even after changing cwd.
+  for (const key of Object.keys(process.env)) {
+    if (/^GIT_/i.test(key)) vi.stubEnv(key, undefined);
+  }
+  vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, '.git', 'empty-global-config'));
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  await git('init', '-q', '--template=');
+  const { stdout } = await git('rev-parse', '--absolute-git-dir');
+  assert.equal(await realpath(stdout.trim()), await realpath(join(root, '.git')));
   await git('config', 'user.name', 'Verification test');
   await git('config', 'user.email', 'verification@example.invalid');
   await git('config', 'commit.gpgsign', 'false');

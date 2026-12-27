@@ -63,10 +63,13 @@ jobs:
           mkdir "$RUNNER_TEMP/payplanner-schema"
           python3 scripts/qualify-unified-schema.py "$RUNNER_TEMP/payplanner-schema"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: payplanner-unified-synthetic-schema
           path: |
             ${{ runner.temp }}/payplanner-schema/schema-delta.json
             ${{ runner.temp }}/payplanner-schema/qualification.json
+            ${{ runner.temp }}/payplanner-schema/corrections-delta.json
+            ${{ runner.temp }}/payplanner-schema/corrections-qualification.json
           if-no-files-found: error
           retention-days: 7

@@ -1,0 +1,1388 @@
+{
+  "columns": {
+    "added": [
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionComment",
+        "nullable": true,
+        "position": 16,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionComment",
+        "nullable": true,
+        "position": 17,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionComment",
+        "nullable": true,
+        "position": 17,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Reason",
+        "nullable": false,
+        "position": 10,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Reason",
+        "nullable": false,
+        "position": 10,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Reason",
+        "nullable": false,
+        "position": 11,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(1000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceContractNumber",
+        "nullable": true,
+        "position": 9,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(160)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceKey",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ActLineItem_SourceKey",
+        "type": "character varying(128)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceName",
+        "nullable": false,
+        "position": 8,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(2000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceName",
+        "nullable": false,
+        "position": 8,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(2000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceVersion",
+        "nullable": false,
+        "position": 7,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceVersion",
+        "nullable": false,
+        "position": 7,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceVersion",
+        "nullable": false,
+        "position": 7,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Status",
+        "nullable": false,
+        "position": 13,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Status",
+        "nullable": false,
+        "position": 14,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Status",
+        "nullable": false,
+        "position": 14,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(16)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetContractNumber",
+        "nullable": false,
+        "position": 10,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(160)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetName",
+        "nullable": false,
+        "position": 9,
+        "table": "InvoiceServiceChanges",
+        "type": "character varying(2000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetName",
+        "nullable": false,
+        "position": 9,
+        "table": "PaymentServiceCorrections",
+        "type": "character varying(2000)"
+      },
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetVersion",
+        "nullable": false,
+        "position": 8,
+        "table": "PaymentContractCorrections",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecidedAt",
+        "nullable": true,
+        "position": 15,
+        "table": "InvoiceServiceChanges",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecidedAt",
+        "nullable": true,
+        "position": 16,
+        "table": "PaymentContractCorrections",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecidedAt",
+        "nullable": true,
+        "position": 16,
+        "table": "PaymentServiceCorrections",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionByUserId",
+        "nullable": true,
+        "position": 14,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionByUserId",
+        "nullable": true,
+        "position": 15,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "DecisionByUserId",
+        "nullable": true,
+        "position": 15,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "InvoiceServiceChanges",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "PaymentContractCorrections",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": false,
+        "position": 1,
+        "table": "PaymentServiceCorrections",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_InvoiceServiceChanges",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_PaymentContractCorrections",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Id",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_PaymentServiceCorrections",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoiceId",
+        "nullable": false,
+        "position": 3,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoiceId",
+        "nullable": false,
+        "position": 3,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoiceLineItemId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_ActLineItem_InvoiceLineItemId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoicePaymentId",
+        "nullable": false,
+        "position": 2,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoicePaymentId",
+        "nullable": false,
+        "position": 2,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LineId",
+        "nullable": false,
+        "position": 4,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LineId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_InvoiceServiceChanges_LineId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "LineId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_InvoiceServiceChanges_LineId_RequestedAt",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "OriginalServiceId",
+        "nullable": true,
+        "position": 3,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentCreatedAt",
+        "nullable": false,
+        "position": 12,
+        "table": "PaymentServiceCorrections",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": false,
+        "position": 4,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": false,
+        "position": 4,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_PaymentContractCorrections_PaymentId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_PaymentContractCorrections_PaymentId_RequestedAt",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_PaymentServiceCorrections_PaymentId",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": true,
+        "position": 1,
+        "table": "IX_PaymentServiceCorrections_PaymentId_Revision",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAt",
+        "nullable": false,
+        "position": 12,
+        "table": "InvoiceServiceChanges",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAt",
+        "nullable": false,
+        "position": 13,
+        "table": "PaymentContractCorrections",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAt",
+        "nullable": false,
+        "position": 13,
+        "table": "PaymentServiceCorrections",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_InvoiceServiceChanges_LineId_RequestedAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedAt",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_PaymentContractCorrections_PaymentId_RequestedAt",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedByUserId",
+        "nullable": false,
+        "position": 11,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedByUserId",
+        "nullable": false,
+        "position": 11,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestedByUserId",
+        "nullable": false,
+        "position": 12,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Revision",
+        "nullable": false,
+        "position": 2,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "Revision",
+        "nullable": true,
+        "position": 2,
+        "table": "IX_PaymentServiceCorrections_PaymentId_Revision",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceContractId",
+        "nullable": true,
+        "position": 5,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceServiceId",
+        "nullable": true,
+        "position": 5,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "SourceServiceId",
+        "nullable": true,
+        "position": 5,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetContractId",
+        "nullable": false,
+        "position": 6,
+        "table": "PaymentContractCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetServiceId",
+        "nullable": false,
+        "position": 6,
+        "table": "PaymentServiceCorrections",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "TargetServiceId",
+        "nullable": true,
+        "position": 6,
+        "table": "InvoiceServiceChanges",
+        "type": "integer"
+      }
+    ],
+    "removed": []
+  },
+  "migrations": {
+    "added": [
+      {
+        "MigrationId": "20261226111501_AddPaymentContractCorrectionsPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261226133001_AddInvoiceServiceChangesPostgreSql",
+        "ProductVersion": "9.0.9"
+      },
+      {
+        "MigrationId": "20261227010001_AddPaymentServiceCorrectionsPostgreSql",
+        "ProductVersion": "9.0.9"
+      }
+    ],
+    "removed": []
+  },
+  "relations": {
+    "added": [
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ActLineItem_InvoiceLineItemId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_ActLineItem_SourceKey",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_InvoiceServiceChanges_LineId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_InvoiceServiceChanges_LineId_RequestedAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_PaymentContractCorrections_PaymentId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_PaymentContractCorrections_PaymentId_RequestedAt",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_PaymentServiceCorrections_PaymentId",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "IX_PaymentServiceCorrections_PaymentId_Revision",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_InvoiceServiceChanges",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_PaymentContractCorrections",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_PaymentServiceCorrections",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "InvoiceServiceChanges",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "PaymentContractCorrections",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "PaymentServiceCorrections",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      }
+    ],
+    "removed": []
+  },
+  "constraints": {
+    "added": [
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "CHECK (\"RequestedByUserId\" > 0 AND (\"SourceContractId\" IS NULL OR \"SourceContractId\" <> \"TargetContractId\") AND (\"Status\"::text = 'pending'::text AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL OR \"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\"::text = ANY (ARRAY['approved'::character varying, 'rejected'::character varying]::text[])) AND \"DecisionByUserId\" <> \"RequestedByUserId\" OR \"Status\"::text = 'withdrawn'::text AND \"DecisionByUserId\" = \"RequestedByUserId\")))",
+        "name": "CK_PaymentContractCorrections_Decision",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "CHECK (\"RequestedByUserId\" > 0 AND \"LineId\" > 0 AND \"InvoiceId\" > 0 AND \"InvoicePaymentId\" > 0 AND (\"Status\"::text = 'pending'::text AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL OR \"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\"::text = ANY (ARRAY['approved'::character varying, 'rejected'::character varying]::text[])) AND \"DecisionByUserId\" <> \"RequestedByUserId\" OR \"Status\"::text = 'withdrawn'::text AND \"DecisionByUserId\" = \"RequestedByUserId\")))",
+        "name": "CK_InvoiceServiceChanges_Decision",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "CHECK (\"RequestedByUserId\" > 0 AND \"PaymentId\" > 0 AND \"Revision\" > 0 AND \"TargetServiceId\" > 0 AND (\"SourceServiceId\" IS NULL OR \"SourceServiceId\" <> \"TargetServiceId\") AND (\"Status\"::text = 'pending'::text AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL OR \"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\"::text = ANY (ARRAY['approved'::character varying, 'rejected'::character varying]::text[])) AND \"DecisionByUserId\" <> \"RequestedByUserId\" OR \"Status\"::text = 'withdrawn'::text AND \"DecisionByUserId\" = \"RequestedByUserId\")))",
+        "name": "CK_PaymentServiceCorrections_Decision",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "InvoiceServiceChanges_Id_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "PaymentContractCorrections_Id_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Id\"",
+        "name": "PaymentServiceCorrections_Id_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"InvoiceId\"",
+        "name": "InvoiceServiceChanges_InvoiceId_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"InvoiceId\"",
+        "name": "PaymentContractCorrections_InvoiceId_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"InvoicePaymentId\"",
+        "name": "InvoiceServiceChanges_InvoicePaymentId_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"InvoicePaymentId\"",
+        "name": "PaymentContractCorrections_InvoicePaymentId_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"LineId\"",
+        "name": "InvoiceServiceChanges_LineId_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"PaymentCreatedAt\"",
+        "name": "PaymentServiceCorrections_PaymentCreatedAt_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"PaymentId\"",
+        "name": "PaymentContractCorrections_PaymentId_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"PaymentId\"",
+        "name": "PaymentServiceCorrections_PaymentId_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Reason\"",
+        "name": "InvoiceServiceChanges_Reason_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Reason\"",
+        "name": "PaymentContractCorrections_Reason_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Reason\"",
+        "name": "PaymentServiceCorrections_Reason_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedAt\"",
+        "name": "InvoiceServiceChanges_RequestedAt_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedAt\"",
+        "name": "PaymentContractCorrections_RequestedAt_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedAt\"",
+        "name": "PaymentServiceCorrections_RequestedAt_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedByUserId\"",
+        "name": "InvoiceServiceChanges_RequestedByUserId_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedByUserId\"",
+        "name": "PaymentContractCorrections_RequestedByUserId_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestedByUserId\"",
+        "name": "PaymentServiceCorrections_RequestedByUserId_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Revision\"",
+        "name": "PaymentServiceCorrections_Revision_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SourceName\"",
+        "name": "InvoiceServiceChanges_SourceName_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SourceName\"",
+        "name": "PaymentServiceCorrections_SourceName_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SourceVersion\"",
+        "name": "InvoiceServiceChanges_SourceVersion_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SourceVersion\"",
+        "name": "PaymentContractCorrections_SourceVersion_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"SourceVersion\"",
+        "name": "PaymentServiceCorrections_SourceVersion_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Status\"",
+        "name": "InvoiceServiceChanges_Status_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Status\"",
+        "name": "PaymentContractCorrections_Status_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"Status\"",
+        "name": "PaymentServiceCorrections_Status_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetContractId\"",
+        "name": "PaymentContractCorrections_TargetContractId_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetContractNumber\"",
+        "name": "PaymentContractCorrections_TargetContractNumber_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetName\"",
+        "name": "InvoiceServiceChanges_TargetName_not_null",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetName\"",
+        "name": "PaymentServiceCorrections_TargetName_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetServiceId\"",
+        "name": "PaymentServiceCorrections_TargetServiceId_not_null",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"TargetVersion\"",
+        "name": "PaymentContractCorrections_TargetVersion_not_null",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_InvoiceServiceChanges",
+        "table": "InvoiceServiceChanges",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_PaymentContractCorrections",
+        "table": "PaymentContractCorrections",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"Id\")",
+        "name": "PK_PaymentServiceCorrections",
+        "table": "PaymentServiceCorrections",
+        "validated": true
+      }
+    ],
+    "removed": []
+  },
+  "indexes": {
+    "added": [
+      {
+        "definition": "CREATE INDEX \"IX_ActLineItem_InvoiceLineItemId\" ON public.\"ActLineItem\" USING btree (\"InvoiceLineItemId\")",
+        "live": true,
+        "name": "IX_ActLineItem_InvoiceLineItemId",
+        "ready": true,
+        "table": "ActLineItem",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_ActLineItem_SourceKey\" ON public.\"ActLineItem\" USING btree (\"SourceKey\")",
+        "live": true,
+        "name": "IX_ActLineItem_SourceKey",
+        "ready": true,
+        "table": "ActLineItem",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_InvoiceServiceChanges_LineId_RequestedAt\" ON public.\"InvoiceServiceChanges\" USING btree (\"LineId\", \"RequestedAt\")",
+        "live": true,
+        "name": "IX_InvoiceServiceChanges_LineId_RequestedAt",
+        "ready": true,
+        "table": "InvoiceServiceChanges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE INDEX \"IX_PaymentContractCorrections_PaymentId_RequestedAt\" ON public.\"PaymentContractCorrections\" USING btree (\"PaymentId\", \"RequestedAt\")",
+        "live": true,
+        "name": "IX_PaymentContractCorrections_PaymentId_RequestedAt",
+        "ready": true,
+        "table": "PaymentContractCorrections",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_InvoiceServiceChanges_LineId\" ON public.\"InvoiceServiceChanges\" USING btree (\"LineId\") WHERE ((\"Status\")::text = 'pending'::text)",
+        "live": true,
+        "name": "IX_InvoiceServiceChanges_LineId",
+        "ready": true,
+        "table": "InvoiceServiceChanges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_PaymentContractCorrections_PaymentId\" ON public.\"PaymentContractCorrections\" USING btree (\"PaymentId\") WHERE ((\"Status\")::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying])::text[]))",
+        "live": true,
+        "name": "IX_PaymentContractCorrections_PaymentId",
+        "ready": true,
+        "table": "PaymentContractCorrections",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_PaymentServiceCorrections_PaymentId\" ON public.\"PaymentServiceCorrections\" USING btree (\"PaymentId\") WHERE ((\"Status\")::text = 'pending'::text)",
+        "live": true,
+        "name": "IX_PaymentServiceCorrections_PaymentId",
+        "ready": true,
+        "table": "PaymentServiceCorrections",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"IX_PaymentServiceCorrections_PaymentId_Revision\" ON public.\"PaymentServiceCorrections\" USING btree (\"PaymentId\", \"Revision\")",
+        "live": true,
+        "name": "IX_PaymentServiceCorrections_PaymentId_Revision",
+        "ready": true,
+        "table": "PaymentServiceCorrections",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_InvoiceServiceChanges\" ON public.\"InvoiceServiceChanges\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_InvoiceServiceChanges",
+        "ready": true,
+        "table": "InvoiceServiceChanges",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_PaymentContractCorrections\" ON public.\"PaymentContractCorrections\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_PaymentContractCorrections",
+        "ready": true,
+        "table": "PaymentContractCorrections",
+        "valid": true
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_PaymentServiceCorrections\" ON public.\"PaymentServiceCorrections\" USING btree (\"Id\")",
+        "live": true,
+        "name": "PK_PaymentServiceCorrections",
+        "ready": true,
+        "table": "PaymentServiceCorrections",
+        "valid": true
+      }
+    ],
+    "removed": []
+  },
+  "triggers": {
+    "added": [],
+    "removed": []
+  },
+  "routines": {
+    "added": [],
+    "removed": []
+  },
+  "sequences": {
+    "added": [],
+    "removed": []
+  },
+  "policies": {
+    "added": [],
+    "removed": []
+  },
+  "types": {
+    "added": [
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_InvoiceServiceChanges",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_PaymentContractCorrections",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_PaymentServiceCorrections",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "InvoiceServiceChanges",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "PaymentContractCorrections",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "PaymentServiceCorrections",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      }
+    ],
+    "removed": []
+  }
+}

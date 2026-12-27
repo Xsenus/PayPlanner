@@ -10,6 +10,12 @@ namespace PayPlanner.Api.Services;
 
 public sealed partial class SpreadsheetImportService
 {
+    private const string CorrectionImportSkipped = "Акт связан с корректировкой. Изменение пропущено для сохранения истории документов.";
+
+    private static Task<bool> HasActCorrectionAsync(PaymentContext db, int id, CancellationToken ct)
+        => db.Acts.IgnoreQueryFilters().AsNoTracking().AnyAsync(a => a.Id == id
+            && (a.OriginalActId.HasValue || a.CorrectionActs.Any()), ct);
+
     private async Task ApplyActAsync(
         PaymentContext db,
         int batchId,
@@ -48,6 +54,22 @@ public sealed partial class SpreadsheetImportService
 
             var existingActId = FindExistingActStateItem(state, sourceKeys, clientId, out var matchError)?.ActId ?? 0;
             if (matchError is not null) throw new InvalidOperationException(matchError);
+
+            // Preview is advisory. Recheck the matched record within the import transaction.
+            if (existingActId > 0)
+            {
+                if (db.Database.IsNpgsql())
+                    await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = {existingActId} FOR UPDATE NOWAIT")
+                        .ToArrayAsync(cancellationToken);
+                if (await HasActCorrectionAsync(db, existingActId, cancellationToken))
+                {
+                    db.SpreadsheetImportBatchOperations.Add(CreateOperation(
+                        batchId, "acts", draft.FileName, draft.FileHash, draft.PreviewId, draft.RowNumber,
+                        sourceKey, sourceTitle, SpreadsheetImportOperationAction.Skipped, "Act", existingActId, CorrectionImportSkipped));
+                    await db.SaveChangesAsync(cancellationToken);
+                    return;
+                }
+            }
 
             var act = existingActId > 0
                 ? await db.Acts.Include(item => item.LineItems).FirstOrDefaultAsync(item => item.Id == existingActId, cancellationToken)

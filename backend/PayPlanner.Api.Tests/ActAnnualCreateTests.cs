@@ -333,6 +333,13 @@ public sealed class ActAnnualCreateTests(PostgreSqlMigratedTemplate template) : 
         var request = scope.Request(2012);
         var created = Created(await scope.Source.Controller.Create(request, default));
 
+        var original = await scope.Db.Acts.SingleAsync(act => act.Id == created.Id);
+        var seller = new LegalEntity { ShortName = "Исходная организация" };
+        scope.Db.LegalEntities.Add(seller);
+        await scope.Db.SaveChangesAsync();
+        original.SellerCompanyId = seller.Id;
+        original.SellerSnapshotJson = PayPlanner.Api.Services.Companies.SellerLegalEntityComposer.ToSnapshotJson(seller, imagesFrozen: true);
+        await scope.Db.SaveChangesAsync();
         var correction = Created(await scope.Source.Controller.CreateCorrection(created.Id, new CreateActCorrectionRequest { Reason = "Уточнение" }, default));
 
         Assert.Equal("1-К1", correction.Number);

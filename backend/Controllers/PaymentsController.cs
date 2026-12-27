@@ -24,7 +24,7 @@ namespace PayPlanner.Api.Controllers;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize]
-public class PaymentsController : ControllerBase
+public partial class PaymentsController : ControllerBase
 {
     private const decimal AmountTolerance = 0.009m;
     private static readonly Regex LegacyInstallmentDescriptionRegex = new(
@@ -207,6 +207,17 @@ public class PaymentsController : ControllerBase
                     return BadRequest(new { message = PaymentCreditInvariantScope.RejectionMessage });
                 if (!await PaymentBalanceHistoryRules.KeepsOwnerBalanceAsync(_db, balanceBefore, ct))
                     return BadRequest(new { message = "Изменение создало бы отрицательный остаток баланса. Требуется сверка оплаты." });
+                if (result is OkObjectResult ok)
+                {
+                    IReadOnlyCollection<Payment> returned = ok.Value switch
+                    {
+                        Payment receipt => [receipt],
+                        TransferPaymentRemainderResponse transfer => [transfer.Payment, transfer.RemainderPayment],
+                        RollbackPaymentRemainderTransferResponse rollback => [rollback.Payment],
+                        _ => []
+                    };
+                    await PaymentServiceDecisions.AttachAsync(_db, returned, ct);
+                }
                 await lease.CommitAsync(ct);
             }
         }
@@ -517,6 +528,7 @@ public class PaymentsController : ControllerBase
         var list = await ProjectPaymentsForRead(q)
             .ToListAsync(ct);
         PaymentDisplayNameService.FillCounterpartyNames(list);
+        await PaymentServiceDecisions.AttachAsync(_db, list, ct);
         await AttachContractorRecipientsAsync(list, ct);
         return Ok(list);
     }
@@ -542,6 +554,7 @@ public class PaymentsController : ControllerBase
 
         if (item.DocumentKind == DocumentKind.Payment) item.RemainderConfirmationToken = PaymentRemainderWriteRules.BuildConfirmationToken(item);
         PaymentDisplayNameService.FillCounterpartyNames([item]);
+        await PaymentServiceDecisions.AttachAsync(_db, [item], ct);
         await AttachContractorRecipientsAsync(new[] { item }, ct);
         return Ok(item);
     }
@@ -982,6 +995,8 @@ public class PaymentsController : ControllerBase
 
         var transferProtectionError = await ValidatePartialRemainderUpdateAsync(e, model, ct);
         if (transferProtectionError is not null) return transferProtectionError;
+        if (InvoiceManagedPaymentRules.ChangesPostedService(e, model))
+            return Conflict(new { message = InvoiceManagedPaymentRules.PostedServiceMessage });
         var originalTransferPayment = (Payment)_db.Entry(e).CurrentValues.ToObject();
 
         if (model.IncomeTypeId.HasValue)
@@ -1036,7 +1051,8 @@ public class PaymentsController : ControllerBase
         e.ContractId = model.ContractId;
         e.DealTypeId = model.DealTypeId;
         e.IncomeTypeId = model.IncomeTypeId;
-        e.ServiceId = model.ServiceId;
+        if (!InvoiceManagedPaymentRules.KeepsOriginalService(originalTransferPayment))
+            e.ServiceId = model.ServiceId;
         e.PaymentSourceId = model.PaymentSourceId;
         e.PaymentStatusId = model.PaymentStatusId;
         e.InvoiceId = model.InvoiceId;
@@ -1068,7 +1084,7 @@ public class PaymentsController : ControllerBase
         e.LastPaymentDate = model.LastPaymentDate ?? model.PaidDate ?? e.LastPaymentDate;
         e.SystemNotes = MergeSystemNotes(originalSystemNotes, model.SystemNotes);
 
-        await SyncInvoiceLinkAsync(e, ct);
+        await SyncInvoiceLinkAsync(e, ct, originalTransferPayment);
         if (await ValidateInvoiceLinkAccessAsync(e, ct) is { } invalidInvoice) return invalidInvoice;
         await PopulateMissingExpenseAttributionFromCaseAsync(e, ct);
         var updateValidationError = await ValidatePaymentAttributionAsync(e, ct);
@@ -1924,6 +1940,8 @@ public class PaymentsController : ControllerBase
                 || model.PlannedDate != default && model.PlannedDate.Date != InvoicePaymentStateService.EffectivePlannedDate(e)
                 || model.Status != PaymentStatus.Completed && model.Date.Date != e.Date.Date))
             return Conflict(new { message = ContractsController.LockedTerminationSchedule });
+        if (InvoiceManagedPaymentRules.ChangesPostedService(e, model))
+            return Conflict(new { message = InvoiceManagedPaymentRules.PostedServiceMessage });
         var originalTransferPayment = (Payment)_db.Entry(e).CurrentValues.ToObject();
 
         if (model.IncomeTypeId.HasValue)
@@ -1981,7 +1999,8 @@ public class PaymentsController : ControllerBase
         e.ContractId = model.ContractId;
         e.DealTypeId = model.DealTypeId;
         e.IncomeTypeId = model.IncomeTypeId;
-        e.ServiceId = model.ServiceId;
+        if (!InvoiceManagedPaymentRules.KeepsOriginalService(originalTransferPayment))
+            e.ServiceId = model.ServiceId;
         e.PaymentSourceId = model.PaymentSourceId;
         e.PaymentStatusId = model.PaymentStatusId;
         e.PaidDate = model.PaidDate;
@@ -2191,6 +2210,7 @@ public class PaymentsController : ControllerBase
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToList();
+        await PaymentServiceDecisions.AttachAsync(_db, pageItems.Select(item => item.Payment).ToArray(), ct);
         foreach (var item in pageItems) item.ConfirmationToken = PaymentRemainderWriteRules.BuildConfirmationToken(item.Payment);
 
         return Ok(new PartialPaymentRemainderCandidatesResponse
@@ -2380,6 +2400,16 @@ public class PaymentsController : ControllerBase
         var actor = User.GetDisplayName();
         var paymentTimeZone = await ResolvePaymentTimeZoneAsync(ct);
         var model = request.Payment;
+        if (InvoiceManagedPaymentRules.ChangesPostedService(source, model))
+            return Conflict(new { message = InvoiceManagedPaymentRules.PostedServiceMessage });
+        var previous = (Payment)_db.Entry(source).CurrentValues.ToObject();
+        var keepOriginalService = InvoiceManagedPaymentRules.KeepsOriginalService(previous);
+        // A structured transfer remains a transfer even after legacy notes were removed.
+        var preserveBinding = (keepOriginalService && previous.InvoiceId is > 0)
+            || await PaymentRemainderWriteRules.IsRemainderAsync(_db, previous, ct);
+        if (preserveBinding && (PaymentBalanceHistoryRules.Binding.From(previous) != PaymentBalanceHistoryRules.Binding.From(model)
+            || previous.ContractId != model.ContractId || previous.ClientCaseId != model.ClientCaseId))
+            return Conflict(new { message = "При переносе остатка сохраните исходные счёт, контрагента, договор и дело платежа." });
         var sourceAmount = Math.Round(source.Amount, 2, MidpointRounding.AwayFromZero);
         var modelAmount = Math.Round(Math.Max(model.Amount, 0m), 2, MidpointRounding.AwayFromZero);
         var originalAmount = _skipRemainderTransferFormRequirements && modelAmount > sourceAmount + AmountTolerance
@@ -2460,7 +2490,7 @@ public class PaymentsController : ControllerBase
         source.ContractId = model.ContractId;
         source.DealTypeId = model.DealTypeId;
         source.IncomeTypeId = model.IncomeTypeId;
-        source.ServiceId = model.ServiceId;
+        if (!keepOriginalService) source.ServiceId = model.ServiceId;
         source.PaymentSourceId = model.PaymentSourceId;
         source.PaymentStatusId = model.PaymentStatusId;
         source.InvoiceId = model.InvoiceId;
@@ -2474,7 +2504,13 @@ public class PaymentsController : ControllerBase
         source.PaymentDocumentDate = model.PaymentDocumentDate;
         source.SystemNotes = MergeSystemNotes(originalSystemNotes, model.SystemNotes);
 
-        if (invoiceManaged)
+        if (preserveBinding)
+        {
+            // A later invoice edit must not change the case or contract of this receipt.
+            source.Account = immutableAccount;
+            source.AccountDate = immutableAccountDate;
+        }
+        else if (invoiceManaged)
         {
             source.InvoiceId = immutableInvoiceId;
             source.DocumentKind = immutableDocumentKind;
@@ -2489,7 +2525,7 @@ public class PaymentsController : ControllerBase
                 source.Notes = originalNotes;
             }
 
-            if (await SyncInvoiceManagedPaymentBindingsAsync(source, ct) is { } bindingError)
+            if (await SyncInvoiceManagedPaymentBindingsAsync(source, ct, previous) is { } bindingError)
                 return bindingError;
         }
         else
@@ -4035,6 +4071,10 @@ public class PaymentsController : ControllerBase
             LegacyAccountNumber = source.LegacyAccountNumber,
             LegacyAccountDate = source.LegacyAccountDate,
             Amount = remainderAmount,
+            SellerCompanyId = source.SellerCompanyId,
+            SellerBranchId = source.SellerBranchId,
+            SellerSnapshotJson = source.SellerSnapshotJson,
+            SellerSnapshotPolicy = source.SellerSnapshotPolicy,
             ClientId = source.ClientId,
             LegalEntityId = source.LegalEntityId,
             ExpenseClientId = source.ExpenseClientId,
@@ -4107,7 +4147,8 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private async Task<ActionResult?> SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct, Payment? previous = null)
+    private async Task<ActionResult?> SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct,
+        Payment previous)
     {
         if (!(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
               || InvoiceManagedPaymentRules.IsGeneratedInvoiceRemainderPayment(payment))
@@ -4131,8 +4172,7 @@ public class PaymentsController : ControllerBase
             return null;
         }
 
-        if (previous is not null
-            && (previous.Account != representative.Account || previous.AccountDate != representative.AccountDate
+        if ((previous.Account != representative.Account || previous.AccountDate != representative.AccountDate
                 || previous.Type != representative.Type || previous.ClientId != representative.ClientId
                 || previous.LegalEntityId != representative.LegalEntityId || previous.ExpenseClientId != representative.ExpenseClientId
                 || previous.ExpenseLegalEntityId != representative.ExpenseLegalEntityId || previous.ContractId != representative.ContractId
@@ -4155,7 +4195,7 @@ public class PaymentsController : ControllerBase
         var allowCase = generated && InvoiceManagedPaymentRules.AllowsPaymentCase(mode, representative);
         var selectedCase = payment.ClientCaseId;
         if (generated && !allowCase && selectedCase is > 0 && selectedCase != representative.ClientCaseId
-            && previous is not null && selectedCase != previous.ClientCaseId)
+            && selectedCase != previous.ClientCaseId)
         {
             return BadRequest(new { message = "Дело этого платежа задаётся в счёте. Обновите карточку перед сохранением." });
         }
@@ -4167,19 +4207,29 @@ public class PaymentsController : ControllerBase
         payment.LegalEntityId = representative.LegalEntityId;
         payment.ExpenseClientId = representative.ExpenseClientId;
         payment.ExpenseLegalEntityId = representative.ExpenseLegalEntityId;
-        payment.ContractId = representative.ContractId;
-        // The caller validates the selected case against the invoice's actual owner and the writer's visibility.
-        payment.ClientCaseId = allowCase && selectedCase is > 0 ? selectedCase : representative.ClientCaseId;
-        var separateCase = payment.ClientCaseId != representative.ClientCaseId;
-        payment.ClientCaseReference = separateCase ? null : representative.ClientCaseReference;
-        if (generated && (separateCase || previous?.ClientCaseId != payment.ClientCaseId))
+        var posted = KeepPostedInvoiceLinks(previous, representative);
+        payment.ContractId = posted ? previous.ContractId : representative.ContractId;
+        if (posted && (!allowCase || selectedCase == previous.ClientCaseId))
         {
-            await SyncPaymentInvoiceClientCasesAsync(payment, separateCase
-                ? [payment.ClientCaseId!.Value]
-                : representative.InvoiceClientCases.Select(link => link.ClientCaseId).ToArray(), ct);
+            payment.ClientCaseId = previous.ClientCaseId;
+            payment.ClientCaseReference = previous.ClientCaseReference;
+        }
+        else
+        {
+            // The caller validates the selected case against the invoice's actual owner and the writer's visibility.
+            payment.ClientCaseId = allowCase && selectedCase is > 0 ? selectedCase : representative.ClientCaseId;
+            var separateCase = payment.ClientCaseId != representative.ClientCaseId;
+            payment.ClientCaseReference = separateCase ? null : representative.ClientCaseReference;
+            if (generated && (separateCase || previous.ClientCaseId != payment.ClientCaseId))
+            {
+                await SyncPaymentInvoiceClientCasesAsync(payment, separateCase
+                    ? [payment.ClientCaseId!.Value]
+                    : representative.InvoiceClientCases.Select(link => link.ClientCaseId).ToArray(), ct);
+            }
         }
         payment.PaymentSourceId ??= representative.PaymentSourceId;
-        payment.ServiceId ??= representative.ServiceId;
+        if (!InvoiceManagedPaymentRules.KeepsOriginalService(previous))
+            payment.ServiceId ??= representative.ServiceId;
         payment.IncomeTypeId ??= representative.IncomeTypeId;
         payment.DealTypeId ??= representative.DealTypeId;
         payment.PaymentStatusId ??= representative.PaymentStatusId;
@@ -4284,7 +4334,14 @@ public class PaymentsController : ControllerBase
         });
     }
 
-    private async Task SyncInvoiceLinkAsync(Payment payment, CancellationToken ct)
+    private static bool KeepPostedInvoiceLinks(Payment? original, Payment invoice)
+        => original != null && original.InvoiceId is > 0 && original.InvoiceId == invoice.InvoiceId
+            && InvoiceManagedPaymentRules.KeepsOriginalService(original)
+            && original.Type == invoice.Type && original.ClientId == invoice.ClientId
+            && original.LegalEntityId == invoice.LegalEntityId && original.ExpenseClientId == invoice.ExpenseClientId
+            && original.ExpenseLegalEntityId == invoice.ExpenseLegalEntityId;
+
+    private async Task SyncInvoiceLinkAsync(Payment payment, CancellationToken ct, Payment? previous = null)
     {
         var normalizedAccount = NormalizeInvoiceNumber(payment.Account);
         var originalAccountDate = (payment.AccountDate ?? payment.Date).Date;
@@ -4328,6 +4385,13 @@ public class PaymentsController : ControllerBase
             payment.LegalEntityId = invoiceDocument.LegalEntityId;
             payment.ExpenseClientId = invoiceDocument.ExpenseClientId;
             payment.ExpenseLegalEntityId = invoiceDocument.ExpenseLegalEntityId;
+            if (KeepPostedInvoiceLinks(previous, invoiceDocument))
+            {
+                payment.ContractId = previous!.ContractId;
+                payment.ClientCaseId = previous.ClientCaseId;
+                payment.ClientCaseReference = previous.ClientCaseReference;
+                return;
+            }
             payment.ContractId = invoiceDocument.ContractId;
 
             var linkedCaseIds = invoiceDocument.InvoiceClientCases

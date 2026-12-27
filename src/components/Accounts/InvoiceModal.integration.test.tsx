@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InvoiceModal } from './InvoiceModal';
+import type { InvoiceDocumentLinksDto } from '../../services/api';
 import type {
   Act,
   Client,
@@ -163,6 +164,8 @@ vi.mock('../../services/api', () => ({
     getInvoiceRulesSettings: vi
       .fn()
       .mockResolvedValue({ maxClientCasesPerInvoice: 3, maxActsPerInvoice: 3 }),
+    getInvoiceDocumentLinks: vi.fn(),
+    getServiceChange: vi.fn(),
     getContract: vi.fn(),
     getContracts: vi.fn().mockResolvedValue({ items: [] }),
     getCases: vi.fn().mockResolvedValue([]),
@@ -1029,6 +1032,7 @@ describe('InvoiceModal integration', () => {
       lineItems: [{ name: 'Позиция', quantity: 1, unit: 'шт', price: 1800 }],
       acts: [
         { id: 671, number: 'OLD-A', status: 'Signed', date: '2026-10-11', amount: 800, invoiceLinkReadOnly: true },
+        { id: 673, originalActId: 671, number: 'OLD-A-1', status: 'Created', date: '2026-10-13', amount: 800, invoiceLinkReadOnly: true },
         { id: 672, number: 'NEW-B', status: 'Created', date: '2026-10-12', amount: 1000 },
       ],
     } as unknown as Invoice;
@@ -1550,6 +1554,192 @@ describe('InvoiceModal integration', () => {
     expect(apiService.getClientBalance).not.toHaveBeenCalled();
   });
 
+  const savedLinks = (id: number): InvoiceDocumentLinksDto => ({
+    invoice: { id, kind: 'invoice', number: `СЧ-${id}`, handling: 'draft', contractIds: [77] },
+    acts: [{ id: 120, kind: 'act', number: 'А-120', handling: 'correction', contractIds: [78] }],
+    payments: [{ id: 410, kind: 'payment', number: null, handling: 'review', contractIds: [] }],
+    contracts: { 77: 'Д-77', 78: 'Д-78' },
+    truncated: false,
+  });
+
+  it('loads saved document links on demand, retries safely and never submits the invoice', async () => {
+    const props = paymentReadProps();
+    const read = vi.mocked(apiService.getInvoiceDocumentLinks).mockRejectedValueOnce(new Error('private error'))
+      .mockResolvedValueOnce({ ...savedLinks(91), truncated: true });
+    render(<InvoiceModal {...props} />);
+    expect(read).not.toHaveBeenCalled();
+    const toggle = screen.getByRole('button', { name: 'Связанные документы' });
+    fireEvent.click(toggle);
+    expect(await screen.findByText('Не удалось загрузить связи счёта.')).toBeTruthy();
+    expect(screen.queryByText('private error')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Акт № А-120')).toBeTruthy();
+    expect(document.activeElement).toBe(toggle);
+    expect(screen.getByText('В документе указан другой договор')).toBeTruthy();
+    expect(screen.getByText('Только корректировка')).toBeTruthy();
+    expect(screen.getByText('Платёж #410')).toBeTruthy();
+    expect(screen.getByText(/Показана часть связей/)).toBeTruthy();
+    expect(read).toHaveBeenCalledWith(91, expect.any(AbortSignal));
+    fireEvent.click(toggle);
+    expect(screen.queryByText('Акт № А-120')).toBeNull();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale document links and never displays a response for another invoice', async () => {
+    const props = paymentReadProps();
+    const old = createDeferred<InvoiceDocumentLinksDto>();
+    const read = vi.mocked(apiService.getInvoiceDocumentLinks).mockReturnValueOnce(old.promise).mockResolvedValueOnce(savedLinks(91));
+    const view = render(<InvoiceModal {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Связанные документы' }));
+    const signal = read.mock.calls.at(-1)![1];
+    view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, number: 'СЧ-92' }} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => { old.resolve(savedLinks(91)); });
+    expect(screen.queryByText('Акт № А-120')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Связанные документы' }));
+    expect(await screen.findByText('Не удалось загрузить связи счёта.')).toBeTruthy();
+    expect(screen.queryByText('Акт № А-120')).toBeNull();
+  });
+
+  it('shows service review in the saved invoice only with edit access to the acts', async () => {
+    const props = paymentReadProps();
+    permissionState.value = {
+      ...defaultRolePermissions,
+      accounts: { ...defaultRolePermissions.accounts, canEdit: true, canView: true },
+      acts: { ...defaultRolePermissions.acts, canEdit: true, canView: true },
+    };
+    const item = { name: 'Разбор', quantity: 2, price: 500, unit: 'шт', id: 71, sourceKey: 'db:71' };
+    const invoice: Invoice = {
+      ...props.invoice, type: 'Income', lineItems: [item],
+      acts: [{ id: 121, number: 'А-121', status: 'Created', date: '2026-11-03', amount: 1000,
+        lineItems: [{ ...item, invoiceLineItemId: item.id }] }],
+    };
+    const read = vi.mocked(apiService.getServiceChange).mockResolvedValue({
+      invoicePaymentId: 91, lineId: 71, sourceVersion: 'test', name: 'Разбор', quantity: 2, price: 500, unit: 'шт',
+      vatRate: null, serviceId: null, eligible: true, request: null, allocations: [{ actId: 121, number: 'А-121', quantity: 2 }],
+    });
+    const view = render(<InvoiceModal {...props} invoice={invoice} presentation="page" />);
+    const title = 'Замена услуги в счёте и актах';
+    fireEvent.click(await screen.findByText(title));
+    expect(read).not.toHaveBeenCalled();
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Позиция счёта"]')!;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    fireEvent.change(select, { target: { value: '71' } });
+    expect(await screen.findByText('Акт № А-121 · 2 шт')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith(91, 71, expect.any(AbortSignal));
+    permissionState.value = { ...permissionState.value, acts: { ...permissionState.value.acts, canEdit: false } };
+    view.rerender(<InvoiceModal {...props} invoice={invoice} presentation="page" />);
+    expect(screen.queryByText(title)).toBeNull();
+    expect(screen.queryByText('Акт № А-121 · 2 шт')).toBeNull();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(['visible', 'hidden', 'mismatched key', 'missing id'] as const)(
+    'compares affected act lines using saved identities only, %s', async access => {
+      const props = paymentReadProps();
+      permissionState.value = {
+        ...defaultRolePermissions, acts: { ...defaultRolePermissions.acts, canView: access !== 'hidden' },
+      };
+      const row = { name: 'Повторяющаяся услуга', serviceId: null, quantity: 2, price: 250, unit: 'час' };
+      const invoice: Invoice = {
+        ...props.invoice, type: 'Income',
+        lineItems: [71, 72].map(id => ({ ...row, id, sourceKey: `db:${id}` })),
+        acts: [71, 72].map(id => ({
+          id, number: `А-${id}`, status: 'Created', date: '2026-11-03', amount: 250, countsTowardInvoice: id !== 72,
+          lineItems: [{
+            ...row, invoiceLineItemId: access === 'missing id' ? null : id, quantity: 1,
+            sourceKey: access === 'mismatched key' ? 'db:88' : `db:${id}`,
+          }],
+        })),
+      };
+      render(<InvoiceModal {...props} invoice={invoice} />);
+      const quantities = await screen.findAllByLabelText('Количество');
+      expect(quantities).toHaveLength(2);
+      expect(screen.queryByText('Изменения затрагивают услуги в актах')).toBeNull();
+      fireEvent.change(quantities[1], { target: { value: '3' } });
+      if (access === 'visible') {
+        const title = await screen.findByText('Изменения затрагивают услуги в актах');
+        const notice = within(title.parentElement!);
+        expect(notice.getByText(/Акт № А-72 · Повторяющаяся услуга · 1 час/)).toBeTruthy();
+        expect(notice.queryByText(/Акт № А-71/)).toBeNull();
+        expect(notice.getByText(/не учитывается в остатке/)).toBeTruthy();
+        fireEvent.change(quantities[1], { target: { value: '2' } });
+      }
+      expect(screen.queryByText('Изменения затрагивают услуги в актах')).toBeNull();
+      expect(props.onSubmit).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not adopt the first of two same-name services within a selected category', async () => {
+    const props = paymentReadProps();
+    seedReferenceServices();
+    servicesMock.push({ ...servicesMock[0], id: 2, defaultPrice: 1234 });
+    render(<InvoiceModal {...props} invoice={{ ...props.invoice, type: 'Income', lineItems: [
+      { id: 44, name: 'Услуга из каталога', serviceId: null, quantity: 1, price: 1000, unit: 'час' },
+    ] }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Наименование услуги' }));
+    act(() => referenceLookupSpy.mock.lastCall![0].onFilterChange('1'));
+    act(() => referenceLookupSpy.mock.lastCall![0].onClose());
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
+    const [row] = (props.onSubmit.mock.lastCall![0] as InvoiceInput).lineItems!;
+    expect(row.serviceId ?? null).toBeNull();
+    expect(row).toMatchObject({ price: 1000, unit: 'час', quantity: 1 });
+  });
+
+  it.each([false, true])('keeps the saved custom service unlinked unless explicitly selected, selected=%s', async selected => {
+    const props = paymentReadProps();
+    seedReferenceServices();
+    render(<InvoiceModal {...props} invoice={{
+      ...props.invoice, type: 'Income', lineItems: [{
+        id: 701, sourceKey: 'db:701', name: 'Услуга из каталога', serviceId: null, quantity: 1, price: 1000, unit: 'час',
+      }],
+    }} />);
+    const title = await screen.findByRole('button', { name: 'Наименование услуги' });
+    await waitFor(() => expect(title.textContent).toContain('Услуга из каталога'));
+    if (selected) {
+      fireEvent.click(title);
+      act(() => referenceLookupSpy.mock.lastCall![0].onSelect('1'));
+    }
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledOnce());
+    const [item] = (props.onSubmit.mock.lastCall![0] as InvoiceInput).lineItems!;
+    expect(item.serviceId ?? null).toBe(selected ? 1 : null);
+    expect(item.price).toBe(selected ? 9999 : 1000);
+    expect(item.unit).toBe(selected ? 'усл.' : 'час');
+  });
+
+  it.each(['failed', 'incomplete'] as const)('preserves an existing invoice contract when the list is %s', async (state) => {
+    const props = paymentReadProps();
+    if (state === 'failed') vi.mocked(apiService.getContracts).mockRejectedValueOnce(new Error('Список недоступен'));
+    else vi.mocked(apiService.getContracts).mockResolvedValueOnce(createPagedResult([
+      { id: 78, number: 'CT-078', title: 'Другой договор', date: '2026-04-17' } as Contract,
+    ]));
+    render(<InvoiceModal {...props} invoice={{ ...props.invoice, type: 'Income', contractId: 77 }} />);
+
+    if (state === 'failed') await screen.findByText('Список недоступен');
+    else await waitFor(() => expect(getContractSelect().textContent).toContain('CT-078'));
+    const select = getContractSelect();
+    expect(select.value).toBe('77');
+    expect(select.selectedOptions[0].textContent).toContain('Договор');
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ contractId: 77 })));
+  });
+
+  it.each(['', '78'])('respects an explicit contract choice "%s" after a partial lookup', async (value) => {
+    const props = paymentReadProps();
+    vi.mocked(apiService.getContracts).mockResolvedValueOnce(createPagedResult([
+      { id: 78, number: 'CT-078', date: '2026-04-17' } as Contract,
+    ], 201));
+    render(<InvoiceModal {...props} invoice={{ ...props.invoice, type: 'Income', contractId: 77 }} />);
+
+    await screen.findByText('Договора нет в списке. Текущая связь сохранится.');
+    fireEvent.change(getContractSelect(), { target: { value } });
+    expect(getContractSelect().value).toBe(value);
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ contractId: value ? 78 : undefined })));
+  });
+
   it('keeps the linked contract selected after invoice data is reopened and contracts finish loading', async () => {
     const deferredContracts = createDeferred<PagedResult<Contract>>();
     vi.mocked(apiService.getContracts).mockImplementationOnce(async () => deferredContracts.promise);
@@ -1617,6 +1807,7 @@ describe('InvoiceModal integration', () => {
       invoiceEntityId: 701,
       number: '701',
       date: '2026-04-15',
+      contractId: 77,
       amount: 15000,
       type: 'Income',
       status: 'Pending',
@@ -1661,8 +1852,23 @@ describe('InvoiceModal integration', () => {
     fireEvent.submit(form as HTMLFormElement);
 
     await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ clientId: null, legalEntityId: 55 }));
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ clientId: null, legalEntityId: 55, contractId: undefined }));
     });
+  });
+
+  it('does not select a newly created contract in another invoice after navigation', async () => {
+    const props = paymentReadProps();
+    const pending = createDeferred<Contract>();
+    vi.mocked(apiService.createContract).mockReturnValueOnce(pending.promise);
+    const view = render(<InvoiceModal {...props} />);
+    fireEvent.click(getAddContractButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'submit-contract' }));
+    await waitFor(() => expect(apiService.createContract).toHaveBeenCalled());
+    view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, number: 'СЧ-92', contractId: 78 }} />);
+    await waitFor(() => expect(getContractSelect().value).toBe('78'));
+    await act(async () => { pending.resolve({ id: 77, number: 'CT-077' } as Contract); });
+    expect(getContractSelect().value).toBe('78');
+    expect(getContractSelect().textContent).not.toContain('CT-077');
   });
 
   it('preserves a contract created from the invoice even when an older contracts request resolves afterwards', async () => {

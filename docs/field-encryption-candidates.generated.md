@@ -3,7 +3,7 @@
 Файл сформирован командой `npm run audit:encryption-inventory:update`.
 Он дополняет ручную карту и не является утверждённой бизнес-классификацией.
 
-Всего кандидатов вне ручной карты: 396.
+Всего кандидатов вне ручной карты: 401.
 
 - `Act`: `Act.Comment`, `Act.CounterpartyInn`
 - `ActLineItem`: `ActLineItem.Name`
@@ -111,6 +111,11 @@
 - `RolePermissionsDto`: `RolePermissionsDto.Accounts`, `RolePermissionsDto.Notes`
 - `SalesRequest`: `SalesRequest.ClientName`, `SalesRequest.ClientPhone`, `SalesRequest.Comment`
 - `SalesRequestEvent`: `SalesRequestEvent.Comment`
+- `SecurityChallenge`: `SecurityChallenge.TokenVersion`
+- `SecurityDevice`: `SecurityDevice.Name`
+- `SecurityEvent`: `SecurityEvent.Comment`
+- `SecuritySession`: `SecuritySession.TokenVersion`
+- `SecurityTotp`: `SecurityTotp.ProtectedSecret`
 - `ServiceCategoryDictionaryItem`: `ServiceCategoryDictionaryItem.Description`, `ServiceCategoryDictionaryItem.Name`
 - `ServiceDictionaryItem`: `ServiceDictionaryItem.Description`, `ServiceDictionaryItem.Name`
 - `ServiceLanguageDictionaryItem`: `ServiceLanguageDictionaryItem.Description`, `ServiceLanguageDictionaryItem.Name`

@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using System.Text.Json.Nodes;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services.Companies;
 
 namespace PayPlanner.Api.Services;
@@ -61,6 +62,50 @@ public sealed partial class DatabaseImportService
         }
     }
 
+    // The table importer does not transfer the correction graph or approval events.
+    // Use the same normalized Number+Date as BuildActKey, including hidden target rows.
+    private static async Task<DatabaseImportTableResultDto?> CheckActImportAsync(
+        PaymentContext source, PaymentContext target, ImportMaps maps, CancellationToken ct)
+    {
+        var incoming = await source.Acts.AsNoTracking()
+            .Select(act => new { act.Number, act.Date, act.OriginalActId }).ToArrayAsync(ct);
+        if (incoming.Length == 0) return null;
+
+        DatabaseImportTableResultDto Block(string reason) => new()
+        {
+            Table = "Acts",
+            DisplayName = "Акты",
+            SourceRows = incoming.Length,
+            Errors = 1,
+            Message = $"Импорт остановлен. {reason} Перенос связей и истории согласования корректировок этим способом недоступен. Данные не изменены."
+        };
+
+        if (incoming.Any(act => act.OriginalActId.HasValue))
+            return Block("В загруженной базе есть корректировки актов.");
+
+        var keys = incoming.Select(act => Key(act.Number, act.Date)).ToHashSet(StringComparer.Ordinal);
+        var hasSellerHistory = maps.SellerHistory.Count > 0;
+        var protectedActs = target.Acts.IgnoreQueryFilters().AsNoTracking()
+            .Select(act => new
+            {
+                act.Number,
+                act.Date,
+                HasCorrections = act.OriginalActId != null || act.CorrectionActs.Any(),
+                HasSeller = act.SellerBranchId != null || act.SellerSnapshotJson != null && act.SellerSnapshotJson.Trim() != ""
+            })
+            .Where(act => hasSellerHistory || act.HasSeller || act.HasCorrections);
+
+        var sellerConflict = false;
+        await foreach (var act in protectedActs.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (!keys.Contains(Key(act.Number, act.Date))) continue;
+            if (act.HasCorrections) return Block("В текущей базе акт с таким номером и датой входит в цепочку корректировок.");
+            sellerConflict = true;
+        }
+        if (sellerConflict) throw new InvalidOperationException(SellerMergeUnsupported);
+        return null;
+    }
+
     private static async Task InspectTargetSellerStateAsync(PaymentContext source, PaymentContext target,
         InvoiceImportKeys invoiceKeys, ImportMaps maps, CancellationToken ct)
     {
@@ -79,23 +124,6 @@ public sealed partial class DatabaseImportService
 
         if (maps.SellerHistory.Count > 0 && invoiceKeys.Source.Values.Intersect(invoiceKeys.Target.Values, StringComparer.Ordinal).Any())
             throw new InvalidOperationException(SellerMergeUnsupported);
-
-        // Acts lack a branch/immutable-asset importer. Conservative Number+Date
-        // matching also protects hidden/soft-deleted financial traces; it can
-        // reject an unrelated equal-number document until full remap is supported.
-        var sourceActs = await source.Acts.AsNoTracking().Select(act => new { act.Number, act.Date }).ToArrayAsync(ct);
-        var actNumbers = sourceActs.Select(act => act.Number).Distinct().ToArray();
-        var actDates = sourceActs.Select(act => Key(act.Number, act.Date)).ToHashSet(StringComparer.Ordinal);
-        var targetActs = await target.Acts.IgnoreQueryFilters().AsNoTracking().Where(act => actNumbers.Contains(act.Number)
-                && (act.SellerBranchId != null || act.SellerSnapshotJson != null && act.SellerSnapshotJson.Trim() != ""))
-            .Select(act => new { act.Number, act.Date }).ToArrayAsync(ct);
-        if (targetActs.Any(act => actDates.Contains(Key(act.Number, act.Date)))) throw new InvalidOperationException(SellerMergeUnsupported);
-        if (maps.SellerHistory.Count > 0 && await target.Acts.IgnoreQueryFilters().AnyAsync(act => actNumbers.Contains(act.Number), ct))
-        {
-            var candidates = await target.Acts.IgnoreQueryFilters().AsNoTracking().Where(act => actNumbers.Contains(act.Number))
-                .Select(act => new { act.Number, act.Date }).ToArrayAsync(ct);
-            if (candidates.Any(act => actDates.Contains(Key(act.Number, act.Date)))) throw new InvalidOperationException(SellerMergeUnsupported);
-        }
 
         var sourceContracts = await source.Contracts.AsNoTracking().Select(contract => new { contract.Number, contract.Date }).ToArrayAsync(ct);
         var contractNumbers = sourceContracts.Select(contract => contract.Number).Distinct().ToArray();

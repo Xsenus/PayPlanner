@@ -594,6 +594,9 @@ public class DictionariesAdminController : ControllerBase
             return InUseError(e.Name);
         if (await _db.InvoiceLineItems.AsNoTracking().AnyAsync(item => item.ServiceId == id))
             return InUseError(e.Name);
+        if (await _db.PaymentServiceCorrections.AsNoTracking().AnyAsync(change =>
+                (change.Status == "pending" || change.Status == "approved") && change.TargetServiceId == id))
+            return InUseError(e.Name);
         _db.Services.Remove(e);
         await _db.SaveChangesAsync();
         return NoContent();

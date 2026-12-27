@@ -33,6 +33,17 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
             TaskCompletionApprovalPolicy.ParseUserIds(values.GetValueOrDefault(AdminExceptionRolesKey)));
     }
 
+    // A queued MAX assignment includes UpdatedAt. Preserve its identity across PostgreSQL
+    // microsecond rounding and never reuse it when the same reviewer returns after a clock change.
+    internal static DateTime NextReviewerAssignmentTime(DateTime? previous, DateTime now)
+    {
+        const long step = TimeSpan.TicksPerMicrosecond;
+        var ticks = now.Ticks - now.Ticks % step;
+        if (previous is DateTime prior && ticks <= prior.Ticks)
+            ticks = prior.Ticks - prior.Ticks % step + step;
+        return new DateTime(ticks, now.Kind);
+    }
+
     internal const string CalendarPendingStatus = "deadline-review";
     internal const string IndependentReviewerMarker = "\"requiresIndependentReviewer\":true";
     internal const string DelegatedCalendarMessage = "Редактор события в общем календаре неизвестен. Запросите перенос в карточке задачи от имени исполнителя.";
@@ -102,17 +113,42 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
 
     internal async Task<Reviewer?> ResolveReviewerAsync(PaymentContext db, TaskJournalItem task, CancellationToken ct, int? requesterId = null)
     {
-        foreach (var id in new[] { task.AuthorUserId, FallbackReviewerId }.Distinct())
+        var reviewers = await ResolveReviewersAsync(db, [(task.Id, task, requesterId)], ct);
+        return reviewers.GetValueOrDefault(task.Id);
+    }
+
+    // Resolve authors first, then the fallback for unresolved requests. Never share visibility across users.
+    internal async Task<Dictionary<int, Reviewer>> ResolveReviewersAsync(PaymentContext db,
+        IReadOnlyList<(int Key, TaskJournalItem Task, int? RequesterId)> requests, CancellationToken ct)
+    {
+        var result = new Dictionary<int, Reviewer>();
+        if (requests.Count == 0) return result;
+        foreach (var fallback in new[] { false, true })
         {
-            if (id is not > 0 || id == requesterId || IsExecutor(task, id.Value)) continue;
-            var access = await ResolveTaskAccessAsync(db, id.Value, ct);
-            if (access is null || !await db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db)
-                    .AnyAsync(item => item.Id == task.Id, ct)) continue;
-            var name = await db.Users.AsNoTracking().Where(item => item.Id == id)
-                .Select(item => item.FullName == "" ? item.Email : item.FullName).SingleOrDefaultAsync(ct);
-            if (name is not null) return new Reviewer(id.Value, name);
+            if (fallback && (FallbackReviewerId is null || result.Count == requests.Count)) break;
+            var candidates = requests
+                .Where(item => !result.ContainsKey(item.Key) && (!fallback || item.Task.AuthorUserId != FallbackReviewerId))
+                .GroupBy(item => fallback ? FallbackReviewerId : item.Task.AuthorUserId);
+            foreach (var group in candidates)
+            {
+                if (group.Key is not int id || id <= 0) continue;
+                var eligible = group.Where(item => item.RequesterId != id && !IsExecutor(item.Task, id)).ToArray();
+                if (eligible.Length == 0) continue;
+                var access = await ResolveTaskAccessAsync(db, id, ct);
+                if (access is null) continue;
+                var taskIds = eligible.Select(item => item.Task.Id).ToArray();
+                var visible = await db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(access.Visibility, db)
+                    .Where(item => taskIds.Contains(item.Id)).Select(item => item.Id).ToHashSetAsync(ct);
+                if (visible.Count == 0) continue;
+                var name = await db.Users.AsNoTracking().Where(item => item.Id == id)
+                    .Select(item => item.FullName == "" ? item.Email : item.FullName).SingleOrDefaultAsync(ct);
+                if (name is null) continue;
+                var reviewer = new Reviewer(id, name);
+                foreach (var item in eligible)
+                    if (visible.Contains(item.Task.Id)) result.Add(item.Key, reviewer);
+            }
         }
-        return null;
+        return result;
     }
 
     // The caller owns the transaction and has locked and freshly read the task.

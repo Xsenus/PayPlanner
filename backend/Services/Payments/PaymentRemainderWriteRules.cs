@@ -100,7 +100,7 @@ internal static class PaymentRemainderWriteRules
         return await HasTransferredRemainderAsync(db, current, ct) ? PaymentRemainderTransferRules.SourceDeleteBlockedMessage : null;
     }
 
-    private static Task<bool> IsRemainderAsync(PaymentContext db, Payment current, CancellationToken ct)
+    internal static Task<bool> IsRemainderAsync(PaymentContext db, Payment current, CancellationToken ct)
         => PaymentRemainderTransferRules.IsPartialRemainderPayment(current) ? Task.FromResult(true)
             : db.PaymentRemainderTransfers.AsNoTracking().AnyAsync(link => link.RemainderPaymentId == current.Id, ct);
 

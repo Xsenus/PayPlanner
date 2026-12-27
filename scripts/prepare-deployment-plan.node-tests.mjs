@@ -9,7 +9,7 @@ import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevis
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
-  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
+  release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, correctionMigrations, securityCenterMigration, validateReviewedBaseline } from './prepare-deployment-plan.mjs';
 import { parseWorkflow } from './validate-deploy-workflow.mjs';
 import { canonicalBytes, safeRelativePath } from './xsenus-artifact-store.mjs';
 
@@ -778,7 +778,11 @@ test('admits the measured security-center upgrade only with its exact review, so
     safeRelativePath(file);
     const target = join(input.root, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve(file), target);
+    // Check the old deployment against its reviewed sources, before the three corrections migrations.
+    if (Object.hasOwn(review.migrationSourceFiles, file)) {
+      writeFileSync(target, execFileSync('git', ['cat-file', 'blob', `${release996InstalledRevision}:${file}`],
+        { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }));
+    } else copyFileSync(resolve(file), target);
   }
   const { plan, qualificationRaw } = createPlan(input);
   assert.equal(plan.previousRevision, release978InstalledRevision);
@@ -793,6 +797,51 @@ test('admits the measured security-center upgrade only with its exact review, so
     assert.throws(() => createPlan(input), message);
     copyFileSync(resolve(file), join(input.root, file));
   }
+});
+
+test('1.14.996 to 1.14.1000 requires the three measured migrations, their sources and four exact releases', t => {
+  const catalog = catalogStartingAt('2026-12-27-payplanner-termination-debt');
+  const input = fixture(t, false, false, catalog);
+  input.operator.expectedPreviousRevision = release996InstalledRevision;
+  const reviewFile = 'scripts/deploy-corrections-review.json';
+  const deltaFile = 'scripts/deploy-corrections-delta.json';
+  const baselineFile = 'scripts/deployment-baseline-corrections.json';
+  const review = JSON.parse(readFileSync(resolve(reviewFile)));
+  const baseline = JSON.parse(readFileSync(resolve(baselineFile)));
+  for (const file of [reviewFile, deltaFile, baselineFile, ...Object.keys(review.migrationSourceFiles)]) {
+    safeRelativePath(file);
+    const target = join(input.root, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(resolve(file), target);
+  }
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, release996InstalledRevision);
+  assert.equal(plan.expectedMigration, correctionMigrations);
+  assert.deepEqual(plan.expectedReleaseSeeds, JSON.parse(catalog).slice(0, 4));
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, plan.expectedReleaseSeeds);
+  assert.equal(plan.expectedProtectedTables.length, 16);
+  assert.throws(() => validateReviewedBaseline({ ...baseline, previousRevision: 'f'.repeat(40) }, input.root),
+    /Unexpected corrections source/);
+  for (const patch of [
+    { expectedMigration: review.migrationIds.slice(1).join('+') },
+    { expectedMigration: correctionMigrations + '+unreviewed' },
+    { expectedReleaseSeeds: baseline.expectedReleaseSeeds.slice(1) },
+    { expectedBaselineMigrations: baseline.expectedBaselineMigrations.slice(1) },
+  ]) {
+    writeFileSync(join(input.root, baselineFile), JSON.stringify({ ...baseline, ...patch }));
+    assert.throws(() => createPlan(input));
+  }
+  copyFileSync(resolve(baselineFile), join(input.root, baselineFile));
+  for (const [file, message] of [
+    ...review.migrationIds.map(id => [`backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${id}.cs`, /migration source changed/]),
+    ['backend/Data/PaymentContext.cs', /migration source changed/],
+    [deltaFile, /schema fixture changed/], [reviewFile, /unified admission changed/],
+  ]) {
+    writeFileSync(join(input.root, file), '{}');
+    assert.throws(() => createPlan(input), message);
+    copyFileSync(resolve(file), join(input.root, file));
+  }
+  assert.equal(createPlan(input).plan.expectedMigration, correctionMigrations);
 });
 
 test('1.14.980 preserves the installed security schema and appends only the invoice release', () => {
@@ -937,7 +986,7 @@ test('1.14.996 preserves the installed migration rows and appends only the court
 });
 
 test('1.14.997 preserves the installed migration rows and appends only the installment update release', () => {
-  checkReleaseWithoutMigration('1.14.996', '1.14.995', readFileSync(resolve('backend/AppReleases/releases.json')),
+  checkReleaseWithoutMigration('1.14.996', '1.14.995', catalogStartingAt('2026-12-26-payplanner-installment-update'),
     catalogStartingAt('2026-12-22-payplanner-court-assignment'));
 });
 

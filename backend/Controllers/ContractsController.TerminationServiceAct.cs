@@ -182,8 +182,7 @@ public partial class ContractsController
         if (candidates.Length > 0 && (facts.HasOtherAccruals || (accounts.Length > 0
             && (candidates.Any(act => !act.InvoiceId.HasValue) || accounts.Sum(item => item.Value) != work.WorkTotal))))
             return new(new("review", TerminationServiceActReview));
-        var issued = financial.Preview.Rows.Where(row => row.Kind is "act" or "linkedAct")
-            .Select(row => row.SourceId).ToHashSet();
+        var issued = facts.IssuedActIds;
         if (candidates.Length == 1 && candidates[0].Amount == work.WorkTotal && candidates[0].OriginalActId == null)
         {
             var existing = ExistingTerminationServiceAct(candidates[0]);
@@ -191,9 +190,9 @@ public partial class ContractsController
         }
         if (candidates.Length > 0)
         {
-            var current = candidates.GroupBy(act => act.OriginalActId ?? act.Id)
-                .Select(group => group.OrderBy(act => act.Date).ThenBy(act => act.Id).Last()).ToArray();
-            return current.All(act => issued.Contains(act.Id)) && current.Sum(act => act.Amount) == work.WorkTotal
+            var current = candidates.Where(act => issued.Contains(act.Id)).ToArray();
+            return current.Length > 0 && current.Length == candidates.Select(act => act.OriginalActId ?? act.Id).Distinct().Count()
+                && current.Sum(act => act.Amount) == work.WorkTotal
                 ? new(new("covered", "Подтверждённые акты уже покрывают стоимость работ."))
                 : new(new("review", TerminationServiceActReview));
         }

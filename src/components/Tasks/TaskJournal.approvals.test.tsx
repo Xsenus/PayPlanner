@@ -1,6 +1,7 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { TASK_JOURNAL_REALTIME_EVENT } from '../../services/realtimeNotifications';
 import { type TaskJournalItem } from '../../utils/taskJournalStore';
 import { FORCED_TASK_SNOOZE_STORAGE_KEY, getForcedTaskApprovalSnoozeKey, getForcedTaskDeadlineChangeSnoozeKey, getForcedTaskSnoozeStorageKey, snoozeForcedTaskActions } from '../../utils/forcedTaskActionSnoozes';
 
@@ -182,6 +183,33 @@ describe('TaskJournal', () => {
       expect(screen.queryByTestId('returned-to-case')).toBeNull();
       return prompt;
     }
+    it('removes the protected decision when an additional executor is still listed as reviewer', async () => {
+      const request = { ...deadlineRequest(), requiresIndependentReviewer: true };
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([request]);
+      await renderJournal([createTask({ authorUserId: 7, assigneeUserId: 8, activeDeadlineChangeRequests: [request],
+        participants: [{ id: 71, role: 'assignee', userId: 7, displayName: 'Второй исполнитель' }] })],
+        { settings: { taskCardWindowMode: mode, restrictExecutorDeadlineChanges: false } });
+      expect(screen.queryByRole('button', { name: 'Рассмотреть запрос переноса срока' })).toBeNull();
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = within(await screen.findByTestId(`task-${mode}-card-window`));
+      expect(await card.findByText(/Синтетическая причина/)).toBeTruthy();
+      expect(card.queryByRole('button', { name: 'Рассмотреть запрос: согласовать или отказать' })).toBeNull();
+    });
+
+    it('closes the same pending request if its reviewer changes during review', async () => {
+      const request = { ...deadlineRequest(), requiresIndependentReviewer: true };
+      const task = createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: request.currentDueAt, activeDeadlineChangeRequests: [request] });
+      await renderJournal([task], { mode: 'approvals', settings: { taskCardWindowMode: mode } });
+      const prompt = await screen.findByTestId('deadline-change-decision-prompt');
+      expect(within(prompt).getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', false);
+      apiMock.getTaskJournalItems.mockResolvedValue({ items: [{ ...task, authorUserId: 9,
+        activeDeadlineChangeRequests: [{ ...request, reviewerUserId: 9 }] }], page: 1, pageSize: 100, total: 1 });
+      act(() => window.dispatchEvent(new CustomEvent(TASK_JOURNAL_REALTIME_EVENT)));
+      await waitFor(() => expect(screen.queryByTestId('deadline-change-decision-prompt')).toBeNull(), { timeout: 3000 });
+      expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+      expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    });
+
     it('only allows declining an independent request after the deadline was moved directly', async () => {
       apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{ ...deadlineRequest(), requiresIndependentReviewer: true }]);
       await renderJournal([createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: todayAt(15) })],

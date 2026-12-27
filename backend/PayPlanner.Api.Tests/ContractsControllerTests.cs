@@ -1075,6 +1075,51 @@ public class ContractsControllerTests
         Assert.Contains("черновиков", Assert.IsType<string>(badRequest.Value));
     }
 
+    [Theory]
+    [InlineData("dual", 137)]
+    [InlineData("same-amount", 274)]
+    [InlineData("legacy", 137)]
+    [InlineData("direct", 137)]
+    public async Task ContractPrint_CountsPaymentIdentityOnceAcrossLinks(string path, int expected)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2026, 6, 18);
+        var contract = new Contract
+        {
+            Number = "TEST-PAYMENT-TOTAL",
+            Date = date,
+            BillingMode = ContractBillingMode.Actual,
+            IsOpenEnded = true,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+        var first = await CreateStandalonePaymentAsync(db, date, 137m);
+        if (path != "legacy") first.ContractId = contract.Id;
+        if (path != "direct")
+        {
+            var linked = path == "same-amount" ? await CreateStandalonePaymentAsync(db, date, 137m) : first;
+            db.ContractPayments.Add(new ContractPayment { ContractId = contract.Id, PaymentId = linked.Id });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var details = await controller.GetById(contract.Id, CancellationToken.None);
+        var dto = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(details.Result).Value);
+        Assert.Equal((decimal)expected, dto.PaymentAmountTotal);
+        Assert.Equal(path == "same-amount" ? 2 : 1, dto.PaymentIds.Count);
+        db.ChangeTracker.Clear();
+        var result = await controller.GetDocument(contract.Id, "html", null, CancellationToken.None);
+        var html = System.Net.WebUtility.HtmlDecode(Assert.IsType<ContentResult>(result).Content);
+        var loaded = db.Contracts.Local.Single(item => item.Id == contract.Id);
+        var custom = ContractDocumentTemplateEngine.RenderHtml("{{contract.paymentTotal}}", loaded, null);
+        var amount = $"{expected},00 ₽";
+        Assert.Equal(amount, System.Net.WebUtility.HtmlDecode(custom));
+        Assert.Contains($"Связанные оплаты</th><td>{amount}</td>", html, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task GetDocument_ReturnsContractHtml()
     {
@@ -3232,6 +3277,93 @@ public class ContractsControllerTests
         Assert.Equal(9_500m, dto.InvoiceAmountTotal);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task CorrectionTotals_KeepHistoryAndCountOnlyOneVersionPerAct(bool direct, bool invoiceLinked)
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var client = await CreateClientAsync(db);
+        var date = new DateTime(2026, 4, 15);
+        var contract = new Contract
+        {
+            Number = "CT-REV",
+            Date = date,
+            BillingMode = ContractBillingMode.Actual,
+            IsOpenEnded = true,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+        db.Contracts.Add(contract);
+        await db.SaveChangesAsync();
+        var invoice = await CreateInvoicePaymentAsync(db, "REV", date, 10_000m);
+        if (invoiceLinked) invoice.ContractId = contract.Id;
+        int? owner = invoiceLinked ? invoice.Id : null;
+        var original = await CreateActAsync(db, owner, date, 3_800m);
+        var first = await CreateActAsync(db, owner, date.AddDays(1), 2_000m);
+        var later = await CreateActAsync(db, owner, date.AddDays(2), 3_100m);
+        first.OriginalActId = later.OriginalActId = original.Id;
+        if (direct)
+        {
+            foreach (var act in new[] { original, first, later })
+                db.ContractActs.Add(new ContractAct { ActId = act.Id, ContractId = contract.Id });
+        }
+        await db.SaveChangesAsync();
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        async Task Verify(decimal expected)
+        {
+            db.ChangeTracker.Clear();
+            var details = await controller.GetById(contract.Id, ct);
+            var detail = Assert.IsType<ContractDto>(Assert.IsType<OkObjectResult>(details.Result).Value);
+            var list = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, null, null, null, 1, 20, ct));
+            var item = Assert.Single(GetAnonymousProperty<IEnumerable<ContractDto>>(list.Value!, "items"));
+            foreach (var dto in new[] { detail, item })
+            {
+                Assert.Equal(expected, dto.ActAmountTotal);
+                Assert.Equal(direct ? 3 : 0, dto.ActIds.Count);
+                Assert.Equal(invoiceLinked ? 10_000m : 0m, dto.InvoiceAmountTotal);
+            }
+        }
+        async Task Accept(int id)
+        {
+            db.ObjectAuditEvents.Add(new ObjectAuditEvent
+            {
+                ObjectType = "act",
+                ObjectId = id,
+                Action = "CorrectionApproved",
+                CreatedAt = DateTime.UtcNow,
+            });
+            var act = await db.Acts.SingleAsync(a => a.Id == id);
+            act.WorkflowStatus = ActWorkflowStatus.Approved;
+            await db.SaveChangesAsync();
+        }
+
+        await Verify(3_800m);
+        var cancellation = await controller.Cancel(contract.Id, new CancelContractRequest { Reason = "Аннулирование" }, ct);
+        Assert.IsType<ConflictObjectResult>(cancellation.Result);
+        Assert.IsType<ConflictObjectResult>(await controller.Delete(contract.Id, ct));
+        if (direct)
+        {
+            var change = BuildContractRequest(client.Id, contract.Number);
+            change.ActIds = [original.Id];
+            Assert.IsType<ConflictObjectResult>((await controller.Update(contract.Id, change, ct)).Result);
+        }
+        await Verify(3_800m);
+        Assert.Equal(3, await db.Acts.CountAsync());
+        await Accept(later.Id);
+        await Verify(3_100m);
+        await Accept(first.Id);
+        await Verify(2_000m);
+        (await db.Acts.SingleAsync(a => a.Id == first.Id)).Status = ActStatus.Terminated;
+        await db.SaveChangesAsync();
+        await Verify(3_100m);
+        (await db.Acts.SingleAsync(a => a.Id == later.Id)).Status = ActStatus.Terminated;
+        await db.SaveChangesAsync();
+        await Verify(3_800m);
+    }
+
     [Fact]
     public async Task GetById_UsesActsLinkedThroughCanonicalInvoices_ForActAmountTotal_WithoutCreatingManualActIds()
     {
@@ -3531,6 +3663,102 @@ public class ContractsControllerTests
             .Where(x => x.Id == invoice.Id || x.Id == payment.Id)
             .OrderBy(x => x.Id).Select(x => x.ContractId).ToArrayAsync();
         Assert.Equal(new int?[] { contract.Id, contract.Id }, observed);
+    }
+
+    [Theory]
+    [InlineData("invoice", true)]
+    [InlineData("invoice", false)]
+    [InlineData("empty", true)]
+    [InlineData("empty", false)]
+    [InlineData("legacy", true)]
+    [InlineData("scalar", true)]
+    [InlineData("explicit-add", true)]
+    [InlineData("explicit-remove", true)]
+    [InlineData("new", true)]
+    public async Task ContractPaymentOrigin_RoundTripDoesNotReassignReceipts(string source, bool posted)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        Contract Create(string number) => new()
+        {
+            Number = number,
+            Date = new DateTime(2026, 4, 21),
+            BillingMode = ContractBillingMode.Actual,
+            Status = ContractStatus.Concluded,
+            IsOpenEnded = true,
+            ClientContracts = { new ClientContract { ClientId = client.Id } },
+        };
+
+        var first = Create("ORIGINAL");
+        var current = Create("CURRENT");
+        db.Contracts.AddRange(first, current);
+        await db.SaveChangesAsync();
+        var invoice = await CreateInvoicePaymentAsync(db, "INV-ROUNDTRIP", current.Date, 1500m);
+        invoice.ContractId = current.Id;
+        var payment = await CreateStandalonePaymentAsync(db, current.Date, 500m);
+        if (source is "invoice" or "empty")
+            payment.InvoiceId = invoice.InvoiceId;
+        int? original = source switch
+        {
+            "empty" or "legacy" => null,
+            "scalar" or "explicit-remove" => current.Id,
+            _ => first.Id,
+        };
+        payment.ContractId = original;
+        if (posted)
+        {
+            payment.Status = PaymentStatus.Completed;
+            payment.PaidAmount = payment.Amount;
+            payment.IsPaid = true;
+        }
+
+        int? manual = source switch
+        {
+            "legacy" or "explicit-remove" => current.Id,
+            "invoice" or "explicit-add" or "new" => first.Id,
+            _ => null,
+        };
+        if (manual.HasValue)
+            db.ContractPayments.Add(new ContractPayment { ContractId = manual.Value, PaymentId = payment.Id });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ContractsController(db, new NoopFormRequirementsService());
+        var read = Assert.IsType<OkObjectResult>((await controller.GetById(current.Id, default)).Result);
+        var dto = Assert.IsType<ContractDto>(read.Value);
+        var adding = source is "explicit-add" or "new";
+        Assert.Equal(!adding, dto.PaymentIds.Contains(payment.Id));
+        var request = new UpsertContractRequest
+        {
+            Number = source == "new" ? "NEW" : dto.Number,
+            Title = "Новое название",
+            Date = dto.Date,
+            BillingMode = dto.BillingMode,
+            IsOpenEnded = dto.IsOpenEnded,
+            Status = dto.Status,
+            Clients = [new UpsertContractClientRequest { ClientId = client.Id }],
+            InvoiceIds = source == "new" ? [] : [.. dto.InvoiceIds],
+            PaymentIds = source == "explicit-remove" ? [] : adding ? [payment.Id] : [.. dto.PaymentIds],
+        };
+
+        var response = source == "new"
+            ? (await controller.Create(request, default)).Result
+            : (await controller.Update(current.Id, request, default)).Result;
+        var rejected = adding || source == "explicit-remove";
+        if (rejected)
+            Assert.IsType<ConflictObjectResult>(response);
+        else
+            Assert.IsType<OkObjectResult>(response);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal(2, await db.Contracts.CountAsync());
+        Assert.Equal(rejected ? null : request.Title, (await db.Contracts.SingleAsync(x => x.Id == current.Id)).Title);
+        var saved = await db.Payments.SingleAsync(x => x.Id == payment.Id);
+        Assert.Equal(original, saved.ContractId);
+        Assert.Equal(payment.InvoiceId, saved.InvoiceId);
+        Assert.Equal(payment.PaidAmount, saved.PaidAmount);
+        var links = await db.ContractPayments.Where(x => x.PaymentId == saved.Id).Select(x => x.ContractId).ToListAsync();
+        Assert.Equal(manual.HasValue ? new[] { manual.Value } : Array.Empty<int>(), links);
     }
 
     [Fact]

@@ -2296,7 +2296,139 @@ export interface InvoiceMenuCounterSettingsDto {
   trackingStartedAt: string | null;
 }
 
+export interface PaymentContractRequest {
+  id: string;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  fromNumber: string | null;
+  toNumber: string;
+  reason: string;
+  requestedAt: string;
+  decidedAt: string | null;
+  decisionComment: string | null;
+  canReview: boolean;
+  canWithdraw: boolean;
+  waitingForReviewer: boolean;
+  outdated: boolean;
+}
+
+export interface InvoiceServiceChangeDto {
+  invoicePaymentId: number;
+  lineId: number;
+  sourceVersion: string;
+  name: string;
+  serviceId: number | null;
+  quantity: number;
+  unit: string;
+  price: number;
+  vatRate: string | null;
+  eligible: boolean;
+  allocations: { actId: number; number: string; quantity: number }[];
+  request: {
+    id: string;
+    status: 'pending' | 'rejected' | 'approved' | 'withdrawn';
+    sourceName: string;
+    targetName: string;
+    targetServiceId: number | null;
+    reason: string;
+    decisionComment: string | null;
+    canReview: boolean;
+    canWithdraw: boolean;
+    waitingForReviewer: boolean;
+    outdated: boolean;
+  } | null;
+}
+
+export interface PaymentContractReviewDto {
+  sourceVersion: string;
+  fromNumber: string | null;
+  paidAmount: number;
+  options: { id: number; number: string; date: string; version: string }[];
+  moreOptions: boolean;
+  latest: PaymentContractRequest | null;
+}
+
+export interface ProposePaymentContract {
+  requestId: string;
+  targetContractId: number;
+  sourceVersion: string;
+  targetVersion: string;
+  reason: string;
+}
+
+export interface PaymentContractPrint {
+  invoicePaymentId: number;
+  invoiceNumber: string | null;
+  paymentId: number;
+  paymentNumber: string | null;
+  paidAmount: number;
+  fromNumber: string | null;
+  toNumber: string;
+  decidedAt: string;
+}
+
+export interface PaymentServiceRequest {
+  id: string;
+  revision: number;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  fromName: string;
+  targetServiceId: number;
+  targetName: string;
+  reason: string;
+  requestedAt: string;
+  decidedAt: string | null;
+  decisionComment: string | null;
+  canReview: boolean;
+  canWithdraw: boolean;
+  waitingForReviewer: boolean;
+  outdated: boolean;
+}
+
+export interface PaymentServiceReviewDto {
+  paymentId: number;
+  version: string;
+  originalId: number | null;
+  originalName: string;
+  applied: NonNullable<Payment['serviceCorrection']> | null;
+  history: PaymentServiceRequest[];
+  options: { id: number; name: string; unit: string }[];
+  moreOptions: boolean;
+  moreHistory: boolean;
+}
+
+export interface PaymentServicePrint {
+  paymentId: number;
+  paymentNumber: string | null;
+  paymentDate: string;
+  paidAmount: number;
+  account: string | null;
+  applied: NonNullable<Payment['serviceCorrection']>;
+}
+
+export interface InvoiceDocumentLink {
+  canReviewService?: boolean;
+  canPrintService?: boolean;
+  serviceCorrection?: Payment['serviceCorrection'];
+  canRequestPaymentReview?: boolean;
+  canPrintPaymentCorrection?: boolean;
+  approvedContractChange?: { fromNumber: string | null; toNumber: string; decidedAt: string; outdated?: boolean } | null;
+  id: number;
+  kind: 'invoice' | 'act' | 'payment' | 'accrual';
+  number: string | null;
+  handling: 'draft' | 'correction' | 'review';
+  contractIds: number[];
+}
+
+export interface InvoiceDocumentLinksDto {
+  invoice: InvoiceDocumentLink;
+  acts: InvoiceDocumentLink[];
+  payments: InvoiceDocumentLink[];
+  contracts: Record<number, string>;
+  truncated: boolean;
+}
+
 export interface InvoiceRulesSettingsDto {
+  correctionReviewerUserId?: number;
+  correctionManagerUserId?: number;
   installmentCaseMode?: 'FromInvoice' | 'WhenInvoiceEmpty' | 'PerInstallment';
   closePaymentAfterSave?: boolean;
   maxClientCasesPerInvoice: number;
@@ -2345,13 +2477,14 @@ export type ContractTaskBillingMode = 'retainContractTasks' | 'allowFutureClassi
 interface CaseTaskBillingSettings {
   courtHearingBillingClassification?: 'billable' | 'internal';
   courtAttendanceBillingClassification?: 'billable' | 'internal';
+  caseFinalReportBillingClassification?: 'billable' | 'internal';
   cancelledTaskBillingClassification?: 'billable' | 'internal';
 }
 
 // An omitted setting leaves the stored rule untouched on older or newer servers.
 function knownCaseTaskBillingSettings<T extends CaseTaskBillingSettings>(settings: T): T {
   const result = { ...settings };
-  for (const key of ['courtHearingBillingClassification', 'courtAttendanceBillingClassification', 'cancelledTaskBillingClassification'] as const) {
+  for (const key of ['courtHearingBillingClassification', 'courtAttendanceBillingClassification', 'caseFinalReportBillingClassification', 'cancelledTaskBillingClassification'] as const) {
     if (result[key] !== 'billable' && result[key] !== 'internal') delete result[key];
   }
   return result;
@@ -4127,10 +4260,10 @@ export class ApiService {
     return this.request<Act>(`/acts/${id}/mark-not-signed`, { method: 'POST' });
   }
 
-  async updateActWorkflowStatus(id: number, status: ActWorkflowStatus, reason?: string | null) {
+  async updateActWorkflowStatus(id: number, status: ActWorkflowStatus, reason?: string | null, expectedUpdatedAt?: string | null) {
     return this.request<Act>(`/acts/${id}/workflow-status`, {
       method: 'POST',
-      body: JSON.stringify({ status, reason }),
+      body: JSON.stringify({ status, reason, expectedUpdatedAt }),
     });
   }
 
@@ -4423,7 +4556,7 @@ export class ApiService {
   async getContractTerminationReconciliationReadiness(
     id: number, draftId: string, draftVersion: string, date: string, signal: AbortSignal,
   ) {
-    return this.request<{ versionId: string; signatureExceptionId?: string | null }>(
+    return this.request<{ versionId: string; signatureExceptionId?: string | null; installmentDebtConfirmed?: boolean }>(
       `/contracts/${id}/termination-reconciliation/readiness${buildQuery({ draftId, draftVersion, date })}`,
       { signal, cache: 'no-store' },
     );
@@ -5465,6 +5598,81 @@ export class ApiService {
       pageSize: params?.pageSize ?? 20,
     });
     return this.request<PagedResult<Invoice>>(`/invoices${q}`, { signal: options?.signal });
+  }
+
+  async getPaymentServiceReview(id: number, search: string, signal: AbortSignal, skip = 0, beforeRevision?: number) {
+    const query = new URLSearchParams({ search: search.trim(), skip: String(skip) });
+    if (beforeRevision) query.set('beforeRevision', String(beforeRevision));
+    return this.request<PaymentServiceReviewDto>(`/payments/${id}/service-correction?${query}`, { signal, cache: 'no-store' });
+  }
+
+  async proposePaymentService(id: number, input: {
+    requestId: string; version: string; targetServiceId: number; targetName: string; reason: string;
+  }) {
+    return this.request<PaymentServiceRequest>(`/payments/${id}/service-correction`,
+      { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async decidePaymentService(id: number, requestId: string,
+    decision: Exclude<PaymentServiceRequest['status'], 'pending'>, comment: string | null) {
+    return this.request<PaymentServiceRequest>(
+      `/payments/${id}/service-correction/${encodeURIComponent(requestId)}/decision`,
+      { method: 'POST', body: JSON.stringify({ decision, comment }) });
+  }
+
+  async getPaymentServicePrint(id: number, revision: number, signal: AbortSignal) {
+    return this.request<PaymentServicePrint>(`/payments/${id}/service-correction/print?revision=${revision}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async getPaymentContractPrint(id: number, paymentId: number, signal: AbortSignal) {
+    return this.request<PaymentContractPrint>(`/invoices/${id}/payments/${paymentId}/contract-correction/print`,
+      { signal, cache: 'no-store' });
+  }
+
+  async getServiceChange(id: number, lineId: number, signal: AbortSignal) {
+    return this.request<InvoiceServiceChangeDto>(`/invoices/${id}/lines/${lineId}/service-change`,
+      { signal, cache: 'no-store' });
+  }
+
+  async proposeServiceChange(id: number, lineId: number, input: {
+    requestId: string; sourceVersion: string; targetName: string; targetServiceId: number | null; reason: string;
+  }) {
+    return this.request<InvoiceServiceChangeDto>(`/invoices/${id}/lines/${lineId}/service-change`,
+      { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async decideServiceChange(id: number, lineId: number, requestId: string,
+    decision: 'approve' | 'reject' | 'withdraw', comment: string | null) {
+    return this.request<InvoiceServiceChangeDto>(
+      `/invoices/${id}/lines/${lineId}/service-change/${encodeURIComponent(requestId)}/decision`,
+      { method: 'POST', body: JSON.stringify({ decision, comment }) });
+  }
+
+  async getPaymentContractReview(id: number, paymentId: number, search: string, signal: AbortSignal) {
+    const query = search.trim() ? `?search=${encodeURIComponent(search.trim())}` : '';
+    return this.request<PaymentContractReviewDto>(`/invoices/${id}/payments/${paymentId}/contract-correction${query}`,
+      { signal, cache: 'no-store' });
+  }
+
+  async proposePaymentContract(id: number, paymentId: number, input: ProposePaymentContract) {
+    return this.request<PaymentContractRequest>(`/invoices/${id}/payments/${paymentId}/contract-correction`,
+      { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  async decidePaymentContract(id: number, paymentId: number, requestId: string,
+    decision: Exclude<PaymentContractRequest['status'], 'pending'>, comment: string | null) {
+    return this.request<PaymentContractRequest>(
+      `/invoices/${id}/payments/${paymentId}/contract-correction/${encodeURIComponent(requestId)}/decision`,
+      { method: 'POST', body: JSON.stringify({ decision, comment }) });
+  }
+
+  async getInvoiceLinksFrom(source: 'act' | 'payment', id: number, signal: AbortSignal) {
+    return this.request<InvoiceDocumentLinksDto>(`/invoices/document-links/from-${source}/${id}`, { signal, cache: 'no-store' });
+  }
+
+  async getInvoiceDocumentLinks(id: number, signal: AbortSignal) {
+    return this.request<InvoiceDocumentLinksDto>(`/invoices/${id}/document-links`, { signal, cache: 'no-store' });
   }
 
   async getInvoice(id: number, options?: { signal?: AbortSignal }) {
@@ -6645,6 +6853,10 @@ export class ApiService {
 
   async getTaskJournalDeadlineChangeRequest(id: number, requestId: number) {
     return this.request<TaskJournalDeadlineChangeRequest>(`/tasks/${id}/deadline-change-requests/${requestId}`);
+  }
+
+  async supersedeAppliedDeadlineRequest(id: number, requestId: number) {
+    return this.request<TaskJournalDeadlineChangeRequest>(`/tasks/${id}/deadline-change-requests/${requestId}/supersede`, { method: 'POST' });
   }
 
   async approveTaskJournalDeadlineChangeRequest(id: number, requestId: number, payload: { approvedDueAt: string; comment?: string | null }) {

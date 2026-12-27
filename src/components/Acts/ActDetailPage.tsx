@@ -9,6 +9,7 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../hooks/useTranslation';
 import { apiService } from '../../services/api';
+import { InvoiceDocumentLinks } from '../Accounts/InvoiceDocumentLinks';
 import type { Act, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Client, PaymentKind } from '../../types';
 import { normalizeAct, normalizeActResponsibleArray, normalizeClientArray } from '../../utils/acts';
 import { buildActDocumentFileName } from '../../utils/actDocumentFileName';
@@ -704,7 +705,8 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
       setStatusChangeSubmitting(true);
       setStatusChangeError(null);
       const updated = normalizeAct(
-        await apiService.updateActWorkflowStatus(act.id, statusChangeValue, statusChangeReason.trim() || null),
+        await apiService.updateActWorkflowStatus(act.id, statusChangeValue, statusChangeReason.trim() || null,
+          ...(act.originalActId ? [act.updatedAt] : [])),
       );
       if (!updated) {
         throw new Error('Не удалось обновить статус акта.');
@@ -1078,6 +1080,10 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
                       </div>
                     )}
                   </div>
+                  {act.invoiceId && canViewLinkedAccounts && (
+                    <InvoiceDocumentLinks source="act" documentId={act.id} invoiceId={act.invoiceId}
+                      key={JSON.stringify([actScope, act.invoiceId, permissions.accounts, permissions.contracts, permissions.payments])} />
+                  )}
 
                   <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3 text-sm leading-6">
                     {act.originalActId ? (

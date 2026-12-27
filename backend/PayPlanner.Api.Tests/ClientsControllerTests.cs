@@ -1711,6 +1711,86 @@ public partial class ClientsControllerTests
     }
 
     [Fact]
+    public async Task GetCaseExpenseDetails_UsesAcceptedReceiptServiceWithoutChangingTotalsOrInvoiceLines()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "admin");
+        var client = new Client { Name = "Expense client", ResponsibleUserId = user, IsActive = true };
+        var supplier = new Client { Name = "Supplier", ResponsibleUserId = user, IsActive = true };
+        var matter = new ClientCase { Client = client, Title = "Expense", Status = ClientCaseStatus.Open };
+        var service = new ServiceDictionaryItem { Name = "Строка счёта" };
+        db.Clients.AddRange(client, supplier);
+        db.ClientCases.Add(matter);
+        db.Services.Add(service);
+        await db.SaveChangesAsync();
+
+        var payment = new Payment
+        {
+            Amount = 4_000m,
+            PaidAmount = 1_000m,
+            Date = new DateTime(2026, 4, 25),
+            PlannedDate = new DateTime(2026, 4, 25),
+            Description = "Расход по делу",
+            DocumentKind = DocumentKind.Payment,
+            Status = PaymentStatus.Processing,
+            Type = PaymentType.Expense,
+            ClientId = supplier.Id,
+            ExpenseClientId = client.Id,
+            ClientCaseId = matter.Id
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        db.PaymentServiceCorrections.Add(new PaymentServiceCorrection
+        {
+            Id = Guid.NewGuid(),
+            Revision = 1,
+            PaymentId = payment.Id,
+            PaymentCreatedAt = payment.CreatedAt,
+            SourceVersion = new string('b', 64),
+            TargetServiceId = 70,
+            TargetName = "Согласованная услуга",
+            RequestedAt = DateTime.UtcNow,
+            RequestedByUserId = 1,
+            Reason = "Перепроверено",
+            Status = "approved",
+            DecisionByUserId = 2,
+            DecidedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = CreateController(db, user);
+        async Task<ClientCaseExpenseDetailDto> Detail()
+        {
+            var result = await controller.GetCaseExpenseDetails(client.Id, matter.Id, "expenseClient", CancellationToken.None);
+            var row = Assert.Single(Assert.IsType<List<ClientCaseExpenseDetailDto>>(Assert.IsType<OkObjectResult>(result).Value));
+            Assert.Equal(4_000m, row.Amount);
+            Assert.Equal(1_000m, row.PaidAmount);
+            Assert.Equal(3_000m, row.OutstandingAmount);
+            return row;
+        }
+
+        var withoutLine = await Detail();
+        Assert.Equal(70, withoutLine.ServiceId);
+        Assert.Equal("Согласованная услуга", withoutLine.ServiceName);
+        Assert.Equal(payment.Description, withoutLine.LineItemName);
+        db.InvoiceLineItems.Add(new InvoiceLineItem
+        {
+            PaymentId = payment.Id,
+            ServiceId = service.Id,
+            Name = "Исходная позиция",
+            Quantity = 1,
+            Unit = "шт",
+            Price = 4_000m
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var withLine = await Detail();
+        Assert.Equal(service.Id, withLine.ServiceId);
+        Assert.Equal(service.Name, withLine.ServiceName);
+        Assert.Null((await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).ServiceId);
+    }
+
+    [Fact]
     public async Task GetCaseExpenseDetails_ReturnsInvoiceLineBreakdown_ForClientCase()
     {
         await using var db = await CreateContextAsync();

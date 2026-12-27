@@ -14,7 +14,6 @@ namespace PayPlanner.Api.Controllers;
 public partial class ContractsController
 {
     internal const string LockedTerminationSchedule = "График заменён при расторжении. Изменение условий требует отдельной выверки.";
-    private const string ScheduleReplacementReason = "Расторжение договора: замена графика";
     private sealed record TerminationScheduleBasis(Payment Invoice, Payment[] Paid, Payment[] Unpaid);
 
     [HttpPost("{id:int}/termination-debt/replace-schedule")]
@@ -93,17 +92,18 @@ public partial class ContractsController
                 CreatedByUserId = actor,
                 CreatedAtUtc = now,
             };
+            var replacementReason = $"Расторжение договора №{contract.Number}. Замена графика одним платежом по подтверждённому долгу.";
             foreach (var old in basis.Unpaid)
             {
                 old.Status = PaymentStatus.Cancelled;
                 old.InvoiceCancelledAt = now;
                 old.InvoiceCancelledByUserId = actor;
-                old.InvoiceCancelledReason = ScheduleReplacementReason;
-                PaymentDomainService.AppendSystemNote(old, ScheduleReplacementReason, now, User.GetDisplayName(), timeZone);
+                old.InvoiceCancelledReason = replacementReason;
+                PaymentDomainService.AppendSystemNote(old, replacementReason, now, User.GetDisplayName(), timeZone);
                 replacement.RetiredInstallments.Add(new() { PaymentId = old.Id, AmountMinor = decimal.ToInt64(old.Amount * 100m) });
             }
             _db.TerminationScheduleReplacements.Add(replacement);
-            ApplyAuditReason(ScheduleReplacementReason);
+            ApplyAuditReason(replacementReason);
             await _db.SaveChangesAsync(ct);
             await InvoicePaymentStateService.RefreshInvoiceAggregateAsync(_db, replacement.InvoiceId, now, ct);
             await _db.SaveChangesAsync(ct);
@@ -120,6 +120,11 @@ public partial class ContractsController
             var decision = new TerminationDebtDisposition(applied.Fingerprint, current.VersionId, current.SignatureExceptionId,
                 proof.Id, proof.Version, now, actor);
             draft.WorkReviewJson = JsonSerializer.Serialize(saved with { DebtDisposition = decision });
+            if (ReadTerminationInstallmentPlan(draft.InstallmentDecisionPlanJson) is { Decisions: { } decisions } choices)
+            {
+                var remaining = decisions.Where(item => item.PaymentId != invoice.Id).ToArray();
+                draft.InstallmentDecisionPlanJson = remaining.Length == 0 ? null : JsonSerializer.Serialize(choices with { Decisions = remaining });
+            }
             draft.Version = Guid.NewGuid();
             draft.UpdatedAtUtc = now;
             draft.UpdatedByUserId = actor;

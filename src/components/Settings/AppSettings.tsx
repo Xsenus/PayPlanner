@@ -224,6 +224,9 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   const [invoiceNumberingLoading, setInvoiceNumberingLoading] = useState(false);
   const [invoiceNumberingMessage, setInvoiceNumberingMessage] = useState<string | null>(null);
   const [invoiceRules, setInvoiceRules] = useState<InvoiceRulesSettingsDto>({ maxClientCasesPerInvoice: 1, maxActsPerInvoice: 1 });
+  const [reviewers, setReviewers] = useState<{ id: number; fullName: string }[] | null>(null);
+  const [reviewerLoad, setReviewerLoad] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [reviewerChanges, setReviewerChanges] = useState<Pick<InvoiceRulesSettingsDto, 'correctionReviewerUserId' | 'correctionManagerUserId'>>({});
   const [invoiceRulesLoading, setInvoiceRulesLoading] = useState(false);
   const [invoiceRulesReady, setInvoiceRulesReady] = useState(false);
   const [invoiceRulesMessage, setInvoiceRulesMessage] = useState<string | null>(null);
@@ -648,6 +651,16 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     }
   };
 
+  const loadReviewers = async () => {
+    setReviewerLoad('loading');
+    try {
+      setReviewers(await apiService.getActResponsibles());
+      setReviewerLoad('idle');
+    } catch {
+      setReviewerLoad('failed');
+    }
+  };
+
   const loadInvoiceRules = async () => {
     setInvoiceRulesReady(false);
     setInvoiceRulesLoading(true);
@@ -655,6 +668,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     try {
       const response = await apiService.getInvoiceRulesSettings();
       setInvoiceRules(response);
+      setReviewerChanges({});
       setInvoiceRulesReady(true);
     } catch (e) {
       setInvoiceRulesMessage(e instanceof Error ? e.message : 'Не удалось загрузить ограничения счёта');
@@ -681,8 +695,10 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
         maxActsPerInvoice: Math.max(1, Number(invoiceRules.maxActsPerInvoice) || 1),
         installmentCaseMode: invoiceRules.installmentCaseMode ?? 'FromInvoice',
         closePaymentAfterSave: invoiceRules.closePaymentAfterSave ?? false,
+        ...reviewerChanges,
       });
       setInvoiceRules(response);
+      setReviewerChanges({});
       const message = 'Правила счетов и платежей сохранены';
       setInvoiceRulesMessage(message);
       toast.success(message, 'Настройки');
@@ -1283,6 +1299,31 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                                 </SystemSelect>
                                 <span className="mt-1 block text-xs text-gray-600">При ошибке, частичной оплате и переносе остатка карточка останется открытой.</span>
                               </label>
+                              <div className="space-y-2 border-t border-gray-200 pt-3">
+                                <h6 className="text-sm font-semibold text-gray-900">Согласование замены услуг и корректировок актов и платежей</h6>
+                                <p className="text-xs text-gray-600">Сначала решение принимает назначенный сотрудник. Если он недоступен или участвовал в подготовке, решение переходит к руководителю. Для замены услуги нужны права на счёт и все затронутые акты, для корректировки акта — на обе версии, для платежей — на счёт, платёж и договоры. Без независимого согласующего заявка ждёт решения. Согласование замены договора не меняет проведённый платёж.</p>
+                                {reviewers === null ? (
+                                  <button type="button" onClick={loadReviewers} disabled={reviewerLoad === 'loading' || invoiceRulesLoading}
+                                    className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-60">
+                                    {reviewerLoad === 'failed' ? 'Не удалось загрузить сотрудников. Повторить' : reviewerLoad === 'loading' ? 'Загружаем сотрудников…' : 'Настроить согласование актов'}
+                                  </button>
+                                ) : (['correctionReviewerUserId', 'correctionManagerUserId'] as const).map(key => {
+                                  const value = reviewerChanges[key] ?? invoiceRules[key] ?? 0;
+                                  const label = key === 'correctionReviewerUserId' ? 'Согласующий сотрудник' : 'Замещающий руководитель';
+                                  return (
+                                    <label key={key} className="block">
+                                      <span className="text-sm font-medium text-gray-700">{label}</span>
+                                      <SystemSelect aria-label={label} value={String(value)} disabled={invoiceRulesLoading}
+                                        onChange={event => setReviewerChanges(prev => ({ ...prev, [key]: Number(event.target.value) }))}
+                                        className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                                        <option value="0">Не назначен</option>
+                                        {value > 0 && !reviewers.some(person => person.id === value) && <option value={value} disabled>Сотрудник недоступен</option>}
+                                        {reviewers.map(person => <option key={person.id} value={person.id}>{person.fullName}</option>)}
+                                      </SystemSelect>
+                                    </label>
+                                  );
+                                })}
+                              </div>
                             </fieldset>
                           )}
                         </div>

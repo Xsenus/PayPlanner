@@ -26,7 +26,7 @@ public sealed partial class DocumentSellerSnapshotPolicyTests
     [InlineData(true, "on-create", false)]
     [InlineData(false, "on-create", true)]
     [InlineData(true, "on-create", true)]
-    public async Task CorrectionEndpoint_CapturesNewDocumentPolicyAndKeepsIssuedOriginal(
+    public async Task CorrectionEndpoint_PreservesIssuedSellerEvenWhenTheDefaultPolicyChanges(
         bool postgres, string timing, bool callerOwnsTransaction)
     {
         var (db, lease) = await CreateAsync(postgres);
@@ -43,7 +43,9 @@ public sealed partial class DocumentSellerSnapshotPolicyTests
         var correction = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == dto.Id);
         Assert.Equal(original.Id, correction.OriginalActId);
         Assert.Equal(original.Amount, correction.Amount);
-        Assert.Equal(timing, correction.SellerSnapshotPolicy);
+        Assert.Equal(original.SellerSnapshotPolicy, correction.SellerSnapshotPolicy);
+        Assert.Equal(original.SellerCompanyId, correction.SellerCompanyId);
+        Assert.Equal(original.SellerBranchId, correction.SellerBranchId);
         var copiedLine = Assert.Single(await db.Set<ActLineItem>().AsNoTracking().Where(line => line.ActId == dto.Id).ToArrayAsync());
         Assert.Equal("Оказанная услуга", copiedLine.Name);
         Assert.Equal(100m, copiedLine.Price);
@@ -51,20 +53,9 @@ public sealed partial class DocumentSellerSnapshotPolicyTests
         var persistedOriginal = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == original.Id);
         Assert.Equal(IssuedEntrypointSnapshot, persistedOriginal.SellerSnapshotJson);
         Assert.Equal(DocumentSellerSnapshotPolicy.FirstFile, persistedOriginal.SellerSnapshotPolicy);
-        if (timing == DocumentSellerSnapshotPolicy.OnCreate)
-        {
-            Assert.Contains("Своя", correction.SellerSnapshotJson);
-            Assert.NotEqual(IssuedEntrypointSnapshot, correction.SellerSnapshotJson);
-            var metadata = Assert.IsType<SellerSnapshotMetadata>(SellerLegalEntityComposer.ReadMetadata(correction.SellerSnapshotJson));
-            Assert.Equal(DocumentSellerSnapshotPolicy.OnCreate, metadata.FreezeReason);
-            Assert.NotNull(metadata.FrozenAtUtc);
-            Assert.Equal(3, await db.CompanyBrandImageVersions.CountAsync());
-        }
-        else
-        {
-            Assert.Null(correction.SellerSnapshotJson);
-            Assert.Empty(await db.CompanyBrandImageVersions.ToArrayAsync());
-        }
+        Assert.Equal(IssuedEntrypointSnapshot, correction.SellerSnapshotJson);
+        Assert.DoesNotContain("Своя", correction.SellerSnapshotJson);
+        Assert.Empty(await db.CompanyBrandImageVersions.ToArrayAsync());
         if (callerOwnsTransaction)
         {
             Assert.Same(caller, db.Database.CurrentTransaction);
@@ -76,6 +67,133 @@ public sealed partial class DocumentSellerSnapshotPolicyTests
             Assert.Equal(IssuedEntrypointSnapshot, (await db.Acts.SingleAsync()).SellerSnapshotJson);
         }
         else Assert.Null(db.Database.CurrentTransaction);
+    }
+
+    [Fact]
+    public async Task CorrectionEndpoint_KeepsArchivedBranchAndItsIssuedRequisites()
+    {
+        var (db, lease) = await CreateAsync(false);
+        await using var ownedLease = lease;
+        await using var ownedDb = db;
+        var (original, context) = await SeedCorrectionEntrypointAsync(db, DocumentSellerSnapshotPolicy.OnCreate);
+        var branch = new CompanyBranch
+        {
+            LegalEntityId = original.SellerCompanyId!.Value,
+            Name = "Филиал при выдаче",
+        };
+        db.CompanyBranches.Add(branch);
+        await db.SaveChangesAsync();
+        var act = await db.Acts.SingleAsync(a => a.Id == original.Id);
+        var seller = await db.LegalEntities.SingleAsync(c => c.Id == branch.LegalEntityId);
+        var snapshot = SellerLegalEntityComposer.ToSnapshotJson(seller, imagesFrozen: true, branchName: branch.Name);
+        act.SellerBranchId = branch.Id;
+        act.SellerSnapshotJson = snapshot;
+        await db.SaveChangesAsync();
+        branch.Name = "Новое название";
+        branch.Status = CompanyProfileStatuses.Archived;
+        seller.ShortName = "Обновлённое имя";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ActsController(db, new SnapshotEntrypointRequirements()) { ControllerContext = context };
+        var result = await controller.CreateCorrection(original.Id, new CreateActCorrectionRequest { Reason = "Проверка" }, default);
+        var dto = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+        var correction = await db.Acts.AsNoTracking().SingleAsync(a => a.Id == dto.Id);
+        Assert.Equal(branch.LegalEntityId, correction.SellerCompanyId);
+        Assert.Equal(branch.Id, correction.SellerBranchId);
+        Assert.Equal(snapshot, correction.SellerSnapshotJson);
+        Assert.Equal("Филиал при выдаче", SellerLegalEntityComposer.ReadMetadata(correction.SellerSnapshotJson)!.BranchName);
+    }
+
+    [Fact]
+    public async Task CorrectionEndpoint_RejectsUnverifiedBranchEvenWithFrozenName()
+    {
+        var (db, lease) = await CreateAsync(false);
+        await using var ownedLease = lease;
+        await using var ownedDb = db;
+        var (original, context) = await SeedCorrectionEntrypointAsync(db, DocumentSellerSnapshotPolicy.OnCreate);
+        var seller = await db.LegalEntities.SingleAsync(c => c.Id == original.SellerCompanyId);
+        var act = await db.Acts.SingleAsync(a => a.Id == original.Id);
+        act.SellerBranchId = 847;
+        act.SellerSnapshotJson = SellerLegalEntityComposer.ToSnapshotJson(seller, imagesFrozen: true, branchName: "Филиал");
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ActsController(db, new SnapshotEntrypointRequirements()) { ControllerContext = context };
+        var result = await controller.CreateCorrection(original.Id, new CreateActCorrectionRequest(), default);
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal(original.Id, (await db.Acts.AsNoTracking().SingleAsync()).Id);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("wrong-owner")]
+    [InlineData("wrong-kind")]
+    [InlineData("valid")]
+    public async Task CorrectionEndpoint_RequiresTheIssuedSealVersionBeforeCopying(string scenario)
+    {
+        var (db, lease) = await CreateAsync(false);
+        await using var ownedLease = lease;
+        await using var ownedDb = db;
+        var (original, context) = await SeedCorrectionEntrypointAsync(db, DocumentSellerSnapshotPolicy.OnCreate);
+        var seller = await db.LegalEntities.SingleAsync(c => c.Id == original.SellerCompanyId);
+        var issued = new CompanyBrandImageVersion
+        {
+            LegalEntityId = scenario == "wrong-owner" ? seller.Id + 1 : seller.Id,
+            Kind = scenario == "wrong-kind" ? CompanyBrandImageKinds.Logo : CompanyBrandImageKinds.Seal,
+            DataUrl = seller.SealDataUrl!,
+            Sha256 = new string('a', 64),
+        };
+        if (scenario != "missing") db.CompanyBrandImageVersions.Add(issued);
+        await db.SaveChangesAsync();
+        var snapshot = SellerLegalEntityComposer.ToSnapshotJson(seller,
+            sealVersionId: scenario == "missing" ? 777 : issued.Id, imagesFrozen: true);
+        var act = await db.Acts.SingleAsync(a => a.Id == original.Id);
+        act.SellerSnapshotJson = snapshot;
+        seller.SealDataUrl = null;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new ActsController(db, new SnapshotEntrypointRequirements()) { ControllerContext = context };
+        var result = await controller.CreateCorrection(original.Id, new CreateActCorrectionRequest(), default);
+        if (scenario == "valid")
+        {
+            var dto = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+            Assert.Equal(snapshot, (await db.Acts.AsNoTracking().SingleAsync(a => a.Id == dto.Id)).SellerSnapshotJson);
+        }
+        else
+        {
+            Assert.IsType<ConflictObjectResult>(result.Result);
+            Assert.Equal(snapshot, (await db.Acts.AsNoTracking().SingleAsync()).SellerSnapshotJson);
+            Assert.Single(await db.Set<ActLineItem>().AsNoTracking().ToArrayAsync());
+            Assert.Empty(await db.ObjectAuditEvents.Where(e => e.Action == "CorrectionCreated").ToArrayAsync());
+        }
+        Assert.Equal(scenario == "missing" ? 0 : 1, await db.CompanyBrandImageVersions.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    [InlineData("{\"ShortName\":\"Seller\",\"ImagesFrozen\":true,\"Id\":99999}")]
+    [InlineData("{\"ShortName\":\"Seller\",\"ImagesFrozen\":true,\"BranchName\":\"Different\"}")]
+    [InlineData("{\"ShortName\":\"Seller\"}")]
+    public async Task CorrectionEndpoint_DeniesUnconfirmedSellerInsteadOfUsingCurrentDefault(string? snapshot)
+    {
+        var (db, lease) = await CreateAsync(false);
+        await using var ownedLease = lease;
+        await using var ownedDb = db;
+        var (original, context) = await SeedCorrectionEntrypointAsync(db, DocumentSellerSnapshotPolicy.OnCreate);
+        var tracked = await db.Acts.SingleAsync(a => a.Id == original.Id);
+        tracked.SellerSnapshotJson = snapshot;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = new ActsController(db, new SnapshotEntrypointRequirements()) { ControllerContext = context };
+        var result = await controller.CreateCorrection(original.Id, new CreateActCorrectionRequest(), default);
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Equal(snapshot, (await db.Acts.AsNoTracking().SingleAsync()).SellerSnapshotJson);
+        Assert.Empty(await db.CompanyBrandImageVersions.ToArrayAsync());
+        Assert.Single(await db.Set<ActLineItem>().AsNoTracking().ToArrayAsync());
     }
 
     [Theory]

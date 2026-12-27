@@ -32,10 +32,10 @@ public class BatchOperationAuditCoverageTests
             .ToList();
 
         Assert.Equal(250, operations.Count);
-        foreach (var operation in operations)
-        {
-            Assert.Contains(operation, document, StringComparison.Ordinal);
-        }
+        // Match a complete code reference. For example, line 47 must not match line 470.
+        var missing = operations.Where(operation => !document.Contains($"`{operation}`", StringComparison.Ordinal)).ToArray();
+        Assert.True(missing.Length == 0, "В карте аудита отсутствуют ссылки на пакетные операции:"
+            + Environment.NewLine + string.Join(Environment.NewLine, missing));
     }
 
     private static string FindRepositoryRoot()

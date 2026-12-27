@@ -360,6 +360,20 @@ public sealed partial class SpreadsheetImportService
             var result = true;
             if (operation.RollbackAction is not (SpreadsheetImportRollbackAction.Deleted or SpreadsheetImportRollbackAction.Restored))
             {
+                if (operation.EntityId is int actId && await HasActCorrectionAsync(db, actId, cancellationToken))
+                {
+                    // The original's snapshot can still match after a new version was added.
+                    operation.RollbackAction = SpreadsheetImportRollbackAction.Skipped;
+                    operation.RollbackMessage = CorrectionImportSkipped;
+                    operation.RolledBackAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync(cancellationToken);
+                    if (transaction is not null)
+                    {
+                        commitStarted = true;
+                        await transaction.CommitAsync(cancellationToken);
+                    }
+                    return false;
+                }
                 result = await RollbackEntityAsync<Act, ActSnapshot>(
                     db,
                     operation,

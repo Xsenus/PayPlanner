@@ -16,14 +16,14 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public sealed class TaskDeadlineReviewerDispatchTests
+public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CompetingWorkers_OnlyOneClaimsAndDelivers(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync();
         await using var firstDb = h.Context(); await using var secondDb = h.Context();
         var notification = DispatchProxy.Create<INotificationService, ProbeNotifications>();
@@ -45,7 +45,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task FailedDelivery_IsRecoveredAfterLeaseExpiry_AndResolvedRequestsAreSkipped(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync(); await using var db = h.Context();
         var notification = DispatchProxy.Create<INotificationService, ProbeNotifications>();
         var probe = (ProbeNotifications)(object)notification;
@@ -75,7 +75,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task LateOldAttempt_CannotClearNewReviewerAssignment(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync(); await using var oldDb = h.Context(); await using var newDb = h.Context();
         var oldNotification = DispatchProxy.Create<INotificationService, ProbeNotifications>(); var oldProbe = (ProbeNotifications)(object)oldNotification;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,7 +103,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task BatchFailure_DiscardsUncommittedNotificationBeforeNextWork(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync(); await using var db = h.Context();
         var notification = DispatchProxy.Create<INotificationService, ProbeNotifications>();
         var probe = (ProbeNotifications)(object)notification;
@@ -123,7 +123,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task RetryAfterInAppNotificationSaved_DoesNotCreateDuplicate(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres); var id = await h.SeedAsync();
+        await using var h = await Harness.CreateAsync(postgres ? databases : null); var id = await h.SeedAsync();
         await using var firstDb = h.Context();
         var request = await firstDb.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
         request.TaskJournalItem.ChannelsJson = "[\"inApp\"]"; await firstDb.SaveChangesAsync(); firstDb.ChangeTracker.Clear();
@@ -151,7 +151,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task ReviewerDispatch_RespectsPersonalNotificationOptOut(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres); var id = await h.SeedAsync(); await using var db = h.Context();
+        await using var h = await Harness.CreateAsync(postgres ? databases : null); var id = await h.SeedAsync(); await using var db = h.Context();
         var request = await db.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
         request.TaskJournalItem.ChannelsJson = "[\"inApp\"]";
         db.UserSettings.Add(new UserSetting
@@ -178,7 +178,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true, true)]
     public async Task MaxQueueFailure_IsRetriedWithoutDuplicate_AndRespectsChangedPreference(bool postgres, bool disableMaxBeforeRetry)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync();
         await using var firstDb = h.Context();
         var request = await firstDb.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
@@ -225,7 +225,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task ReviewerWithoutVerifiedMax_DoesNotBlockNotification(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync();
         await using var db = h.Context();
         var request = await db.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
@@ -245,10 +245,62 @@ public sealed class TaskDeadlineReviewerDispatchTests
         Assert.False((await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync(item => item.Id == id)).ReviewerDispatchPending);
     }
 
-    private sealed class ReadyMax : IMaxNotificationService
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedRouteDuringMaxPreparation_DoesNotEnqueueOldReviewer(bool postgres)
     {
-        public Task<MaxRuntimeSettings> GetRuntimeSettingsAsync(CancellationToken ct = default) => Task.FromResult(new MaxRuntimeSettings(
-            true, false, "token", "secret", true, false, false, false, false, new TimeOnly(20, 0), new TimeOnly(9, 0), "Asia/Novosibirsk", 20, 30));
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
+        var id = await h.SeedAsync();
+        await using var first = h.Context();
+        await using var second = h.Context();
+        var request = await first.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
+        request.TaskJournalItem.ChannelsJson = "[\"inApp\"]";
+        first.MaxRecipientLinks.AddRange(
+            new MaxRecipientLink { UserId = request.ReviewerUserId!.Value, Status = MaxRecipientLinkStatuses.Verified, MaxUserId = 12345, LinkTokenHash = new string('a', 64) },
+            new MaxRecipientLink { UserId = h.NewReviewerId, Status = MaxRecipientLinkStatuses.Verified, MaxUserId = 12346, LinkTokenHash = new string('b', 64) });
+        await first.SaveChangesAsync();
+        first.ChangeTracker.Clear();
+        var outbox = new FaultingMaxOutbox();
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test" }).Build();
+        NotificationService Service(PaymentContext db, ReadyMax max) => new(db, configuration,
+            DispatchProxy.Create<PayPlanner.Api.Services.IEmailService, DenyExternalTransport>(),
+            DispatchProxy.Create<ITelegramNotificationService, DenyExternalTransport>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<NotificationService>.Instance,
+            maxService: max, maxOutboxService: outbox);
+        var beforeQueue = new ReadyMax(async () =>
+        {
+            var pending = await second.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
+            pending.TaskJournalItem.AuthorUserId = h.NewReviewerId;
+            pending.ReviewerUserId = h.NewReviewerId;
+            pending.ReviewerName = "Новый";
+            pending.UpdatedAt = DateTime.UtcNow;
+            pending.ReviewerDispatchPending = true;
+            pending.ReviewerDispatchLeaseToken = null;
+            pending.ReviewerDispatchLeaseUntil = null;
+            pending.ReviewerDispatchAttempts = 0;
+            await second.SaveChangesAsync();
+            second.ChangeTracker.Clear();
+        });
+        Assert.False(await new TaskDeadlineReviewerDispatchProcessor(first, Service(first, beforeQueue)).ProcessAsync(id, default));
+        Assert.Empty(outbox.Queued);
+        Assert.True((await second.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerDispatchPending);
+        var worker = new TaskDeadlineReviewerDispatchProcessor(second, Service(second, new ReadyMax()));
+        Assert.True(await worker.ProcessAsync(id, default));
+        Assert.False(await worker.ProcessAsync(id, default));
+        Assert.Contains($":reviewer:{h.NewReviewerId}:", Assert.Single(outbox.Queued));
+        Assert.Equal(1, outbox.Calls);
+    }
+
+    private sealed class ReadyMax(Func<Task>? beforeSettings = null) : IMaxNotificationService
+    {
+        public async Task<MaxRuntimeSettings> GetRuntimeSettingsAsync(CancellationToken ct = default)
+        {
+            if (beforeSettings is not null) await beforeSettings();
+            return new MaxRuntimeSettings(
+                true, false, "token", "secret", true, false, false, false, false, new TimeOnly(20, 0), new TimeOnly(9, 0), "Asia/Novosibirsk", 20, 30);
+        }
         public Task<MaxNotificationDiagnosticsDto> GetSettingsAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task<MaxNotificationDiagnosticsDto> UpdateSettingsAsync(UpdateMaxNotificationSettingsRequest request, CancellationToken ct = default) => throw new NotSupportedException();
     }
@@ -287,7 +339,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [Fact]
     public async Task ReassignmentClearsAClaimCreatedAfterItsRead_Postgres()
     {
-        await using var h = await Harness.CreateAsync(true);
+        await using var h = await Harness.CreateAsync(databases);
         var id = await h.SeedAsync(); await using var setup = h.Context();
         var pending = await setup.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync(item => item.Id == id);
         var task = await setup.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == pending.TaskJournalItemId);
@@ -352,7 +404,7 @@ public sealed class TaskDeadlineReviewerDispatchTests
     [InlineData(true)]
     public async Task ConsecutiveFailures_UseIncreasingBoundedRetryDelays(bool postgres)
     {
-        await using var h = await Harness.CreateAsync(postgres);
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync(); await using var db = h.Context();
         var notification = DispatchProxy.Create<INotificationService, ProbeNotifications>();
         ((ProbeNotifications)(object)notification).BeforeDelivery = () => throw new InvalidOperationException("Simulated failure");
@@ -402,20 +454,19 @@ public sealed class TaskDeadlineReviewerDispatchTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly bool postgres;
-        private readonly PostgreSqlModelTemplate? template;
         private readonly PostgreSqlModelTemplate.DatabaseLease? lease;
         private readonly SqliteConnection keeper;
         private readonly string connectionString;
         public int NewReviewerId { get; private set; }
-        private Harness(bool postgres, PostgreSqlModelTemplate? template, PostgreSqlModelTemplate.DatabaseLease? lease, SqliteConnection keeper, string connectionString)
-            => (this.postgres, this.template, this.lease, this.keeper, this.connectionString) = (postgres, template, lease, keeper, connectionString);
-        public static async Task<Harness> CreateAsync(bool postgres)
+        private Harness(PostgreSqlModelTemplate.DatabaseLease? lease, SqliteConnection keeper, string connectionString)
+            => (postgres, this.lease, this.keeper, this.connectionString) = (lease is not null, lease, keeper, connectionString);
+        public static async Task<Harness> CreateAsync(PostgreSqlModelTemplate? databases)
         {
-            var template = postgres ? new PostgreSqlModelTemplate() : null; if (template is not null) await template.InitializeAsync();
-            var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+            var postgres = databases is not null;
+            var lease = databases is not null ? await databases.CreateDatabaseAsync() : null;
             var sqlite = new SqliteConnectionStringBuilder { DataSource = "pp_deadline_dispatch_" + Guid.NewGuid().ToString("N"), Mode = SqliteOpenMode.Memory, Cache = SqliteCacheMode.Shared, Pooling = false };
             var keeper = new SqliteConnection(sqlite.ConnectionString); if (!postgres) await keeper.OpenAsync();
-            var harness = new Harness(postgres, template, lease, keeper, postgres ? lease!.ConnectionString : sqlite.ConnectionString);
+            var harness = new Harness(lease, keeper, lease?.ConnectionString ?? sqlite.ConnectionString);
             if (!postgres) { await using var db = harness.Context(); await db.Database.EnsureCreatedAsync(); }
             return harness;
         }
@@ -444,7 +495,8 @@ public sealed class TaskDeadlineReviewerDispatchTests
         }
         public async ValueTask DisposeAsync()
         {
-            await keeper.DisposeAsync(); if (lease is not null) await lease.DisposeAsync(); if (template is not null) await template.DisposeAsync();
+            await keeper.DisposeAsync();
+            if (lease is not null) await lease.DisposeAsync();
         }
     }
 }

@@ -1,5 +1,5 @@
 import { setupTaskJournalTests, apiMock, toastMock, clientsState, casesState, todayAt, toDatetimeLocalInputValue, createTask, renderJournal } from './TaskJournal.test-support';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 
@@ -532,69 +532,79 @@ describe('TaskJournal', () => {
   });
 
   it('refreshes the automation queue when the next state change becomes due', async () => {
-    const nextStateChangeAt = new Date(Date.now() + 100).toISOString();
-    const waitingCandidate = {
-      clientId: 10,
-      clientName: 'Клиент ожидающего дела',
-      clientCaseId: 100,
-      clientCaseTitle: 'ОЖИДАЕТ АВТООБНОВЛЕНИЯ',
-      reason: 'Первый контроль наступит совсем скоро.',
-      activeTaskCount: 0,
-      completedTaskCount: 0,
-      daysWithoutActiveTask: 13,
-      isReadyForControl: false,
-      automationState: 'waiting' as const,
-      lastActivityAt: todayAt(8),
-      lastActivitySource: 'caseCreated',
-      nextControlAt: nextStateChangeAt,
-      daysUntilControl: 1,
-      suggestedTitle: 'Проверить движение по делу',
-      suggestedDescription: 'Автоконтроль',
-      suggestedDueAt: todayAt(9),
-    };
-    const readyCandidate = {
-      ...waitingCandidate,
-      reason: 'Срок первого контроля наступил.',
-      daysWithoutActiveTask: 14,
-      isReadyForControl: true,
-      automationState: 'ready' as const,
-      daysUntilControl: 0,
-    };
-    apiMock.getTaskJournalCaseAutomationCandidates
-      .mockResolvedValueOnce([waitingCandidate])
-      .mockResolvedValueOnce([readyCandidate]);
-    apiMock.getTaskJournalCaseAutomationSummary
-      .mockResolvedValueOnce({
-        totalCount: 1,
-        readyCount: 0,
-        criticalCount: 0,
-        waitingCount: 1,
-        pausedCount: 0,
-        nextStateChangeAt,
-        nextStateChangeKind: 'ready',
-      })
-      .mockResolvedValueOnce({
-        totalCount: 1,
-        readyCount: 1,
-        criticalCount: 0,
-        waitingCount: 0,
-        pausedCount: 0,
-        nextStateChangeAt: null,
-        nextStateChangeKind: null,
-      });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const boundary = Date.now() + 60_000;
+      const nextStateChangeAt = new Date(boundary).toISOString();
+      const waitingCandidate = {
+        clientId: 10,
+        clientName: 'Клиент ожидающего дела',
+        clientCaseId: 100,
+        clientCaseTitle: 'ОЖИДАЕТ АВТООБНОВЛЕНИЯ',
+        reason: 'Первый контроль наступит совсем скоро.',
+        activeTaskCount: 0,
+        completedTaskCount: 0,
+        daysWithoutActiveTask: 13,
+        isReadyForControl: false,
+        automationState: 'waiting' as const,
+        lastActivityAt: todayAt(8),
+        lastActivitySource: 'caseCreated',
+        nextControlAt: nextStateChangeAt,
+        daysUntilControl: 1,
+        suggestedTitle: 'Проверить движение по делу',
+        suggestedDescription: 'Автоконтроль',
+        suggestedDueAt: todayAt(9),
+      };
+      const readyCandidate = {
+        ...waitingCandidate,
+        reason: 'Срок первого контроля наступил.',
+        daysWithoutActiveTask: 14,
+        isReadyForControl: true,
+        automationState: 'ready' as const,
+        daysUntilControl: 0,
+      };
+      apiMock.getTaskJournalCaseAutomationCandidates
+        .mockResolvedValueOnce([waitingCandidate])
+        .mockResolvedValueOnce([readyCandidate]);
+      apiMock.getTaskJournalCaseAutomationSummary
+        .mockResolvedValueOnce({
+          totalCount: 1,
+          readyCount: 0,
+          criticalCount: 0,
+          waitingCount: 1,
+          pausedCount: 0,
+          nextStateChangeAt,
+          nextStateChangeKind: 'ready',
+        })
+        .mockResolvedValueOnce({
+          totalCount: 1,
+          readyCount: 1,
+          criticalCount: 0,
+          waitingCount: 0,
+          pausedCount: 0,
+          nextStateChangeAt: null,
+          nextStateChangeKind: null,
+        });
 
-    await renderJournal();
+      await renderJournal();
 
-    expect(await screen.findByText('Клиент ожидающего дела')).toBeTruthy();
-    expect(screen.getByText(/Ближайшее изменение состояния:/)).toBeTruthy();
-    expect(screen.getByText(/переход в «Пора создать»/)).toBeTruthy();
-    await waitFor(
-      () => expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(2),
-      { timeout: 3_000 },
-    );
-    expect(await screen.findByText('Срок первого контроля наступил.')).toBeTruthy();
-    expect(screen.getByText('Пора создать · без движения 14 дней')).toBeTruthy();
-    expect(screen.queryByText(/Ближайшее изменение состояния:/)).toBeNull();
+      expect(await screen.findByText('Клиент ожидающего дела')).toBeTruthy();
+      expect(screen.getByText(/Ближайшее изменение состояния:/)).toBeTruthy();
+      expect(screen.getByText(/переход в «Пора создать»/)).toBeTruthy();
+      expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(boundary - Date.now() - 2_000); });
+      expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(1);
+      // The journal waits one second after the server boundary before reloading.
+      await act(async () => { await vi.advanceTimersByTimeAsync(boundary - Date.now() + 1_000); });
+      expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(2);
+      expect(await screen.findByText('Срок первого контроля наступил.')).toBeTruthy();
+      expect(screen.getByText('Пора создать · без движения 14 дней')).toBeTruthy();
+      expect(screen.queryByText(/Ближайшее изменение состояния:/)).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refreshes a stale automation queue after returning to the tab and on manual request', async () => {

@@ -15,8 +15,91 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public sealed class DeadlineChangeConcurrencyTests
+public sealed class DeadlineChangeConcurrencyTests(PostgreSqlModelTemplate databases) : IClassFixture<PostgreSqlModelTemplate>
 {
+    [Fact]
+    public async Task SupersedeAppliedDeadlineRequest_ConcurrentAdminsRetireOnceWithoutDeciding_Postgres()
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        PostgreSqlPaymentContext Open(SaveChangesInterceptor? interceptor = null)
+        {
+            var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);
+            if (interceptor is not null) options.AddInterceptors(interceptor);
+            return new PostgreSqlPaymentContext(options.Options);
+        }
+        await using var setup = Open();
+        var role = new Role { Name = "admin", Description = "Synthetic" };
+        User Admin(string name) => new() { FullName = name, Email = name + "@example.test", Role = role, PasswordHash = "test", IsActive = true, IsApproved = true };
+        var first = Admin("first");
+        var second = Admin("second");
+        var due = new DateTime(2026, 12, 18, 9, 0, 0, DateTimeKind.Utc);
+        var task = new TaskJournalItem
+        {
+            Title = "Проверка срока",
+            ObjectName = "Тест",
+            AuthorUser = first,
+            AuthorName = first.FullName,
+            DueAt = due,
+            Status = "inProgress",
+        };
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItem = task,
+            RequestedByUser = first,
+            RequestedByName = first.FullName,
+            CurrentDueAt = due.AddDays(-1),
+            RequestedDueAt = due,
+            Reason = "Изменение графика",
+            ReviewerDispatchPending = true,
+            CreatedComment = new TaskJournalComment
+            {
+                TaskJournalItem = task,
+                AuthorName = first.FullName,
+                Kind = "system",
+                Text = "Перенос",
+                MetadataJson = "{\"requiresIndependentReviewer\":true}",
+            },
+        };
+        setup.Users.Add(second);
+        setup.TaskJournalDeadlineChangeRequests.Add(request);
+        await setup.SaveChangesAsync();
+        var gate = new PauseDecisionSave();
+        await using var firstDb = Open(gate);
+        await using var secondDb = Open();
+        var notifications = DispatchProxy.Create<INotificationService, EmptyNotifications>();
+        TasksController Controller(PaymentContext db, User user) => new(db, notifications)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), new Claim(ClaimTypes.Name, user.FullName)], "test")),
+                },
+            },
+        };
+        var winner = Controller(firstDb, first).SupersedeAppliedDeadlineRequest(task.Id, request.Id, default);
+        try
+        {
+            await gate.Reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var loser = await Controller(secondDb, second).SupersedeAppliedDeadlineRequest(task.Id, request.Id, default);
+            Assert.Equal(423, Assert.IsType<ObjectResult>(loser.Result).StatusCode);
+        }
+        finally { gate.Release.TrySetResult(); }
+        Assert.IsType<OkObjectResult>((await winner.WaitAsync(TimeSpan.FromSeconds(20))).Result);
+        var repeat = await Controller(secondDb, second).SupersedeAppliedDeadlineRequest(task.Id, request.Id, default);
+        Assert.IsType<ConflictObjectResult>(repeat.Result);
+        var saved = await setup.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal("superseded", saved.Status);
+        Assert.False(saved.ReviewerDispatchPending);
+        Assert.Null(saved.DecidedAt);
+        Assert.Null(saved.DecisionDueAt);
+        Assert.Null(saved.DecidedByUserId);
+        Assert.Equal(due, (await setup.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+        Assert.Equal(1, await setup.TaskJournalComments.CountAsync(item => item.MetadataJson.Contains("deadlineChangeSuperseded")));
+        Assert.Empty(((EmptyNotifications)(object)notifications).DecisionCalls);
+    }
+
     [Theory]
     [InlineData(false, true, false)]
     [InlineData(false, false, true)]
@@ -28,9 +111,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true, false, false)]
     public async Task ConcurrentDeadlineDecisions_OnlyOneDecisionAndNotificationWin(bool postgres, bool slowApprove, bool fastApprove)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
-        if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         var settings = new SqliteConnectionStringBuilder { DataSource = "pp_deadline_race_" + Guid.NewGuid().ToString("N"), Mode = SqliteOpenMode.Memory, Cache = SqliteCacheMode.Shared, Pooling = false };
         await using var keeper = new SqliteConnection(settings.ConnectionString); if (!postgres) await keeper.OpenAsync();
         PaymentContext CreateContext(SaveChangesInterceptor? gate = null)
@@ -82,9 +163,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true)]
     public async Task ConcurrentDeadlineRequests_OnlyOnePendingRequestCanBeCreated(bool postgres)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
-        if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         var settings = new SqliteConnectionStringBuilder { DataSource = "pp_deadline_create_" + Guid.NewGuid().ToString("N"), Mode = SqliteOpenMode.Memory, Cache = SqliteCacheMode.Shared, Pooling = false };
         await using var keeper = new SqliteConnection(settings.ConnectionString); if (!postgres) await keeper.OpenAsync();
         PaymentContext CreateContext(SaveChangesInterceptor? gate = null)
@@ -139,9 +218,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData("user")]
     public async Task DeadlineRequest_SerializesPermissionRevocationWithSave_Postgres(string target)
     {
-        await using var template = new PostgreSqlModelTemplate();
-        await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext(SaveChangesInterceptor? gate = null)
         {
             var builder = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);
@@ -188,8 +265,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [Fact]
     public async Task DeadlineRequest_RevocationStartedFirst_DoesNotCreateOrNotify_Postgres()
     {
-        await using var template = new PostgreSqlModelTemplate(); await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext() => new(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
         await using var setup = CreateContext();
         var permission = new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.All };
@@ -222,8 +298,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [Fact]
     public async Task DeadlineRequests_DifferentTasksForAdminDoNotBlockEachOther_Postgres()
     {
-        await using var template = new PostgreSqlModelTemplate(); await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext(SaveChangesInterceptor? gate = null)
         {
             var builder = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);
@@ -257,8 +332,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData("creator")]
     public async Task DeadlineRequest_SerializesSalesRequestDepartmentChanges_Postgres(string target)
     {
-        await using var template = new PostgreSqlModelTemplate(); await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext(SaveChangesInterceptor? gate = null)
         {
             var builder = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);
@@ -311,8 +385,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [Fact]
     public async Task DeadlineRequest_DepartmentChangeFirst_RejectsWithoutHistoryOrNotification_Postgres()
     {
-        await using var template = new PostgreSqlModelTemplate(); await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext() => new(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
         await using var setup = CreateContext();
         var role = new Role
@@ -354,8 +427,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(false)]
     public async Task DeadlineRequest_ConcurrentAuthorChange_UsesCurrentReviewer_Postgres(bool changeFirst)
     {
-        await using var template = new PostgreSqlModelTemplate(); await template.InitializeAsync();
-        await using var lease = await template.CreateDatabaseAsync();
+        await using var lease = await databases.CreateDatabaseAsync();
         PostgreSqlPaymentContext CreateContext(SaveChangesInterceptor? gate = null)
         {
             var builder = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);
@@ -484,9 +556,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true)]
     public async Task AuthorChange_WithPendingDeadline_NotifiesNewReviewerWithoutRepeatingObserver(bool postgres)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
-        if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         await using var connection = new SqliteConnection("Data Source=:memory:"); if (!postgres) await connection.OpenAsync();
         await using PaymentContext db = postgres
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease!.ConnectionString).Options)
@@ -582,9 +652,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true)]
     public async Task ReviewerNotification_FailureAfterAuthorChange_IsRetriedWithoutChangingAuthorAgain(bool postgres)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null;
-        if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         await using var connection = new SqliteConnection("Data Source=:memory:"); if (!postgres) await connection.OpenAsync();
         await using PaymentContext db = postgres
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease!.ConnectionString).Options)
@@ -629,8 +697,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true)]
     public async Task ReviewerNotification_RecoveredWhenFailureOccursBeforeFirstAttempt(bool postgres)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null; if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         await using var connection = new SqliteConnection("Data Source=:memory:"); if (!postgres) await connection.OpenAsync();
         await using PaymentContext db = postgres
             ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease!.ConnectionString).Options)
@@ -668,8 +735,7 @@ public sealed class DeadlineChangeConcurrencyTests
     [InlineData(true)]
     public async Task ReviewerNotification_RollsBackWithFailedAuthorChange(bool postgres)
     {
-        await using var template = postgres ? new PostgreSqlModelTemplate() : null; if (template is not null) await template.InitializeAsync();
-        await using var lease = template is not null ? await template.CreateDatabaseAsync() : null;
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
         await using var connection = new SqliteConnection("Data Source=:memory:"); if (!postgres) await connection.OpenAsync();
         PaymentContext Make(SaveChangesInterceptor? interceptor = null)
         {

@@ -4487,6 +4487,237 @@ public class ReportsControllerTests
         Assert.Equal(2, currentCase.DaysInWork);
     }
 
+    [Theory]
+    [InlineData("contract")]
+    [InlineData("contract-payment")]
+    [InlineData("contract-invoice")]
+    [InlineData("case")]
+    [InlineData("case-link")]
+    public async Task MoneyFilters_OnlyUseVisibleDocumentsOfTheSameInvoice(string path)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateReportsUserWithPaymentsPermissionAsync(db, true, true, true, true, DataVisibilityScope.Own);
+        var other = User("other-member");
+        var day = new DateTime(2026, 6, 18);
+        var invoice = new Invoice { Number = "SCOPE", Date = day, CreatedAt = DateTime.UtcNow };
+        var client = new Client { Name = "Synthetic", CreatedAt = DateTime.UtcNow };
+        db.Users.Add(other);
+        db.Clients.Add(client);
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+
+        async Task<(int Payment, int? Case, int? Contract)> AddDocument(string number, User owner)
+        {
+            var item = InvoicePayment(invoice.Number, PaymentType.Income, PaymentStatus.Completed,
+                InvoiceWorkflowStatus.Draft, 137m, 137m, day, DocumentKind.Payment);
+            item.InvoiceId = invoice.Id;
+            item.Responsibles.Add(new PaymentResponsible { UserId = owner.Id });
+            db.Payments.Add(item);
+            var byCase = path is "case" or "case-link";
+            var contract = byCase ? null : Contract(number, ContractStatus.Concluded, 137m, day, true, null);
+            var matter = byCase ? new ClientCase
+            {
+                Title = number,
+                ClientId = client.Id,
+                Status = ClientCaseStatus.Open,
+                CreatedAt = DateTime.UtcNow,
+            } : null;
+            if (contract != null) db.Contracts.Add(contract);
+            if (matter != null) db.ClientCases.Add(matter);
+            await db.SaveChangesAsync();
+            switch (path)
+            {
+                case "contract": item.ContractId = contract!.Id; break;
+                case "contract-payment": db.ContractPayments.Add(new ContractPayment { PaymentId = item.Id, ContractId = contract!.Id }); break;
+                case "contract-invoice": db.ContractInvoices.Add(new ContractInvoice { InvoiceId = item.Id, ContractId = contract!.Id }); break;
+                case "case": item.ClientCaseId = matter!.Id; break;
+                case "case-link": db.InvoiceClientCases.Add(new InvoiceClientCase { PaymentId = item.Id, ClientCaseId = matter!.Id }); break;
+            }
+            await db.SaveChangesAsync();
+            return (item.Id, matter?.Id, contract?.Id);
+        }
+
+        var visible = await AddDocument("A", actor);
+        var hidden = await AddDocument("B", other);
+        db.MoneyOperations.AddRange(
+            Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact,
+                137m, day, "SCOPE", linkedInvoiceId: invoice.Id),
+            Operation(MoneyOperationSource.Bank, MoneyOperationDirection.Income, MoneyOperationAccountingType.Plan,
+                215m, day, "SCOPE", linkedInvoiceId: invoice.Id));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var user = CreateUserPrincipal(actor.Id);
+        var access = await db.ResolveSectionAccessAsync(user, RolePermissionCatalog.Payments, default, requireApprovedUser: true);
+        var allowed = db.Payments.ApplyPaymentVisibility(access!.Visibility);
+        Assert.Equal(visible.Payment, await allowed.Select(p => p.Id).SingleAsync());
+
+        async Task<(decimal Cash, int Count, decimal Fact, decimal Plan, bool Csv)> Read(int? caseId, int? contractId)
+        {
+            var controller = CreateController(db, user);
+            var cash = await controller.CashFlow(day, day, null, null, null, null, caseId, contractId, null, default);
+            var fact = Assert.IsType<CashFlowReportDto>(Assert.IsType<OkObjectResult>(cash.Result).Value);
+            var plan = await controller.PlanFact(day, day, null, null, null, null, caseId, contractId, null, default);
+            var balances = Assert.IsType<PlanFactReportDto>(Assert.IsType<OkObjectResult>(plan.Result).Value);
+            var csv = await controller.ExportManagementReportCsv("cash-flow", day, day, null, null, null, null,
+                caseId, contractId, null, null, null, null, null, null, null, null, null, null, null, null, default);
+            var text = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(csv).FileContents);
+            return (fact.Income, fact.IncomeCount, balances.FactIncome, balances.PlanIncome, text.Contains("137.00", StringComparison.Ordinal));
+        }
+
+        var complete = (137m, 1, 137m, 215m, true);
+        Assert.Equal(complete, await Read(null, null));
+        Assert.Equal(complete, await Read(visible.Case, visible.Contract));
+        Assert.Equal((0m, 0, 0m, 0m, false), await Read(hidden.Case, hidden.Contract));
+    }
+
+    [Theory]
+    [InlineData("cash-direct")]
+    [InlineData("cash-movement")]
+    [InlineData("bank")]
+    [InlineData("bank-archived")]
+    public async Task LinkedMoneyReports_DoNotMatchAHiddenPayment(string path)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateReportsUserWithPaymentsPermissionAsync(db, true, true, true, true, DataVisibilityScope.Own);
+        actor.IsEmployee = true;
+        var other = User("other-owner");
+        var day = new DateTime(2026, 6, 18);
+        var invoice = new Invoice { Number = "LINK", Date = day };
+        var company = new LegalEntity { ShortName = "Synthetic", ProfileStatus = CompanyProfileStatuses.Active };
+        var account = new MoneyAccount
+        {
+            Name = "Test account",
+            Company = company,
+            Source = MoneyOperationSource.Bank,
+            Currency = "RUB",
+            IsActive = true,
+        };
+        db.AddRange(other, invoice, account);
+        await db.SaveChangesAsync();
+        db.SystemSettings.Add(new SystemSetting
+        {
+            Key = "legalEntities.mainCompanyIds",
+            Value = JsonSerializer.Serialize(new[] { company.Id }),
+        });
+        db.UserCompanyAccesses.Add(new UserCompanyAccess { UserId = actor.Id, LegalEntityId = company.Id });
+
+        async Task<Payment> Document(string key, User owner)
+        {
+            var client = new Client { Name = key };
+            var matter = new ClientCase { CaseNumber = key, Client = client };
+            var contract = Contract(key, ContractStatus.Concluded, 137m, day, true, null);
+            var type = new IncomeType { Name = key, PaymentType = PaymentType.Income };
+            db.AddRange(matter, contract, type);
+            await db.SaveChangesAsync();
+            var item = InvoicePayment(key, PaymentType.Income, PaymentStatus.Completed,
+                InvoiceWorkflowStatus.Paid, 137m, 137m, day, DocumentKind.Payment);
+            item.Account = key;
+            item.CounterpartyName = key;
+            item.ClientId = client.Id;
+            item.IncomeTypeId = type.Id;
+            item.InvoiceId = invoice.Id;
+            item.ClientCaseId = matter.Id;
+            item.ContractId = contract.Id;
+            item.Responsibles.Add(new PaymentResponsible { UserId = owner.Id });
+            db.Payments.Add(item);
+            await db.SaveChangesAsync();
+            return item;
+        }
+
+        var visible = await Document("Available", actor);
+        var hidden = await Document("Restricted", path == "bank-archived" ? actor : other);
+        if (path == "bank-archived") db.Entry(hidden).Property<bool>("IsDeleted").CurrentValue = true;
+        var bank = path is "bank" or "bank-archived";
+        var movement = Operation(bank ? MoneyOperationSource.Bank : MoneyOperationSource.Cash,
+            MoneyOperationDirection.Income, MoneyOperationAccountingType.Fact, 137m, day, "LINK", linkedInvoiceId: invoice.Id);
+        movement.ResponsibleUserId = actor.Id;
+        if (bank) movement.MoneyAccountId = account.Id;
+        db.MoneyOperations.Add(movement);
+        await db.SaveChangesAsync();
+        if (bank)
+        {
+            var timestamp = DateTime.SpecifyKind(day.AddHours(9), DateTimeKind.Utc);
+            var batch = BankStatementImportBatch("scope.txt", BankStatementImportBatchStatus.Applied, 1, 1, 0, 0, 0, timestamp);
+            batch.CompanyId = company.Id;
+            batch.MoneyAccountId = account.Id;
+            batch.ResponsibleUserId = actor.Id;
+            batch.Source = BankStatementImportSources.File;
+            batch.Rows.Add(new BankStatementImportRow
+            {
+                RowNumber = 1,
+                ImportKey = "scope",
+                Status = BankStatementImportRowStatus.Created,
+                MoneyOperationId = movement.Id,
+                Date = day,
+                Direction = movement.Direction,
+                Amount = 137m,
+                AccountName = account.Name,
+                CreatedAt = timestamp,
+            });
+            db.BankStatementImportBatches.Add(batch);
+        }
+        else
+        {
+            var order = CashOrder("SCOPE", CashOrderType.Incoming, CashOrderStatus.Posted, 137m, day);
+            order.CreatedByUserId = actor.Id;
+            if (path == "cash-direct") order.PaymentId = hidden.Id;
+            else order.MoneyOperationId = movement.Id;
+            db.CashOrders.Add(order);
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var user = CreateUserPrincipal(actor.Id);
+        var access = await db.ResolveSectionAccessAsync(user, RolePermissionCatalog.Payments, default, requireApprovedUser: true);
+        Assert.Equal(visible.Id, await db.Payments.ApplyPaymentVisibility(access!.Visibility).Select(item => item.Id).SingleAsync());
+
+        async Task<int> Count(int? matter = null, int? contract = null, string? name = null, string? party = null,
+            int? client = null, int? type = null)
+        {
+            var controller = CreateController(db, user);
+            if (bank)
+            {
+                var rows = await controller.BankStatementImports(day.AddDays(-1), day.AddDays(1), default, caseId: matter, contractId: contract);
+                return Assert.IsType<BankStatementImportReportDto>(Assert.IsType<OkObjectResult>(rows.Result).Value).RowsReadTotal;
+            }
+            var orders = await controller.CashOrders(day, day, default, null, name, party, client, matter, contract, type);
+            return Assert.IsType<CashOrderReportDto>(Assert.IsType<OkObjectResult>(orders.Result).Value).OrderCount;
+        }
+
+        Assert.Equal(1, await Count());
+        if (path != "cash-direct")
+        {
+            Assert.Equal(1, await Count(matter: visible.ClientCaseId));
+            Assert.Equal(1, await Count(contract: visible.ContractId));
+        }
+        if (!bank)
+        {
+            async Task<(int Count, bool Csv)> Book(int? matter, int? contract)
+            {
+                var controller = CreateController(db, user);
+                var book = new CashOrdersController(db) { ControllerContext = controller.ControllerContext };
+                var result = await book.GetCashBook(day, day, caseId: matter, contractId: contract);
+                var summary = Assert.IsType<CashBookResponseDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+                var csv = await controller.ExportManagementReportCsv("cash", day, day, null, null, null, null,
+                    matter, contract, null, null, null, null, null, null, null, null, null, null, null, null, default);
+                var text = Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(csv).FileContents);
+                return (summary.IncomingCount, text.Contains("137.00", StringComparison.Ordinal));
+            }
+
+            Assert.Equal((1, true), await Book(null, null));
+            if (path == "cash-movement") Assert.Equal((1, true), await Book(visible.ClientCaseId, visible.ContractId));
+            Assert.Equal((0, false), await Book(hidden.ClientCaseId, null));
+            Assert.Equal((0, false), await Book(null, hidden.ContractId));
+        }
+        Assert.Equal((0, 0), (await Count(matter: hidden.ClientCaseId), await Count(contract: hidden.ContractId)));
+        if (path == "cash-direct")
+        {
+            Assert.Equal(0, await Count(name: hidden.Account));
+            Assert.Equal(0, await Count(party: hidden.CounterpartyName));
+            Assert.Equal(0, await Count(client: hidden.ClientId));
+            Assert.Equal(0, await Count(type: hidden.IncomeTypeId));
+        }
+    }
+
     [Fact]
     public async Task CashFlow_UsesPaymentVisibilityForLinkedOperations()
     {

@@ -100,7 +100,7 @@ export function ContractTerminationInvoiceReview({ invoices, decisions, onDecisi
               <label className="grid gap-1 font-medium">
                 Решение по оставшимся взносам
                 <select aria-label={`Решение по взносам, счёт ${invoice.number || invoice.paymentId}`}
-                  className="w-full rounded border border-slate-300 p-2 font-normal"
+                  className="min-w-0 w-full rounded border border-slate-300 p-2 font-normal"
                   value={actions.get(invoice.paymentId) ?? ''}
                   onChange={event => onDecisionChange(invoice.paymentId, event.target.value as ContractTerminationInstallmentDecision['action'] | '')}>
                   <option value="">Выберите действие</option>

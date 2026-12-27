@@ -9,6 +9,8 @@ import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useDictionaries } from '../../hooks/useDictionaries';
 import { useTranslation } from '../../hooks/useTranslation';
 import { apiService, type InvoiceRulesSettingsDto } from '../../services/api';
+import { InvoiceDocumentLinks } from '../Accounts/InvoiceDocumentLinks';
+import { PaymentServiceReview } from '../Accounts/PaymentServiceReview';
 import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import { acknowledgeCreatedPayment, canContinueCreatedPayment, isPaymentSourceConfirmationToken, PaymentCreateAdoptedError, PAYMENT_CREATE_CHANGED, PaymentCreateRecoveryError, paymentCreateSessionVersion, type PaymentCreateContext } from '../../services/paymentCreateAttempts';
 import { PaymentCreateRecovery } from '../Payments/PaymentCreateRecovery';
@@ -1250,6 +1252,7 @@ export function PaymentModal({
       if (p) {
         const appliedBalanceAmount = getAppliedClientBalanceAmount(p.systemNotes);
         const preserveBinding = isTransferredRemainderPayment(p) || isPartialRemainderSourcePayment(p);
+        const keepReceiptLinks = preserveBinding || (!!p.invoiceId && hasProtectedPaymentService(p));
         const invoiceDefaults = preserveBinding ? null : linkedInvoice;
         const resolvedLegalEntityId = invoiceDefaults?.legalEntityId ?? p.legalEntityId ?? (preserveBinding ? null : defaultLegalEntityId);
         const resolvedClientId = invoiceDefaults?.clientId ?? p.clientId ?? (preserveBinding ? null : defaultClientId);
@@ -1281,14 +1284,14 @@ export function PaymentModal({
           expenseClientId: resolvedExpenseLegalEntityId ? '' : resolvedExpenseClientId?.toString() || '',
           expenseLegalEntityId: resolvedExpenseLegalEntityId?.toString() || '',
           clientCaseId:
-            (p.clientCaseId ?? invoiceDefaults?.clientCaseId ?? (preserveBinding ? null : defaultClientCaseId))?.toString() || '',
+            (p.clientCaseId ?? (keepReceiptLinks ? null : invoiceDefaults?.clientCaseId ?? defaultClientCaseId))?.toString() || '',
           dealTypeId: p.dealTypeId?.toString() || '',
           incomeTypeId: p.incomeTypeId?.toString() || '',
           serviceId: p.serviceId?.toString() || '',
           paymentSourceId: p.paymentSourceId?.toString() || '',
           paymentStatusId: p.paymentStatusId?.toString() || '',
           invoiceId: (p.invoiceId ?? invoiceDefaults?.invoiceEntityId)?.toString() || '',
-          contractId: (p.contractId ?? invoiceDefaults?.contractId)?.toString() || '',
+          contractId: (p.contractId ?? (keepReceiptLinks ? null : invoiceDefaults?.contractId))?.toString() || '',
           type: (p.type as PaymentKind) ?? linkedInvoice?.type ?? type ?? 'Income',
           paymentOrderNumber: p.paymentOrderNumber ?? '',
           paymentDocumentDate: toDateInputValue(p.paymentDocumentDate) || '',
@@ -2648,6 +2651,14 @@ export function PaymentModal({
   const canCancelPayment = !sourceRefreshBlocked && !remainderPending && canEditPayment && !!payment && !isProtectedTransferredRemainder && !isProtectedRemainderSource && payment.status !== 'Cancelled';
   const canMovePayment = !sourceRefreshBlocked && !remainderPending && canEditPayment && !!payment && !isProtectedTransferredRemainder && !isProtectedRemainderSource && payment.status !== 'Cancelled';
   const canPrintPayment = !sourceRefreshBlocked && !!payment;
+  const protectedService = !!payment && !remainderPending && hasProtectedPaymentService(payment);
+  const postedService = protectedService && payment.status !== 'Cancelled' && payment.advanceReviewStatus !== 'Refunded'
+    && (payment.isPaid || payment.paidAmount > 0 || payment.status === 'Completed');
+  const serviceDecision = protectedService && payment.serviceCorrection?.paymentId === payment.id
+    ? payment.serviceCorrection : null;
+  const linkedService = !!payment?.invoiceId;
+  const canReviewService = postedService && canEditPayment && paymentPermissions.canEdit
+    && (!linkedService || (canViewLinkedInvoices && permissions.accounts?.canView && permissions.accounts.canEdit));
   const paymentPrintTitle = resolvePaymentPrintTitle(
     formData.type,
     selectedPaymentSource?.name,
@@ -2697,7 +2708,7 @@ export function PaymentModal({
       ['Счет', invoiceLabel],
       ['Тип сделки', selectedDealType?.name || '—'],
       ['Тип дохода', selectedIncomeType?.name || '—'],
-      ['Тип услуги', selectedService?.name || '—'],
+      ['Тип услуги', serviceDecision?.name || selectedService?.name || payment?.service?.name || '—'],
       ['Описание', formData.description || '—'],
       ['Комментарий', formData.notes || '—'],
     ];
@@ -3605,8 +3616,8 @@ export function PaymentModal({
                       </div>
                       <div className="sm:col-span-2">
                         <label className={centeredLabelClass}>Тип услуги</label>
-                        <SystemSelect name="serviceId" value={formData.serviceId} onChange={handleChange} className={paymentInfoSelectClass}>
-                          <option value="">Выберите тип услуги</option>
+                        <SystemSelect name="serviceId" aria-label="Тип услуги" disabled={protectedService} value={formData.serviceId} onChange={handleChange} className={paymentInfoSelectClass}>
+                          <option value="">{protectedService ? 'Не указана' : 'Выберите тип услуги'}</option>
                           {buildOptionsWithSelected(services, selServiceId, (service) => service.isActive).map((service) => (
                             <option key={service.id} value={String(service.id)}>
                               {service.name}
@@ -3614,6 +3625,21 @@ export function PaymentModal({
                             </option>
                           ))}
                         </SystemSelect>
+                        {protectedService && (
+                          <p className="mt-1 text-xs text-slate-600">В платеже сохранена исходная услуга.{postedService && ' Замену можно согласовать отдельно.'}</p>
+                        )}
+                        {isOpen && payment && protectedService && !sourceRefreshBlocked && paymentPermissions.canView
+                          && (canReviewService || serviceDecision) && (
+                          <PaymentServiceReview key={JSON.stringify([confirmationOwner.scope, payment.id, paymentPermissions, permissions.accounts, canReviewService])}
+                            paymentId={payment.id} timeZoneId={profileTimeZoneId} applied={serviceDecision}
+                            canEdit={!!canReviewService && !loading}
+                            canPrint={!!(postedService && paymentPermissions.canExport && (!linkedService || (canViewLinkedInvoices
+                              && permissions.accounts?.canView && permissions.accounts.canExport)))}
+                            onApplied={serviceCorrection => {
+                              if (paymentRef.current?.id !== payment.id) return;
+                              setConfirmedPayment({ ...paymentRef.current, serviceCorrection });
+                            }} />
+                        )}
                       </div>
                     </div>
                     <div className="grid gap-3 sm:grid-cols-2">
@@ -3862,6 +3888,13 @@ export function PaymentModal({
                       {toRuDate(linkedInvoice?.date) || linkedInvoice?.date || '—'}.
                     </div>
                   )}
+                  {isOpen && paymentPermissions.canView && canViewLinkedInvoices && permissions.accounts?.canView
+                    && payment?.documentKind === 'Payment' && payment.invoiceId != null && payment.invoiceId > 0
+                    && (!hasLockedInvoice || payment.invoiceId === linkedInvoice?.invoiceEntityId) && (
+                      <InvoiceDocumentLinks source="payment" documentId={payment.id} invoiceId={linkedInvoice?.invoiceRecordId} timeZoneId={profileTimeZoneId}
+                        key={JSON.stringify([confirmationOwner.scope, payment.id, payment.invoiceId, linkedInvoice?.invoiceRecordId,
+                          permissions.accounts, permissions.acts, permissions.contracts])} />
+                    )}
                   <div>
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <label className="block text-sm font-medium text-gray-700">
@@ -4098,7 +4131,11 @@ export function PaymentModal({
                         ))}
                       </SystemSelect>
                       {hasLockedInvoice && !canEditContract && !transferredPayment && (
-                        <p className="mt-1 text-xs text-gray-600">Договор для связанного платежа меняется в карточке счёта.</p>
+                        <p className="mt-1 text-xs text-gray-600">
+                          {payment?.documentKind === 'Payment' && (payment.isPaid || Number(payment.paidAmount) > 0 || payment.status === 'Completed')
+                            ? 'Для проведённого платежа нужна отдельная согласованная корректировка.'
+                            : 'Договор для связанного платежа меняется в карточке счёта.'}
+                        </p>
                       )}
                       {contractsError && (
                         <div className="mt-1 text-xs text-rose-600">
@@ -4739,6 +4776,12 @@ export function PaymentModal({
       {createPortal(createInvoiceModal, document.body)}
     </>
   );
+}
+
+function hasProtectedPaymentService(payment: Payment): boolean {
+  return (payment.documentKind ?? 'Payment') === 'Payment'
+    && (payment.isPaid || payment.paidAmount > 0 || !!payment.paidDate || !!payment.lastPaymentDate
+      || ['Completed', 'Cancelled', 'Processing'].includes(payment.status));
 }
 
 function isLinkedInvoiceRow(kind: Payment['documentKind'], invoiceId: Payment['invoiceId']): boolean {

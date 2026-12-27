@@ -489,12 +489,14 @@ describe('TaskJournalSettings', () => {
   describe('case task billing rules', () => {
     const hearing = 'При подготовке и ручном создании задачи «Судебное заседание»';
     const attendance = 'При создании задачи на участие в заседании';
+    const report = 'При создании задачи на итоговый отчёт по делу';
     const cancellation = 'При отмене задачи';
     const paid = 'Платная задача';
     const internal = 'Внутренняя задача';
     const initial = {
       ...settings, contractTaskBillingMode: 'allowFutureClassification',
       courtHearingBillingClassification: 'billable', courtAttendanceBillingClassification: 'internal', cancelledTaskBillingClassification: 'internal',
+      caseFinalReportBillingClassification: 'internal',
     } satisfies TaskJournalSettingsDto;
     const control = (label: string) => screen.getByRole('combobox', { name: name => name.startsWith(`${label}. Выбрано:`) });
     const save = () => screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement;
@@ -508,7 +510,7 @@ describe('TaskJournalSettings', () => {
       await waitFor(() => expect(save().disabled).toBe(false));
     };
 
-    it('changes the three rules independently without changing the contract policy or existing settings', async () => {
+    it('changes the four rules independently without changing the contract policy or existing settings', async () => {
       await open(initial);
       expect(control(hearing).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
@@ -519,12 +521,15 @@ describe('TaskJournalSettings', () => {
       expect(control(hearing).textContent).toContain(paid);
       choose(hearing, internal);
       expect(control(attendance).textContent).toContain(paid);
+      expect(control(report).textContent).toContain(internal);
+      choose(report, paid);
       expect(control(cancellation).textContent).toContain(internal);
       choose(cancellation, paid);
       fireEvent.click(save());
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
       expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         courtHearingBillingClassification: 'internal', courtAttendanceBillingClassification: 'billable', cancelledTaskBillingClassification: 'billable',
+        caseFinalReportBillingClassification: 'billable',
         contractTaskBillingMode: 'allowFutureClassification', taskCardWindowMode: 'modern', executorCompletionAllowedUserIds: [7],
       }));
       expect(control(hearing).textContent).toContain(internal);
@@ -533,7 +538,7 @@ describe('TaskJournalSettings', () => {
 
     it('leaves missing and unknown server rules unset when saving unrelated changes', async () => {
       await open({ ...settings, cancelledTaskBillingClassification: 'future-policy' });
-      for (const label of [hearing, attendance, cancellation]) {
+      for (const label of [hearing, attendance, report, cancellation]) {
         expect(control(label).hasAttribute('disabled')).toBe(true);
         expect(control(label).textContent).toContain('Правило недоступно');
       }
@@ -544,6 +549,7 @@ describe('TaskJournalSettings', () => {
       expect(payload.contractTaskBillingMode).toBe('allowFutureClassification');
       expect(payload).not.toHaveProperty('courtHearingBillingClassification');
       expect(payload).not.toHaveProperty('courtAttendanceBillingClassification');
+      expect(payload).not.toHaveProperty('caseFinalReportBillingClassification');
       expect(payload).not.toHaveProperty('cancelledTaskBillingClassification');
     });
 

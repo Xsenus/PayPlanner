@@ -176,6 +176,8 @@ public class TaskJournalDeadlineChangeRequestDto
     public int? ReviewerUserId { get; set; }
     public string ReviewerName { get; set; } = string.Empty;
     public string CurrentDueAt { get; set; } = string.Empty;
+    public string? ActualDueAt { get; set; }
+    public bool CanSupersedeAppliedRequest { get; set; }
     public string RequestedDueAt { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public string Status { get; set; } = "pending";
@@ -381,6 +383,7 @@ public class TaskJournalSettingsDto
     public bool RequireContractOnTaskCreation { get; set; } = true;
     public string CourtHearingBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CourtAttendanceBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
+    public string CaseFinalReportBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CancelledTaskBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string ApprovalQuickActionMode { get; set; } = "completionButton";
     public bool CaseInactivityAutomationEnabled { get; set; } = true;

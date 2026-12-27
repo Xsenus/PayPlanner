@@ -35,6 +35,7 @@ const apiMock = vi.hoisted(() => ({
   getCaseV2: vi.fn(),
   getLegalEntity: vi.fn(),
   approveTaskJournalDeadlineChangeRequest: vi.fn(),
+  supersedeAppliedDeadlineRequest: vi.fn(),
   downloadTaskJournalFile: vi.fn(),
   getTaskJournalDeadlineChangeRequest: vi.fn(),
   getTaskJournalFiles: vi.fn(),
@@ -224,6 +225,7 @@ describe('ForcedTaskRevisionModal', () => {
     permissionsState.tasks = { canView: true, viewScope: 'all' };
     permissionsState.cases = { canView: true, viewScope: 'all' };
     apiMock.approveTaskJournalDeadlineChangeRequest.mockReset();
+    apiMock.supersedeAppliedDeadlineRequest.mockReset();
     apiMock.downloadTaskJournalFile.mockReset();
     apiMock.getTaskJournalDeadlineChangeRequest.mockReset();
     apiMock.getTaskJournalFiles.mockReset();
@@ -978,6 +980,144 @@ describe('ForcedTaskRevisionModal', () => {
     expect(await screen.findByText('Задача на доработку')).toBeTruthy();
   });
 
+  it.each([false, true])('shows the live date without offering a decision when the reviewer is lost (retire %s)', async canRetire => {
+    const request = {
+      id: 901, taskJournalItemId: 303, reviewerUserId: null, reviewerName: '', requiresIndependentReviewer: true,
+      currentDueAt: '2026-06-28T09:00:00Z', requestedDueAt: '2026-06-30T09:00:00Z',
+      actualDueAt: '2026-06-30T09:00:00Z', status: 'pending', canSupersedeAppliedRequest: canRetire,
+    };
+    apiMock.getTaskJournalDeadlineChangeRequest.mockResolvedValue(request);
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    render(<ForcedTaskRevisionModal />);
+    expect(await screen.findByText(/Запрошенный срок уже установлен/)).toBeTruthy();
+    expect(screen.getByText('Не назначен')).toBeTruthy();
+    expect(screen.queryByText('28.06.2026, 13:00')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Отказать' })).toHaveProperty('disabled', true);
+    const action = screen.queryByRole('button', { name: 'Снять запрос без изменения срока' });
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    if (!canRetire) {
+      expect(action).toBeNull();
+      return;
+    }
+    apiMock.supersedeAppliedDeadlineRequest.mockRejectedValueOnce(new Error('Обновите задачу'))
+      .mockResolvedValueOnce({ ...request, status: 'superseded' });
+    fireEvent.click(action!);
+    expect(await screen.findByText('Обновите задачу')).toBeTruthy();
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    fireEvent.click(action!);
+    await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(51));
+    expect(apiMock.supersedeAppliedDeadlineRequest).toHaveBeenCalledWith(303, 901);
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['visible', 'denied', 'mismatch', 'no-permission'])('shows only authorized details for the deadline task (%s)', async scenario => {
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    permissionsState.clients.canView = scenario !== 'no-permission';
+    apiMock.getTaskJournalItem.mockResolvedValue({
+      id: 303, title: 'Проверить приложения', assigneeName: 'Исполнитель А',
+      clientId: 10, clientName: 'Старое имя', clientCaseId: 11, clientCaseTitle: 'Старое дело',
+    });
+    apiMock.getCaseV2.mockResolvedValue({ id: 11, title: 'Учебное дело' });
+    if (scenario === 'denied') apiMock.getClient.mockRejectedValue(new Error('HTTP 403'));
+    else apiMock.getClient.mockResolvedValue({ id: scenario === 'mismatch' ? 99 : 10, name: 'Подтверждённый клиент' });
+    render(<ForcedTaskRevisionModal />);
+    expect(await screen.findByText('Дело — Учебное дело')).toBeTruthy();
+    expect(screen.getByText('Задача №303')).toBeTruthy();
+    expect(screen.getByText('Проверить приложения')).toBeTruthy();
+    expect(screen.getByText('Исполнитель — Исполнитель А')).toBeTruthy();
+    expect(screen.queryByText(/Старое/)).toBeNull();
+    expect(Boolean(screen.queryByText('Клиент — Подтверждённый клиент'))).toBe(scenario === 'visible');
+    if (scenario === 'no-permission') expect(apiMock.getClient).not.toHaveBeenCalled();
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
+  it('shows how to restore independent review and waits for a confirmed assignment', async () => {
+    const request = {
+      id: 901, taskJournalItemId: 303, requestedByUserId: 9, requiresIndependentReviewer: true,
+      currentDueAt: '2026-06-28T09:00:00Z', requestedDueAt: '2026-06-30T09:00:00Z',
+      actualDueAt: '2026-06-28T09:00:00Z', status: 'pending',
+    };
+    apiMock.getTaskJournalDeadlineChangeRequest
+      .mockResolvedValueOnce({ ...request, reviewerUserId: null, reviewerName: '' })
+      .mockResolvedValueOnce({ ...request, reviewerUserId: 7, reviewerName: 'Доступный руководитель' });
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    render(<ForcedTaskRevisionModal />);
+    expect(await screen.findByText(/Руководитель по переносам/)).toBeTruthy();
+    expect(screen.getByText('Нет согласующего')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'У вас запросили перенос срока по задаче' }));
+    expect(screen.getByText('Не назначен')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Отказать' })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('button', { name: 'Снять запрос без изменения срока' })).toBeNull();
+    act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    expect(await screen.findByText('Доступный руководитель')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', false);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+  });
+
+  it('recovers a deadline read after a network error without deciding or losing the notification', async () => {
+    apiMock.getTaskJournalDeadlineChangeRequest.mockRejectedValueOnce(new Error('Нет сети'));
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    render(<ForcedTaskRevisionModal />);
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку запроса' });
+    const due = screen.getByLabelText('Новый срок задачи') as HTMLInputElement;
+    expect(due.disabled).toBe(true);
+    expect((screen.getByLabelText('Комментарий к решению') as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Согласовать перенос' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Отказать' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось загрузить запрос переноса');
+    fireEvent.click(retry);
+    await waitFor(() => expect(due.disabled).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'У вас запросили перенос срока по задаче' }));
+    expect(due.value).toBe('2026-06-30T13:00');
+    expect(apiMock.getTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(2);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Согласовать перенос' }));
+    await waitFor(() => expect(apiMock.approveTaskJournalDeadlineChangeRequest).toHaveBeenCalledWith(303, 901, {
+      approvedDueAt: '2026-06-30T09:00:00.000Z', comment: null,
+    }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(apiMock.approveTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the latest deadline read when the first response arrives after a live update', async () => {
+    let finishInitial: ((value: Record<string, unknown>) => void) | undefined;
+    const request = { id: 901, taskJournalItemId: 303, reviewerUserId: 7, status: 'pending' };
+    apiMock.getTaskJournalDeadlineChangeRequest
+      .mockImplementationOnce(() => new Promise((resolve) => { finishInitial = resolve; }))
+      .mockResolvedValueOnce({ ...request, requestedDueAt: '2026-07-02T09:00:00Z' });
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    render(<ForcedTaskRevisionModal />);
+    const input = await screen.findByLabelText('Новый срок задачи') as HTMLInputElement;
+    act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    await waitFor(() => expect(apiMock.getTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(2));
+    await act(async () => { finishInitial?.({ ...request, requestedDueAt: '2026-06-30T09:00:00Z' }); });
+    await waitFor(() => expect(input.disabled).toBe(false));
+    expect(input.value).toBe('2026-07-02T13:00');
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
+  it('recovers a deadline read on live update using the stored date rather than metadata', async () => {
+    apiMock.getTaskJournalDeadlineChangeRequest.mockRejectedValueOnce(new Error('Нет сети'))
+      .mockResolvedValueOnce({ id: 901, taskJournalItemId: 303, reviewerUserId: 7, status: 'pending', requestedDueAt: '2026-07-02T09:00:00Z' });
+    mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+    render(<ForcedTaskRevisionModal />);
+    const input = await screen.findByLabelText('Новый срок задачи') as HTMLInputElement;
+    act(() => window.dispatchEvent(new Event(TASK_JOURNAL_REALTIME_EVENT)));
+    await waitFor(() => expect(apiMock.getTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(input.value).toBe('2026-07-02T13:00'));
+    expect(input.disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+  });
+
   it('lets the reviewer approve a deadline change request from the forced queue', async () => {
     mockNotificationPages([], [], [createDeadlineChangeNotification()]);
 
@@ -1119,6 +1259,21 @@ describe('ForcedTaskRevisionModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Отказать' }));
     await waitFor(() => expect(apiMock.markUserNotificationRead).toHaveBeenCalledWith(51));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('disables protected decisions for an observer without acknowledging their notification', async () => {
+    apiMock.getTaskJournalDeadlineChangeRequest.mockResolvedValueOnce({
+      id: 901, taskJournalItemId: 303, reviewerUserId: 8, requiresIndependentReviewer: true,
+      requestedDueAt: '2026-06-30T09:00:00Z', reason: 'Причина', status: 'pending',
+    });
+    mockNotificationPages([], [], [createDeadlineChangeNotification({
+      metadataJson: JSON.stringify({ deadlineChangeRequestId: 901, reviewerUserId: 8 }),
+    })]);
+    render(<ForcedTaskRevisionModal />);
+    expect(await screen.findByText(/Этот запрос должен рассмотреть другой согласующий/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Отказать' })).toHaveProperty('disabled', true);
+    expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
   });
 
   it('closes an open former reviewer’s prompt when a task change arrives', async () => {

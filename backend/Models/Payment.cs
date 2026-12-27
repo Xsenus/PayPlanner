@@ -325,6 +325,9 @@ namespace PayPlanner.Api.Models
         /// </summary>
         public int? ServiceId { get; set; }
 
+        [NotMapped]
+        public Responses.ApprovedPaymentServiceDto? ServiceCorrection { get; internal set; }
+
         /// <summary>
         /// Навигация на сущность статуса платежа.
         /// </summary>
