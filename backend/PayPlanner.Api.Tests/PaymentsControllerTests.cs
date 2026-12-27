@@ -439,7 +439,11 @@ public class PaymentsControllerTests
         var role = new Role { Name = "contractor-recipient" };
         User Contractor(string email, string name) => new()
         {
-            Email = email, FullName = name, IsExternalContractor = true, IsApproved = true, Role = role,
+            Email = email,
+            FullName = name,
+            IsExternalContractor = true,
+            IsApproved = true,
+            Role = role,
         };
         var original = Contractor("original@example.test", "Иван Петров");
         var next = Contractor("next@example.test", "Пётр Иванов");
@@ -458,9 +462,13 @@ public class PaymentsControllerTests
                 row.Responsibles.Add(new PaymentResponsible { UserId = user.Id });
             db.TaskJournalItems.Add(new TaskJournalItem
             {
-                Title = "Подготовить документы", DueAt = day,
-                AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName,
-                ContractorPaymentEnabled = true, ContractorPaymentAmount = row.Amount, ContractorPayment = row,
+                Title = "Подготовить документы",
+                DueAt = day,
+                AssigneeUserId = assignee.Id,
+                AssigneeName = assignee.FullName,
+                ContractorPaymentEnabled = true,
+                ContractorPaymentAmount = row.Amount,
+                ContractorPayment = row,
             });
             return row;
         }
@@ -479,9 +487,17 @@ public class PaymentsControllerTests
         await db.SaveChangesAsync();
         db.PaymentServiceCorrections.Add(new PaymentServiceCorrection
         {
-            Id = Guid.NewGuid(), PaymentId = reassigned.Id, PaymentCreatedAt = reassigned.CreatedAt, Revision = 1,
-            TargetServiceId = 1, TargetName = "Согласованная услуга", Status = "approved",
-            RequestedByUserId = original.Id, DecisionByUserId = next.Id, RequestedAt = day, DecidedAt = day.AddHours(1),
+            Id = Guid.NewGuid(),
+            PaymentId = reassigned.Id,
+            PaymentCreatedAt = reassigned.CreatedAt,
+            Revision = 1,
+            TargetServiceId = 1,
+            TargetName = "Согласованная услуга",
+            Status = "approved",
+            RequestedByUserId = original.Id,
+            DecisionByUserId = next.Id,
+            RequestedAt = day,
+            DecidedAt = day.AddHours(1),
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
