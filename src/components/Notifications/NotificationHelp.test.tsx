@@ -3,6 +3,23 @@ import { describe, expect, it } from 'vitest';
 import { AdminWebPushGuide, UserPushHelp } from './NotificationHelp';
 
 describe('NotificationHelp', () => {
+  it('exposes both help blocks as distinct named regions without opening links or details', () => {
+    render(<><UserPushHelp /><AdminWebPushGuide /></>);
+    const user = screen.getByRole('region', { name: 'Подсказка по Push-уведомлениям' });
+    const admin = screen.getByRole('region', { name: 'Инструкция администратора по Web Push' });
+    expect(user).not.toBe(admin);
+    expect(within(user).getByText('Как работают Push-уведомления')).toBeTruthy();
+    expect(within(admin).getByText('Короткая проверка для администратора')).toBeTruthy();
+    expect(within(user).queryByText('Короткая проверка для администратора')).toBeNull();
+    expect(within(admin).queryByText('Как работают Push-уведомления')).toBeNull();
+    expect(user.querySelector('details')?.open).toBe(false);
+    expect(admin.querySelector('details')?.open).toBe(false);
+    expect([...user.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/?ppTab=profile', '/notifications']);
+    expect([...admin.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/?ppTab=settings&settingsSection=notifications']);
+    expect(user.querySelector('button, form, input')).toBeNull();
+    expect(admin.querySelector('button, form, input')).toBeNull();
+  });
+
   it('explains push behavior for a regular user', () => {
     render(<UserPushHelp />);
 

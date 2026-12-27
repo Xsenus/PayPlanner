@@ -175,7 +175,7 @@ export function TaskTimerPanel({ taskId, userId, canStart, timeZoneId }: { taskI
   return (
     <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3" aria-label="Фактическое время">
       <h3 className="text-sm font-semibold text-slate-800">Фактическое время</h3>
-      <p className="text-sm text-slate-600">
+      <p role="status" className="text-sm text-slate-600">
         {!known ? 'Состояние таймера не подтверждено.' : timer ? (timer.taskId === taskId ? 'Таймер этой задачи запущен.' : 'У вас уже запущен таймер другой задачи.') : 'Таймер не запущен.'}
       </p>
       {timer ? <p className="text-xs text-slate-500">Начало: {formatDateTimeWithSecondsInTimeZone(timer.startedAtUtc, timeZoneId)}</p> : null}

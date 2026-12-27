@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -22,6 +23,32 @@ beforeEach(() => {
 afterEach(() => session.restore());
 
 describe('HearingTaskWizard', () => {
+  it('keeps a one-time picker opened at the first commit of an auto-opened dialog', async () => {
+    const current = { ...review, canAssignOnCreate: true, canSetDefault: false, items: [{ ...row, canCreate: true, candidates: [] }] };
+    vi.mocked(apiService.getHearingTaskReview).mockResolvedValue(current);
+    let finish!: () => void;
+    vi.mocked(apiService.getTaskJournalAssignees).mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve([{ id: 9, name: 'Представитель', email: '' }]);
+    }));
+    // Reproduce an immediate click before React flushes the employee-loading effect.
+    let clicked = false;
+    const clickOnOpen = () => {
+      if (clicked) return;
+      const button = screen.queryByRole('button', { name: 'Создать с выбором исполнителя' });
+      if (!button) return;
+      clicked = true;
+      button.click();
+    };
+    render(<Profiler id="hearing" onRender={clickOnOpen}><HearingTaskWizard {...props} /></Profiler>);
+    const dialog = within(await screen.findByRole('dialog'));
+    await waitFor(() => expect(apiService.getTaskJournalAssignees).toHaveBeenCalledOnce());
+    await act(async () => finish());
+    expect(clicked).toBe(true);
+    expect(dialog.getByRole('option', { name: 'Представитель' })).toBeTruthy();
+    expect(dialog.queryByLabelText('Запомнить исполнителя для этого дела')).toBeNull();
+    expect(apiService.resolveHearingTask).not.toHaveBeenCalled();
+  });
+
   it('allows a one-time assignment without permission to remember an executor', async () => {
     const current = { ...review, canAssignOnCreate: true, canSetDefault: false, items: [{ ...row, canCreate: true, candidates: [] }] };
     vi.mocked(apiService.getHearingTaskReview).mockResolvedValue(current);

@@ -69,7 +69,7 @@ export function SalesRequestFunnelSettings({ statuses, assignees, onChanged }: S
         {statuses.map((status) => (
           <li key={status.id} className="rounded-lg border border-slate-100 p-2">
             <div className="flex items-center justify-between gap-2">
-              <button type="button" className="text-left font-medium text-slate-800 hover:underline" onClick={() => (openId === status.id ? setOpenId(null) : open(status))}>
+              <button type="button" aria-expanded={openId === status.id} className="text-left font-medium text-slate-800 hover:underline" onClick={() => (openId === status.id ? setOpenId(null) : open(status))}>
                 {status.title}
                 <span className="text-xs font-normal text-slate-500">{FINAL_LABELS[status.finalKind]} · правил: {status.rules.length}</span>
               </button>

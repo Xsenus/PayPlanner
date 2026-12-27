@@ -66,8 +66,10 @@ COURT_AUTOMATION_INSTALLED_REVISION='fc809afec7489199ee8e3551732490f2bfe73b1e'
 SCHEDULE_INVOICE_INSTALLED_REVISION='1bf2edb90dce31347de9197b9aac94444fb44c55'
 COURT_ASSIGNMENT_INSTALLED_REVISION='aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d'
 CORRECTIONS_INSTALLED_REVISION='2fe009004d292d253496d43e5c26f4a1fcf4e51e'
+PAYMENT_CASE_INSTALLED_REVISION='bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c'
+CORRECTIONS_PROFILE=frozenset((CORRECTIONS_INSTALLED_REVISION,PAYMENT_CASE_INSTALLED_REVISION))
 CORRECTIONS_INSTALLED_SCHEMA_SHA256='94b5ee92a083e4dc6c29f3dbfaaf2929f0379008ecaa4215752b30fb1f32e883'
-SECURITY_SCHEMA_REVISIONS=frozenset((SECURITY_INSTALLED_REVISION,INVOICE_INSTALLED_REVISION,POSTAL_INSTALLED_REVISION,POSTAL_PAUSE_INSTALLED_REVISION,TEST_SPEED_INSTALLED_REVISION,INVOICE_VIEW_INSTALLED_REVISION,BACKEND_SPEED_INSTALLED_REVISION,DEPLOY_SPEED_INSTALLED_REVISION,VITE_INSTALLED_REVISION,HEARING_INSTALLED_REVISION,COURT_INSTALLED_REVISION,DEADLINE_INSTALLED_REVISION,RESULT_APPROVAL_INSTALLED_REVISION,RECOVERY_INSTALLED_REVISION,CONFIGURATION_INSTALLED_REVISION,COURT_CALENDAR_INSTALLED_REVISION,CALENDAR_FILTER_INSTALLED_REVISION,CALENDAR_CHAT_INSTALLED_REVISION,CONTRACTS_COURT_INSTALLED_REVISION,COURT_AUTOMATION_INSTALLED_REVISION,SCHEDULE_INVOICE_INSTALLED_REVISION,COURT_ASSIGNMENT_INSTALLED_REVISION,CORRECTIONS_INSTALLED_REVISION))
+SECURITY_SCHEMA_REVISIONS=frozenset((SECURITY_INSTALLED_REVISION,INVOICE_INSTALLED_REVISION,POSTAL_INSTALLED_REVISION,POSTAL_PAUSE_INSTALLED_REVISION,TEST_SPEED_INSTALLED_REVISION,INVOICE_VIEW_INSTALLED_REVISION,BACKEND_SPEED_INSTALLED_REVISION,DEPLOY_SPEED_INSTALLED_REVISION,VITE_INSTALLED_REVISION,HEARING_INSTALLED_REVISION,COURT_INSTALLED_REVISION,DEADLINE_INSTALLED_REVISION,RESULT_APPROVAL_INSTALLED_REVISION,RECOVERY_INSTALLED_REVISION,CONFIGURATION_INSTALLED_REVISION,COURT_CALENDAR_INSTALLED_REVISION,CALENDAR_FILTER_INSTALLED_REVISION,CALENDAR_CHAT_INSTALLED_REVISION,CONTRACTS_COURT_INSTALLED_REVISION,COURT_AUTOMATION_INSTALLED_REVISION,SCHEDULE_INVOICE_INSTALLED_REVISION,COURT_ASSIGNMENT_INSTALLED_REVISION,*CORRECTIONS_PROFILE))
 SECURITY_INSTALLED_SCHEMA_SHA256='78c72251f2f996f6804f22deb76a8495594737265719561729696de54425cd79'
 CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION,SECURITY_CENTER_REVISION,*SECURITY_SCHEMA_REVISIONS))
 CASE_INSTALLED_SCHEMA_SHA256='520a82424a8e82a855b26eacd21aba8ad4318f1866fb62d4e3e7c565340eaa32'
@@ -92,6 +94,7 @@ ANDREY_INSTALLED_BASELINE_SHA256={
  SCHEDULE_INVOICE_INSTALLED_REVISION:'81b92fca10835a1f7c37db7b2ef6ea42ff2e90b33e64857ad237cddb0b7e694c',
  COURT_ASSIGNMENT_INSTALLED_REVISION:'f0a3d6702192e1478245a6f2c4409d10a35bb571f1a9ce3a2e9620f01c729f18',
  CORRECTIONS_INSTALLED_REVISION:'c0893a1aac63a5bd787b1105d4939017184a5a6992506f6042623cea85f2551c',
+ PAYMENT_CASE_INSTALLED_REVISION:'7d7105c42f7c41490ea95dce081647005cb661acf2d68f7571dbcf3ca151ff76',
  POSTAL_INSTALLED_REVISION:'9640cacab4df572218a8af7d16da5bddc8647fdf61324803536d6feefc40e075',
  INVOICE_INSTALLED_REVISION:'8b40065a039ec6e6189bb03554d8776a4bda918e376d14c55648a03df5b37926',
  SECURITY_INSTALLED_REVISION:'6d73c65075e20544f0784fc87f04d858a81ee2a8bb5762d1ace2ee389bb24205',
@@ -246,7 +249,7 @@ def validate_candidate_plan(plan):
   need(hashlib.sha256(canonical(baseline).encode()).hexdigest()==ANDREY_INSTALLED_BASELINE_SHA256[plan['previousRevision']],
        'Reviewed installed Andrey baseline differs')
   need(plan['expectedMigration'] is None,'Installed Andrey baseline requires a release without new migrations')
-  if plan['previousRevision']==CORRECTIONS_INSTALLED_REVISION:
+  if plan['previousRevision'] in CORRECTIONS_PROFILE:
    reviewed_unified_delta(reviewed_unified(CORRECTION_MIGRATIONS))
   if plan['previousRevision'] in SECURITY_SCHEMA_REVISIONS:
    reviewed_unified_delta(reviewed_unified(SECURITY_CENTER_MIGRATION))
@@ -549,7 +552,7 @@ def validate_installed_andrey_source(snapshot,revision):
  schema=[snapshot['schemaColumns'],snapshot['schemaObjects']]
  expected=CASE_INSTALLED_SCHEMA_SHA256 if revision in CASE_SCHEMA_REVISIONS else ANDREY_INSTALLED_SCHEMA_SHA256
  if revision in SECURITY_SCHEMA_REVISIONS:expected=SECURITY_INSTALLED_SCHEMA_SHA256
- if revision==CORRECTIONS_INSTALLED_REVISION:expected=CORRECTIONS_INSTALLED_SCHEMA_SHA256
+ if revision in CORRECTIONS_PROFILE:expected=CORRECTIONS_INSTALLED_SCHEMA_SHA256
  need(hashlib.sha256(canonical(schema).encode()).hexdigest()==expected,
       'Installed Andrey schema or ownership differs')
 
@@ -604,7 +607,7 @@ def compare(plan_path,a_path,b_path,phase):
   if not security and plan['expectedMigration'] not in (CASE_WORKFLOW_MIGRATIONS,CORRECTION_MIGRATIONS):
    profile=CASE_WORKFLOW_MIGRATIONS if plan['previousRevision'] in CASE_SCHEMA_REVISIONS else '+'+ANDREY_LAST_MIGRATION
    if plan['previousRevision'] in SECURITY_SCHEMA_REVISIONS:profile=SECURITY_CENTER_MIGRATION
-   if plan['previousRevision']==CORRECTIONS_INSTALLED_REVISION:profile=CORRECTION_MIGRATIONS
+   if plan['previousRevision'] in CORRECTIONS_PROFILE:profile=CORRECTION_MIGRATIONS
    compare_unified_fingerprints(a,b,installed_unified_tables(reviewed_unified_delta(reviewed_unified(profile))))
  need(a['fingerprints']==b['fingerprints'],'Protected rows/counts/all-column contents changed')
  need(a['projectionColumns']==b['projectionColumns'],'Pinned all-column projection changed')
@@ -636,7 +639,7 @@ def compare(plan_path,a_path,b_path,phase):
   compare_payment_attempt_schema(a,b,expected_schema)
  else:need(a['schemaColumns']==b['schemaColumns'] and a['schemaObjects']==b['schemaObjects'],'Unexpected schema mutation')
  need({k:v for k,v in a['controls'].items() if k!='migrations'}=={k:v for k,v in b['controls'].items() if k!='migrations'},'Protected financial/integrity controls changed')
- expected_migration_count=(277 if plan.get('previousRevision')==CORRECTIONS_INSTALLED_REVISION else
+ expected_migration_count=(277 if plan.get('previousRevision') in CORRECTIONS_PROFILE else
                            274 if plan.get('previousRevision') in SECURITY_SCHEMA_REVISIONS else
                            273 if plan.get('previousRevision') in CASE_SCHEMA_REVISIONS else
                            267 if andrey_installed else 228 if post_annual else 227 if post_candidate else 209)
@@ -712,7 +715,7 @@ def main():
   # have their own complete empty-data proof at the startup boundary.
   known_new_tables=unified_new_tables(delta)
   tables=sorted(set(tables)-set(known_new_tables)-set(unified_new_tables(installed_delta)))
-  if source_revision==CORRECTIONS_INSTALLED_REVISION:
+  if source_revision in CORRECTIONS_PROFILE:
    # These tables may already contain payments and invoice corrections. Hash every row, including ActLineItem.
    unified_tables=installed_unified_tables(reviewed_unified_delta(reviewed_unified(CORRECTION_MIGRATIONS)))
    known_new_tables=()

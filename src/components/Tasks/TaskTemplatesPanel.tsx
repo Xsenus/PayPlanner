@@ -251,7 +251,7 @@ export function TaskTemplatesPanel({ assignees, canCreate, canEdit, canDelete, o
   const toast = useToast();
   const { confirm } = useDialog();
   const [templates, setTemplates] = useState<TaskJournalTemplate[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -601,7 +601,7 @@ export function TaskTemplatesPanel({ assignees, canCreate, canEdit, canDelete, o
           <tbody className="divide-y divide-slate-100 bg-white">
             {loading ? (
               <tr><td colSpan={5} className="px-3 py-8 text-center text-slate-500">Загружаем шаблоны...</td></tr>
-            ) : templates.length === 0 ? (
+            ) : templates.length === 0 && !error ? (
               <tr><td colSpan={5} className="px-3 py-8 text-center text-slate-500">Шаблоны задач не найдены.</td></tr>
             ) : templates.map((template) => (
               <tr key={template.id} className="align-top">
