@@ -69,7 +69,10 @@ public partial class ProviderSpecificSqlTests
     [Theory]
     [InlineData("unregistered-owner")]
     [InlineData("lease-without-nowait")]
+    [InlineData("service-lease-wrong-table")]
+    [InlineData("service-lease-missing-source")]
     [InlineData("bulk-unparameterized")]
+    [InlineData("bulk-assignee-without-transaction")]
     [InlineData("unsupported-provider-fallback")]
     [InlineData("unregistered-share-owner")]
     [InlineData("unregistered-key-share-owner")]
@@ -124,6 +127,12 @@ public partial class ProviderSpecificSqlTests
     [InlineData("act-delete-without-transaction")]
     [InlineData("act-delete-wrong-id")]
     [InlineData("act-delete-early-number-scope")]
+    [InlineData("act-import-without-nowait")]
+    [InlineData("act-import-wrong-provider")]
+    [InlineData("act-import-without-transaction")]
+    [InlineData("act-import-wrong-id")]
+    [InlineData("act-import-without-id-guard")]
+    [InlineData("act-import-without-correction-check")]
     [InlineData("act-rollback-without-nowait")]
     [InlineData("act-rollback-wrong-provider")]
     [InlineData("act-rollback-without-transaction")]
@@ -159,6 +168,10 @@ public partial class ProviderSpecificSqlTests
                 => "backend/Services/ClientPassportEncryptionBackfillService.cs",
             "act-delete-without-nowait" or "act-delete-wrong-provider" or "act-delete-without-transaction"
                 or "act-delete-wrong-id" or "act-delete-early-number-scope" => "backend/Controllers/ActsController.cs",
+            "act-import-without-transaction" => "backend/Services/SpreadsheetImportService.Core.cs",
+            "act-import-without-nowait" or "act-import-wrong-provider" or "act-import-wrong-id"
+                or "act-import-without-id-guard" or "act-import-without-correction-check"
+                => "backend/Services/SpreadsheetImportService.ApplyShared.cs",
             "act-rollback-without-nowait" or "act-rollback-wrong-provider" or "act-rollback-without-transaction"
                 or "act-rollback-wrong-id" or "act-rollback-without-id-guard" or "act-rollback-early-number-scope"
                 => "backend/Services/SpreadsheetImportService.Rollback.cs",
@@ -179,7 +192,7 @@ public partial class ProviderSpecificSqlTests
                 => "backend/Services/Companies/CompanyBankAccountBindingProfileGuard.cs",
             "unregistered-owner" or "unregistered-share-owner" or "unregistered-key-share-owner"
                 or "unregistered-multiline-share-owner" => "backend/Controllers/UnexpectedLocksController.cs",
-            "bulk-unparameterized" or "contract-root-unparameterized" or "policy-key-unparameterized"
+            "bulk-unparameterized" or "bulk-assignee-without-transaction" or "contract-root-unparameterized" or "policy-key-unparameterized"
                 => "backend/Controllers/TasksController.cs",
             "seller-share-without-nowait" or "seller-unbounded-addresses" or "seller-unsupported-provider" or "profile-lock-without-nowait" or "profile-lock-wrong-provider" or "act-invoice-lock-without-nowait"
                 => "backend/Services/Companies/DocumentSellerLease.cs",
@@ -208,10 +221,14 @@ public partial class ProviderSpecificSqlTests
             "passport-backfill-unbounded" => original.Replace("LIMIT {batchSize}", "LIMIT 1000000", StringComparison.Ordinal),
             "passport-backfill-wrong-checkpoint" => original.Replace("WHERE \"Id\" > {checkpoint}", "WHERE \"Id\" > {checkpoint} OR TRUE", StringComparison.Ordinal),
             "passport-backfill-missing-checkpoint-lock" => original.Replace("SELECT pg_advisory_xact_lock({BackfillLockNamespace}, hashtext({CheckpointKey}))", "SELECT 1", StringComparison.Ordinal),
-            "act-delete-without-nowait" or "act-rollback-without-nowait"
+            "act-delete-without-nowait" or "act-import-without-nowait" or "act-rollback-without-nowait"
                 => original.Replace("FOR UPDATE NOWAIT", "FOR UPDATE", StringComparison.Ordinal),
             "act-delete-wrong-provider" => original.Replace("if (_db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
-            "act-rollback-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
+            "act-import-wrong-provider" or "act-rollback-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
+            "act-import-without-transaction" => original.Replace("await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);", "", StringComparison.Ordinal),
+            "act-import-wrong-id" => original.Replace("{existingActId} FOR UPDATE NOWAIT", "{batchId} FOR UPDATE NOWAIT", StringComparison.Ordinal),
+            "act-import-without-id-guard" => original.Replace("if (existingActId > 0)", "if (true)", StringComparison.Ordinal),
+            "act-import-without-correction-check" => original.Replace("await HasActCorrectionAsync(db, existingActId, cancellationToken)", "false", StringComparison.Ordinal),
             "act-delete-without-transaction" => original.Replace("DocumentSellerLease.RunAsync<IActionResult>", "WithoutTransactionAsync<IActionResult>", StringComparison.Ordinal),
             "act-rollback-without-transaction" => original.Replace("transaction = db.Database.CurrentTransaction is null", "transaction = false", StringComparison.Ordinal),
             "act-delete-wrong-id" => original.Replace("{id} FOR UPDATE NOWAIT", "{0} FOR UPDATE NOWAIT", StringComparison.Ordinal),
@@ -243,7 +260,10 @@ public partial class ProviderSpecificSqlTests
             "binding-guard-unparameterized" => original.Replace("ANY({ids})", "ANY(ARRAY[1,2])", StringComparison.Ordinal),
             "unregistered-owner" => "SELECT 1 FOR UPDATE",
             "lease-without-nowait" => original.Replace("FOR UPDATE NOWAIT", "FOR UPDATE", StringComparison.Ordinal),
+            "service-lease-wrong-table" => original.Replace("""FROM \"Services\" WHERE""", """FROM \"Payments\" WHERE""", StringComparison.Ordinal),
+            "service-lease-missing-source" => original.Replace("Ids([sourceId ?? 0, targetId])", "Ids([targetId])", StringComparison.Ordinal),
             "bulk-unparameterized" => original.Replace("ANY({visibleIds})", "ANY(1, 2)", StringComparison.Ordinal),
+            "bulk-assignee-without-transaction" => original.Replace("var updateTransaction = hasAssigneeChange || ", "var updateTransaction = ", StringComparison.Ordinal),
             "unsupported-provider-fallback" => original.Replace("if (!db.Database.IsSqlite())", "if (false)", StringComparison.Ordinal),
             "unregistered-share-owner" => "SELECT 1 FOR SHARE",
             "unregistered-key-share-owner" => "SELECT 1 FOR KEY SHARE",
@@ -417,6 +437,10 @@ public partial class ProviderSpecificSqlTests
             "+ graph.Clients.Length + graph.Companies.Length)",
             "await LockAsync(Root.Payments", "await LockAsync(Root.Acts", "await LockAsync(Root.Contracts",
             "await LockAsync(Root.Clients", "await LockAsync(Root.LegalEntities");
+        var serviceLease = Method(leaseSource, "public async Task AcquirePaymentServiceAsync(", "public async Task AcquirePaymentReviewAsync(");
+        AssertOrdered(serviceLease, "if (invoiceId.HasValue) await LockAsync(Root.Invoices, [invoiceId.Value], ct);",
+            "await LockAsync(Root.Payments, [paymentId], ct);",
+            "await LockAsync(Root.Services, Ids([sourceId ?? 0, targetId]), ct);", "RefreshCleanTracker();");
         var terminationLease = Method(leaseSource, "public async Task AcquireContractTerminationAsync", "private static void RequireCleanTracker");
         AssertOrdered(terminationLease, "var contractIds = Ids([contractId, targetContractId ?? 0])",
             "await LockAsync(Root.Contracts, contractIds", "var paymentRoots = await PaymentRootsForContractsAsync([], contractIds",
@@ -435,10 +459,13 @@ public partial class ProviderSpecificSqlTests
              """Root.Payments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Payments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Acts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Contracts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Contracts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
+             """Root.Services => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Services\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Clients => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Clients\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),""",
              """Root.Tasks => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),"""]);
-        originalKnownUpdates.UnionWith(financialGraphLocks.Where(statement => !statement.Contains("Root.Tasks", StringComparison.Ordinal)));
+        Assert.Equal(10, financialGraphLocks.Length);
+        originalKnownUpdates.UnionWith(financialGraphLocks.Where(statement => !statement.Contains("Root.Tasks", StringComparison.Ordinal)
+            && !statement.Contains("Root.Services", StringComparison.Ordinal)));
         var refundLeaseStart = leaseSource.IndexOf("public async Task AcquireTerminationRefundAsync(", StringComparison.Ordinal);
         Assert.True(refundLeaseStart >= 0);
         var refundLeaseEnd = leaseSource.IndexOf("public Task AcquireActRowsAsync", refundLeaseStart, StringComparison.Ordinal);
@@ -452,7 +479,7 @@ public partial class ProviderSpecificSqlTests
             "EnsureBound(result.Length)");
         Assert.Contains("if (count > MaximumRoots) throw new SourceGraphTooLargeException();", leaseSource, StringComparison.Ordinal);
         Assert.Equal(16, originalKnownUpdates.Count);
-        Assert.Equal(20, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(21, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
 
         var sellerSource = ReadSource("backend/Services/Companies/DocumentSellerLease.cs");
         var sellerBegin = Method(sellerSource, "private static async Task<DocumentSellerLease> BeginAsync", "public static void RequireCleanTracker");
@@ -832,13 +859,13 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Services/Companies/CompanyBankDocumentSelectionService.cs", documentBankSource, "ValidateAsync", documentBankStart, documentBankEnd,
             ["""var connections = await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"BankConnections\" WHERE \"Id\" = {source.BankConnectionId} AND \"LegalEntityId\" = {company.Id} FOR SHARE NOWAIT").ToArrayAsync(ct);""",
              """await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"MoneyAccounts\" WHERE \"BankConnectionAccountId\" = {binding.BankConnectionAccountId} AND \"CompanyId\" = {company.Id} ORDER BY \"Id\" FOR SHARE NOWAIT").ToArrayAsync(ct);"""], "FOR SHARE");
-        Assert.Equal(51, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(52, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(57, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(108, approved.Count);
+        Assert.Equal(109, approved.Count);
         ApproveSupplementarySqlLocks(root, ReadSource, approved);
-        Assert.Equal(113, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(114, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(244, approved.Count);
+        Assert.Equal(245, approved.Count);
 
         var actDeleteSource = ReadSource("backend/Controllers/ActsController.cs");
         var actDeleteStart = actDeleteSource.IndexOf("public async Task<IActionResult> Delete(", StringComparison.Ordinal);
@@ -853,6 +880,27 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(1, actDeleteMethod.Split("await new ActAnnualNumberingService(_db).LockAsync(ct);", StringSplitOptions.None).Length - 1);
         Approve("backend/Controllers/ActsController.cs", actDeleteSource, "Delete", actDeleteStart, actDeleteEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = {id} FOR UPDATE NOWAIT").ToArrayAsync(ct);"""]);
+
+        var importCore = Method(ReadSource("backend/Services/SpreadsheetImportService.Core.cs"),
+            "private async Task<SpreadsheetImportBatchDetailDto> ApplyCoreAsync(",
+            "private async Task<IReadOnlyCollection<SpreadsheetImportBatchSummaryDto>> GetBatchesCoreAsync(");
+        AssertOrdered(importCore, "await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);",
+            "var state = await LoadStateAsync(db, cancellationToken);", "foreach (var actDraft in selectedActDrafts)",
+            "await ApplyActAsync(db, batchId, actDraft, state, sellerSnapshotPolicy, cancellationToken);",
+            "await transaction.CommitAsync(cancellationToken);");
+        const string actImportPath = "backend/Services/SpreadsheetImportService.ApplyShared.cs";
+        var actImportSource = ReadSource(actImportPath);
+        var actImportStart = actImportSource.IndexOf("private async Task ApplyActAsync(", StringComparison.Ordinal);
+        var actImportEnd = actImportSource.IndexOf("private static async Task<Act> LoadActForSnapshotAsync(", actImportStart, StringComparison.Ordinal);
+        Assert.True(actImportStart >= 0 && actImportEnd > actImportStart);
+        const string actImportLock = """await db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = {existingActId} FOR UPDATE NOWAIT")""";
+        AssertOrdered(actImportSource[actImportStart..actImportEnd],
+            "var existingActId = FindExistingActStateItem(state, sourceKeys, clientId, out var matchError)?.ActId ?? 0;",
+            "if (existingActId > 0)", "if (db.Database.IsNpgsql())", actImportLock, ".ToArrayAsync(cancellationToken);",
+            "if (await HasActCorrectionAsync(db, existingActId, cancellationToken))",
+            "SpreadsheetImportOperationAction.Skipped", "await db.SaveChangesAsync(cancellationToken);", "return;",
+            "var act = existingActId > 0", "item.Id == existingActId", "ApplyActValues(act, draft,");
+        Approve(actImportPath, actImportSource, "ApplyActAsync", actImportStart, actImportEnd, [actImportLock]);
 
         var actRollbackSource = ReadSource("backend/Services/SpreadsheetImportService.Rollback.cs");
         var actRollbackStart = actRollbackSource.IndexOf("private async Task<bool> RollbackActAsync(", StringComparison.Ordinal);
@@ -926,21 +974,22 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Controllers/InvoicesController.cs", invoiceSource, "ValidateInvoiceActsAsync", validateActsStart, validateActsEnd,
             [""""await _db.Database.SqlQuery<int>($"""SELECT "Id" AS "Value" FROM "Acts" WHERE "Id" = ANY({actIds.ToArray()}) ORDER BY "Id" FOR UPDATE""")""""]);
 
-        Assert.Equal(119, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(121, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(131, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
-        Assert.Equal(250, approved.Count);
+        Assert.Equal(252, approved.Count);
 
         var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
         var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
         Assert.True(scheduleStart >= 0 && scheduleEnd > scheduleStart);
         AssertOrdered(taskSource[scheduleStart..scheduleEnd].ReplaceLineEndings("\n"), ".Take(500)",
-            "var updateTransaction = (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
+            "await using var updateTransaction = hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
             "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (updateTransaction is not null)", "if (_db.Database.IsNpgsql())",
             "ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))",
             ".Select(task => task.Id).ToListAsync(ct)", "if (ids.Count > 0)", "ANY({ids.ToArray()}) ORDER BY",
             "access = await GetTaskAccessAsync(ct)", "return Forbid();", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))",
             "if (becameCancelled)\n            {\n                AddCancellationHistory(entity, access, cancellation.Reason);\n                TaskBillingDefaults.Apply(entity, settings, now);\n            }",
-            "await _db.SaveChangesAsync(ct)", "await updateTransaction.CommitAsync(ct)");
+            "await _db.SaveChangesAsync(ct)", "await ReroutePendingDeadlinesAsync(",
+            "notifications.Where(item => item.AssigneeChanged)", "await updateTransaction.CommitAsync(ct)");
         Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTasks", scheduleStart, scheduleEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);"""]);
 
@@ -1018,10 +1067,10 @@ public partial class ProviderSpecificSqlTests
         Approve(chatPath, chatSource, "ReadCaseForPublicationAsync", chatStart, chatEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId.Value} FOR SHARE", ct);"""], "FOR SHARE");
 
-        Assert.Equal(124, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(126, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(133, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(258, approved.Count);
+        Assert.Equal(260, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.

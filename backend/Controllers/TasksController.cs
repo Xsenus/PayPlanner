@@ -5486,6 +5486,8 @@ public class TasksController : ControllerBase
         }
 
         var settings = await GetTaskJournalSettingsAsync(ct);
+        // Keep the request count even when PostgreSQL narrows the lock set to visible tasks.
+        var requested = ids.Count;
         await using var updateTransaction = hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
             : null;
@@ -5773,9 +5775,9 @@ public class TasksController : ControllerBase
         await DispatchDeadlineReviewersAsync(pendingDeadlineRequests, ct);
         return Ok(new
         {
-            requested = ids.Count,
+            requested,
             updated,
-            skipped = ids.Count - updated,
+            skipped = requested - updated,
             deadlineSkipped,
         });
     }

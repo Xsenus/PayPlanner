@@ -119,11 +119,17 @@ public class PaymentsV2Controller : ControllerBase
             sortBy,
             sortDir);
 
-        var pageRows = await query
+        var pagePayments = query
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .AsNoTracking()
-            .Select(payment => new
+            .AsNoTracking();
+        var pageRows = await (
+            from payment in pagePayments
+            join decision in PaymentServiceDecisions.LatestApproved(_db)
+                on new { payment.Id, payment.CreatedAt }
+                equals new { Id = decision.PaymentId, CreatedAt = decision.PaymentCreatedAt } into decisions
+            from correction in decisions.DefaultIfEmpty()
+            select new
             {
                 Item = new PaymentListItemDto
                 {
@@ -169,6 +175,12 @@ public class PaymentsV2Controller : ControllerBase
                     DealTypeId = payment.DealTypeId,
                     IncomeTypeId = payment.IncomeTypeId,
                     ServiceId = payment.ServiceId,
+                    ServiceCorrection = payment.DocumentKind == DocumentKind.Payment && correction != null
+                        && payment.ServiceId == correction.OriginalServiceId
+                        ? new ApprovedPaymentServiceDto(payment.Id, correction.Revision, correction.SourceServiceId,
+                            correction.SourceName, correction.TargetServiceId, correction.TargetName,
+                            DateTime.SpecifyKind(correction.DecidedAt!.Value, DateTimeKind.Utc))
+                        : null,
                     PaymentSourceId = payment.PaymentSourceId,
                     PaymentStatusId = payment.PaymentStatusId,
                     InvoiceId = payment.InvoiceId,
@@ -231,9 +243,6 @@ public class PaymentsV2Controller : ControllerBase
             .ToListAsync(ct);
         var items = pageRows.Select(row => row.Item).ToList();
         FillPaymentListCounterpartyNames(items);
-        var corrected = await PaymentServiceDecisions.ReadAsync(_db,
-            items.Where(p => p.DocumentKind == DocumentKind.Payment).Select(p => p.Id), ct);
-        foreach (var item in items) item.ServiceCorrection = corrected.GetValueOrDefault(item.Id);
         foreach (var row in pageRows.Where(row => row.Contractor is not null))
         {
             row.Item.ContractorUserId = row.Contractor!.UserId;

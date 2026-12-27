@@ -77,9 +77,10 @@ public partial class TasksControllerTests
         var notifications = new RecordingNotificationService { FailDurableDelivery = true };
         var controller = CreateController(db, notifications, current);
         var newDue = DateTime.UtcNow.Date.AddDays(5).AddHours(12);
-        var response = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest { Ids = [visible.Id, invalid.Id, hidden.Id], Status = "done", Priority = "urgent", AssigneeUserId = replacement.Id, DueAt = newDue }, CancellationToken.None);
+        var response = await controller.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest { Ids = [visible.Id, invalid.Id, hidden.Id, visible.Id, 0], Status = "done", Priority = "urgent", AssigneeUserId = replacement.Id, DueAt = newDue }, CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(response.Result);
         Assert.Equal(1, GetAnonymousInt(ok.Value, "updated"));
+        Assert.Equal(3, GetAnonymousInt(ok.Value, "requested"));
         Assert.Equal(2, GetAnonymousInt(ok.Value, "skipped"));
         db.ChangeTracker.Clear();
         var tasks = await db.TaskJournalItems.AsNoTracking().Where(item => item.Id == visible.Id || item.Id == invalid.Id || item.Id == hidden.Id).ToDictionaryAsync(item => item.Id);
