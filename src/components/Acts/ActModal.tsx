@@ -482,7 +482,8 @@ function normalizeActToForm(
     invoiceId: act.invoiceId ? String(act.invoiceId) : '',
     counterpartyInn: act.counterpartyInn ?? '',
     status: act.status,
-    workflowStatus: act.workflowStatus ?? 'Draft',
+    workflowStatus: act.originalActId && (act.workflowStatus === 'NeedsCorrection' || act.workflowStatus === 'ApprovalRejected')
+      ? 'Draft' : act.workflowStatus ?? 'Draft',
     clientId: act.legalEntityId ? '' : act.clientId ? String(act.clientId) : defaultClientId ? String(defaultClientId) : '',
     legalEntityId: act.legalEntityId ? String(act.legalEntityId) : '',
     responsibleId: act.responsibleId
@@ -959,15 +960,15 @@ export function ActModal({
       return [];
     }
 
-    const currentActId = currentAct?.id ?? null;
+    const currentFamilyId = currentAct?.originalActId ?? currentAct?.id;
     const usedByOtherActs = new Map<string, number>();
 
     (effectiveInvoiceDetails?.acts ?? []).forEach((invoiceAct) => {
-      if (invoiceAct.status === 'Terminated') {
+      if (invoiceAct.status === 'Terminated' || invoiceAct.countsTowardInvoice === false) {
         return;
       }
 
-      if (currentActId && invoiceAct.id === currentActId) {
+      if (currentFamilyId && (invoiceAct.originalActId ?? invoiceAct.id) === currentFamilyId) {
         return;
       }
 
@@ -1002,7 +1003,7 @@ export function ActModal({
         };
       })
       .sort((left, right) => left.sortOrder - right.sortOrder);
-  }, [currentAct?.id, effectiveInvoiceDetails]);
+  }, [currentAct?.id, currentAct?.originalActId, effectiveInvoiceDetails]);
 
   const hasRestoredSelection = !isEdit && Boolean(restoredCreateCommand?.invoiceId && restoredCreateCommand.invoiceId === linkedInvoiceId);
   const currentActLineQuantities = useMemo(() => sumLineItemQuantities(hasRestoredSelection ? restoredCreateCommand?.lineItems : currentAct?.lineItems),
@@ -1508,7 +1509,7 @@ export function ActModal({
         return;
       }
 
-      creationMode = allAvailableSelected ? 'Full' : 'Partial';
+      creationMode = allAvailableSelected && !currentAct?.originalActId ? 'Full' : 'Partial';
       amount = computedAmount;
     } else {
       creationMode = 'Manual';
@@ -1751,6 +1752,7 @@ export function ActModal({
                   <span className="font-medium text-slate-700">Статус документа</span>
                   <SystemSelect
                     value={form.workflowStatus}
+                    disabled={Boolean(currentAct?.originalActId)}
                     onChange={handleChange('workflowStatus')}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   >
@@ -1760,6 +1762,9 @@ export function ActModal({
                       </option>
                     ))}
                   </SystemSelect>
+                  {currentAct?.originalActId && (
+                    <span className="text-xs text-slate-600">Сохраните черновик и отправьте его на согласование из карточки акта. До согласования остаток услуг не изменится.</span>
+                  )}
                 </label>
 
                 <label className="flex flex-col gap-1 text-sm">

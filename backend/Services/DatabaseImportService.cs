@@ -16,6 +16,9 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
 {
     private sealed class ImportMaps
     {
+        public HashSet<int> ReviewedPayments { get; } = [];
+        public HashSet<int> ReviewedContracts { get; } = [];
+        public HashSet<int> ReviewedInvoices { get; } = [];
         public Dictionary<int, int> Roles { get; } = [];
         public Dictionary<(string Table, int Id), string?> SellerPolicies { get; } = [];
         public Dictionary<(string Table, int Id), SellerImportState> SellerHistory { get; } = [];
@@ -126,6 +129,16 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
         await using var importTransaction = await target.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
         // Inspect both sides before the first write. Ambiguous historical links need a separate repair.
         await InspectSourceSellerStateAsync(source, maps, cancellationToken);
+        var historyProblem = await CheckActImportAsync(source, target, maps, cancellationToken)
+            ?? await CheckPaymentReviewImportAsync(source, target, maps, cancellationToken);
+        if (historyProblem is { } problem)
+        {
+            result.Tables.Add(problem);
+            result.TablesWithErrors = 1;
+            result.FinishedAt = DateTime.UtcNow;
+            await importTransaction.RollbackAsync(cancellationToken);
+            return result;
+        }
         await PlanSellerHistoryAsync(source, target, maps, cancellationToken);
         var invoiceKeys = await BuildSafeInvoiceImportKeysAsync(source, target, cancellationToken);
         await InspectTargetSellerStateAsync(source, target, invoiceKeys, maps, cancellationToken);
@@ -322,12 +335,12 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
         await RunTableAsync(result, target, "Contracts", "Договоры", table =>
             ImportEntitiesAsync(source, target, table, ctx => ctx.Contracts.AsNoTracking(), ctx => ctx.Contracts,
                 x => x.Id, x => x.Id, BuildContractKey, BuildContractKey,
-                (sourceItem, targetItem) => CopyContract(sourceItem, targetItem, maps), maps.Contracts, cancellationToken));
+                (sourceItem, targetItem) => CopyContract(sourceItem, targetItem, maps), maps.Contracts, cancellationToken, reviewedTargetIds: maps.ReviewedContracts));
 
         await RunTableAsync(result, target, "Invoices", "Канонические счета", table =>
             ImportEntitiesAsync(source, target, table, ctx => ctx.Invoices.AsNoTracking(), ctx => ctx.Invoices,
                 x => x.Id, x => x.Id, x => invoiceKeys.Source[x.Id], x => invoiceKeys.Target.GetValueOrDefault(x.Id, string.Empty),
-                CopyInvoice, maps.Invoices, cancellationToken));
+                CopyInvoice, maps.Invoices, cancellationToken, reviewedTargetIds: maps.ReviewedInvoices));
 
         await RunTableAsync(result, target, "Payments", "Платежи", table =>
             ImportEntitiesAsync(source, target, table, ctx => ctx.Payments.AsNoTracking(), ctx => ctx.Payments,
@@ -335,7 +348,7 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
                 x => BuildPaymentKey(x, maps),
                 BuildTargetPaymentKey,
                 (sourceItem, targetItem) => CopyPayment(sourceItem, targetItem, maps),
-                maps.Payments, cancellationToken));
+                maps.Payments, cancellationToken, reviewedTargetIds: maps.ReviewedPayments));
 
         await RunTableAsync(result, target, "PaymentResponsibles", "Ответственные по счетам", table =>
             ImportRelationsAsync(source, target, table, ctx => ctx.PaymentResponsibles.AsNoTracking(), ctx => ctx.PaymentResponsibles.AsNoTracking(),
@@ -566,6 +579,53 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
         }
     }
 
+    private static async Task<DatabaseImportTableResultDto?> CheckPaymentReviewImportAsync(
+        PaymentContext source, PaymentContext target, ImportMaps maps, CancellationToken ct)
+    {
+        var serviceColumns = await GetSqliteTableColumnsAsync(source.Database.GetDbConnection(), "InvoiceServiceChanges", ct);
+        if (serviceColumns.Count > 0 && await source.InvoiceServiceChanges.AsNoTracking().AnyAsync(ct))
+            return new DatabaseImportTableResultDto
+            {
+                Table = "InvoiceServiceChanges",
+                DisplayName = "Заявки на замену услуг",
+                SourceRows = await source.InvoiceServiceChanges.CountAsync(ct),
+                Errors = 1,
+                Message = "Импорт остановлен. Документы нужно перенести вместе с историей согласования замены услуг."
+            };
+
+        var changes = target.InvoiceServiceChanges.AsNoTracking().Select(r => new { r.InvoicePaymentId, r.InvoiceId }).Distinct();
+        await foreach (var row in changes.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            maps.ReviewedPayments.Add(row.InvoicePaymentId);
+            maps.ReviewedInvoices.Add(row.InvoiceId);
+        }
+
+        // Older SQLite files lack this table. A populated one needs an explicit history migration.
+        var columns = await GetSqliteTableColumnsAsync(source.Database.GetDbConnection(), "PaymentContractCorrections", ct);
+        if (columns.Count > 0 && await source.PaymentContractCorrections.AsNoTracking().AnyAsync(ct))
+            return new DatabaseImportTableResultDto
+            {
+                Table = "PaymentContractCorrections",
+                DisplayName = "Заявки на замену договора платежа",
+                SourceRows = await source.PaymentContractCorrections.CountAsync(ct),
+                Errors = 1,
+                Message = "Импорт остановлен. Историю согласования договоров платежей нельзя перенести по отдельным таблицам. Данные не изменены."
+            };
+
+        // Match protected rows by their actual destination IDs after foreign keys have been mapped.
+        var protectedRows = target.PaymentContractCorrections.AsNoTracking()
+            .Select(r => new { r.PaymentId, r.InvoicePaymentId, r.InvoiceId, r.SourceContractId, r.TargetContractId }).Distinct();
+        await foreach (var row in protectedRows.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            maps.ReviewedPayments.Add(row.PaymentId);
+            maps.ReviewedPayments.Add(row.InvoicePaymentId);
+            maps.ReviewedInvoices.Add(row.InvoiceId);
+            if (row.SourceContractId is int original) maps.ReviewedContracts.Add(original);
+            maps.ReviewedContracts.Add(row.TargetContractId);
+        }
+        return null;
+    }
+
     private async Task ImportUsersAsync(
         PaymentContext source,
         PaymentContext target,
@@ -754,7 +814,8 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
         Dictionary<int, int> importedIdMap,
         CancellationToken cancellationToken,
         IReadOnlySet<string>? preservedTargetKeys = null,
-        string? preservedTargetKeyPrefix = null)
+        string? preservedTargetKeyPrefix = null,
+        IReadOnlySet<int>? reviewedTargetIds = null)
         where T : class, new()
     {
         var sourceItems = await sourceQuery(source).ToListAsync(cancellationToken);
@@ -787,8 +848,10 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
 
             if (existingByKey.TryGetValue(key, out var existing))
             {
-                copyAction(sourceItem, existing);
                 var targetId = targetIdSelector(existing);
+                if (targetId > 0 && reviewedTargetIds?.Contains(targetId) == true)
+                    throw new InvalidOperationException("Документ связан с историей согласования изменений. Перезапись при импорте запрещена.");
+                copyAction(sourceItem, existing);
                 if (targetId > 0)
                 {
                     importedIdMap[sourceIdSelector(sourceItem)] = targetId;

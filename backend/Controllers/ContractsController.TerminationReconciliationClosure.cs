@@ -41,7 +41,8 @@ public partial class ContractsController
                 message = readiness.SignatureExceptionId.HasValue
                 ? SignatureExceptionFileRequired : SignedTerminationActUnavailable
             });
-        return Ok(new ContractTerminationReconciliationReadinessDto(readiness.VersionId, readiness.SignatureExceptionId));
+        return Ok(new ContractTerminationReconciliationReadinessDto(readiness.VersionId, readiness.SignatureExceptionId,
+            readiness.InstallmentDebtConfirmed));
     }
 
     private async Task<ActionResult<TerminationReadinessProof>> ReadCurrentTerminationReadinessAsync(int id, Guid draftId, Guid draftVersion,
@@ -70,19 +71,25 @@ public partial class ContractsController
                 ? SignatureExceptionFileRequired : SignedTerminationActUnavailable
             });
             var work = ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson);
-            if (work?.Result.Difference > 0m
-                && await CheckTerminationDebtDispositionAsync(contract, work, act, proof,
-                    await ReadTerminationReversalsAsync(contract, ct), ct) is { } debtError)
-                return debtError;
+            var installmentDebtConfirmed = false;
+            if (work?.Result is { Difference: > 0m, ConfirmedAtUtc: not null })
+            {
+                var reversals = await ReadTerminationReversalsAsync(contract, ct);
+                if (await CheckTerminationDebtDispositionAsync(contract, draft, work, act, proof, reversals, ct) is { } debtError)
+                    return debtError;
+                // Only the decision bound to this draft, signed act and current payment schedule may unlock the form.
+                installmentDebtConfirmed = HasOutstandingTerminationInstallments(contract, reversals);
+            }
 
             if (await CheckTerminationOverpaymentAsync(contract, draft, work, act, proof, preparation, post: false, ct) is { } refundError)
                 return refundError;
             await lease.CommitAsync(ct);
-            return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId);
+            return new TerminationReadinessProof(act.VersionId, act.Fingerprint, proof, act.SignatureExceptionId, installmentDebtConfirmed);
         }, ct);
     }
 
-    private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof, Guid? SignatureExceptionId = null);
+    private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof,
+        Guid? SignatureExceptionId = null, bool InstallmentDebtConfirmed = false);
 
     private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentTerminationClosingActAsync(
         Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct)

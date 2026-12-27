@@ -640,9 +640,10 @@ public class TasksController : ControllerBase
         }
         if (!TaskBillingDefaults.IsValidSetting(request.CourtHearingBillingClassification)
             || !TaskBillingDefaults.IsValidSetting(request.CourtAttendanceBillingClassification)
+            || !TaskBillingDefaults.IsValidSetting(request.CaseFinalReportBillingClassification)
             || !TaskBillingDefaults.IsValidSetting(request.CancelledTaskBillingClassification))
         {
-            return BadRequest(new { message = "Для заседаний и отменённых задач укажите платный или внутренний учёт." });
+            return BadRequest(new { message = "Для заседаний, итоговых отчётов и отменённых задач укажите платный или внутренний учёт." });
         }
         var now = DateTime.UtcNow;
         var inactivityDays = Math.Clamp(request.CaseInactivityDays, 1, 365);
@@ -834,6 +835,8 @@ public class TasksController : ControllerBase
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtHearingKey, request.CourtHearingBillingClassification, now, ct);
         if (request.CourtAttendanceBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CourtAttendanceKey, request.CourtAttendanceBillingClassification, now, ct);
+        if (request.CaseFinalReportBillingClassification is not null)
+            await UpsertSystemSettingAsync(TaskBillingDefaults.CaseFinalReportKey, request.CaseFinalReportBillingClassification, now, ct);
         if (request.CancelledTaskBillingClassification is not null)
             await UpsertSystemSettingAsync(TaskBillingDefaults.CancelledKey, request.CancelledTaskBillingClassification, now, ct);
         await UpsertSystemSettingAsync(RestrictExecutorEditingSettingKey, request.RestrictExecutorEditing ? "true" : "false", now, ct);
@@ -3061,11 +3064,9 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
-        var exists = await BuildVisibleTasksQuery(access).AnyAsync(item => item.Id == id, ct);
-        if (!exists)
-        {
-            return NotFound();
-        }
+        var actual = await BuildVisibleTaskBaseQuery(access).Where(item => item.Id == id)
+            .Select(item => (DateTime?)item.DueAt).SingleOrDefaultAsync(ct);
+        if (actual is null) return NotFound();
 
         var requests = await _db.TaskJournalDeadlineChangeRequests
             .AsNoTracking().Include(item => item.CreatedComment)
@@ -3075,7 +3076,7 @@ public class TasksController : ControllerBase
             .ThenByDescending(item => item.Id)
             .ToListAsync(ct);
 
-        return Ok(requests.Select(MapDeadlineChangeRequest).ToList());
+        return Ok(await ReadDeadlineListAsync(requests, actual.Value, access, ct));
     }
 
     [HttpGet("{id:int}/deadline-change-requests/{requestId:int}")]
@@ -3101,9 +3102,120 @@ public class TasksController : ControllerBase
             .Where(item => item.Id == requestId
                 && item.TaskJournalItemId == id
                 && visibleTasks.Any(task => task.Id == item.TaskJournalItemId))
+            .Select(item => new { Request = item, ActualDueAt = item.TaskJournalItem.DueAt })
             .FirstOrDefaultAsync(ct);
 
-        return request is null ? NotFound() : Ok(MapDeadlineChangeRequest(request));
+        if (request is null) return NotFound();
+        return Ok(await ReadDeadlineDetailsAsync(request.Request, request.ActualDueAt, access, ct));
+    }
+
+    private async Task<bool> IsApprovedDeadlineAdminAsync(TaskAccess access, CancellationToken ct)
+        => access.IsAdmin && (await TaskDeadlinePolicy.ResolveTaskAccessAsync(_db, access.UserId, ct))?.Visibility.IsAdmin == true;
+
+    // Retire only orphaned requests whose exact requested date is already in effect.
+    [HttpPost("{id:int}/deadline-change-requests/{requestId:int}/supersede")]
+    public async Task<ActionResult<TaskJournalDeadlineChangeRequestDto>> SupersedeAppliedDeadlineRequest(
+        int id, int requestId, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!access.IsAdmin) return Forbid();
+        if (!await BuildVisibleTaskBaseQuery(access).AnyAsync(item => item.Id == id, ct)) return NotFound();
+
+        await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(_db, access.UserId, id, ct);
+        if (lease is null) return StatusCode(423, new { message = "Задача изменяется. Повторите действие." });
+        access = await GetTaskAccessAsync(ct);
+        if (access is null || !await IsApprovedDeadlineAdminAsync(access, ct)) return Forbid();
+        var task = await BuildVisibleTaskBaseQuery(access).AsNoTracking().Include(item => item.Participants)
+            .SingleOrDefaultAsync(item => item.Id == id, ct);
+        if (task is null) return NotFound();
+        var pending = await _db.TaskJournalDeadlineChangeRequests.Include(item => item.CreatedComment)
+            .SingleOrDefaultAsync(item => item.Id == requestId && item.TaskJournalItemId == id, ct);
+        if (pending is null) return NotFound();
+        // A stale tracked entity must not undo a concurrent assignment or decision.
+        await _db.Entry(pending).ReloadAsync(ct);
+        if (_db.Entry(pending).State == EntityState.Detached || pending.TaskJournalItemId != id
+            || !IsAppliedOrphan(pending, task.DueAt))
+            return Conflict(new { message = "Состояние запроса изменилось. Обновите задачу." });
+        var policy = await TaskDeadlinePolicy.ReadAsync(_db, ct);
+        if (await policy.ResolveReviewerAsync(_db, task, ct, pending.RequestedByUserId) is not null)
+            return Conflict(new { message = "У запроса появился согласующий. Обновите задачу." });
+
+        MarkDeadlineRequestSuperseded(pending, DateTime.UtcNow);
+        _db.TaskJournalComments.Add(CreateTaskComment(id, access, "system",
+            $"Запрос №{pending.Id} снят как устаревший. Запрошенный срок уже установлен. Срок задачи не менялся, решение по запросу не принималось.",
+            JsonSerializer.Serialize(new
+            {
+                type = "deadlineChangeSuperseded",
+                deadlineChangeRequestId = requestId,
+                actorUserId = access.UserId,
+                previousDueAt = ToIso(pending.CurrentDueAt),
+                currentDueAt = ToIso(task.DueAt),
+                requestedDueAt = ToIso(pending.RequestedDueAt)
+            }, JsonOptions)));
+        try { await _db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "Запрос переноса срока уже обработан. Обновите задачу." });
+        }
+        await lease.CommitAsync(ct);
+        await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+        return Ok(await ReadDeadlineDetailsAsync(pending, task.DueAt, access, ct));
+    }
+
+    private static bool IsAppliedOrphan(TaskJournalDeadlineChangeRequest request, DateTime actual)
+        => request.Status == "pending" && request.ReviewerUserId is null
+            && request.DecidedAt is null && request.DecidedByUserId is null && request.DecisionDueAt is null
+            && request.DecisionCommentId is null && request.DecisionComment is null
+            && request.CurrentDueAt != actual && request.RequestedDueAt == actual
+            && request.CreatedComment is { Kind: "system" } comment && comment.TaskJournalItemId == request.TaskJournalItemId
+            && comment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker, StringComparison.Ordinal);
+
+    private async Task<TaskJournalDeadlineChangeRequestDto> ReadDeadlineDetailsAsync(
+        TaskJournalDeadlineChangeRequest request, DateTime actual, TaskAccess access, CancellationToken ct)
+        => (await ReadDeadlineListAsync([request], actual, access, ct)).Single();
+
+    private async Task<List<TaskJournalDeadlineChangeRequestDto>> ReadDeadlineListAsync(
+        IReadOnlyList<TaskJournalDeadlineChangeRequest> requests, DateTime actual, TaskAccess access, CancellationToken ct)
+    {
+        var details = requests.Select(MapDeadlineChangeRequest).ToList();
+        foreach (var item in details) item.ActualDueAt = ToIso(actual);
+        if (!details.Any(item => item.Status == "pending")) return details;
+
+        // A notification can outlive a change of assignees, access or policy. Resolve the
+        // current route for this task without changing its stored assignments or history.
+        var policy = await TaskDeadlinePolicy.ReadAsync(_db, ct);
+        var active = details.Where(item => item.Status == "pending" && (policy.Restrict || item.RequiresIndependentReviewer)).ToArray();
+        if (active.Length == 0) return details;
+        foreach (var item in active)
+        {
+            item.RequiresIndependentReviewer = true;
+            item.ReviewerUserId = null;
+            item.ReviewerName = string.Empty;
+        }
+        var taskId = active[0].TaskJournalItemId;
+        var task = await BuildVisibleTaskBaseQuery(access).AsNoTracking().Include(item => item.Participants)
+            .SingleOrDefaultAsync(item => item.Id == taskId, ct);
+        if (task is null || task.DueAt != actual) return details;
+
+        var routes = await policy.ResolveReviewersAsync(_db,
+            active.Select(item => (item.Id, task, item.RequestedByUserId)).ToArray(), ct);
+        var originals = requests.ToDictionary(item => item.Id);
+        bool? admin = null;
+        foreach (var item in active)
+        {
+            if (routes.TryGetValue(item.Id, out var reviewer))
+            {
+                item.ReviewerUserId = reviewer.Id;
+                item.ReviewerName = reviewer.Name;
+            }
+            else if (IsAppliedOrphan(originals[item.Id], actual))
+            {
+                admin ??= await IsApprovedDeadlineAdminAsync(access, ct);
+                item.CanSupersedeAppliedRequest = admin.Value;
+            }
+        }
+        return details;
     }
 
     [HttpPost("{id:int}/deadline-change-requests/{requestId:int}/approve")]
@@ -4812,37 +4924,8 @@ public class TasksController : ControllerBase
             entity.Participants.Add(participant);
         }
 
-        List<TaskJournalDeadlineChangeRequest> pendingDeadlineRequests = [];
         if (move == TaskDeadlinePolicy.MovePermission.OtherAuthorException && requestDueAt != previousDueAt)
             await SupersedeDeadlineRequestsAsync(new() { [id] = (previousDueAt, requestDueAt) }, access, updatedAt, ct);
-        else if (authorChanged || settings.RestrictExecutorDeadlineChanges && !originalExecutorIds.SetEquals(requestedExecutorIds))
-        {
-            pendingDeadlineRequests = await _db.TaskJournalDeadlineChangeRequests
-                .Where(item => item.TaskJournalItemId == entity.Id && item.Status == "pending")
-                .ToListAsync(ct);
-            foreach (var deadlineRequest in pendingDeadlineRequests)
-            {
-                var reviewer = settings.RestrictExecutorDeadlineChanges
-                    ? await new TaskDeadlinePolicy(true, settings.AllowExecutorDeadlineChangeRequests, settings.DeadlineChangeReviewerUserId)
-                        .ResolveReviewerAsync(_db, entity, ct, deadlineRequest.RequestedByUserId)
-                    : null;
-                var reviewerId = settings.RestrictExecutorDeadlineChanges ? reviewer?.Id : nextAuthorUserId;
-                if (deadlineRequest.ReviewerUserId == reviewerId) continue;
-                deadlineRequest.ReviewerUserId = reviewerId;
-                deadlineRequest.ReviewerName = settings.RestrictExecutorDeadlineChanges ? reviewer?.Name ?? string.Empty : nextAuthorName;
-                deadlineRequest.UpdatedAt = updatedAt;
-                deadlineRequest.ReviewerDispatchPending = true;
-                deadlineRequest.ReviewerDispatchLeaseToken = null;
-                deadlineRequest.ReviewerDispatchLeaseUntil = null;
-                deadlineRequest.ReviewerDispatchAttempts = 0;
-                // A concurrent delivery claim may have changed these columns after the read.
-                var deadlineEntry = _db.Entry(deadlineRequest);
-                deadlineEntry.Property(item => item.ReviewerDispatchPending).IsModified = true;
-                deadlineEntry.Property(item => item.ReviewerDispatchLeaseToken).IsModified = true;
-                deadlineEntry.Property(item => item.ReviewerDispatchLeaseUntil).IsModified = true;
-                deadlineEntry.Property(item => item.ReviewerDispatchAttempts).IsModified = true;
-            }
-        }
 
         if (changeLabels.Count > 0)
         {
@@ -4905,6 +4988,9 @@ public class TasksController : ControllerBase
             _db.TaskStatusNotificationOutboxes.Add(statusNotification);
         }
         await _db.SaveChangesAsync(ct);
+        var pendingDeadlineRequests = authorChanged || !originalExecutorIds.SetEquals(requestedExecutorIds)
+            ? await ReroutePendingDeadlinesAsync([entity], deadlinePolicy, authorChanged, updatedAt, ct)
+            : [];
         await updateTransaction.CommitAsync(ct);
         await updateTransaction.DisposeAsync();
         await TaskChatMembership.SynchronizeExistingAsync(_db, [entity], ct);
@@ -4936,17 +5022,6 @@ public class TasksController : ControllerBase
         await NotifyTaskScheduleConflictIfNeededAsync(entity, access, ct);
         await SafeSyncExternalCalendarTaskAsync(entity.Id, ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
-        // A failed delivery can leave tracked notification entities; do not perform more writes with this context afterward.
-        var reviewerDispatch = new TaskDeadlineReviewerDispatchProcessor(_db, _notificationService, logger: _reviewerDispatchLogger);
-        foreach (var pendingDeadlineRequest in pendingDeadlineRequests)
-        {
-            try { await reviewerDispatch.ProcessAsync(pendingDeadlineRequest.Id, ct); }
-            catch (Exception error) when (error is not OperationCanceledException)
-            {
-                _reviewerDispatchLogger?.LogWarning(error, "Deadline reviewer notification for request {RequestId} remains queued.", pendingDeadlineRequest.Id);
-            }
-            await _db.Entry(pendingDeadlineRequest).ReloadAsync(ct);
-        }
         if (statusNotification is not null && _notificationService is IDurableTaskStatusNotificationService durableNotifications)
         {
             try
@@ -4959,6 +5034,7 @@ public class TasksController : ControllerBase
                 _statusDispatchLogger?.LogWarning(error, "Task status notification event {EventId} remains queued.", statusNotification.Id);
             }
         }
+        await DispatchDeadlineReviewersAsync(pendingDeadlineRequests, ct);
         return Ok(Map(entity, binding, completionApprovalRequired:
             IsCompletionApprovalRequired(settings, CompletionAssigneeIds(entity))));
     }
@@ -5410,7 +5486,7 @@ public class TasksController : ControllerBase
         }
 
         var settings = await GetTaskJournalSettingsAsync(ct);
-        await using var updateTransaction = (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
+        await using var updateTransaction = hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
             : null;
         if (updateTransaction is not null)
@@ -5627,6 +5703,9 @@ public class TasksController : ControllerBase
         if (otherAuthorMoves.Count > 0)
             await SupersedeDeadlineRequestsAsync(otherAuthorMoves, access, now, ct);
         await _db.SaveChangesAsync(ct);
+        var pendingDeadlineRequests = await ReroutePendingDeadlinesAsync(
+            notifications.Where(item => item.AssigneeChanged).Select(item => item.Task).ToList(),
+            deadlinePolicy, authorChanged: false, now, ct);
         if (updateTransaction is not null)
         {
             await updateTransaction.CommitAsync(ct);
@@ -5691,6 +5770,7 @@ public class TasksController : ControllerBase
             await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
         }
 
+        await DispatchDeadlineReviewersAsync(pendingDeadlineRequests, ct);
         return Ok(new
         {
             requested = ids.Count,
@@ -7673,6 +7753,7 @@ public class TasksController : ControllerBase
                 item.Key == RequireContractOnCreationKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
                 item.Key == TaskBillingDefaults.CourtAttendanceKey ||
+                item.Key == TaskBillingDefaults.CaseFinalReportKey ||
                 item.Key == TaskBillingDefaults.CancelledKey ||
                 item.Key == ApprovalQuickActionModeSettingKey ||
                 item.Key == TaskStickerStylesSettingKey ||
@@ -7768,6 +7849,7 @@ public class TasksController : ControllerBase
             RequireContractOnTaskCreation = ParseBoolSetting(settings.GetValueOrDefault(RequireContractOnCreationKey), true),
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
             CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
+            CaseFinalReportBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CaseFinalReportKey)),
             CancelledTaskBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CancelledKey)),
             ApprovalQuickActionMode = NormalizeApprovalQuickActionMode(settings.GetValueOrDefault(ApprovalQuickActionModeSettingKey)),
             CaseInactivityAutomationEnabled = ParseBoolSetting(settings.GetValueOrDefault(CaseInactivityAutomationEnabledSettingKey), true),
@@ -10322,6 +10404,80 @@ public class TasksController : ControllerBase
         return null;
     }
 
+    private void MarkDeadlineRequestSuperseded(TaskJournalDeadlineChangeRequest request, DateTime now)
+    {
+        request.Status = "superseded";
+        request.UpdatedAt = now;
+        request.ReviewerDispatchPending = false;
+        request.ReviewerDispatchLeaseToken = null;
+        request.ReviewerDispatchLeaseUntil = null;
+        var entry = _db.Entry(request);
+        entry.Property(item => item.ReviewerDispatchPending).IsModified = true;
+        entry.Property(item => item.ReviewerDispatchLeaseToken).IsModified = true;
+        entry.Property(item => item.ReviewerDispatchLeaseUntil).IsModified = true;
+    }
+
+    // Task visibility reads persisted participants. Run after saving them, while holding the task locks.
+    private async Task<List<TaskJournalDeadlineChangeRequest>> ReroutePendingDeadlinesAsync(
+        IReadOnlyList<TaskJournalItem> tasks, TaskDeadlinePolicy policy, bool authorChanged, DateTime updatedAt, CancellationToken ct)
+    {
+        if (tasks.Count == 0) return [];
+        var byId = tasks.ToDictionary(task => task.Id);
+        var ids = byId.Keys.ToArray();
+        var pending = await _db.TaskJournalDeadlineChangeRequests
+            .Where(item => ids.Contains(item.TaskJournalItemId) && item.Status == "pending")
+            .Select(item => new
+            {
+                Request = item,
+                Protected = item.CreatedComment != null && item.CreatedComment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker),
+            })
+            .ToListAsync(ct);
+        var reviewers = await policy.ResolveReviewersAsync(_db, pending
+            .Where(item => policy.Restrict || item.Protected)
+            .Select(item => (item.Request.Id, byId[item.Request.TaskJournalItemId], item.Request.RequestedByUserId))
+            .ToList(), ct);
+        var changed = new List<TaskJournalDeadlineChangeRequest>();
+        foreach (var item in pending)
+        {
+            var independent = policy.Restrict || item.Protected;
+            if (!independent && !authorChanged) continue;
+            var deadlineRequest = item.Request;
+            var task = byId[deadlineRequest.TaskJournalItemId];
+            var reviewer = reviewers.GetValueOrDefault(deadlineRequest.Id);
+            var reviewerId = independent ? reviewer?.Id : task.AuthorUserId;
+            if (deadlineRequest.ReviewerUserId == reviewerId) continue;
+            deadlineRequest.ReviewerUserId = reviewerId;
+            deadlineRequest.ReviewerName = independent ? reviewer?.Name ?? string.Empty : task.AuthorName;
+            deadlineRequest.UpdatedAt = TaskDeadlinePolicy.NextReviewerAssignmentTime(deadlineRequest.UpdatedAt, updatedAt);
+            deadlineRequest.ReviewerDispatchPending = reviewerId.HasValue;
+            deadlineRequest.ReviewerDispatchLeaseToken = null;
+            deadlineRequest.ReviewerDispatchLeaseUntil = null;
+            deadlineRequest.ReviewerDispatchAttempts = 0;
+            // A concurrent delivery claim may have changed these columns after the read.
+            var deadlineEntry = _db.Entry(deadlineRequest);
+            deadlineEntry.Property(item => item.ReviewerDispatchPending).IsModified = true;
+            deadlineEntry.Property(item => item.ReviewerDispatchLeaseToken).IsModified = true;
+            deadlineEntry.Property(item => item.ReviewerDispatchLeaseUntil).IsModified = true;
+            deadlineEntry.Property(item => item.ReviewerDispatchAttempts).IsModified = true;
+            changed.Add(deadlineRequest);
+        }
+        if (changed.Count > 0) await _db.SaveChangesAsync(ct);
+        return changed;
+    }
+
+    private async Task DispatchDeadlineReviewersAsync(List<TaskJournalDeadlineChangeRequest> pendingDeadlineRequests, CancellationToken ct)
+    {
+        // Batch delivery belongs to the durable worker, which clears its context between attempts.
+        if (pendingDeadlineRequests is not [{ ReviewerDispatchPending: true } pending]) return;
+        var reviewerDispatch = new TaskDeadlineReviewerDispatchProcessor(_db, _notificationService, logger: _reviewerDispatchLogger);
+        try { await reviewerDispatch.ProcessAsync(pending.Id, ct); }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            _reviewerDispatchLogger?.LogWarning(error, "Deadline reviewer notification for request {RequestId} remains queued.", pending.Id);
+        }
+        await _db.Entry(pending).ReloadAsync(ct);
+    }
+
     // Вызывается только для фактических переносов по новому исключению. Карточка, статус и пакет
     // уже заблокировали задачи в транзакции. Возврат прежней даты не должен оживлять старый запрос.
     private async Task SupersedeDeadlineRequestsAsync(
@@ -10335,15 +10491,7 @@ public class TasksController : ControllerBase
         {
             var (previous, current) = moves[request.TaskJournalItemId];
             // Status — токен конкурентности. Не записываем согласие/отказ от имени согласующего.
-            request.Status = "superseded";
-            request.UpdatedAt = now;
-            request.ReviewerDispatchPending = false;
-            request.ReviewerDispatchLeaseToken = null;
-            request.ReviewerDispatchLeaseUntil = null;
-            var entry = _db.Entry(request);
-            entry.Property(item => item.ReviewerDispatchPending).IsModified = true;
-            entry.Property(item => item.ReviewerDispatchLeaseToken).IsModified = true;
-            entry.Property(item => item.ReviewerDispatchLeaseUntil).IsModified = true;
+            MarkDeadlineRequestSuperseded(request, now);
             _db.TaskJournalComments.Add(CreateTaskComment(request.TaskJournalItemId, access, "system",
                 $"Запрос №{request.Id} заменён: администратор-исполнитель изменил срок напрямую с {FormatHistoryDateTime(previous)} на {FormatHistoryDateTime(current)}. Решение по запросу не принималось.",
                 JsonSerializer.Serialize(new

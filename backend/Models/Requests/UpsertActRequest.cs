@@ -43,7 +43,18 @@ public class UpsertActRequest
 
     public int? LegalEntityId { get; set; }
 
-    public int? ContractId { get; set; }
+    // The act editor does not send a contract selection. Only an explicit null clears it.
+    private int? _contractId;
+    internal bool ContractIdSpecified { get; private set; }
+    public int? ContractId
+    {
+        get => _contractId;
+        set
+        {
+            _contractId = value;
+            ContractIdSpecified = true;
+        }
+    }
 
     public int? ResponsibleId { get; set; }
 

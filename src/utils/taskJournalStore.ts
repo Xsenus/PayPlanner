@@ -190,6 +190,8 @@ export type TaskJournalDeadlineChangeRequestStatus = 'pending' | 'approved' | 'r
 export interface TaskJournalDeadlineChangeRequest {
   id: number;
   requiresIndependentReviewer?: boolean;
+  actualDueAt?: string | null;
+  canSupersedeAppliedRequest?: boolean;
   taskJournalItemId: number;
   requestedByUserId?: number | null;
   requestedByName: string;
@@ -372,6 +374,7 @@ export interface TaskJournalBulkUpdateResult {
 
 const STORAGE_KEY = 'pp.task_journal.items.v1';
 export const TASK_JOURNAL_EVENT = 'pp.task_journal.changed';
+export const DEADLINE_REVIEWER_UNAVAILABLE_HINT = 'Нет независимого согласующего. Попросите администратора проверить поле «Руководитель по переносам» в настройках журнала задач. Нужен сотрудник с доступом к задаче, который не выполняет её и не запрашивал перенос.';
 
 const now = () => new Date().toISOString();
 

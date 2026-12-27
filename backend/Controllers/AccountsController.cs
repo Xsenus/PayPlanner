@@ -456,6 +456,7 @@ public class AccountsController : ControllerBase
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var effectiveIds = _db.EffectiveInvoiceActIds(candidateIdsForActs);
         var displayActs = await _db.InvoiceActsForDisplayAsync(User, candidateIdsForActs, ct);
         var acts = candidateIdsForActs.Count == 0 && accountNumbers.Count == 0
             ? new List<ActDto>()
@@ -467,6 +468,10 @@ public class AccountsController : ControllerBase
                 .ThenByDescending(act => act.Id)
                 .Select(act => new ActDto
                 {
+                    CountsTowardInvoice = act.InvoiceId.HasValue ? effectiveIds.Contains(act.Id)
+                        : !act.OriginalActId.HasValue && act.Status != ActStatus.Terminated,
+                    InvoiceLinkReadOnly = act.OriginalActId.HasValue || act.CorrectionActs.Any(),
+                    OriginalActId = act.OriginalActId,
                     Id = act.Id,
                     Number = act.Number,
                     Title = act.Title,
@@ -1200,6 +1205,9 @@ public class AccountsController : ControllerBase
             LineItems = lineItems?.ToList() ?? new List<InvoiceLineItemDto>(),
             Acts = acts.Select(act => new InvoiceActDto
             {
+                InvoiceLinkReadOnly = act.InvoiceLinkReadOnly,
+                CountsTowardInvoice = act.CountsTowardInvoice,
+                OriginalActId = act.OriginalActId,
                 Id = act.Id,
                 Number = act.Number,
                 Title = act.Title,

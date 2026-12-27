@@ -594,6 +594,112 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Null(queued.LastErrorCode);
     }
 
+    [Theory]
+    [InlineData("active")]
+    [InlineData("active-legacy")]
+    [InlineData("returned-long")]
+    [InlineData("bad-source-mismatch")]
+    [InlineData("bad-source-missing-link")]
+    [InlineData("bad-source-empty")]
+    [InlineData("bad-source-spaces")]
+    [InlineData("bad-source-manual-retry")]
+    [InlineData("returned")]
+    [InlineData("changed")]
+    [InlineData("decided")]
+    [InlineData("stale-retry")]
+    [InlineData("stale-queue")]
+    [InlineData("observer")]
+    [InlineData("stale-legacy")]
+    [InlineData("stale-retry-legacy")]
+    [InlineData("unrelated-retry")]
+    public async Task DeadlineReviewerQueue_ValidatesCurrentAssignment(string scenario)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var invalidSource = scenario.StartsWith("bad-source-", StringComparison.Ordinal);
+        if (invalidSource || scenario.EndsWith("legacy", StringComparison.Ordinal) || scenario == "returned-long") await SeedLongMaxTaskIdsAsync(fixture);
+        var task = await AddMaxTaskAsync(fixture);
+        task.AssigneeUserId = null;
+        task.AuthorUserId = fixture.UserId;
+        var request = new TaskJournalDeadlineChangeRequest
+        {
+            TaskJournalItemId = task.Id,
+            RequestedByName = "Исполнитель",
+            ReviewerUserId = fixture.UserId,
+            ReviewerName = "Постановщик",
+            CurrentDueAt = task.DueAt,
+            RequestedDueAt = task.DueAt.AddDays(1),
+            Reason = "Перенос",
+            Status = "pending",
+            UpdatedAt = fixture.Now,
+        };
+        fixture.Db.TaskJournalDeadlineChangeRequests.Add(request);
+        await fixture.Db.SaveChangesAsync();
+        var root = $"task:{task.Id}:deadline-change-request:{request.Id}";
+        var send = TaskRequest(fixture, task, UserNotificationTypes.TaskDeadlineChangeRequested) with
+        {
+            EventKey = scenario switch
+            {
+                "observer" => $"{root}:requested",
+                "unrelated-retry" => new string('я', 240),
+                _ => $"{root}:reviewer:{fixture.UserId}:{fixture.Now.Ticks}",
+            },
+        };
+        if (scenario == "stale-queue")
+        {
+            request.ReviewerUserId = null;
+            await fixture.Db.SaveChangesAsync();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Outbox.QueueAsync(send, default));
+            Assert.Empty(await fixture.Db.MaxOutboxMessages.ToListAsync());
+            return;
+        }
+        var queued = await fixture.Outbox.QueueAsync(send, default);
+        if (invalidSource)
+        {
+            Assert.StartsWith("sha256:", queued.EventKey);
+            var suffix = scenario switch
+            {
+                "bad-source-empty" => string.Empty,
+                "bad-source-spaces" => "   ",
+                _ => send.EventKey + "1",
+            };
+            fixture.SetPayload(queued, $"pp-max-notification:v1:{send.NotificationType}\n{suffix}");
+            if (scenario == "bad-source-missing-link") queued.ProtectedActionUrl = null;
+        }
+        if (scenario == "returned-long")
+        {
+            Assert.StartsWith("sha256:", queued.EventKey);
+            Assert.Equal(send.EventKey, MaxMessageTemplateCatalog.SourceKey(fixture.ReadPayload(queued), queued.EventKey));
+            request.ReviewerUserId = null;
+            request.UpdatedAt = fixture.Now.AddSeconds(1);
+            await fixture.Db.SaveChangesAsync();
+            request.ReviewerUserId = fixture.UserId;
+            request.UpdatedAt = fixture.Now.AddSeconds(2);
+        }
+        if (scenario.EndsWith("legacy", StringComparison.Ordinal))
+        {
+            Assert.StartsWith("sha256:", queued.EventKey);
+            fixture.SetPayload(queued, "pp-max-notification:v1:" + send.NotificationType);
+        }
+        if (scenario is "changed" or "stale-retry" or "stale-retry-legacy" or "observer" or "unrelated-retry") request.ReviewerUserId = null;
+        if (scenario == "decided") request.Status = "superseded";
+        if (scenario is "returned" or "stale-legacy") request.UpdatedAt = fixture.Now.AddSeconds(1);
+        if (scenario is "stale-retry" or "stale-retry-legacy" or "unrelated-retry" or "bad-source-manual-retry") queued.Status = MaxOutboxStatuses.Failed;
+        await fixture.Db.SaveChangesAsync();
+        if (scenario == "unrelated-retry") await fixture.Outbox.RetryAsync(queued.PublicId, fixture.UserId, "Тест", default);
+        if (scenario is "stale-retry" or "stale-retry-legacy" or "bad-source-manual-retry")
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Outbox.RetryAsync(queued.PublicId, fixture.UserId, "Тест", default));
+            Assert.Equal(MaxOutboxStatuses.Failed, queued.Status);
+            return;
+        }
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        var current = scenario is "active" or "active-legacy" or "observer" or "unrelated-retry";
+        Assert.Equal(current ? 1 : 0, api.Messages.Count);
+        Assert.Equal(current ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, queued.Status);
+        if (!current) Assert.Equal(invalidSource ? "deadline-source-invalid" : "deadline-reviewer-changed", queued.LastErrorCode);
+    }
+
     private sealed class CallbackMaxApi(Func<Task> afterFirstSend) : IMaxApiClient
     {
         public int Calls { get; private set; }

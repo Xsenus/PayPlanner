@@ -5,6 +5,8 @@ namespace PayPlanner.Api.Models.Responses;
 
 public class ActDto
 {
+    internal bool InvoiceLinkReadOnly { get; set; }
+    internal bool CountsTowardInvoice { get; set; }
     public int Id { get; set; }
     public string Number { get; set; } = string.Empty;
     public string? Title { get; set; }

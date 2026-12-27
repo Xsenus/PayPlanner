@@ -1419,8 +1419,19 @@ describe('ContractDetailPage integration', () => {
   it('replaces original unpaid installments with one payment after entering the new due date', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.tasks.canView = true;
-    const draft = { ...closingDraft, terms: 'Заменить график одним платежом' };
-    const check = { hasUnpaidInvoices: true, version: 'reviewed-invoices', draft };
+    rolePermissionsResult.accounts.canView = true;
+    const draft = { ...closingDraft, terms: 'Заменить график одним платежом', financialTerms: 'Оплатить долг', confirmation: evidence };
+    const schedule = (id: number, dueDate: string, amount: number) => ({
+      paymentId: id, dueDate, amount, paidAmount: 0, outstandingAmount: amount, status: 'Pending' as const,
+    });
+    const invoice = {
+      paymentId: 94, number: '1988', date: '2026-05-01', amount: 120000, paidAmount: 40000, status: 'Pending' as const,
+      outstandingAmount: 80000, needsVerification: false,
+      installments: [schedule(97, '2026-06-01', 40000), schedule(98, '2026-07-01', 40000)],
+    };
+    const check = { hasUnpaidInvoices: true, version: 'reviewed-invoices', draft, invoices: [invoice] };
+    let resumeCheck!: () => void;
+    const waiting = new Promise<void>(resolve => { resumeCheck = resolve; });
     vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
     vi.mocked(apiService.getContractTerminationWork).mockResolvedValue({
       date: draft.terminationDate, version: 'work-v1', paidTotal: 40000, needsReview: false, tasks: [], tariffs: [],
@@ -1442,7 +1453,14 @@ describe('ContractDetailPage integration', () => {
         retiredPaymentIds: [97, 98], draftVersion: 'debt-v3' };
       getDebt.mockResolvedValue({ ...candidate, outstanding: 60000, excess: 0, scheduleOffer: null,
         scheduleReplacement: receipt, confirmedAtUtc: '2026-05-25T12:00:00Z', message: 'Новый платёж сохранён.' });
-      vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({ ...check, draft: { ...draft, version: 'debt-v3' } });
+      vi.mocked(apiService.getContractTerminationReconciliationReadiness).mockResolvedValue({
+        versionId: closingVersionId, installmentDebtConfirmed: true,
+      });
+      vi.mocked(apiService.getContractTerminationCheck).mockImplementationOnce(async () => {
+        await waiting;
+        return { ...check, version: 'replaced-invoices', draft: { ...draft, version: receipt.draftVersion },
+          invoices: [{ ...invoice, amount: 100000, outstandingAmount: 60000, installments: [schedule(101, receipt.dueDate, 60000)] }] };
+      });
       return receipt;
     });
 
@@ -1463,6 +1481,14 @@ describe('ContractDetailPage integration', () => {
       signatureExceptionId: undefined, version: 'schedule-v1', dueDate: '2026-05-27',
     }, expect.any(AbortSignal));
     expect(apiService.terminateContract).not.toHaveBeenCalled();
+    const finish = form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' });
+    expect(finish.disabled).toBe(true);
+    await act(async () => resumeCheck());
+    await waitFor(() => expect(finish.disabled).toBe(false));
+    vi.mocked(apiService.terminateContract).mockResolvedValueOnce({ ...contractFixture, status: 'Terminated' } as Contract);
+    fireEvent.click(finish);
+    await waitFor(() => expect(apiService.terminateContract).toHaveBeenCalledWith(77, draft.terminationDate,
+      draft.terms, null, draft.financialTerms, 'replaced-invoices', { ...draft, version: 'debt-v3' }, evidence.id, closingVersionId));
   });
 
   it.each(['refund', 'balance', 'offset', 'split-balance', 'split-offset'] as const)(
@@ -2487,18 +2513,93 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it.each([true, false, undefined])('checks installment debt confirmation before finishing (%s)', async confirmed => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    const draft = { ...closingDraft, terms: 'Долг по соглашению', financialTerms: 'Расчёт по графику', confirmation: evidence };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'reviewed-schedule',
+      draft, canEditInstallmentDecisions: true,
+      invoices: [{
+        paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 10000, paidAmount: 0,
+        outstandingAmount: 10000, status: 'Pending', needsVerification: false,
+        installments: [{ paymentId: 73, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' }],
+      }],
+    });
+    const readiness = vi.mocked(apiService.getContractTerminationReconciliationReadiness);
+    const approved = { versionId: closingVersionId, installmentDebtConfirmed: confirmed };
+    readiness.mockResolvedValueOnce(approved);
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    await form.findByText('Подписанный акт соответствует текущему расчёту.');
+    const finish = form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' });
+    expect(finish.disabled).toBe(!confirmed);
+    if (confirmed) {
+      expect(form.getByText(/График подтверждён/)).toBeTruthy();
+      const insert = 'Вставить сумму долга и сроки из графика';
+      const terms = form.getByLabelText<HTMLTextAreaElement>('Финансовые условия');
+      expect(terms.value).toBe(draft.financialTerms);
+      expect(form.queryByRole('button', { name: insert })).toBeNull();
+      fireEvent.change(terms, { target: { value: '' } });
+      expect(finish.disabled).toBe(true);
+      fireEvent.click(form.getByRole('button', { name: insert }));
+      expect(document.activeElement).toBe(terms);
+      expect(terms.value).toMatch(/Остаток задолженности составляет 10\s000.*\nСрок оплаты 01\.07\.2026/);
+      expect(form.queryByRole('button', { name: insert })).toBeNull();
+      expect(finish.disabled).toBe(false);
+      fireEvent.click(form.getByText('Счета и графики оплаты'));
+      fireEvent.change(form.getByLabelText('Решение по взносам, счёт TEST-72'), { target: { value: 'CancelRemaining' } });
+      expect(finish.disabled).toBe(true);
+      expect(form.queryByText(/График подтверждён/)).toBeNull();
+    } else {
+      fireEvent.click(finish);
+    }
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
+  const installmentCheck = {
+    hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'schedule-v1',
+    canEditInstallmentDecisions: true,
+    invoices: [{
+      paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 10000,
+      paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const, needsVerification: false,
+      installments: [{ paymentId: 73, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const }],
+    }],
+  };
+
+  it('restores saved installment choices after a conflict on the same draft without resubmitting', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    const invoice = installmentCheck.invoices[0];
+    const check = {
+      ...installmentCheck, unpaidInvoiceCount: 2, unpaidInvoiceAmount: 20000,
+      invoices: [invoice, { ...invoice, paymentId: 84, number: 'TEST-84',
+        installments: [{ ...invoice.installments[0], paymentId: 85 }] }],
+      draft: { ...closingDraft, installmentDecisions: [
+        { paymentId: 72, action: 'KeepActive' as const }, { paymentId: 84, action: 'Suspend' as const },
+      ] },
+    };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(check);
+    vi.mocked(apiService.saveContractTerminationDraft).mockRejectedValueOnce(new ApiHttpFailure(409, 'Проверьте данные'));
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    const decision = (id: number) => form.getByLabelText<HTMLSelectElement>('Решение по взносам, счёт TEST-' + id);
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    fireEvent.change(decision(72), { target: { value: 'CancelRemaining' } });
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить черновик' }));
+    await form.findByText(/Сверьте обновлённые сведения/);
+    expect((await form.findByLabelText<HTMLSelectElement>('Решение по взносам, счёт TEST-72')).value).toBe('KeepActive');
+    expect(decision(84).value).toBe('Suspend');
+    expect(apiService.saveContractTerminationDraft).toHaveBeenCalledTimes(1);
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('saves the installment decision in the draft and asks for a new choice after a schedule change', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = true;
-    const check = {
-      hasUnpaidInvoices: true, unpaidInvoiceCount: 1, unpaidInvoiceAmount: 10000, version: 'schedule-v1',
-      canEditInstallmentDecisions: true,
-      invoices: [{
-        paymentId: 72, number: 'TEST-72', date: '2026-06-01', amount: 10000,
-        paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const, needsVerification: false,
-        installments: [{ paymentId: 73, dueDate: '2026-07-01', amount: 10000, paidAmount: 0, outstandingAmount: 10000, status: 'Pending' as const }],
-      }],
-    };
+    const check = installmentCheck;
     const saved = {
       id: 'draft-with-installments', version: 'draft-v1', step: 'Conditions' as const, needsReview: false,
       updatedAtUtc: '2026-05-21T12:00:00Z',

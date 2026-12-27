@@ -566,8 +566,16 @@ public static class ContractDocumentTemplateEngine
         => contract.ContractActs.Sum(link => link.Act?.Amount ?? 0m);
 
     private static decimal ResolvePaymentTotal(Contract contract)
-        => contract.ContractPayments.Sum(link => link.Payment?.Amount ?? 0m)
-           + contract.Payments.Where(payment => payment.DocumentKind != DocumentKind.Invoice).Sum(payment => payment.Amount);
+    {
+        // A payment can be linked by both ContractPayment and ContractId.
+        // Distinct payments with the same amount must still be counted.
+        var counted = new HashSet<int>();
+        return contract.ContractPayments.Select(link => link.Payment).OfType<Payment>()
+            .Concat(contract.Payments)
+            .Where(payment => payment.DocumentKind != DocumentKind.Invoice
+                && (payment.Id <= 0 || counted.Add(payment.Id)))
+            .Sum(payment => payment.Amount);
+    }
 
     private static void AppendDetailsRow(StringBuilder builder, string title, string? value)
     {

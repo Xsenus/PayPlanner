@@ -9,6 +9,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Banking;
+using PayPlanner.Api.Services.Companies;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Payments;
 
@@ -1620,7 +1621,8 @@ public class CashOrdersController : ControllerBase
         {
             postedOrders = postedOrders.Where(order => order.Account == accountFilter);
         }
-        postedOrders = ApplyCashBookFilters(postedOrders, counterpartyName, clientId, caseId, contractId, incomeTypeId);
+        postedOrders = ApplyCashBookFilters(_db, postedOrders, CompanyPayments.AsNoTracking().ApplyPaymentVisibility(visibility),
+            counterpartyName, clientId, caseId, contractId, incomeTypeId);
 
         return await AggregateCashBookAsync(_db, postedOrders,
             ApplyVisibleMoneyOperationForCashOrders(_db.MoneyOperations.AsNoTracking(), visibility),
@@ -1817,8 +1819,12 @@ public class CashOrdersController : ControllerBase
         };
     }
 
-    private IQueryable<CashOrder> ApplyCashBookFilters(
+    // Visibility of a cash order does not grant access to all payments on its invoice.
+    // Use the same scoped filters for the book, export and cash order report.
+    internal static IQueryable<CashOrder> ApplyCashBookFilters(
+        PaymentContext db,
         IQueryable<CashOrder> query,
+        IQueryable<Payment> visiblePayments,
         string? counterpartyName,
         int? clientId,
         int? caseId,
@@ -1831,11 +1837,11 @@ public class CashOrdersController : ControllerBase
             query = query.Where(item =>
                 (item.PayerName != null && item.PayerName.Contains(counterpartyFilter)) ||
                 (item.ReceiverName != null && item.ReceiverName.Contains(counterpartyFilter)) ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     payment.CounterpartyName != null &&
                     payment.CounterpartyName.Contains(counterpartyFilter))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
+                (item.MoneyOperationId.HasValue && db.MoneyOperations.Any(operation =>
                     operation.Id == item.MoneyOperationId.Value &&
                     operation.CounterpartyName != null &&
                     operation.CounterpartyName.Contains(counterpartyFilter))));
@@ -1846,13 +1852,13 @@ public class CashOrdersController : ControllerBase
             var targetClientId = clientId.Value;
             query = query.Where(item =>
                 item.ClientId == targetClientId ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     (payment.ClientId == targetClientId || payment.ExpenseClientId == targetClientId))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
+                (item.MoneyOperationId.HasValue && db.MoneyOperations.Any(operation =>
                     operation.Id == item.MoneyOperationId.Value &&
                     operation.CounterpartyName != null &&
-                    _db.Clients.Any(client =>
+                    db.Clients.Any(client =>
                         client.Id == targetClientId &&
                         ((!string.IsNullOrEmpty(client.Name) && operation.CounterpartyName.Contains(client.Name)) ||
                             (!string.IsNullOrEmpty(client.Company) && operation.CounterpartyName.Contains(client.Company)))))));
@@ -1862,14 +1868,14 @@ public class CashOrdersController : ControllerBase
         {
             var targetCaseId = caseId.Value;
             query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     (payment.ClientCaseId == targetCaseId ||
                         payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
+                (item.MoneyOperationId.HasValue && db.MoneyOperations.Any(operation =>
                     operation.Id == item.MoneyOperationId.Value &&
                     operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
+                    visiblePayments.Any(payment =>
                         payment.InvoiceId == operation.LinkedInvoiceId.Value &&
                         (payment.ClientCaseId == targetCaseId ||
                             payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))))));
@@ -1879,29 +1885,29 @@ public class CashOrdersController : ControllerBase
         {
             var targetContractId = contractId.Value;
             query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
+                        db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
+                        db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id)))) ||
+                (item.MoneyOperationId.HasValue && db.MoneyOperations.Any(operation =>
                     operation.Id == item.MoneyOperationId.Value &&
                     operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
+                    visiblePayments.Any(payment =>
                         payment.InvoiceId == operation.LinkedInvoiceId.Value &&
                         (payment.ContractId == targetContractId ||
-                            _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                            _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))))));
+                            db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
+                            db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))))));
         }
 
         if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
         {
             var targetIncomeTypeId = incomeTypeId.Value;
             query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     payment.IncomeTypeId == targetIncomeTypeId)) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
+                (item.MoneyOperationId.HasValue && db.MoneyOperations.Any(operation =>
                     operation.Id == item.MoneyOperationId.Value &&
                     operation.IncomeTypeId == targetIncomeTypeId)));
         }
@@ -2170,22 +2176,55 @@ public class CashOrdersController : ControllerBase
             UpdatedAt = inventory.UpdatedAt,
         };
 
+    private async Task<(int? Id, bool Legacy)> ResolvePrintCompanyAsync(
+        CashOrder order, int? branchCompanyId, int? frozenCompanyId, CancellationToken ct)
+    {
+        // The actual movement, then a server-bound order, take precedence over document links.
+        if ((order.MoneyOperation?.MoneyAccountId ?? order.MoneyAccountId) is int accountId)
+        {
+            if (_companyAccess is null) return (null, false);
+            var accounts = BankStatementImportAccess.ScopeAccounts(_db.MoneyAccounts.AsNoTracking(),
+                _companyAccess, ignoreQueryFilters: false);
+            var owner = await BankStatementImportAccess.CoherentAccounts(_db, accounts)
+                .Where(account => account.Id == accountId)
+                .Select(account => account.CompanyId)
+                .SingleOrDefaultAsync(ct);
+            return (owner, false);
+        }
+
+        if (order.CompanyId is int companyId) return (companyId, false);
+        if (order.Payment?.SellerCompanyId is int sellerId) return (sellerId, false);
+        if (order.Payment?.SellerBranchId is not null) return (branchCompanyId, false);
+        if (!string.IsNullOrWhiteSpace(order.Payment?.SellerSnapshotJson)) return (frozenCompanyId, false);
+
+        // An absent registry is different from a configured registry with no permitted companies.
+        var registry = await OwnCompanyRegistry.ReadStateAsync(_db, ct);
+        var defaultOnly = registry.MainIds is null && registry.LegacyId is null;
+        return (int.TryParse(registry.DefaultId ?? registry.LegacyId, out var id) && id > 0 ? id : null, defaultOnly);
+    }
+
     private async Task<CashOrderPrintContext> ResolvePrintContextAsync(CashOrder order, CancellationToken ct)
     {
-        var configured = _configuration?["App:OrganizationName"]?.Trim();
-        var rawId = await _db.SystemSettings.AsNoTracking()
-            .Where(item => item.Key == "legalEntities.defaultMainCompanyId"
-                || item.Key == "legalEntities.mainCompanyId")
-            .OrderByDescending(item => item.Key == "legalEntities.defaultMainCompanyId")
-            .Select(item => item.Value)
-            .FirstOrDefaultAsync(ct);
-        if (int.TryParse(rawId, out var id) && id > 0)
+        var payment = order.Payment;
+        var allowed = _companyAccess?.AllowedCompanyIds ?? [];
+        var branch = payment?.SellerBranchId is int branchId
+            ? await _db.CompanyBranches.AsNoTracking()
+                .Where(item => item.Id == branchId && allowed.Contains(item.LegalEntityId))
+                .Select(item => new { item.LegalEntityId, item.SignerJson })
+                .SingleOrDefaultAsync(ct)
+            : null;
+        // Deserialization is read-only. A print preview must never freeze or update the payment.
+        var seller = SellerLegalEntityComposer.FromSnapshot(payment?.SellerSnapshotJson, null);
+        var (companyId, legacy) = await ResolvePrintCompanyAsync(order, branch?.LegalEntityId, seller?.Id, ct);
+        var configured = legacy ? _configuration?["App:OrganizationName"]?.Trim() : null;
+        if (companyId is int id && _companyAccess is { } access
+            && (access.AllowedCompanyIds.Contains(id) || (legacy && access.OwnCompanyIds.Length == 0)))
         {
             var legalEntity = await _db.LegalEntities.AsNoTracking()
                 .Where(item => item.Id == id)
                 .Select(item => new
                 {
-                    Name = item.ShortName ?? item.FullName,
+                    Name = item.ShortName == "" ? item.FullName : item.ShortName,
                     item.Director,
                     item.DocumentDirectorJson,
                     item.ChiefAccountantJson,
@@ -2194,18 +2233,25 @@ public class CashOrdersController : ControllerBase
                 .FirstOrDefaultAsync(ct);
             if (legalEntity is not null)
             {
-                var director = ParseCashOrderPerson(legalEntity.DocumentDirectorJson);
+                var matchesPayment = (payment?.SellerCompanyId is null || payment.SellerCompanyId == id)
+                    && (payment?.SellerBranchId is null || branch?.LegalEntityId == id);
+                if (!matchesPayment || seller?.Id != id) seller = null;
+                var name = seller is null ? legalEntity.Name : Normalize(seller.ShortName) ?? seller.FullName;
+                var branchSigner = matchesPayment ? Normalize(branch?.SignerJson) : null;
+                var director = ParseCashOrderPerson(seller is null
+                    ? branchSigner ?? legalEntity.DocumentDirectorJson
+                    : seller.DocumentDirectorJson);
                 var chiefAccountant = ParseCashOrderPerson(legalEntity.ChiefAccountantJson);
                 var fallbackSigner = ShortCashOrderSigner(order.CreatedByUserName);
                 return new CashOrderPrintContext(
                     string.IsNullOrWhiteSpace(configured)
-                        ? (legalEntity.Name ?? order.CreatedByUserName ?? "Организация не указана")
+                        ? (name ?? order.CreatedByUserName ?? "Организация не указана")
                         : configured,
                     director?.Position ?? string.Empty,
-                    ShortCashOrderPerson(director, legalEntity.Director ?? order.CreatedByUserName),
+                    ShortCashOrderPerson(director, (seller is null ? legalEntity.Director : seller.Director) ?? order.CreatedByUserName),
                     ShortCashOrderPerson(chiefAccountant, order.CreatedByUserName),
                     fallbackSigner,
-                    BuildCashOrderTaxText(order, legalEntity.VatWithoutVat));
+                    BuildCashOrderTaxText(order, seller is null ? legalEntity.VatWithoutVat : seller.VatWithoutVat));
             }
         }
 

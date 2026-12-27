@@ -12,7 +12,7 @@ import { parseUserNotificationMetadata } from '../../utils/userNotificationMetad
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_SETTING_KEY } from '../../utils/timeZoneOptions';
-import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { DEADLINE_REVIEWER_UNAVAILABLE_HINT, TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
 import type {
   TaskJournalDeadlineChangeRequest,
   TaskJournalFile,
@@ -377,7 +377,8 @@ function sortQueueItems(left: ForcedTaskQueueItem, right: ForcedTaskQueueItem): 
 
 type TaskContextPermissions = Pick<ReturnType<typeof useRolePermissions>, 'tasks' | 'clients' | 'legalEntities' | 'cases'>;
 
-function CompletedApprovalContext({ notification, permissions }: {
+function NotificationTaskContext({ notification, permissions, fallbackTitle }: {
+  fallbackTitle?: string;
   notification: UserNotificationDto;
   permissions: TaskContextPermissions;
 }) {
@@ -422,7 +423,8 @@ function CompletedApprovalContext({ notification, permissions }: {
   return (
     <div className="mt-2 space-y-1 break-words text-sm text-slate-700">
       <p className="font-semibold">{taskId ? `Задача №${taskId}` : 'Задача'}</p>
-      {canRead && task?.title?.trim() && <p>{task.title.trim()}</p>}
+      {canRead && task?.title?.trim() ? <p>{task.title.trim()}</p>
+        : fallbackTitle ? <p className="line-clamp-2">{fallbackTitle}</p> : null}
       {client && <p>Клиент — {client}</p>}
       {company && <p>Организация — {company}</p>}
       {caseTitle && <p>Дело — {caseTitle}</p>}
@@ -484,7 +486,11 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
   const [deadlineChangeError, setDeadlineChangeError] = useState<string | null>(null);
   const [deadlineChangeRequest, setDeadlineChangeRequest] = useState<TaskJournalDeadlineChangeRequest | null>(null);
   const [deadlineChangeRequestLoading, setDeadlineChangeRequestLoading] = useState(false);
-  const [deadlineChangeSaving, setDeadlineChangeSaving] = useState<'approve' | 'reject' | null>(null);
+  const [deadlineReadFailed, setDeadlineReadFailed] = useState(false);
+  const [deadlineReadAttempt, setDeadlineReadAttempt] = useState(0);
+  const pendingDeadlineRead = useRef<symbol | null>(null);
+  const deadlineTitleRef = useRef<HTMLHeadingElement>(null);
+  const [deadlineChangeSaving, setDeadlineChangeSaving] = useState<'approve' | 'reject' | 'supersede' | null>(null);
   const [approvalTask, setApprovalTask] = useState<TaskJournalItem | null>(null);
   const [latestApprovalTask, setLatestApprovalTask] = useState<TaskJournalItem | null>(null);
   const [approvalConflict, setApprovalConflict] = useState(false);
@@ -664,13 +670,21 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
   }, [captureNotificationAction]);
 
   useEffect(() => {
+    // Keep the task and client in view, even if the date input becomes enabled later.
+    if (decisionKind === 'deadlineChangeRequest') deadlineTitleRef.current?.focus();
+  }, [current?.id, decisionKind, deadlineReadAttempt]);
+
+  useEffect(() => {
     if (decisionKind !== 'deadlineChangeRequest') {
       setDeadlineChangeRequest(null);
       setDeadlineChangeRequestLoading(false);
       return;
     }
 
-    let cancelled = false;
+    // A newer live response can recover a failed or still pending initial read.
+    const read = Symbol();
+    pendingDeadlineRead.current = read;
+    setDeadlineReadFailed(false);
     setDeadlineChangeRequest(null);
     setDeadlineChangeDueAt(notificationRequestedDueAt ? toTimeZoneDateTimeInput(notificationRequestedDueAt, timeZoneId) : '');
     setDeadlineChangeComment('');
@@ -685,7 +699,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
     setDeadlineChangeRequestLoading(true);
     apiService.getTaskJournalDeadlineChangeRequest(currentDeadlineChangeTaskId, currentDeadlineChangeRequestId)
       .then(async (persistedRequest) => {
-        if (cancelled) return;
+        if (pendingDeadlineRead.current !== read) return;
 
         if (!persistedRequest || persistedRequest.status.toLowerCase() !== 'pending') {
           if (current?.id) {
@@ -699,41 +713,46 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
           return;
         }
 
+        pendingDeadlineRead.current = null;
+        setDeadlineChangeRequestLoading(false);
         setDeadlineChangeRequest(persistedRequest);
         if (persistedRequest?.requestedDueAt) {
           setDeadlineChangeDueAt(toTimeZoneDateTimeInput(persistedRequest.requestedDueAt, timeZoneId));
         }
       })
       .catch(async (error) => {
-        if (cancelled) return;
+        if (pendingDeadlineRead.current !== read) return;
 
         if (isHttpErrorStatus(error, 404) && current?.id) {
           try {
             await finishNotificationById(current.id, 'forced-task-deadline-change-unavailable');
           } catch (acknowledgeError) {
-            if (!cancelled) {
+            if (pendingDeadlineRead.current === read) {
+              setDeadlineReadFailed(true);
               console.error('Failed to close an unavailable deadline change request notification.', acknowledgeError);
             }
           }
           return;
         }
 
+        setDeadlineReadFailed(true);
         console.error('Failed to load the deadline change request.', error);
       })
       .finally(() => {
-        if (!cancelled) {
+        if (pendingDeadlineRead.current === read) {
           setDeadlineChangeRequestLoading(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      if (pendingDeadlineRead.current === read) pendingDeadlineRead.current = null;
     };
   }, [
     current?.id,
     currentDeadlineChangeRequestId,
     currentDeadlineReviewerId,
     currentDeadlineChangeTaskId,
+    deadlineReadAttempt,
     decisionKind,
     finishNotificationById,
     notificationRequestedDueAt,
@@ -759,6 +778,14 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
         if (disposed) return;
         if (!latest || latest.status.toLowerCase() !== 'pending' || isFormerDeadlineReviewer(currentDeadlineReviewerId, latest, userId)) {
           await finishNotificationById(notificationId, 'forced-task-deadline-refresh-closed');
+        } else {
+          if (pendingDeadlineRead.current !== null) {
+            pendingDeadlineRead.current = null;
+            setDeadlineChangeRequestLoading(false);
+            setDeadlineReadFailed(false);
+            setDeadlineChangeDueAt(toTimeZoneDateTimeInput(latest.requestedDueAt, timeZoneId));
+          }
+          setDeadlineChangeRequest(latest);
         }
       } catch (error) {
         if (!disposed && isHttpErrorStatus(error, 404)) {
@@ -787,7 +814,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
       window.removeEventListener(TASK_JOURNAL_EVENT, schedule);
       window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleReconnect);
     };
-  }, [current?.id, currentDeadlineChangeRequestId, currentDeadlineChangeTaskId, currentDeadlineReviewerId, deadlineChangeSaving, decisionKind, finishNotificationById, userId]);
+  }, [current?.id, currentDeadlineChangeRequestId, currentDeadlineChangeTaskId, currentDeadlineReviewerId, deadlineChangeSaving, deadlineReadAttempt, decisionKind, finishNotificationById, timeZoneId, userId]);
 
   useEffect(() => {
     if (!current || decisionKind !== 'approvalRequest' || !current.taskId) {
@@ -1031,6 +1058,32 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
       // Keep the original error and the user's input if the status cannot be confirmed.
     }
     return false;
+  };
+
+  const retireAppliedDeadline = async () => {
+    const request = deadlineChangeRequest;
+    if (deadlineChangeSaving || !request?.canSupersedeAppliedRequest || !current?.id
+      || current.taskId !== request.taskJournalItemId || currentDeadlineChangeRequestId !== request.id) return;
+    const owner = captureNotificationAction();
+    if (!owner) return;
+    const notificationId = current.id;
+    setDeadlineChangeSaving('supersede');
+    setDeadlineChangeError(null);
+    try {
+      const result = await apiService.supersedeAppliedDeadlineRequest(request.taskJournalItemId, request.id);
+      if (!owner.isCurrent() || currentNotificationIdRef.current !== notificationId) return;
+      if (result.id !== request.id || result.taskJournalItemId !== request.taskJournalItemId || result.status !== 'superseded') {
+        setDeadlineChangeError('Сервер не подтвердил снятие запроса. Обновите задачу.');
+        return;
+      }
+      await finishNotificationById(notificationId, 'forced-task-deadline-superseded');
+    } catch (error) {
+      if (owner.isCurrent() && currentNotificationIdRef.current === notificationId) {
+        setDeadlineChangeError(extractDisplayErrorMessage(error, 'Не удалось снять запрос. Откройте задачу и проверьте срок.'));
+      }
+    } finally {
+      if (owner.isCurrent()) setDeadlineChangeSaving(null);
+    }
   };
 
   const approveDeadlineChange = async () => {
@@ -1491,11 +1544,19 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
 
   if (currentItem?.rule.action === 'deadlineChangeDecision') {
     const requestedDueAt = deadlineChangeRequest?.requestedDueAt || notificationRequestedDueAt;
-    const currentDueAt = deadlineChangeRequest?.currentDueAt || readString(currentMetadata.currentDueAt);
+    const actualDueAt = deadlineChangeRequest?.actualDueAt;
+    const currentDueAt = actualDueAt || deadlineChangeRequest?.currentDueAt || readString(currentMetadata.currentDueAt);
+    const independent = deadlineChangeRequest?.requiresIndependentReviewer === true;
+    const stale = Boolean(independent && actualDueAt && Date.parse(actualDueAt) !== Date.parse(deadlineChangeRequest!.currentDueAt));
+    const noReviewer = independent && !deadlineChangeRequest?.reviewerUserId;
+    const cannotDecide = independent && (deadlineChangeRequest?.reviewerUserId !== userId || deadlineChangeRequest?.requestedByUserId === userId);
+    const applied = stale && Date.parse(currentDueAt) === Date.parse(requestedDueAt);
+    const canRetire = noReviewer && applied && deadlineChangeRequest?.canSupersedeAppliedRequest === true;
     const formattedRequestedDueAt = requestedDueAt ? formatDateTimeInTimeZone(requestedDueAt, timeZoneId) : 'Не указано';
     const formattedCurrentDueAt = currentDueAt ? formatDateTimeInTimeZone(currentDueAt, timeZoneId) : 'Не указано';
     const requestedByName = deadlineChangeRequest?.requestedByName || readString(currentMetadata.requestedByName) || 'Не указано';
-    const reviewerName = deadlineChangeRequest?.reviewerName || readString(currentMetadata.reviewerName) || 'Не указано';
+    const reviewerName = noReviewer ? 'Не назначен'
+      : deadlineChangeRequest?.reviewerName || readString(currentMetadata.reviewerName) || 'Не указано';
     const reason = deadlineChangeRequest?.reason
       || readString(currentMetadata.reason)
       || current.bodyPreview
@@ -1509,7 +1570,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0">
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-amber-700">Запрос переноса срока</p>
-              <h2 id="forced-deadline-change-title" className="mt-2 text-xl font-semibold text-slate-950">
+              <h2 ref={deadlineTitleRef} tabIndex={-1} id="forced-deadline-change-title" className="mt-2 text-xl font-semibold text-slate-950">
                 У вас запросили перенос срока по задаче
               </h2>
               {queueCountText ? (
@@ -1517,12 +1578,19 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
                   {queueCountText}
                 </p>
               ) : null}
-              <p className="mt-2 line-clamp-2 text-sm text-slate-600">{getTaskTitle(current)}</p>
+              <NotificationTaskContext
+                key={JSON.stringify([current.id, current.taskId, permissions.tasks?.canView,
+                  permissions.clients?.canView, permissions.legalEntities?.canView, permissions.cases?.canView])}
+                notification={current}
+                permissions={permissions}
+                fallbackTitle={getTaskTitle(current)}
+              />
             </div>
             <div className="flex shrink-0 flex-col items-start gap-2 sm:items-end">
               <span className="inline-flex w-fit items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
                 <TimerReset className="h-3.5 w-3.5" />
-                Требует решения
+                {canRetire ? 'Срок уже установлен' : noReviewer ? 'Нет согласующего'
+                  : cannotDecide ? 'Ожидает решения' : deadlineReadFailed ? 'Запрос не загружен' : 'Требует решения'}
               </span>
               <SnoozeMenu disabled={isSaving} onSnooze={snoozeCurrent} />
               {snoozeError ? <p role="alert" className="text-sm text-red-700">{snoozeError}</p> : null}
@@ -1535,7 +1603,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
               <div className="mt-1 font-semibold text-slate-900">{requestedByName}</div>
             </div>
             <div>
-              <div className="text-xs font-semibold uppercase text-slate-400">Постановщик</div>
+              <div className="text-xs font-semibold uppercase text-slate-400">{independent ? 'Согласующий' : 'Постановщик'}</div>
               <div className="mt-1 font-semibold text-slate-900">{reviewerName}</div>
             </div>
             <div>
@@ -1552,6 +1620,29 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
             <span className="font-semibold">Причина переноса:</span> {reason}
           </div>
 
+          {cannotDecide || stale ? (
+            <p role="status" className="mt-3 text-sm font-medium text-amber-900">
+              {applied ? 'Запрошенный срок уже установлен. ' : stale ? 'Срок задачи уже изменился. ' : ''}
+              {canRetire ? 'Можно снять устаревший запрос без согласования и изменения даты. Для другой даты нужен новый запрос.'
+                : noReviewer ? DEADLINE_REVIEWER_UNAVAILABLE_HINT
+                : cannotDecide ? 'Этот запрос должен рассмотреть другой согласующий.'
+                : 'Отклоните прежний запрос с указанием причины. Для другой даты нужен новый запрос.'}
+            </p>
+          ) : null}
+
+          {deadlineReadFailed && !deadlineChangeRequest ? (
+            <div role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+              Не удалось загрузить запрос переноса. Дата и возможность согласования пока не подтверждены.
+              <button
+                type="button"
+                className="mt-2 block rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold hover:bg-amber-100"
+                onClick={() => setDeadlineReadAttempt((attempt) => attempt + 1)}
+              >
+                Повторить загрузку запроса
+              </button>
+            </div>
+          ) : null}
+
           <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="forced-deadline-change-due-at">
             Новый срок задачи
           </label>
@@ -1564,14 +1655,13 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
               if (deadlineChangeError) setDeadlineChangeError(null);
             }}
             className="mt-2 block w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50"
-            disabled={isSaving}
+            disabled={isSaving || cannotDecide || stale || !deadlineChangeRequest}
             aria-label="Новый срок задачи"
-            autoFocus
           />
           <p className="mt-2 text-sm text-slate-500">
             {deadlineChangeRequestLoading
               ? 'Загружаем дату из сохраненного запроса...'
-              : 'По умолчанию указана дата, которую запросил исполнитель. Перед согласованием ее можно изменить.'}
+              : cannotDecide || stale || !deadlineChangeRequest ? null : 'По умолчанию указана дата, которую запросил исполнитель. Перед согласованием ее можно изменить.'}
           </p>
 
           <label className="mt-4 block text-sm font-semibold text-slate-700" htmlFor="forced-deadline-change-comment">
@@ -1587,7 +1677,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
             className="mt-2 block w-full min-h-[96px] resize-y rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm leading-6 text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-wait disabled:bg-slate-50"
             rows={4}
             placeholder="Для отказа укажите причину. Для согласования комментарий можно оставить пустым."
-            disabled={isSaving}
+            disabled={isSaving || cannotDecide || !deadlineChangeRequest}
           />
           {deadlineChangeError ? <p className="mt-2 text-sm font-semibold text-rose-600">{deadlineChangeError}</p> : null}
 
@@ -1603,10 +1693,20 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
                 Открыть задачу
               </button>
             ) : null}
+            {canRetire ? (
+              <button
+                type="button"
+                onClick={() => void retireAppliedDeadline()}
+                disabled={isSaving}
+                className="rounded-xl bg-slate-800 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-60"
+              >
+                Снять запрос без изменения срока
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void rejectDeadlineChange()}
-              disabled={isSaving}
+              disabled={isSaving || cannotDecide || !deadlineChangeRequest}
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-sm font-semibold text-rose-700 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
             >
               {deadlineChangeSaving === 'reject' ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
@@ -1615,7 +1715,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
             <button
               type="button"
               onClick={() => void approveDeadlineChange()}
-              disabled={isSaving || !deadlineChangeDueAt}
+              disabled={isSaving || !deadlineChangeDueAt || cannotDecide || stale || !deadlineChangeRequest}
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60 sm:w-auto"
             >
               {deadlineChangeSaving === 'approve' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
@@ -1660,7 +1760,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
               </p>
             ) : null}
             {decisionKind === 'completedApproval'
-              ? <CompletedApprovalContext key={JSON.stringify([current.id, current.taskId, permissions.tasks?.canView,
+              ? <NotificationTaskContext key={JSON.stringify([current.id, current.taskId, permissions.tasks?.canView,
                   permissions.clients?.canView, permissions.legalEntities?.canView, permissions.cases?.canView])} notification={current} permissions={permissions} />
               : <p className="mt-2 line-clamp-2 text-sm text-slate-500">{getTaskTitle(current)}</p>}
             {content.description ? <p className="mt-2 text-sm leading-6 text-slate-600">{content.description}</p> : null}

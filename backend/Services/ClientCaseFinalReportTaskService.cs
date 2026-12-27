@@ -89,6 +89,12 @@ public static class ClientCaseFinalReportTaskService
             .Distinct()
             .ToListAsync(ct);
         var existing = existingCaseIds.ToHashSet();
+        if (existing.Count == ids.Length) return 0;
+
+        var billingRule = await db.SystemSettings.AsNoTracking()
+            .Where(setting => setting.Key == TaskBillingDefaults.CaseFinalReportKey)
+            .Select(setting => setting.Value)
+            .SingleOrDefaultAsync(ct);
         var cases = await db.ClientCases
             .Include(item => item.Client)
             .Include(item => item.LegalEntity)
@@ -152,6 +158,7 @@ public static class ClientCaseFinalReportTaskService
                 CreatedAt = now,
                 UpdatedAt = now,
             });
+            TaskBillingDefaults.ApplyNewFinalReport(task, billingRule, now);
             db.TaskJournalItems.Add(task);
             created++;
         }

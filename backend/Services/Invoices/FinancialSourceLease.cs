@@ -109,6 +109,31 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         committed = true;
     }
 
+    public async Task AcquireServiceChangeAsync(int invoiceId, int representativeId, IEnumerable<int> actIds, CancellationToken ct)
+    {
+        await LockAsync(Root.Invoices, [invoiceId], ct);
+        await LockAsync(Root.Payments, [representativeId], ct);
+        await AcquireActRowsAsync(actIds, ct);
+        RefreshCleanTracker();
+    }
+
+    public async Task AcquirePaymentServiceAsync(int? invoiceId, int paymentId, int? sourceId, int targetId, CancellationToken ct)
+    {
+        if (invoiceId.HasValue) await LockAsync(Root.Invoices, [invoiceId.Value], ct);
+        await LockAsync(Root.Payments, [paymentId], ct);
+        await LockAsync(Root.Services, Ids([sourceId ?? 0, targetId]), ct);
+        RefreshCleanTracker();
+    }
+
+    public async Task AcquirePaymentReviewAsync(int invoiceId, int representativeId, int paymentId,
+        int? sourceContractId, int targetContractId, CancellationToken ct)
+    {
+        await LockAsync(Root.Invoices, [invoiceId], ct);
+        await LockAsync(Root.Payments, Ids([representativeId, paymentId]), ct);
+        await LockAsync(Root.Contracts, Ids([sourceContractId ?? 0, targetContractId]), ct);
+        RefreshCleanTracker();
+    }
+
     public async Task AcquireActAsync(int? actId, int? previousInvoiceId, UpsertActRequest request, CancellationToken ct)
     {
         var before = await ReadActGraphAsync(actId, previousInvoiceId, request, ct);
@@ -305,6 +330,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
             Root.Payments => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Payments\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Acts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Acts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Contracts => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Contracts\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
+            Root.Services => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Services\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Clients => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"Clients\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.LegalEntities => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"LegalEntities\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
             Root.Tasks => db.Database.SqlQuery<int>($"SELECT \"Id\" AS \"Value\" FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE NOWAIT"),
@@ -353,7 +379,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         }
     }
 
-    private enum Root { Invoices, Payments, Acts, Contracts, Clients, LegalEntities, ClientCases, ClientCaseDocuments, Tasks }
+    private enum Root { Invoices, Payments, Acts, Contracts, Services, Clients, LegalEntities, ClientCases, ClientCaseDocuments, Tasks }
     private sealed class SourceChangedException : Exception { }
     private sealed class SourceGraphTooLargeException : Exception { }
     private sealed record ActRoot(int Id, int? InvoiceId, int? ClientId, int? LegalEntityId);

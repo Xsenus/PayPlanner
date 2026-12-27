@@ -822,6 +822,198 @@ public class ActsControllerTests
         Assert.Contains("reason", message, StringComparison.OrdinalIgnoreCase);
     }
 
+    private static async Task SetIssuedSellerAsync(PaymentContext db, Act act)
+    {
+        var company = new LegalEntity { ShortName = "Исходная организация" };
+        db.LegalEntities.Add(company);
+        await db.SaveChangesAsync();
+        act.SellerCompanyId = company.Id;
+        act.SellerSnapshotJson = PayPlanner.Api.Services.Companies.SellerLegalEntityComposer.ToSnapshotJson(company, imagesFrozen: true);
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task CorrectionReview_UsesDecisionOrderAndRestoresThePreviousVersionOnCancel()
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var client = await CreateClientAsync(db);
+        var author = CreateAdminController(db);
+        var reviewer = await CreateAdminUserAsync(db, "Согласующий", "review@example.invalid");
+        var manager = await CreateAdminUserAsync(db, "Руководитель", "manager@example.invalid");
+        var assigned = CreateControllerForUser(db, reviewer.Id, includeAdminRoleClaim: true);
+        var deputy = CreateControllerForUser(db, manager.Id, includeAdminRoleClaim: true);
+        var invoice = await CreateInvoiceAsync(db, "REV-A", new DateTime(2026, 4, 15), client.Id,
+            [new InvoiceLineItem { Name = "Позиция", Quantity = 10m, Unit = "шт.", Price = 100m, SortOrder = 0 }]);
+        var original = await CreateManualActAsync(db, client.Id, "REV-O", 400m, ActStatus.Signed, invoice.Id);
+        var lineId = await db.InvoiceLineItems.Where(l => l.PaymentId == invoice.Id).Select(l => l.Id).SingleAsync();
+        original.CreationMode = ActCreationMode.Partial;
+        original.LineItems.Add(new ActLineItem
+        {
+            Name = "Позиция",
+            Price = 100m,
+            Quantity = 4m,
+            Unit = "шт.",
+            SourceSortOrder = 0,
+            SourceKey = $"db:{lineId}",
+            InvoiceLineItemId = lineId,
+        });
+        await SetIssuedSellerAsync(db, original);
+        var issuedCompany = await db.LegalEntities.SingleAsync(c => c.Id == original.SellerCompanyId);
+        var issuedSeal = new CompanyBrandImageVersion
+        {
+            LegalEntityId = issuedCompany.Id,
+            Kind = CompanyBrandImageKinds.Seal,
+            Sha256 = new string('b', 64),
+            DataUrl = "data:image/png;base64,U0VBTA==",
+        };
+        db.CompanyBrandImageVersions.Add(issuedSeal);
+        await db.SaveChangesAsync();
+        original.SellerSnapshotJson = PayPlanner.Api.Services.Companies.SellerLegalEntityComposer.ToSnapshotJson(
+            issuedCompany, sealVersionId: issuedSeal.Id, imagesFrozen: true);
+        await db.SaveChangesAsync();
+
+        async Task<int> NewDraft(decimal quantity)
+        {
+            db.ChangeTracker.Clear();
+            var result = await author.CreateCorrection(original.Id, new CreateActCorrectionRequest { Reason = "Изменение" }, ct);
+            var draft = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+            db.ChangeTracker.Clear();
+            var change = new UpsertActRequest
+            {
+                Number = draft.Number,
+                Date = draft.Date,
+                InvoiceId = invoice.Id,
+                ClientId = client.Id,
+                ResponsibleId = draft.ResponsibleId,
+                InvoiceNumber = invoice.Account,
+                CreationMode = ActCreationMode.Partial,
+                Status = ActStatus.Created,
+                WorkflowStatus = ActWorkflowStatus.Draft,
+                LineItems = [new ActLineItemRequest { SourceKey = $"db:{lineId}", Quantity = quantity }],
+            };
+            var edited = await author.Update(draft.Id, change, ct);
+            if (quantity > 10m)
+            {
+                Assert.IsType<BadRequestObjectResult>(edited.Result);
+                // Simulate a previously valid draft whose services are no longer available.
+                db.ChangeTracker.Clear();
+                var entity = await db.Acts.Include(a => a.LineItems).SingleAsync(a => a.Id == draft.Id);
+                entity.Amount = 100m * quantity;
+                Assert.Single(entity.LineItems).Quantity = quantity;
+                await db.SaveChangesAsync();
+            }
+            else
+            {
+                var dto = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(edited.Result).Value);
+                Assert.Equal(100m * quantity, dto.Amount);
+                Assert.Equal($"db:{lineId}", Assert.Single(dto.LineItems).SourceKey);
+            }
+            db.ChangeTracker.Clear();
+            change.WorkflowStatus = ActWorkflowStatus.Approved;
+            Assert.IsType<ConflictObjectResult>((await author.Update(draft.Id, change, ct)).Result);
+            db.ChangeTracker.Clear();
+            return draft.Id;
+        }
+
+        async Task AssertCurrent(int id, decimal quantity)
+        {
+            db.ChangeTracker.Clear();
+            var effective = db.EffectiveInvoiceActIds([invoice.Id]);
+            Assert.Equal(id, await effective.SingleAsync());
+            Assert.Equal(quantity, await db.Set<ActLineItem>().Where(x => effective.Contains(x.ActId)).SumAsync(x => x.Quantity));
+        }
+
+        async Task<ActionResult?> Transition(ActsController controller, int id, string next)
+        {
+            db.ChangeTracker.Clear();
+            var updated = await db.Acts.Where(a => a.Id == id).Select(a => a.UpdatedAt).SingleAsync();
+            return (await controller.UpdateWorkflowStatus(id, new UpdateNamedStatusRequest
+            {
+                Status = next,
+                Reason = "Проверено",
+                ExpectedUpdatedAt = updated.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(updated.Value, DateTimeKind.Utc)) : null,
+            }, ct)).Result;
+        }
+
+        var first = await NewDraft(3m);
+        var second = await NewDraft(2m);
+        await AssertCurrent(original.Id, 4m);
+        Assert.IsType<ConflictObjectResult>((await author.MarkSigned(first, ct)).Result);
+        Assert.IsType<OkObjectResult>(await Transition(author, second, ActWorkflowStatus.OnApproval));
+        Assert.IsType<ConflictObjectResult>(await Transition(author, second, ActWorkflowStatus.Approved));
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = CorrectionReviewSettings.Reviewer, Value = reviewer.Id.ToString() },
+            new SystemSetting { Key = CorrectionReviewSettings.Manager, Value = manager.Id.ToString() });
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>((await assigned.UpdateWorkflowStatus(second, new UpdateNamedStatusRequest
+        {
+            Status = ActWorkflowStatus.Approved,
+            Reason = "Старая версия",
+            ExpectedUpdatedAt = DateTimeOffset.UnixEpoch,
+        }, ct)).Result);
+        Assert.IsType<ForbidResult>(await Transition(author, second, ActWorkflowStatus.Approved));
+        Assert.IsType<ForbidResult>(await Transition(deputy, second, ActWorkflowStatus.Approved));
+        // Simulate a missing archived image between submission and the decision.
+        var seal = await db.CompanyBrandImageVersions.SingleAsync();
+        db.CompanyBrandImageVersions.Remove(seal);
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Transition(assigned, second, ActWorkflowStatus.Approved));
+        await AssertCurrent(original.Id, 4m);
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(e => e.ObjectType == "act" && e.ObjectId == second && e.Action == "CorrectionApproved"));
+        db.CompanyBrandImageVersions.Add(seal);
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>(await Transition(assigned, second, ActWorkflowStatus.Approved));
+        await AssertCurrent(second, 2m);
+        var overbooked = await NewDraft(11m);
+        Assert.IsType<OkObjectResult>(await Transition(author, overbooked, ActWorkflowStatus.OnApproval));
+        Assert.IsType<ConflictObjectResult>(await Transition(assigned, overbooked, ActWorkflowStatus.Approved));
+        await AssertCurrent(second, 2m);
+        Assert.IsType<OkObjectResult>(await Transition(author, first, ActWorkflowStatus.OnApproval));
+        await db.Users.Where(u => u.Id == reviewer.Id).ExecuteUpdateAsync(x => x.SetProperty(u => u.IsActive, false));
+        Assert.IsType<OkObjectResult>(await Transition(deputy, first, ActWorkflowStatus.Approved));
+        await AssertCurrent(first, 3m);
+        Assert.IsType<OkObjectResult>((await author.MarkSigned(second, ct)).Result);
+        await AssertCurrent(first, 3m);
+        Assert.IsType<ConflictObjectResult>(await author.Delete(original.Id, ct));
+        Assert.IsType<ConflictObjectResult>(await author.Delete(first, ct));
+        var cancel = new CancelActRequest { Reason = "Вернуть прежнюю версию" };
+        Assert.IsType<OkObjectResult>((await author.Cancel(first, cancel, ct)).Result);
+        await AssertCurrent(second, 2m);
+        Assert.IsType<ConflictObjectResult>((await author.Cancel(first, new CancelActRequest { Reason = "Повтор" }, ct)).Result);
+        Assert.IsType<ConflictObjectResult>((await author.MarkSigned(first, ct)).Result);
+        Assert.IsType<ConflictObjectResult>(await Transition(author, first, ActWorkflowStatus.Draft));
+        // The original used four. Another act has already consumed seven of the ten units.
+        var other = await CreateManualActAsync(db, client.Id, "REV-OTHER", 700m, ActStatus.Signed, invoice.Id);
+        other.CreationMode = ActCreationMode.Partial;
+        other.LineItems.Add(new ActLineItem
+        {
+            Name = "Позиция",
+            Price = 100m,
+            Quantity = 7m,
+            Unit = "шт.",
+            SourceSortOrder = 0,
+            SourceKey = $"db:{lineId}",
+            InvoiceLineItemId = lineId,
+        });
+        await db.SaveChangesAsync();
+        Assert.IsType<ConflictObjectResult>(await Transition(author, second, ActWorkflowStatus.Cancelled));
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await author.Cancel(second, cancel, ct)).Result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(1, await db.ObjectAuditEvents.CountAsync(e => e.Action == "CorrectionCancelled"));
+        Assert.Contains(second, await db.EffectiveInvoiceActIds([invoice.Id]).ToArrayAsync());
+        var release = await db.Acts.SingleAsync(a => a.Id == other.Id);
+        release.Status = ActStatus.Terminated;
+        await db.SaveChangesAsync();
+        Assert.IsType<OkObjectResult>(await Transition(author, second, ActWorkflowStatus.Cancelled));
+        await AssertCurrent(original.Id, 4m);
+        Assert.Equal(cancel.Reason, (await db.Acts.FindAsync(first))!.CancelledReason);
+        Assert.Equal(2, await db.ObjectAuditEvents.CountAsync(e => e.Action == "CorrectionApproved"));
+        Assert.Equal(2, await db.ObjectAuditEvents.CountAsync(e => e.Action == "CorrectionCancelled"));
+        Assert.Equal(ActStatus.Signed, (await db.Acts.FindAsync(original.Id))!.Status);
+    }
+
     [Fact]
     public async Task CreateCorrection_CopiesOriginalActAndShowsCorrectionChain()
     {
@@ -829,6 +1021,7 @@ public class ActsControllerTests
         var client = await CreateClientAsync(db);
         await CreateUserAsync(db, "Администратор", "admin-correction@example.com", isActive: true, isApproved: true);
         var original = await CreateManualActAsync(db, client.Id, "ACT-COR-1", 12_500m, ActStatus.Signed);
+        await SetIssuedSellerAsync(db, original);
         var contract = await CreateContractAsync(db, "CON-COR-1");
         db.Set<ActLineItem>().Add(new ActLineItem
         {
@@ -920,6 +1113,53 @@ public class ActsControllerTests
         var contractOk = Assert.IsType<OkObjectResult>(contractAction.Result);
         var contractDto = Assert.IsType<ContractDto>(contractOk.Value);
         Assert.Equal(12_500m, contractDto.ActAmountTotal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Update_ContractLinks_DistinguishesMissingFieldFromExplicitNull(bool correction, bool clear)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var controller = CreateAdminController(db);
+        var original = await CreateManualActAsync(db, client.Id, "ACT-LINK", 100m,
+            correction ? ActStatus.Signed : ActStatus.Created);
+        if (correction) await SetIssuedSellerAsync(db, original);
+        var first = await CreateContractAsync(db, "ACT-FIRST");
+        var second = await CreateContractAsync(db, "ACT-SECOND");
+        foreach (var contract in new[] { first, second })
+        {
+            db.ClientContracts.Add(new ClientContract { ClientId = client.Id, ContractId = contract.Id });
+            db.ContractActs.Add(new ContractAct { ActId = original.Id, ContractId = contract.Id });
+        }
+        await db.SaveChangesAsync();
+        var id = original.Id;
+        var number = original.Number;
+        if (correction)
+        {
+            var created = await controller.CreateCorrection(id, new CreateActCorrectionRequest { Reason = "Уточнение" }, CancellationToken.None);
+            var draft = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+            id = draft.Id;
+            number = draft.Number;
+        }
+
+        db.ChangeTracker.Clear();
+        var request = JsonSerializer.Deserialize<UpsertActRequest>(clear ? "{\"contractId\":null}" : "{}", JsonSerializerOptions.Web)!;
+        request.ClientId = client.Id;
+        request.Date = original.Date;
+        request.Number = number;
+        request.Amount = 100m;
+        request.Comment = "Изменено только примечание";
+        request.WorkflowStatus = ActWorkflowStatus.Draft;
+        var result = await controller.Update(id, request, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(result.Result);
+        var links = await db.ContractActs.AsNoTracking().Where(link => link.ActId == id)
+            .OrderBy(link => link.ContractId).Select(link => link.ContractId).ToArrayAsync();
+        if (clear) Assert.Empty(links);
+        else Assert.Equal([first.Id, second.Id], links);
+        if (correction) Assert.Equal(2, await db.ContractActs.CountAsync(link => link.ActId == original.Id));
     }
 
     [Fact]
@@ -1105,8 +1345,53 @@ public class ActsControllerTests
         Assert.Contains("остатка", message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task Create_SecondAct_UsesOnlyRemainingInvoiceLineItems()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_LegacyLineIdentityCannotLinkUnrelatedRowsOrDuplicateKeys(bool duplicate)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "LEGACY-A", new DateTime(2026, 4, 15), client.Id, []);
+        var lines = new List<InvoiceLineItemDto>
+        {
+            new() { Id = 123456, SourceKey = "legacy:0", Name = "Консультация", Price = 100m, Quantity = 2m, Unit = "шт" },
+        };
+        if (duplicate)
+            lines.Add(new InvoiceLineItemDto { SourceKey = "LEGACY:0", Name = "Другая услуга", Price = 200m, Quantity = 1m });
+        invoice.Amount = 200m;
+        invoice.SystemNotes = InvoiceLineItemStorage.Marker + JsonSerializer.Serialize(lines);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreateAdminController(db);
+        var response = await controller.Create(new UpsertActRequest
+        {
+            Number = "ACT-LEGACY-A",
+            Date = invoice.Date,
+            InvoiceId = invoice.Id,
+            ClientId = client.Id,
+            Status = ActStatus.Created,
+            CreationMode = ActCreationMode.Full,
+        }, CancellationToken.None);
+        if (duplicate)
+        {
+            Assert.IsType<ConflictObjectResult>(response.Result);
+            Assert.Empty(await db.Acts.ToListAsync());
+        }
+        else
+        {
+            Assert.IsType<CreatedResult>(response.Result);
+            var line = await db.Set<ActLineItem>().SingleAsync();
+            Assert.Equal("legacy:0", line.SourceKey);
+            Assert.Null(line.InvoiceLineItemId);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Create_SecondAct_UsesOnlyRemainingInvoiceLineItems(bool withCorrectionDraft)
     {
         await using var db = await CreateContextAsync();
         var client = await CreateClientAsync(db);
@@ -1126,7 +1411,7 @@ public class ActsControllerTests
             .Select(item => $"db:{item.Id}")
             .SingleAsync();
 
-        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var controller = withCorrectionDraft ? CreateAdminController(db) : new ActsController(db, new NoopFormRequirementsService());
         var partialRequest = new UpsertActRequest
         {
             Number = "ACT-102-1",
@@ -1148,6 +1433,17 @@ public class ActsControllerTests
 
         var partialAction = await controller.Create(partialRequest, CancellationToken.None);
         Assert.IsType<CreatedResult>(partialAction.Result);
+
+        if (withCorrectionDraft)
+        {
+            var source = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(partialAction.Result).Value);
+            await SetIssuedSellerAsync(db, await db.Acts.SingleAsync(a => a.Id == source.Id));
+            db.ChangeTracker.Clear();
+            var response = await controller.CreateCorrection(source.Id, new CreateActCorrectionRequest { Reason = "Замена" }, CancellationToken.None);
+            var draft = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(response.Result).Value);
+            Assert.Equal(ActWorkflowStatus.Draft, draft.WorkflowStatus);
+            db.ChangeTracker.Clear();
+        }
 
         var fullRequest = new UpsertActRequest
         {

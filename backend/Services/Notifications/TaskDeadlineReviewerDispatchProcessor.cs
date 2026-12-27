@@ -24,9 +24,11 @@ public sealed class TaskDeadlineReviewerDispatchProcessor(
             .OrderBy(item => item.Id).Take(25)
             .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
             .ToListAsync(ct);
+        var reviewers = await policy.ResolveReviewersAsync(db, requests
+            .Select(request => (request.Id, request.TaskJournalItem, request.RequestedByUserId)).ToList(), ct);
         foreach (var request in requests)
         {
-            var reviewer = await policy.ResolveReviewerAsync(db, request.TaskJournalItem, ct, request.RequestedByUserId);
+            var reviewer = reviewers.GetValueOrDefault(request.Id);
             if (request.ReviewerUserId == reviewer?.Id) continue;
             await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(
                 db, request.RequestedByUserId!.Value, request.TaskJournalItemId, ct);
@@ -40,7 +42,7 @@ public sealed class TaskDeadlineReviewerDispatchProcessor(
             if (latest.ReviewerUserId == reviewer?.Id) continue;
             var id = reviewer?.Id;
             var name = reviewer?.Name ?? string.Empty;
-            var now = Clock.GetUtcNow().UtcDateTime;
+            var now = TaskDeadlinePolicy.NextReviewerAssignmentTime(latest.UpdatedAt, Clock.GetUtcNow().UtcDateTime);
             await db.TaskJournalDeadlineChangeRequests.Where(item => item.Id == latest.Id && item.Status == "pending")
                 .ExecuteUpdateAsync(set => set.SetProperty(item => item.ReviewerUserId, id)
                     .SetProperty(item => item.ReviewerName, name)

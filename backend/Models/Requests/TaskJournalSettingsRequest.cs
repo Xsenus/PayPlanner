@@ -38,6 +38,7 @@ public class TaskJournalSettingsRequest
     public bool? RequireContractOnTaskCreation { get; set; }
     public string? CourtHearingBillingClassification { get; set; }
     public string? CourtAttendanceBillingClassification { get; set; }
+    public string? CaseFinalReportBillingClassification { get; set; }
     public string? CancelledTaskBillingClassification { get; set; }
     public string? ApprovalQuickActionMode { get; set; } = "completionButton";
     public bool CaseInactivityAutomationEnabled { get; set; } = true;

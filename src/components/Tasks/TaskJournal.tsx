@@ -136,6 +136,7 @@ import {
 } from '../../utils/userNotifications';
 import {
   isTaskJournalActive,
+  DEADLINE_REVIEWER_UNAVAILABLE_HINT,
   TASK_JOURNAL_EVENT,
   type TaskJournalAssignee,
   type TaskJournalCaseAutomationCandidate,
@@ -1739,19 +1740,18 @@ function getPendingDeadlineChangeRequests(task: TaskJournalItem) {
     .filter((request) => request.status === 'pending');
 }
 
-function hasPendingDeadlineChangeRequestForApprovals(task: TaskJournalItem, userId: number | null, isAdminUser: boolean) {
-  const requests = getPendingDeadlineChangeRequests(task);
-  if (requests.length === 0) {
-    return false;
-  }
-
-  return requests.some((request) => (isAdminUser && !request.requiresIndependentReviewer) ||
-    (userId !== null && request.reviewerUserId === userId));
+function canReviewDeadlineRequest(task: TaskJournalItem, request: TaskJournalDeadlineChangeRequest,
+  userId: number | null, isAdminUser: boolean, restricted?: boolean) {
+  if (request.status !== 'pending') return false;
+  const independent = restricted || request.requiresIndependentReviewer;
+  if (!independent && isAdminUser) return true;
+  return userId !== null && request.reviewerUserId === userId
+    && (!independent || (request.requestedByUserId !== userId && !isTaskExecutorForUser(task, userId)));
 }
 
-function getReviewableDeadlineChangeRequest(task: TaskJournalItem, userId: number | null, isAdminUser: boolean) {
+function getReviewableDeadlineChangeRequest(task: TaskJournalItem, userId: number | null, isAdminUser: boolean, restricted?: boolean) {
   return getPendingDeadlineChangeRequests(task)
-    .find((request) => (isAdminUser && !request.requiresIndependentReviewer) || (userId !== null && request.reviewerUserId === userId)) ?? null;
+    .find((request) => canReviewDeadlineRequest(task, request, userId, isAdminUser, restricted)) ?? null;
 }
 
 function getReviewableApprovalParticipant(task: TaskJournalItem, userId: number | null) {
@@ -1980,7 +1980,7 @@ function isTaskAwaitingApproval(task: Pick<TaskJournalItem, 'status'>) {
 }
 
 function isTaskInApprovalsScope(task: TaskJournalItem, userId: number | null, isAdminUser: boolean, restrictDeadline: boolean) {
-  if (hasPendingDeadlineChangeRequestForApprovals(task, userId, isAdminUser && !restrictDeadline)) {
+  if (getReviewableDeadlineChangeRequest(task, userId, isAdminUser, restrictDeadline)) {
     return true;
   }
 
@@ -5136,8 +5136,7 @@ export function TaskJournal({
         .find((item) =>
           !processedDeadlineChangeRequestIdsRef.current.has(item.id) &&
           (forcedDecisionSnoozes.values[getForcedTaskDeadlineChangeSnoozeKey(task.id, item.id)] ?? 0) <= Date.now() &&
-          ((isAdminUser && !taskSettings.restrictExecutorDeadlineChanges && !item.requiresIndependentReviewer) ||
-            (currentUserId !== null && item.reviewerUserId === currentUserId)));
+          canReviewDeadlineRequest(task, item, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges));
       if (request) {
         return { task, request };
       }
@@ -5185,22 +5184,22 @@ export function TaskJournal({
   }, [currentUserId, forcedDecisionSnoozes, isApprovalsMode, tasks]);
 
   useEffect(() => {
-    if (!isApprovalsMode) {
-      return;
-    }
-
     if (deadlineChangeDecisionPrompt) {
-      const stillPending = tasks.some((task) =>
-        task.id === deadlineChangeDecisionPrompt.task.id &&
-        getPendingDeadlineChangeRequests(task).some((request) => request.id === deadlineChangeDecisionPrompt.request.id));
-      if (!stillPending) {
+      const latestTask = tasks.find((task) => task.id === deadlineChangeDecisionPrompt.task.id);
+      const latestRequest = latestTask?.activeDeadlineChangeRequests?.find((item) => item.id === deadlineChangeDecisionPrompt.request.id);
+      // A routed card can be outside the current page. Only invalidate it on a confirmed change.
+      if (!isApprovalsMode && (!latestTask || (!latestRequest && !deadlineChangeDecisionPrompt.task.activeDeadlineChangeRequests?.length))) return;
+      if (!latestTask || !latestRequest || !canReviewDeadlineRequest(latestTask, latestRequest, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges)) {
         setDeadlineChangeDecisionPrompt(null);
         setDeadlineChangeDecisionDueAt('');
         setDeadlineChangeDecisionComment('');
         setDeadlineChangeDecisionError(null);
+      } else if (latestTask.dueAt !== deadlineChangeDecisionPrompt.task.dueAt) {
+        setDeadlineChangeDecisionPrompt({ task: latestTask, request: latestRequest });
       }
       return;
     }
+    if (!isApprovalsMode) return;
 
     if (!pendingDeadlineChangeDecision || modal || completionPromptTask || deadlineChangeDecisionSaving || approvalDecisionPrompt || approvalDecisionSaving) {
       return;
@@ -5214,6 +5213,9 @@ export function TaskJournal({
     completionPromptTask,
     deadlineChangeDecisionPrompt,
     deadlineChangeDecisionSaving,
+    currentUserId,
+    isAdminUser,
+    taskSettings.restrictExecutorDeadlineChanges,
     isApprovalsMode,
     modal,
     pendingDeadlineChangeDecision,
@@ -9548,7 +9550,7 @@ function TaskTable({
               const approvalSummary = getApprovalSummary(task);
               const pendingDeadlineRequests = getPendingDeadlineChangeRequests(task);
               const pendingDeadlineRequest = pendingDeadlineRequests[0] ?? null;
-              const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser && !taskSettings.restrictExecutorDeadlineChanges);
+              const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges);
               const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval
@@ -10160,7 +10162,7 @@ function TaskBoard({
             ) : column.items.map((task) => {
               const TypeIcon = getTypeMeta(task.type).icon;
               const isHighlighted = highlightedTaskId === task.id;
-              const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser && !taskSettings.restrictExecutorDeadlineChanges);
+              const reviewableDeadlineRequest = getReviewableDeadlineChangeRequest(task, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges);
               const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
               const isAwaitingApproval = isTaskAwaitingApproval(task);
               const useSeparateApprovalAction = isAwaitingApproval && approvalQuickActionMode === 'separateButton';
@@ -12468,6 +12470,9 @@ function TaskModal({
   const taskSavingRef = useRef(false);
   const [deadlineChangeRequests, setDeadlineChangeRequests] = useState<TaskJournalDeadlineChangeRequest[]>([]);
   const [deadlineChangeRequestsLoading, setDeadlineChangeRequestsLoading] = useState(false);
+  const [deadlineListReload, setDeadlineListReload] = useState(0);
+  const deadlineSubmission = useRef<{ taskId: number; userId: typeof currentUserId } | null>(null);
+  const [deadlineListError, setDeadlineListError] = useState<{ message: string; submitted: boolean } | null>(null);
   const [changeComment, setChangeComment] = useState('');
   const [deadlineRequestDueAt, setDeadlineRequestDueAt] = useState('');
   const [deadlineRequestDialogScope, setDeadlineRequestDialogScope] = useState<string | null>(null);
@@ -12626,6 +12631,7 @@ function TaskModal({
     return true;
   };
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
+    && !deadlineListError
     && !deadlineChangeRequests.some((request) => request.status === 'pending')
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
     && (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state.task.authorUserId !== currentUserId)));
@@ -13526,35 +13532,36 @@ function TaskModal({
   }, [taskId, state?.task?.result, toast]);
 
   useEffect(() => {
+    const submitted = deadlineSubmission.current?.taskId === taskId && deadlineSubmission.current?.userId === currentUserId;
+    deadlineSubmission.current = null;
     if (!taskId) {
       setDeadlineChangeRequests([]);
       setDeadlineChangeRequestsLoading(false);
+      setDeadlineListError(null);
       return;
     }
 
     let active = true;
     setDeadlineChangeRequestsLoading(true);
+    setDeadlineListError(null);
+    setDeadlineChangeRequests([]);
     apiService.getTaskJournalDeadlineChangeRequests(taskId)
       .then((items) => {
-        if (active) {
-          setDeadlineChangeRequests(items);
-        }
+        if (active) setDeadlineChangeRequests(items);
       })
       .catch((error) => {
-        if (active) {
-          toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить запросы переноса срока.'), 'Журнал задач');
-        }
+        if (!active) return;
+        const message = extractDisplayErrorMessage(error, 'Не удалось загрузить запросы переноса срока.');
+        setDeadlineListError({ message, submitted: Boolean(submitted) });
       })
       .finally(() => {
-        if (active) {
-          setDeadlineChangeRequestsLoading(false);
-        }
+        if (active) setDeadlineChangeRequestsLoading(false);
       });
 
     return () => {
       active = false;
     };
-  }, [taskId, toast]);
+  }, [taskId, currentUserId, deadlineListReload]);
 
   useEffect(() => {
     if (!taskId) {
@@ -13631,7 +13638,7 @@ function TaskModal({
   };
 
   const openDeadlineRequestReasonDialog = () => {
-    if (!canRequestDeadlineChange || deadlineRequestSaving) return;
+    if (!canRequestDeadlineChange || deadlineRequestSaving || deadlineChangeRequestsLoading) return;
     setDeadlineRequestDueAt('');
     setDeadlineRequestReasonDraft('');
     setDeadlineRequestReasonError(null);
@@ -13641,6 +13648,26 @@ function TaskModal({
   const closeDeadlineRequestReasonDialog = () => {
     if (deadlineRequestSaving) return;
     setDeadlineRequestDialogScope(null);
+  };
+
+  const retireAppliedDeadline = async (request: TaskJournalDeadlineChangeRequest) => {
+    if (!taskId || !isAdminUser || request.taskJournalItemId !== taskId || !request.canSupersedeAppliedRequest) return;
+    const operation = deadlineRequestOwner.begin('deadlineChangeRequest');
+    if (!operation) return;
+    try {
+      const retired = await apiService.supersedeAppliedDeadlineRequest(taskId, request.id);
+      if (!operation.isCurrent()) return;
+      if (retired.taskJournalItemId !== taskId || retired.id !== request.id || retired.status !== 'superseded') {
+        toast.error('Сервер не подтвердил снятие запроса. Обновите задачу.', 'Журнал задач');
+        return;
+      }
+      setDeadlineChangeRequests(previous => previous.map(item => item.id === retired.id ? retired : item));
+      toast.success('Запрос снят. Срок задачи не изменился.', 'Журнал задач');
+    } catch (error) {
+      if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось снять запрос.'), 'Журнал задач');
+    } finally {
+      operation.finish();
+    }
   };
 
   const handleDeadlineRequest = async () => {
@@ -13663,12 +13690,9 @@ function TaskModal({
       setComments((previous) => [created, ...previous]);
       setDeadlineRequestDialogScope(null);
       toast.success('Запрос переноса срока добавлен в историю задачи.', 'Журнал задач');
-      try {
-        const requests = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
-        if (operation.isCurrent()) setDeadlineChangeRequests(requests);
-      } catch (error) {
-        if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить список запросов переноса.'), 'Журнал задач');
-      }
+      setDeadlineChangeRequestsLoading(true);
+      deadlineSubmission.current = { taskId, userId: currentUserId };
+      setDeadlineListReload(revision => revision + 1);
     } catch (error) {
       if (operation.isCurrent()) setDeadlineRequestReasonError(extractDisplayErrorMessage(error, 'Не удалось отправить запрос переноса срока.'));
     } finally {
@@ -14136,7 +14160,7 @@ function TaskModal({
     <button
       type="button"
       onClick={openDeadlineRequestReasonDialog}
-      disabled={deadlineRequestSaving}
+      disabled={deadlineRequestSaving || deadlineChangeRequestsLoading}
       className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-orange-300 bg-orange-100 px-3 py-2 text-sm font-semibold text-orange-900 transition hover:bg-orange-200 disabled:opacity-60"
     >
       <CalendarClock className="h-4 w-4 shrink-0" />
@@ -14252,7 +14276,7 @@ function TaskModal({
     />
   ) : null;
 
-  const deadlineChangeRequestsSection = taskId && (deadlineChangeRequestsLoading || deadlineChangeRequests.length > 0) ? (
+  const deadlineChangeRequestsSection = taskId && (deadlineChangeRequestsLoading || deadlineListError || deadlineChangeRequests.length > 0) ? (
     <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-3" data-testid="task-deadline-change-requests">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -14265,12 +14289,28 @@ function TaskModal({
           </p>
         </div>
         <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
-          {deadlineChangeRequestsLoading ? 'Загрузка' : `${deadlineChangeRequests.length} шт.`}
+          {deadlineChangeRequestsLoading ? 'Загрузка' : deadlineListError ? 'Нет данных' : `${deadlineChangeRequests.length} шт.`}
         </span>
       </div>
 
       {deadlineChangeRequestsLoading ? (
         <div className="mt-3 rounded-lg border border-amber-100 bg-white px-3 py-2 text-sm text-amber-700">Загружаем запросы...</div>
+      ) : deadlineListError ? (
+        <div className="mt-3 rounded-lg border border-amber-200 bg-white p-3 text-sm text-amber-950">
+          <p role="alert">
+            {deadlineListError.submitted
+              ? 'Запрос отправлен. Не отправляйте его повторно. Обновите список, чтобы проверить решение.'
+              : 'Не удалось проверить, есть ли запрос на перенос. Обновите список перед отправкой.'}
+          </p>
+          <p className="mt-1 break-words">{deadlineListError.message}</p>
+          <button type="button" className="mt-2 min-h-9 rounded-lg border border-amber-300 px-3 py-2 font-semibold hover:bg-amber-50"
+            onClick={() => {
+              if (deadlineListError.submitted) deadlineSubmission.current = { taskId, userId: currentUserId };
+              setDeadlineListReload(revision => revision + 1);
+            }}>
+            Обновить запросы переноса
+          </button>
+        </div>
       ) : (
         <div className="mt-3 space-y-2">
           {deadlineChangeRequests.map((request) => (
@@ -14302,13 +14342,24 @@ function TaskModal({
               <div className="mt-2 rounded-md bg-amber-50 px-2 py-2 text-sm leading-5 text-amber-900">
                 <span className="font-semibold">Причина:</span> {request.reason || 'Не указана'}
               </div>
-              {state?.task && isStaleDeadlineRequest(state.task, request, taskSettings.restrictExecutorDeadlineChanges) ? (
+              {request.status === 'pending' && request.canSupersedeAppliedRequest && isAdminUser ? (
+                <div className="mt-2 text-sm text-amber-900">
+                  <p>Запрошенный срок уже установлен. Запрос можно снять без согласования. Для другой даты нужен новый запрос.</p>
+                  <button
+                    type="button"
+                    disabled={deadlineRequestSaving}
+                    onClick={() => void retireAppliedDeadline(request)}
+                    className="mt-2 rounded-lg bg-slate-800 px-3 py-2 font-semibold text-white hover:bg-slate-700 disabled:opacity-60"
+                  >
+                    Снять запрос без изменения срока
+                  </button>
+                </div>
+              ) : request.status === 'pending' && request.requiresIndependentReviewer && !request.reviewerUserId ? (
+                <p className="mt-2 text-sm text-amber-900">{DEADLINE_REVIEWER_UNAVAILABLE_HINT}</p>
+              ) : state?.task && isStaleDeadlineRequest(state.task, request, taskSettings.restrictExecutorDeadlineChanges) ? (
                 <p className="mt-2 text-sm text-amber-900">Срок уже изменился. Согласующий должен отклонить прежний запрос, прежде чем можно будет отправить новый.</p>
               ) : null}
-              {request.status === 'pending'
-                && state?.task
-                && ((isAdminUser && !taskSettings.restrictExecutorDeadlineChanges && !request.requiresIndependentReviewer) ||
-                  (currentUserId !== null && request.reviewerUserId === currentUserId)) ? (
+              {state?.task && canReviewDeadlineRequest(state.task, request, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges) ? (
                   <button
                     type="button"
                     onClick={() => onReviewDeadlineChange(state.task!, request)}

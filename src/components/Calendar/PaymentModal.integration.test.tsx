@@ -80,7 +80,7 @@ vi.mock('../../contexts/AuthContext', () => ({
 }));
 
 vi.mock('../../hooks/useRolePermissions', () => ({
-  useRolePermissions: () => ({ payments: { canView: paymentScopeState.canView, viewScope: paymentScopeState.value } }),
+  useRolePermissions: () => ({ accounts: { canView: true }, payments: { canView: paymentScopeState.canView, viewScope: paymentScopeState.value } }),
 }));
 
 vi.mock('../../hooks/useClients', () => ({
@@ -166,6 +166,7 @@ vi.mock('../../services/api', () => ({
     getInvoiceRulesSettings: vi.fn(),
     inspectPaymentCreate: vi.fn(), openPaymentCreate: vi.fn(), acknowledgePaymentCreate: vi.fn(), fencePaymentCreateAdoption: vi.fn(),
     getInvoices: getInvoicesMock,
+    getInvoiceLinksFrom: vi.fn(),
     getActResponsibles: getActResponsiblesMock,
     getCases: getCasesMock,
     getCase: getCaseMock,
@@ -762,6 +763,30 @@ describe('PaymentModal integration', () => {
     });
   });
 
+  it('opens the saved document chain by payment id, never by the invoice entity or unsaved fields', async () => {
+    const payment = doc04Payment({ invoiceId: 771, account: 'TEST-771', accountDate: '2026-04-14' });
+    const read = vi.mocked(apiService.getInvoiceLinksFrom).mockResolvedValue({
+      invoice: { id: 9900, kind: 'invoice', number: 'TEST-771', handling: 'draft', contractIds: [] },
+      acts: [{ id: 35, kind: 'act', number: 'TEST-ACT', handling: 'draft', contractIds: [] }],
+      payments: [{ id: payment.id, kind: 'payment', number: 'P-1', handling: 'review', contractIds: [] }],
+      contracts: {}, truncated: false,
+    });
+    const props = {
+      isOpen: true, payment, onClose: vi.fn(), onSubmit: vi.fn(),
+      linkedInvoice: { invoiceEntityId: 771, invoiceRecordId: 9900, number: 'TEST-771', date: '2026-04-14', clientId: 69 },
+    };
+    const view = render(<PaymentModal {...props} />);
+    const toggle = await screen.findByRole('button', { name: 'Связанные документы' });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(await screen.findByText('Акт № TEST-ACT')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith('payment', payment.id, expect.any(AbortSignal));
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    view.rerender(<PaymentModal {...props} canViewLinkedInvoices={false} />);
+    expect(screen.queryByText('Акт № TEST-ACT')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Связанные документы' })).toBeNull();
+  });
+
   beforeEach(() => {
     counterpartyPickerPropsSpy.mockClear();
     paymentScopeState.value = 'all';
@@ -959,6 +984,71 @@ describe('PaymentModal integration', () => {
         plannedDate: '2026-05-20',
       }),
     );
+  });
+
+  it.each([
+    { installment: false, serviceId: null }, { installment: false, serviceId: 9 },
+    { installment: true, serviceId: null }, { installment: true, serviceId: 9 },
+  ])('keeps the original service on note-only save and reopen, installment=$installment original=$serviceId', async ({ installment, serviceId }) => {
+    const payment = doc04Payment({
+      invoiceId: 680, clientCaseId: 501, serviceId, paidAmount: 100, outstandingAmount: 0, status: 'Completed',
+      isPaid: true, paidDate: '2026-04-10', lastPaymentDate: '2026-04-10',
+      systemNotes: installment ? '[pp:installment-payment] {"Sequence":1}' : '',
+      serviceCorrection: { paymentId: 9901, revision: 2, serviceId: 81, name: 'Принятая услуга',
+        previousId: serviceId, previousName: serviceId ? 'Тип юр услуги' : '', decidedAt: '2026-04-11T10:00:00Z' },
+    });
+    const linkedInvoice = { invoiceEntityId: 680, invoiceRecordId: 7710, number: 'С-81', date: '2026-04-03',
+      clientId: 69, clientCaseId: 501, serviceId: 22 };
+    const submit = vi.fn().mockResolvedValue(undefined);
+    function openReceipt(value: Payment) {
+      return render(<PaymentModal isOpen onClose={vi.fn()} payment={value} onSubmit={submit} linkedInvoice={linkedInvoice} />);
+    }
+    async function verify() {
+      await screen.findByText('Услуга после согласования — Принятая услуга');
+      const field = document.querySelector<HTMLSelectElement>('select[name="serviceId"]')!;
+      expect(field.disabled).toBe(true);
+      expect(field.value).toBe(serviceId?.toString() ?? '');
+      expect(screen.queryByText('Замена услуги платежа')).toBeNull();
+    }
+    const form = openReceipt(payment);
+    await verify();
+    fireEvent.click(screen.getByRole('button', { name: /Заметки/ }));
+    fireEvent.change(document.querySelector('textarea[name="notes"]')!, { target: { value: 'Заметка' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Основное' }));
+    await verify();
+    fireEvent.click(document.querySelector('button[type="submit"]')!);
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    const payload = submit.mock.calls[0][0];
+    expect(payload.notes).toBe('Заметка');
+    expect(payload.serviceId ?? null).toBe(serviceId);
+    form.unmount();
+    openReceipt({ ...payment, notes: payload.notes });
+    await verify();
+  });
+
+  it.each([false, true])('does not fill empty receipt links when the invoice has changed, installment=%s', async (installment) => {
+    const payment = doc04Payment({
+      invoiceId: 680, clientCaseId: null, contractId: null, paidAmount: 40, outstandingAmount: 60,
+      status: 'Pending', isPaid: false, hasPartialPayment: true, lastPaymentDate: '2026-04-10',
+      systemNotes: installment ? '[pp:installment-payment] {"Sequence":1}' : '',
+    });
+    const linkedInvoice = { invoiceEntityId: 680, invoiceRecordId: 7710, number: 'С-81', date: '2026-04-03',
+      clientId: 69, clientCaseId: 501, contractId: 321 };
+    const onSubmit = vi.fn();
+    const onTransferRemainder = vi.fn().mockResolvedValue({ ...payment, amount: 40, isPaid: true, status: 'Completed' });
+    render(<PaymentModal isOpen onClose={vi.fn()} payment={payment} onSubmit={onSubmit}
+      linkedInvoice={linkedInvoice} onTransferRemainder={onTransferRemainder} />);
+    await screen.findByLabelText('Перенести остаток');
+    fireEvent.click(screen.getByLabelText('Перенести остаток'));
+    const date = document.querySelector<HTMLInputElement>('#reschedule-date')!;
+    fireEvent.change(date, { target: { value: '2026-05-20' } });
+    fireEvent.click(document.querySelector('button[type="submit"]')!);
+    await waitFor(() => expect(onTransferRemainder).toHaveBeenCalledTimes(1));
+    const [sent] = onTransferRemainder.mock.calls[0];
+    expect(sent).toEqual(expect.objectContaining({ invoiceId: 680, clientId: payment.clientId, paidAmount: 40 }));
+    expect(sent.contractId ?? null).toBeNull();
+    expect(sent.clientCaseId ?? null).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it('submits edited description for an invoice-linked payment document', async () => {

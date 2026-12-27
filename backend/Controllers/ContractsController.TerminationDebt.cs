@@ -45,7 +45,7 @@ public partial class ContractsController
             var source = read.Value!;
             if (source.Fingerprint != saved.SourceFingerprint) return Conflict(new { message = TerminationWorkChanged });
             var reversals = await ReadTerminationReversalsAsync(contract, ct);
-            var plan = await BuildTerminationDebtPlanAsync(contract, saved, source.Financial, reversals, ct);
+            var plan = await ReviewTerminationDebtPlanAsync(contract, draft, saved, source.Financial, reversals, ct);
             var view = plan.View;
             view = view with
             {
@@ -145,7 +145,7 @@ public partial class ContractsController
                 || await ReadRecordedTerminationClosingEvidenceAsync(id, act.VersionId, act.Target, access, act.SignatureExceptionId, ct) != proof)
                 return Conflict(new { message = SignedTerminationActUnavailable });
             var reversals = await ReadTerminationReversalsAsync(contract, ct);
-            var plan = await BuildTerminationDebtPlanAsync(contract, saved, act.Financial, reversals, ct);
+            var plan = await ReviewTerminationDebtPlanAsync(contract, draft, saved, act.Financial, reversals, ct);
             if (plan.Fingerprint is null) return Conflict(new { message = plan.View.Message });
             if (expected != TerminationDebtToken(draft.Id, request.DraftVersion, plan, act, proof))
                 return Conflict(new { message = TerminationDebtChanged });
@@ -177,6 +177,30 @@ public partial class ContractsController
             await lease.CommitAsync(ct);
             return Ok(ConfirmedTerminationDebtView(plan, draft, disposition));
         }, ct);
+    }
+
+    private async Task<TerminationDebtPlan> ReviewTerminationDebtPlanAsync(Contract contract, ContractTerminationProcess draft,
+        SavedTerminationWork saved,
+        ReconciliationPreviewSource financial, IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, CancellationToken ct)
+    {
+        var plan = await BuildTerminationDebtPlanAsync(contract, saved, financial, reversals, ct);
+        if (plan.Fingerprint is null || draft.InstallmentDecisionPlanJson is null) return plan;
+
+        // A draft choice never cancels money or silently authorizes keeping the same installments.
+        var choices = ReadTerminationInstallmentPlan(draft.InstallmentDecisionPlanJson)?.Decisions;
+        if (choices is not null && !choices.Any(choice => choice.Action != ContractTerminationInstallmentDecision.KeepActive
+            && plan.View.Invoices.Any(invoice => invoice.PaymentId == choice.PaymentId
+                && invoice.Installments.Any(line => line.OutstandingAmount > 0m))))
+            return plan;
+
+        return plan with
+        {
+            Fingerprint = null,
+            View = plan.View with
+            {
+                Message = "Решение в черновике не позволяет оставить текущие взносы. Проверьте выбор в разделе «Счета и графики оплаты» и сохраните черновик.",
+            },
+        };
     }
 
     private async Task<TerminationDebtPlan> BuildTerminationDebtPlanAsync(Contract contract, SavedTerminationWork saved,
@@ -254,11 +278,12 @@ public partial class ContractsController
             fingerprint, ScheduleEligible: true);
     }
 
-    private async Task<ActionResult?> CheckTerminationDebtDispositionAsync(Contract contract, SavedTerminationWork? work,
+    private async Task<ActionResult?> CheckTerminationDebtDispositionAsync(Contract contract, ContractTerminationProcess draft,
+        SavedTerminationWork? work,
         CurrentTerminationAct act, TerminationEvidence proof, IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, CancellationToken ct)
     {
         if (work?.Result is not { Difference: > 0m, ConfirmedAtUtc: not null }) return null;
-        var plan = await BuildTerminationDebtPlanAsync(contract, work, act.Financial, reversals, ct);
+        var plan = await ReviewTerminationDebtPlanAsync(contract, draft, work, act.Financial, reversals, ct);
         if (plan.Fingerprint is null) return Conflict(new { message = plan.View.Message });
         return MatchesTerminationDebtDisposition(work.DebtDisposition, plan, act, proof)
             ? null : Conflict(new { message = KeepTerminationDebtRequired });

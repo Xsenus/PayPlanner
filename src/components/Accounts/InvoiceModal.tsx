@@ -61,6 +61,8 @@ import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/error
 import { CaseModal } from '../Clients/CaseModal';
 import { ContractModal } from '../Contracts/ContractModal';
 import { InvoiceLineItemLookupDialog } from './InvoiceLineItemLookupDialog';
+import { InvoiceServiceReview } from './InvoiceServiceReview';
+import { InvoiceDocumentLinks } from './InvoiceDocumentLinks';
 import { LookupSelect } from '../ui/LookupSelect';
 import { InstallmentPlanner } from './InstallmentPlanner';
 import { cloneInstallmentPlan, deriveInstallmentPlanFromPayments, installmentScheduleTotal, parseInstallmentPaymentMetadata } from '../../utils/installmentPlan';
@@ -110,6 +112,7 @@ type FormState = {
 
 type LineItem = {
   id: string;
+  sourceLineId?: number | null;
   name: string;
   quantity: string;
   unit: string;
@@ -348,6 +351,7 @@ function normalizeLineItems(source?: InvoiceLineItem[] | null, fallbackAmount?: 
   if (source && source.length > 0) {
     return source.map((item, index) => ({
       id: `${Date.now()}-${index}`,
+      sourceLineId: item.id ?? null,
       name: item.name ?? '',
       quantity: String(item.quantity ?? 0),
       unit: item.unit ?? 'шт',
@@ -370,6 +374,68 @@ function normalizeLineItems(source?: InvoiceLineItem[] | null, fallbackAmount?: 
       serviceId: '',
     },
   ];
+}
+
+// Relate an edited row to saved act lines by persisted identity only. Equal labels,
+// amounts or positions do not establish a link between documents.
+function InvoiceActServiceChanges({ invoice, rows }: { invoice: Invoice; rows: LineItem[] }) {
+  const changes = useMemo(() => {
+    const saved = new Map<number, InvoiceLineItem>();
+    const duplicates = new Set<number>();
+    for (const entry of invoice.lineItems ?? []) {
+      if (!entry.id || (entry.sourceKey && entry.sourceKey !== `db:${entry.id}`)) continue;
+      if (saved.has(entry.id)) duplicates.add(entry.id);
+      saved.set(entry.id, entry);
+    }
+    const current = new Map<number, LineItem>();
+    for (const row of rows) {
+      if (!row.sourceLineId) continue;
+      if (current.has(row.sourceLineId)) duplicates.add(row.sourceLineId);
+      current.set(row.sourceLineId, row);
+    }
+    const missingIdentity = rows.some(row => row.sourceLineId === undefined);
+    const result: { actId: number; number: string; service: string; proposed: string; quantity: number; unit: string; counted: boolean }[] = [];
+    for (const act of invoice.acts ?? []) {
+      for (const line of act.lineItems ?? []) {
+        const id = line.invoiceLineItemId;
+        if (!id || duplicates.has(id) || (line.sourceKey && line.sourceKey !== `db:${id}`)) continue;
+        const original = saved.get(id);
+        if (!original) continue;
+        const row = current.get(id);
+        if (!row) {
+          // Older resumed forms do not carry source IDs. Never infer a deletion from them.
+          if (missingIdentity) continue;
+        } else if (row.name.trim() === original.name.trim()
+          && (Number(row.serviceId) || null) === (original.serviceId ?? null)
+          && (row.unit.trim() || 'шт') === original.unit
+          && parseMoneyInput(row.quantity) === original.quantity && parseMoneyInput(row.price) === original.price
+          && (row.vatRate ?? '') === (original.vatRate ?? '')) continue;
+        result.push({
+          actId: act.id, number: act.number, service: line.name, quantity: line.quantity, unit: line.unit,
+          proposed: !row ? 'Позиция удалена из формы' : row.name.trim() !== original.name.trim()
+            ? `Предложено — ${row.name.trim() || 'без названия'}`
+            : 'Изменены параметры позиции',
+          counted: act.countsTowardInvoice !== false && act.status !== 'Terminated',
+        });
+      }
+    }
+    return result;
+  }, [invoice.acts, invoice.lineItems, rows]);
+  if (!changes.length) return null;
+  return (
+    <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+      <p className="font-semibold">Изменения затрагивают услуги в актах</p>
+      <p className="mt-1">Показаны доступные вам акты. Для замены нужна корректировка. Документы ещё не изменены.</p>
+      <ul className="mt-2 max-h-40 space-y-2 overflow-y-auto [overflow-wrap:anywhere]">
+        {changes.map((item, index) => (
+          <li key={`${item.actId}-${index}`}>
+            <p className="font-medium">Акт № {item.number || item.actId} · {item.service} · {item.quantity} {item.unit}</p>
+            <p>{item.proposed}{!item.counted && ' · Эта версия не учитывается в остатке'}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 type ActOption = Pick<Act, 'id' | 'number' | 'title' | 'date' | 'amount' | 'invoiceNumber' | 'clientId' | 'clientName' | 'legalEntityId' | 'legalEntityName' | 'status'>;
@@ -612,7 +678,9 @@ function filterClientCaseIdsForOwner(
 
 function normalizeInvoiceActs(invoice: Invoice | null): ActOption[] {
   if (invoice?.acts?.length) {
-    return invoice.acts.map((item) => ({
+    // The invoice editor manages links to originals. The history remains in
+    // the document panel and the server preserves every version on save.
+    return invoice.acts.filter(item => !item.originalActId).map((item) => ({
       id: item.id,
       number: item.number,
       title: item.title ?? undefined,
@@ -1397,15 +1465,10 @@ export function InvoiceModal({
     const normalizedName = normalizeLookupName(name);
     if (!normalizedName) return null;
 
-    const exactMatches = sortedServices.filter((item) => normalizeLookupName(item.name) === normalizedName);
-    if (!exactMatches.length) return null;
-
-    if (serviceCategoryId) {
-      const categoryMatch = exactMatches.find((item) => String(item.categoryId ?? '') === serviceCategoryId);
-      if (categoryMatch) return categoryMatch;
-    }
-
-    return exactMatches[0] ?? null;
+    const exactMatches = sortedServices.filter(item =>
+      normalizeLookupName(item.name) === normalizedName
+      && (!serviceCategoryId || String(item.categoryId ?? '') === serviceCategoryId));
+    return exactMatches.length === 1 ? exactMatches[0] : null;
   }, [sortedServices]);
 
   const resolveLineItemTemplate = useCallback((
@@ -1522,7 +1585,8 @@ export function InvoiceModal({
     }
 
     const currentCatalogue = canUseCurrentReferences();
-    const template = currentCatalogue ? resolveLineItemTemplate(currentLineItem, trimmedQuery) : null;
+    const keepCustom = mode === 'edit' && !currentLineItem.serviceId && trimmedQuery === currentLineItem.name.trim();
+    const template = currentCatalogue && !keepCustom ? resolveLineItemTemplate(currentLineItem, trimmedQuery) : null;
     const patch: Partial<LineItem> = {
       name: trimmedQuery,
       serviceId: template ? String(template.id) : currentCatalogue ? '' : currentLineItem.serviceId,
@@ -1981,10 +2045,14 @@ export function InvoiceModal({
     } finally { operation.finish(); }
   };
   const selectedResponsibleId = form.responsibleIds[0] ?? '';
+  const contractOwnerKey = form.clientId ? `client:${form.clientId}` : `legal:${form.legalEntityId}`;
+  const contractListIsCurrent = contractsLoadedClientId === contractOwnerKey;
+  // A failed or paginated lookup is not evidence that the stored link was removed.
   const selectedContract = useMemo(
-    () => contractOptions.find((contract) => String(contract.id) === form.contractId) ?? null,
-    [contractOptions, form.contractId],
+    () => contractListIsCurrent ? contractOptions.find((contract) => String(contract.id) === form.contractId) ?? null : null,
+    [contractListIsCurrent, contractOptions, form.contractId],
   );
+  const linkedContractLabel = selectedContract ? formatContractSidebarLabel(selectedContract) : 'Договор из счёта';
   const selectedContractPreview = contractPreviewDetails ?? contractPreviewSeed;
   const selectedPaymentPreview = paymentPreviewDetails ?? paymentPreviewSeed;
   const selectedPaymentPreviewInstallment = selectedPaymentPreview
@@ -2150,11 +2218,12 @@ export function InvoiceModal({
     void loadContractsByOwner();
     return () => {
       cancelled = true;
+      contractOptionsRevisionRef.current += 1;
     };
-  }, [open, form.clientId, form.legalEntityId]);
+  }, [open, form.clientId, form.legalEntityId, invoice?.id]);
 
   useEffect(() => {
-    if (!open || mode !== 'create' || !form.clientId || form.contractId || contractOptions.length === 0) {
+    if (!open || mode !== 'create' || !form.clientId || form.contractId || !contractListIsCurrent || contractOptions.length === 0) {
       return;
     }
 
@@ -2173,31 +2242,24 @@ export function InvoiceModal({
         : prev
     ));
     lastAutoContractClientIdRef.current = form.clientId;
-  }, [contractOptions, form.clientId, form.contractId, mode, open]);
-
-  useEffect(() => {
-    if (!open || !form.contractId) return;
-    if (!form.clientId && !form.legalEntityId) {
-      setForm((prev) => ({ ...prev, contractId: '' }));
-      return;
-    }
-    const ownerKey = form.clientId ? `client:${form.clientId}` : `legal:${form.legalEntityId}`;
-    if (contractsLoading || contractsLoadedClientId !== ownerKey) return;
-    if (contractOptions.some((contract) => String(contract.id) === form.contractId)) return;
-    setForm((prev) => ({ ...prev, contractId: '' }));
-  }, [contractOptions, contractsLoadedClientId, contractsLoading, form.clientId, form.contractId, form.legalEntityId, open]);
+  }, [contractListIsCurrent, contractOptions, form.clientId, form.contractId, mode, open]);
 
   const handleCreateContractFromInvoice = useCallback(async (payload: ContractInput) => {
     setCreateContractSubmitting(true);
     setCreateContractError(null);
     try {
+      const revision = contractOptionsRevisionRef.current;
       const created = await apiService.createContract(payload);
+      if (revision !== contractOptionsRevisionRef.current) {
+        toast.success('Договор создан. Счёт изменился, поэтому договор не выбран.', 'Договоры');
+        return;
+      }
       contractOptionsRevisionRef.current += 1;
       setContractOptions((prev) => {
         const next = [created, ...prev.filter((contract) => contract.id !== created.id)];
         return sortContractsByRecency(next);
       });
-      setContractsLoadedClientId(form.clientId);
+      setContractsLoadedClientId(contractOwnerKey);
       setForm((prev) => ({ ...prev, contractId: String(created.id) }));
       lastAutoContractClientIdRef.current = form.clientId;
       setCreateContractOpen(false);
@@ -2207,7 +2269,7 @@ export function InvoiceModal({
     } finally {
       setCreateContractSubmitting(false);
     }
-  }, [form.clientId, toast]);
+  }, [contractOwnerKey, form.clientId, toast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2605,7 +2667,8 @@ export function InvoiceModal({
     setLineItems((prev) => {
       let changed = false;
       const next = prev.map((item) => {
-        const template = resolveLineItemTemplate(item);
+        // A catalogue refresh cannot establish a new link on a saved line.
+        const template = mode === 'edit' ? getServiceTemplateById(item.serviceId) : resolveLineItemTemplate(item);
         const nextCategoryId = item.serviceCategoryId || (template?.categoryId ? String(template.categoryId) : '');
         const nextServiceId = item.serviceId || (template ? String(template.id) : '');
         if (item.serviceCategoryId === nextCategoryId && item.serviceId === nextServiceId) return item;
@@ -2618,7 +2681,7 @@ export function InvoiceModal({
       });
       return changed ? next : prev;
     });
-  }, [resolveLineItemTemplate, sortedServices.length, canUseCurrentReferences]);
+  }, [mode, getServiceTemplateById, resolveLineItemTemplate, sortedServices.length, canUseCurrentReferences]);
 
   const updateLineItem = (id: string, patch: Partial<LineItem>) => {
     setLineItems((prev) => {
@@ -2641,6 +2704,7 @@ export function InvoiceModal({
       ...prev,
       {
         id: `${Date.now()}-${prev.length}`,
+        sourceLineId: null,
         name: '',
         quantity: '1',
         unit: unitOptions[0] || 'шт',
@@ -2819,7 +2883,7 @@ export function InvoiceModal({
       ...prev,
       clientId: '',
       legalEntityId: nextLegalEntityId,
-      contractId: '',
+      contractId: legalEntityChanged || prev.clientId ? '' : prev.contractId,
     }));
     setClientPickerOpen(false);
   };
@@ -4707,6 +4771,17 @@ export function InvoiceModal({
                   </div>
                 </div>
               )}
+              {open && invoice?.type === 'Income' && canEditInvoiceItems && !invoiceAnnulled
+                && (isAdmin || (permissions.acts?.canView && permissions.acts.canEdit)) && !!invoice.acts?.length && (
+                <InvoiceServiceReview key={JSON.stringify([referenceScope, caseReadEpoch, permissions.acts, editorSourceKey])}
+                  invoice={invoice} services={referencesReady ? services : []}
+                  disabled={!editorReadsReady || invoiceWriteBusy || submitting || returnPending || editorConflict
+                    || installmentPlanTouched || editorContentKey !== editorSourceKey || cancelDialogOpen || installmentModalOpen}
+                  onApproved={async () => {
+                    if (onInvoiceReturn) await readReturnedInvoice();
+                    else await onRefreshRequested?.();
+                  }} />
+              )}
               <div className="mb-3 flex items-center justify-between gap-3 px-1">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">Печатный шаблон счета</h3>
@@ -4816,7 +4891,7 @@ export function InvoiceModal({
                         className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left transition hover:border-blue-200 hover:bg-blue-50/40"
                       >
                         <div className="font-medium text-blue-700 underline decoration-blue-300 underline-offset-2">
-                          {formatContractSidebarLabel(selectedContract)}
+                          {linkedContractLabel}
                         </div>
                         {selectedContract?.title?.trim() ? (
                           <div className="mt-1 text-xs text-slate-600">{selectedContract.title}</div>
@@ -5419,6 +5494,9 @@ export function InvoiceModal({
                             <InvoicePriceOptions key={referenceScope} pending={priceOptionsPending} rows={lineItems} total={calculateLineItemsTotal}
                               apply={setLineItems} showVatColumn={() => setVatColumnVisible(true)} />
                           )}
+                          {mode === 'edit' && invoice && !editorConflict && permissions.acts?.canView && !!invoice.acts?.length && (
+                            <InvoiceActServiceChanges invoice={invoice} rows={lineItems} />
+                          )}
                           {!vatColumnVisible && hasVatRates && (
                             <p role="status" className="mb-2 text-xs font-medium text-slate-700">
                               Колонка НДС скрыта в редакторе. Выбранные ставки видны под суммами позиций и сохранятся в счёте и стандартном PDF.
@@ -5936,7 +6014,10 @@ export function InvoiceModal({
                                   disabled={!form.clientId || contractsLoading}
                                 >
                                   <option value="">Без договора</option>
-                                  {contractOptions.map((contract) => (
+                                  {form.contractId && !selectedContract && (
+                                    <option value={form.contractId}>{linkedContractLabel}</option>
+                                  )}
+                                  {contractListIsCurrent && contractOptions.map((contract) => (
                                     <option key={contract.id} value={String(contract.id)}>
                                       {contract.number}{contract.title ? ` — ${contract.title}` : ''}
                                     </option>
@@ -5958,12 +6039,20 @@ export function InvoiceModal({
                               </div>
                               {contractsLoading && <span className="text-xs text-slate-500">Загрузка договоров...</span>}
                               {contractsError && <span className="text-xs text-rose-600">{contractsError}</span>}
+                              {form.contractId && contractListIsCurrent && !contractsLoading && !selectedContract && (
+                                <span className="text-xs text-slate-600">Договора нет в списке. Текущая связь сохранится.</span>
+                              )}
                               {!form.clientId && (
                                 <span className="text-xs text-slate-500">
                                   Сначала выберите {counterpartyObjectLabel}, затем можно будет быстро создать договор.
                                 </span>
                               )}
                             </label>
+                            {open && mode === 'edit' && invoice?.id && (
+                              <InvoiceDocumentLinks key={JSON.stringify([invoice.id, currentUser?.id, currentUser?.role?.id,
+                                permissions.accounts, permissions.acts, permissions.payments, permissions.contracts])} invoiceId={invoice.id}
+                                timeZoneId={profileTimeZoneId} read={(id, signal) => apiService.getInvoiceDocumentLinks(id, signal)} />
+                            )}
 
                           </div>
                         </section>
@@ -6281,7 +6370,7 @@ export function InvoiceModal({
                   <div className="mt-2 text-sm font-medium text-slate-900">
                     {selectedPaymentPreview.contractId
                       ? `ID ${selectedPaymentPreview.contractId}`
-                      : (selectedContract ? formatContractSidebarLabel(selectedContract) : '—')}
+                      : (form.contractId ? linkedContractLabel : '—')}
                   </div>
                 </div>
               </div>

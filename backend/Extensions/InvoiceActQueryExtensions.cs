@@ -10,6 +10,27 @@ namespace PayPlanner.Api.Extensions;
 
 public static class InvoiceActQueryExtensions
 {
+    internal const string CorrectionApproved = "CorrectionApproved";
+
+    // Each original contributes at most one version. Decisions are serialized on
+    // the original row. An edit timestamp or the correction number cannot order approvals.
+    internal static IQueryable<int> EffectiveInvoiceActIds(this PaymentContext db, List<int> invoiceIds, int? excludeOriginal = null)
+        => db.Acts.AsNoTracking()
+            .Where(root => root.InvoiceId.HasValue && invoiceIds.Contains(root.InvoiceId.Value)
+                && root.Id != excludeOriginal && root.Status != ActStatus.Terminated)
+            .EffectiveActIds(db);
+
+    internal static IQueryable<int> EffectiveActIds(this IQueryable<Act> originals, PaymentContext db, int? excludeCorrection = null)
+        => originals.Where(root => root.OriginalActId == null)
+            .Select(root => (
+                from correction in db.Acts
+                join decision in db.ObjectAuditEvents on correction.Id equals decision.ObjectId
+                where correction.OriginalActId == root.Id && correction.InvoiceId == root.InvoiceId
+                    && correction.Id != excludeCorrection && correction.Status != ActStatus.Terminated
+                    && decision.ObjectType == "act" && decision.Action == CorrectionApproved
+                orderby decision.Id descending
+                select (int?)correction.Id).FirstOrDefault() ?? root.Id);
+
     // An invoice update cannot be used to infer or change this legacy seller.
     // Protect the link even when the user cannot see the act in their read scope.
     internal static IQueryable<Act> LegacyInvoiceSellerLinks(this IQueryable<Act> acts)

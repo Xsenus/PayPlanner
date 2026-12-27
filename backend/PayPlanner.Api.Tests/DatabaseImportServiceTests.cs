@@ -91,6 +91,188 @@ public partial class DatabaseImportServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, true, true)]
+    public async Task ImportSqliteAsync_PaymentContractHistory_RejectsLossAndLeavesUnrelatedRowsAlone(
+        bool incoming, bool samePayment, bool allowed, bool serviceChange)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"payplanner-review-{Guid.NewGuid():N}.sqlite");
+        await using var targetConnection = await CreateOpenConnectionAsync();
+        var date = new DateTime(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc);
+
+        static InvoiceServiceChange ServiceHistory(int paymentId) => new()
+        {
+            Id = Guid.NewGuid(),
+            LineId = 7,
+            InvoiceId = 81,
+            InvoicePaymentId = paymentId,
+            RequestedByUserId = 1,
+            RequestedAt = DateTime.UtcNow,
+            SourceVersion = new string('a', 64),
+            SourceName = "One",
+            TargetName = "Two",
+            Reason = "Review"
+        };
+
+        static PaymentContractCorrection History(int paymentId) => new()
+        {
+            Id = Guid.NewGuid(),
+            PaymentId = paymentId,
+            InvoiceId = 81,
+            InvoicePaymentId = 82,
+            TargetContractId = 83,
+            TargetContractNumber = "D-83",
+            RequestedByUserId = 1,
+            RequestedAt = DateTime.UtcNow,
+            SourceVersion = new string('A', 64),
+            TargetVersion = new string('B', 64),
+            Reason = "Review"
+        };
+
+        try
+        {
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+            {
+                await connection.OpenAsync();
+                await using var source = CreateContext(connection);
+                await source.Database.EnsureCreatedAsync();
+                var row = CreatePayment(date, 700m, samePayment ? "Protected" : "Unrelated");
+                source.Clients.Add(new Client { Name = "Import marker" });
+                source.Payments.Add(row);
+                await source.SaveChangesAsync();
+                if (incoming)
+                {
+                    if (serviceChange) source.InvoiceServiceChanges.Add(ServiceHistory(row.Id));
+                    else source.PaymentContractCorrections.Add(History(row.Id));
+                    await source.SaveChangesAsync();
+                }
+                else
+                {
+                    await source.Database.ExecuteSqlRawAsync("DROP TABLE PaymentContractCorrections");
+                    await source.Database.ExecuteSqlRawAsync("DROP TABLE InvoiceServiceChanges");
+                }
+            }
+
+            await using (var target = CreateContext(targetConnection))
+            {
+                await target.Database.EnsureCreatedAsync();
+                var row = CreatePayment(date, 700m, "Protected");
+                row.PaidAmount = 700m;
+                row.IsPaid = true;
+                row.Status = PaymentStatus.Completed;
+                target.Payments.Add(row);
+                await target.SaveChangesAsync();
+                if (serviceChange) target.InvoiceServiceChanges.Add(ServiceHistory(row.Id));
+                else target.PaymentContractCorrections.Add(History(row.Id));
+                await target.SaveChangesAsync();
+            }
+
+            var result = await CreateService(targetConnection).ImportSqliteAsync(path, CancellationToken.None);
+            Assert.Equal(allowed, result.Success);
+            if (!allowed)
+            {
+                var problem = Assert.Single(result.Tables, t => t.Errors != 0);
+                var historyTable = serviceChange ? "InvoiceServiceChanges" : "PaymentContractCorrections";
+                Assert.Equal(incoming ? historyTable : "Payments", problem.Table);
+                Assert.Contains("согласования", problem.Message);
+            }
+            await using var check = CreateContext(targetConnection);
+            Assert.Equal(allowed, await check.Clients.AnyAsync(client => client.Name == "Import marker"));
+            Assert.Equal(allowed ? 2 : 1, await check.Payments.CountAsync());
+            var protectedId = serviceChange ? (await check.InvoiceServiceChanges.SingleAsync()).InvoicePaymentId
+                : (await check.PaymentContractCorrections.SingleAsync()).PaymentId;
+            var original = await check.Payments.SingleAsync(row => row.Id == protectedId);
+            Assert.Equal(PaymentStatus.Completed, original.Status);
+            Assert.Equal(700m, original.PaidAmount);
+        }
+        finally
+        {
+            TryDeleteFile(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "ACT-A", false)]
+    [InlineData(false, "ACT-A", false)]
+    [InlineData(false, "ACT-B", false)]
+    [InlineData(false, " act-b ", false)]
+    [InlineData(false, "OTHER", true)]
+    public async Task ImportSqliteAsync_CorrectionHistory_StopsOnlyUnsafeImports(bool incomingChain, string number, bool allowed)
+    {
+        var sourcePath = Path.Combine(Path.GetTempPath(), $"payplanner-import-acts-{Guid.NewGuid():N}.sqlite");
+        await using var targetConnection = await CreateOpenConnectionAsync();
+        var date = new DateTime(2026, 10, 12, 0, 0, 0, DateTimeKind.Utc);
+        const string marker = "Import marker";
+
+        Act Chain() => new()
+        {
+            Number = "ACT-B",
+            Date = date,
+            Amount = 75m,
+            OriginalAct = new Act { Number = "ACT-A", Date = date, Amount = 100m }
+        };
+
+        try
+        {
+            await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = sourcePath,
+                Pooling = false
+            }.ToString()))
+            {
+                await connection.OpenAsync();
+                await using var source = CreateContext(connection);
+                await source.Database.EnsureCreatedAsync();
+                source.Clients.Add(new Client { Name = marker });
+                source.Acts.Add(incomingChain ? Chain() : new Act { Number = number, Date = date, Amount = 900m });
+                await source.SaveChangesAsync();
+            }
+
+            await using (var target = CreateContext(targetConnection))
+            {
+                await target.Database.EnsureCreatedAsync();
+                if (!incomingChain)
+                {
+                    target.Acts.Add(Chain());
+                    await target.SaveChangesAsync();
+                }
+            }
+
+            var result = await CreateService(targetConnection).ImportSqliteAsync(sourcePath, CancellationToken.None);
+            Assert.Equal(allowed, result.Success);
+            if (!allowed)
+            {
+                var problem = Assert.Single(result.Tables);
+                Assert.Equal("Acts", problem.Table);
+                Assert.Contains("корректиров", problem.Message);
+                Assert.Equal(1, result.TablesWithErrors);
+                Assert.Equal(1, problem.Errors);
+                Assert.False(problem.Completed);
+            }
+
+            await using var check = CreateContext(targetConnection);
+            Assert.Equal(allowed, await check.Clients.AnyAsync(client => client.Name == marker));
+            var acts = await check.Acts.OrderBy(act => act.Number).ToArrayAsync();
+            Assert.Equal(incomingChain ? 0 : allowed ? 3 : 2, acts.Length);
+            if (!incomingChain)
+            {
+                Assert.Equal(100m, acts[0].Amount);
+                Assert.Equal(75m, acts[1].Amount);
+                Assert.Equal(acts[0].Id, acts[1].OriginalActId);
+                if (allowed) Assert.Equal(900m, acts[2].Amount);
+            }
+        }
+        finally
+        {
+            TryDeleteFile(sourcePath);
+        }
+    }
+
     private static DatabaseImportService CreateService(SqliteConnection targetConnection)
     {
         var factory = new TestPaymentContextFactory(CreateOptions(targetConnection), new HttpContextAccessor());

@@ -11,6 +11,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -21,11 +22,15 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
     [InlineData(false, "keep")]
     [InlineData(false, "shortfall")]
     [InlineData(false, "excess")]
+    [InlineData(false, "replace-exact")]
+    [InlineData(false, "reconsider")]
     [InlineData(false, "replace-excess")]
     [InlineData(false, "replace-shortfall")]
     [InlineData(true, "keep")]
     [InlineData(true, "shortfall")]
     [InlineData(true, "excess")]
+    [InlineData(true, "replace-exact")]
+    [InlineData(true, "reconsider")]
     [InlineData(true, "replace-excess")]
     [InlineData(true, "replace-shortfall")]
     public async Task UsesOnlyCollectibleBalancesAndRetainsExactScheduleThroughClosing(bool postgres, string scenario)
@@ -55,7 +60,7 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         var confirmation = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
         confirmation.ClientCase.ClientId = client.Id;
         var amount = scenario switch { "shortfall" => 50_000m, "excess" => 120_000m, _ => 100_000m };
-        var replacing = scenario is "replace-excess" or "replace-shortfall";
+        var replacing = scenario is "replace-excess" or "replace-shortfall" or "replace-exact";
         var expectedOutstanding = scenario switch { "replace-excess" => 80_000m, "replace-shortfall" => 50_000m, _ => amount - 40_000m };
         var invoice = new Invoice { Number = "ДОЛГ-01", Date = date.AddDays(-15) };
         var head = new Payment
@@ -119,7 +124,7 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         }
         await db.SaveChangesAsync();
         db.Set<PaymentResponsible>().Add(new() { PaymentId = pending.Id, UserId = actor });
-        if (replacing || scenario is "keep" or "shortfall")
+        if (replacing || scenario is "keep" or "shortfall" or "reconsider")
         {
             var act = new Act
             {
@@ -146,6 +151,14 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
                 },
             },
         };
+        if (scenario == "replace-exact")
+        {
+            db.ChangeTracker.Clear();
+            using var initialMonitor = new PaymentStatusUpdater(new BorrowedScopes(db), NullLogger<PaymentStatusUpdater>.Instance);
+            Assert.True(await initialMonitor.RunOnceAsync() > 0);
+            await AssertReminderEligibilityAsync(db, [pending.Id, secondPending!.Id], expected: true);
+        }
+
         var check = Value(await controller.GetTerminationCheck(contract.Id, default));
         var termination = new TerminateContractRequest
         {
@@ -162,6 +175,8 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
             FinancialTerms = termination.FinancialTerms,
             ConfirmationDocumentId = confirmation.Id,
             ReviewedVersion = check.Version,
+            InstallmentDecisions = scenario == "replace-exact"
+                ? [new(head.Id, ContractTerminationInstallmentDecision.CancelRemaining)] : null,
         }, default));
         var work = Value(await controller.GetTerminationWork(contract.Id, draft.Id, draft.Version, default));
         CalculateContractTerminationWorkRequest Calculation(string? reviewed = null) => new()
@@ -191,7 +206,7 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
                 version, termination, day, expectedOutstanding, actor);
             return;
         }
-        if (scenario != "keep") return;
+        if (scenario is not ("keep" or "reconsider")) return;
 
         await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, termination);
         var candidate = Value(await controller.GetTerminationDebt(contract.Id, draft.Id, version, default));
@@ -206,6 +221,49 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         Assert.Equal(JsonSerializer.Serialize(first), JsonSerializer.Serialize(replay));
         Assert.Single(await db.ObjectAuditEvents.Where(item => item.Action == "TERMINATION_RECEIVABLES_KEPT").ToArrayAsync());
 
+        if (scenario == "reconsider")
+        {
+            async Task<ContractTerminationDraftDto> ChangePlan(Guid currentVersion, string action)
+            {
+                var current = Value(await controller.GetTerminationCheck(contract.Id, default));
+                return Value(await controller.SaveTerminationDraft(contract.Id, new SaveContractTerminationDraftRequest
+                {
+                    DraftId = draft.Id,
+                    DraftVersion = currentVersion,
+                    TerminationDate = date,
+                    Terms = termination.Terms,
+                    FinancialTerms = termination.FinancialTerms,
+                    ReviewedVersion = current.Version,
+                    InstallmentDecisions = [new(head.Id, action)],
+                }, default));
+            }
+
+            var changedDraft = await ChangePlan(first.DraftVersion!.Value, ContractTerminationInstallmentDecision.CancelRemaining);
+            var decision = Value(await controller.GetTerminationDebt(contract.Id, draft.Id, changedDraft.Version, default));
+            Assert.Null(decision.ConfirmedAtUtc);
+            Assert.Null(decision.Version);
+            Assert.NotNull(decision.ScheduleOffer);
+            Assert.Contains("черновик", decision.Message);
+            Assert.IsType<ConflictObjectResult>((await controller.KeepTerminationDebt(contract.Id, keep, default)).Result);
+            Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(
+                contract.Id, draft.Id, changedDraft.Version, day, default)).Result);
+            termination.DraftVersion = changedDraft.Version;
+            termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
+            Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, termination, default)).Result);
+            Assert.Empty(await db.TerminationScheduleReplacements.AsNoTracking().ToArrayAsync());
+            Assert.Equal(PaymentStatus.Pending, await db.Payments.Where(item => item.Id == pending.Id).Select(item => item.Status).SingleAsync());
+
+            var restored = await ChangePlan(changedDraft.Version, ContractTerminationInstallmentDecision.KeepActive);
+            var offer = Value(await controller.GetTerminationDebt(contract.Id, draft.Id, restored.Version, default));
+            Assert.Null(offer.ConfirmedAtUtc);
+            Assert.NotNull(offer.Version);
+            var accepted = Value(await controller.KeepTerminationDebt(contract.Id,
+                keep with { DraftVersion = restored.Version, Version = offer.Version! }, default));
+            Assert.True(Value(await controller.GetTerminationReconciliationReadiness(
+                contract.Id, draft.Id, accepted.DraftVersion!.Value, day, default)).InstallmentDebtConfirmed);
+            return;
+        }
+
         var changedPayment = await db.Payments.SingleAsync(item => item.Id == pending.Id);
         changedPayment.Date = date.AddDays(15);
         changedPayment.PlannedDate = changedPayment.Date;
@@ -217,8 +275,10 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         var second = Value(await controller.KeepTerminationDebt(contract.Id,
             keep with { DraftVersion = first.DraftVersion.Value, Version = changed.Version! }, default));
         Assert.NotNull(second.ConfirmedAtUtc);
-        Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
-            contract.Id, draft.Id, second.DraftVersion!.Value, day, default)).VersionId);
+        var finalReadiness = Value(await controller.GetTerminationReconciliationReadiness(
+            contract.Id, draft.Id, second.DraftVersion!.Value, day, default));
+        Assert.Equal(termination.ReconciliationVersionId, finalReadiness.VersionId);
+        Assert.True(finalReadiness.InstallmentDebtConfirmed);
 
         termination.DraftVersion = second.DraftVersion;
         termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
@@ -235,6 +295,21 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         Assert.Equal(PaymentStatus.Overdue, await db.Payments.Where(item => item.Id == pending.Id).Select(item => item.Status).SingleAsync());
         Assert.Single(await db.PaymentOverdueNotificationOutboxes.AsNoTracking().Where(item => item.PaymentId == pending.Id).ToArrayAsync());
         Assert.Equal(actor, await db.Set<PaymentResponsible>().Where(item => item.PaymentId == pending.Id).Select(item => item.UserId).SingleAsync());
+    }
+
+    private static async Task AssertReminderEligibilityAsync(PaymentContext db, int[] paymentIds, bool expected)
+    {
+        var entries = await db.PaymentOverdueNotificationOutboxes.AsNoTracking()
+            .Where(item => paymentIds.Contains(item.PaymentId)).ToArrayAsync();
+        Assert.Equal(paymentIds.Order(), entries.Select(item => item.PaymentId).Order());
+        foreach (var entry in entries)
+        {
+            Assert.Equal(expected, await PaymentOverdueNotificationQueue.CurrentPayments(db, entry).AnyAsync());
+            var source = new PaymentOverdueMaxDelivery.Source(entry.PaymentId, entry.TransitionToken);
+            var delivery = await PaymentOverdueMaxDelivery.CheckAsync(db, 0, source, default);
+            Assert.False(delivery.Paused);
+            Assert.Equal(expected, delivery.Current);
+        }
     }
 
     private static async Task AssertScheduleReplacementAsync(PaymentContext db, ContractsController controller, Contract contract,
@@ -279,8 +354,10 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         {
             Assert.Equal(PaymentStatus.Cancelled, row.Status);
             Assert.Equal(0m, row.PaidAmount);
-            Assert.Contains("Расторжение договора", row.InvoiceCancelledReason ?? string.Empty);
+            Assert.Contains("Расторжение договора №" + contract.Number, row.InvoiceCancelledReason ?? string.Empty);
         });
+        if (draft.InstallmentDecisions?.Any() == true)
+            await AssertReminderEligibilityAsync(db, retiredIds, expected: false);
         var newPayment = await db.Payments.AsNoTracking().Include(item => item.Responsibles).SingleAsync(item => item.Id == receipt.PaymentId);
         Assert.Equal(head.InvoiceId, newPayment.InvoiceId);
         Assert.Equal(PaymentStatus.Pending, newPayment.Status);
@@ -297,8 +374,10 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         Assert.NotNull(applied.ConfirmedAtUtc);
         Assert.Null(applied.ScheduleOffer);
         Assert.Equal(receipt.PaymentId, applied.ScheduleReplacement?.PaymentId);
-        Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
-            contract.Id, draft.Id, receipt.DraftVersion.Value, cutoff, default)).VersionId);
+        var finalReadiness = Value(await controller.GetTerminationReconciliationReadiness(
+            contract.Id, draft.Id, receipt.DraftVersion.Value, cutoff, default));
+        Assert.Equal(termination.ReconciliationVersionId, finalReadiness.VersionId);
+        Assert.True(finalReadiness.InstallmentDebtConfirmed);
 
         var invoices = new InvoicesController(db, null!, new FormRequirementsService(db)) { ControllerContext = controller.ControllerContext };
         var invoice = Value(await invoices.GetById(head.Id, default));
@@ -306,7 +385,10 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
         Assert.Equal(100_000m, invoice.Amount);
         Assert.IsType<ConflictObjectResult>(await invoices.Delete(head.Id, default));
         termination.DraftVersion = receipt.DraftVersion;
-        termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
+        var refreshed = Value(await controller.GetTerminationCheck(contract.Id, default));
+        Assert.False(refreshed.Draft!.InstallmentDecisionsNeedReview);
+        Assert.Null(refreshed.Draft.InstallmentDecisions);
+        termination.ExpectedVersion = refreshed.Version;
         Assert.Equal(ContractStatus.Terminated, Value(await controller.Terminate(contract.Id, termination, default)).Status);
 
         var movement = new MoneyOperation
@@ -495,8 +577,10 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
 
         var keep = Value(await controller.KeepTerminationDebt(contract.Id, new KeepContractTerminationDebtRequest(draft.Id, version,
             request.ReconciliationVersionId, request.SignatureExceptionId, updated.Version!), default));
-        Assert.Equal(termination.ReconciliationVersionId, Value(await controller.GetTerminationReconciliationReadiness(
-            contract.Id, draft.Id, keep.DraftVersion!.Value, cutOff, default)).VersionId);
+        var finalReadiness = Value(await controller.GetTerminationReconciliationReadiness(
+            contract.Id, draft.Id, keep.DraftVersion!.Value, cutOff, default));
+        Assert.Equal(termination.ReconciliationVersionId, finalReadiness.VersionId);
+        Assert.False(finalReadiness.InstallmentDebtConfirmed);
         termination.DraftVersion = keep.DraftVersion;
         termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
         Assert.Equal(ContractStatus.Terminated, Value(await controller.Terminate(contract.Id, termination, default)).Status);

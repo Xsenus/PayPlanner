@@ -28,6 +28,20 @@ public static class InvoiceManagedPaymentRules
             ? payment.ExpenseClientId == invoice.ExpenseClientId && payment.ExpenseLegalEntityId == invoice.ExpenseLegalEntityId
             : payment.ClientId == invoice.ClientId && payment.LegalEntityId == invoice.LegalEntityId);
 
+    internal const string PostedServiceMessage = "Услуга проведённого платежа меняется только через согласованную корректировку.";
+
+    internal static bool HasProtectedActivity(Payment payment)
+        => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue || payment.LastPaymentDate.HasValue
+            || payment.Status is PaymentStatus.Completed or PaymentStatus.Processing or PaymentStatus.Cancelled;
+
+    // Inspect the stored row before applying the command. The initial settlement
+    // can still choose its own service. Legacy partial updates may omit the field.
+    internal static bool KeepsOriginalService(Payment original)
+        => original.DocumentKind == DocumentKind.Payment && HasProtectedActivity(original);
+
+    internal static bool ChangesPostedService(Payment original, Payment input)
+        => input.ServiceId.HasValue && input.ServiceId != original.ServiceId && KeepsOriginalService(original);
+
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";

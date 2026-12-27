@@ -27,10 +27,17 @@ internal static class MaxTaskNotificationPresentation
         taskId = 0;
         return uri is { IsAbsoluteUri: true } && frontend is not null
             && uri.Scheme == frontend.Scheme && uri.IdnHost == frontend.IdnHost && uri.Port == frontend.Port
-            && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)
+            && TryReadTaskPath(uri, out taskId) && uri.AbsoluteUri == TaskUri(frontend, taskId).AbsoluteUri;
+    }
+
+    // Extract the task reference only. Delivery still requires the configured frontend check in TryTaskId.
+    internal static bool TryReadTaskPath(Uri uri, out int taskId)
+    {
+        taskId = 0;
+        return uri.IsAbsoluteUri && string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)
             && uri.AbsolutePath.StartsWith("/tasks/", StringComparison.Ordinal)
             && int.TryParse(uri.AbsolutePath[7..], NumberStyles.None, CultureInfo.InvariantCulture, out taskId)
-            && taskId > 0 && uri.AbsoluteUri == TaskUri(frontend, taskId).AbsoluteUri;
+            && taskId > 0 && uri.AbsolutePath == $"/tasks/{taskId.ToString(CultureInfo.InvariantCulture)}";
     }
 
     internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,

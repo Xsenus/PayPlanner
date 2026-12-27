@@ -316,6 +316,33 @@ public class PaymentContext : DbContext
     /// </summary>
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<PaymentContractCorrection>(entity =>
+        {
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.HasIndex(row => row.PaymentId).IsUnique().HasFilter("\"Status\" IN ('pending', 'approved')");
+            entity.HasIndex(row => new { row.PaymentId, row.RequestedAt });
+            entity.ToTable("PaymentContractCorrections", table => table.HasCheckConstraint(
+                "CK_PaymentContractCorrections_Decision", "\"RequestedByUserId\" > 0 AND (\"SourceContractId\" IS NULL OR \"SourceContractId\" <> \"TargetContractId\") AND ((\"Status\" = 'pending' AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL) OR (\"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\" IN ('approved', 'rejected') AND \"DecisionByUserId\" <> \"RequestedByUserId\") OR (\"Status\" = 'withdrawn' AND \"DecisionByUserId\" = \"RequestedByUserId\"))))"));
+        });
+
+        modelBuilder.Entity<InvoiceServiceChange>(entity =>
+        {
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.HasIndex(row => row.LineId).IsUnique().HasFilter("\"Status\" = 'pending'");
+            entity.HasIndex(row => new { row.LineId, row.RequestedAt });
+            entity.ToTable("InvoiceServiceChanges", table => table.HasCheckConstraint(
+                "CK_InvoiceServiceChanges_Decision", "\"RequestedByUserId\" > 0 AND \"LineId\" > 0 AND \"InvoiceId\" > 0 AND \"InvoicePaymentId\" > 0 AND ((\"Status\" = 'pending' AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL) OR (\"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\" IN ('approved', 'rejected') AND \"DecisionByUserId\" <> \"RequestedByUserId\") OR (\"Status\" = 'withdrawn' AND \"DecisionByUserId\" = \"RequestedByUserId\"))))"));
+        });
+
+        modelBuilder.Entity<PaymentServiceCorrection>(entity =>
+        {
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.HasIndex(row => row.PaymentId).IsUnique().HasFilter("\"Status\" = 'pending'");
+            entity.HasIndex(row => new { row.PaymentId, row.Revision }).IsUnique();
+            entity.ToTable("PaymentServiceCorrections", table => table.HasCheckConstraint(
+                "CK_PaymentServiceCorrections_Decision", "\"RequestedByUserId\" > 0 AND \"PaymentId\" > 0 AND \"Revision\" > 0 AND \"TargetServiceId\" > 0 AND (\"SourceServiceId\" IS NULL OR \"SourceServiceId\" <> \"TargetServiceId\") AND ((\"Status\" = 'pending' AND \"DecisionByUserId\" IS NULL AND \"DecidedAt\" IS NULL) OR (\"DecidedAt\" IS NOT NULL AND \"DecisionByUserId\" IS NOT NULL AND \"DecisionByUserId\" > 0 AND ((\"Status\" IN ('approved', 'rejected') AND \"DecisionByUserId\" <> \"RequestedByUserId\") OR (\"Status\" = 'withdrawn' AND \"DecisionByUserId\" = \"RequestedByUserId\"))))"));
+        });
+
         modelBuilder.Entity<SecurityDevice>().HasKey(x => new { x.UserId, x.DeviceId });
         modelBuilder.Entity<SecurityDevice>().HasOne<User>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<SecurityTotp>().HasOne<User>().WithOne().HasForeignKey<SecurityTotp>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
@@ -494,6 +521,8 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.ActId).HasDatabaseName("IX_ActLineItems_ActId");
             entity.HasIndex(e => new { e.ActId, e.SortOrder }).HasDatabaseName("IX_ActLineItems_ActId_SortOrder");
             entity.HasIndex(e => new { e.ActId, e.SourceKey }).HasDatabaseName("IX_ActLineItems_ActId_SourceKey");
+            entity.HasIndex(e => e.InvoiceLineItemId);
+            entity.HasIndex(e => e.SourceKey);
         });
 
         modelBuilder.Entity<ContractTerminationProcess>(entity =>
@@ -6017,6 +6046,9 @@ public class PaymentContext : DbContext
     /// </summary>
     public DbSet<Act> Acts { get; set; }
     public DbSet<ActAnnualNumberCounter> ActAnnualNumberCounters => Set<ActAnnualNumberCounter>();
+    public DbSet<PaymentContractCorrection> PaymentContractCorrections => Set<PaymentContractCorrection>();
+    public DbSet<InvoiceServiceChange> InvoiceServiceChanges => Set<InvoiceServiceChange>();
+    public DbSet<PaymentServiceCorrection> PaymentServiceCorrections => Set<PaymentServiceCorrection>();
     public DbSet<ActCreateReceipt> ActCreateReceipts => Set<ActCreateReceipt>();
 
     /// <summary>

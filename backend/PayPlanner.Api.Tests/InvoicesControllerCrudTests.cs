@@ -598,6 +598,1487 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.False(await db.Payments.AsNoTracking().AnyAsync(payment => payment.Account == "INV-TERM-CREATE"));
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    public async Task Save_PreservesUnrelatedOrSignedActWithTheSameInvoiceNumber(bool update, bool sameOwner, bool signed)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invoice client");
+        var otherClient = sameOwner ? clientId : await CreateClientAsync(db, "Unrelated act client");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("INV-SHARED", clientId, new DateTime(2026, 4, 17), 5_000m);
+        var invoiceId = 0;
+        if (update)
+        {
+            var created = await controller.Create(request, CancellationToken.None);
+            invoiceId = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+        }
+
+        var actId = await CreateActAsync(db, otherClient, "UNRELATED");
+        var act = await db.Acts.SingleAsync(item => item.Id == actId);
+        act.InvoiceNumber = request.Number;
+        if (signed)
+        {
+            act.Status = ActStatus.Signed;
+            act.WorkflowStatus = ActWorkflowStatus.Signed;
+        }
+        await db.SaveChangesAsync();
+        var before = act.UpdatedAt;
+        db.ChangeTracker.Clear();
+
+        if (update)
+        {
+            request.Number = "INV-RENAMED";
+            Assert.IsType<OkObjectResult>((await controller.Update(invoiceId, request, CancellationToken.None)).Result);
+        }
+        else
+        {
+            Assert.IsType<CreatedResult>((await controller.Create(request, CancellationToken.None)).Result);
+        }
+
+        var unchanged = await db.Acts.AsNoTracking().SingleAsync(item => item.Id == actId);
+        Assert.Equal("INV-SHARED", unchanged.InvoiceNumber);
+        Assert.Null(unchanged.InvoiceId);
+        Assert.Equal(otherClient, unchanged.ClientId);
+        Assert.Equal(before, unchanged.UpdatedAt);
+    }
+
+    private static async Task<(int Id, int Payment, int Author, int Reviewer, int Manager, int Target)> SeedPaymentReviewAsync(PaymentContext db, bool forService = false)
+    {
+        var author = await CreateUserAsync(db, "Author");
+        var reviewer = await CreateUserAsync(db, "Reviewer");
+        var manager = await CreateUserAsync(db, "Manager");
+        foreach (var user in new[] { author, reviewer, manager })
+        {
+            var role = await db.Users.Where(u => u.Id == user).Select(u => u.RoleId).SingleAsync();
+            var sections = new[] { RolePermissionCatalog.Accounts, RolePermissionCatalog.Payments, RolePermissionCatalog.Contracts };
+            foreach (var section in forService ? sections.Append(RolePermissionCatalog.Acts) : sections)
+            {
+                db.RolePermissions.Add(new RolePermission
+                {
+                    RoleId = role,
+                    Section = section,
+                    CanView = true,
+                    CanEdit = true,
+                    ViewScope = DataVisibilityScope.All
+                });
+            }
+        }
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "invoices.correctionReviewerUserId", Value = reviewer.ToString() },
+            new SystemSetting { Key = "invoices.correctionManagerUserId", Value = manager.ToString() });
+        var client = await CreateClientAsync(db, "Payment review");
+        var original = await CreateContractAsync(db, client, "FROM");
+        var target = await CreateContractAsync(db, client, "TO", ContractStatus.Concluded);
+        await CreateContractAsync(db, client, "TERMINATED", ContractStatus.Terminated);
+        await CreateContractAsync(db, await CreateClientAsync(db, "Other"), "OTHER");
+
+        var controller = CreateController(db, isAdmin: true, userId: author);
+        var request = CreateRequest("REVIEW", client, new DateTime(2026, 4, 17), 5_000m);
+        request.ContractId = original;
+        if (forService) request.LineItems = [new() { Name = "Прежняя", Quantity = 5, Price = 1000m, Unit = "шт" }];
+        request.WorkflowStatus = InvoiceWorkflowStatus.Draft;
+        var created = await controller.Create(request, CancellationToken.None);
+        var id = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        if (forService)
+        {
+            db.ChangeTracker.Clear();
+            return (id, 0, author, reviewer, manager, target);
+        }
+        var paid = CreateMigratedInvoiceRow(head, 500m, PaymentStatus.Completed, 500m);
+        paid.DocumentKind = DocumentKind.Payment;
+        paid.ContractId = original;
+        db.Payments.Add(paid);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return (id, paid.Id, author, reviewer, manager, target);
+    }
+
+    private static async Task<(int Id, int Line, int Author, int Reviewer, int Manager, int Target)> SeedServiceChangeAsync(PaymentContext db)
+    {
+        var (id, _, author, reviewer, manager, _) = await SeedPaymentReviewAsync(db, forService: true);
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        var line = await db.InvoiceLineItems.SingleAsync(i => i.PaymentId == id);
+        var service = new ServiceDictionaryItem { Name = "Консультация", Unit = line.Unit, DefaultPrice = 7m };
+        db.Services.Add(service);
+        foreach (var qty in new[] { 2, 3 })
+        {
+            db.Acts.Add(new Act
+            {
+                Number = $"A-{qty}",
+                Date = head.Date,
+                Amount = qty * line.Price,
+                ClientId = head.ClientId,
+                InvoiceId = id,
+                SellerCompanyId = head.SellerCompanyId,
+                SellerBranchId = head.SellerBranchId,
+                LineItems = [new ActLineItem
+                {
+                    Name = line.Name, InvoiceLineItemId = line.Id, SourceKey = $"db:{line.Id}", Quantity = qty,
+                    Price = line.Price, Unit = line.Unit, VatRate = line.VatRate
+                }]
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return (id, line.Id, author, reviewer, manager, service.Id);
+    }
+
+    [Fact]
+    public async Task ServiceChange_RequiresIndependentApprovalAndPreservesEachAllocation()
+    {
+        await using var db = await CreateContextAsync();
+        await VerifyRequiresIndependentApprovalAndPreservesEachAllocationAsync(db);
+    }
+
+    [Fact]
+    public async Task ServiceChange_RequiresIndependentApprovalAndPreservesEachAllocation_PostgreSql()
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        await using var db = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString).Options);
+        await VerifyRequiresIndependentApprovalAndPreservesEachAllocationAsync(db);
+    }
+
+    private static async Task VerifyRequiresIndependentApprovalAndPreservesEachAllocationAsync(PaymentContext db)
+    {
+        var (id, line, author, reviewer, manager, target) = await SeedServiceChangeAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, false, author);
+        var approver = CreateController(db, false, reviewer);
+        var fallback = CreateController(db, false, manager);
+        var read = ReadReview(await writer.GetServiceChange(id, line, ct));
+        Assert.True(read.Eligible);
+        Assert.Equal([2m, 3m], read.Allocations.Select(a => a.Quantity).Order().ToArray());
+        var request = new RequestInvoiceServiceChange(Guid.NewGuid(), read.SourceVersion, "Консультация", target, "Уточнение");
+        Assert.IsType<BadRequestResult>((await writer.RequestServiceChange(id, line, request with { TargetName = "Другой текст" }, ct)).Result);
+        var pending = ReadReview(await writer.RequestServiceChange(id, line, request, ct)).Request!;
+        Assert.True(pending.CanWithdraw);
+        Assert.False(pending.CanReview);
+        Assert.False(pending.WaitingForReviewer);
+        Assert.Equal(pending.Id, ReadReview(await writer.RequestServiceChange(id, line, request, ct)).Request!.Id);
+        Assert.IsType<ConflictObjectResult>((await writer.RequestServiceChange(id, line, request with { RequestId = Guid.NewGuid() }, ct)).Result);
+        Assert.IsType<ForbidResult>((await writer.DecideServiceChange(id, line, pending.Id, new("approve"), ct)).Result);
+        Assert.IsType<ForbidResult>((await fallback.DecideServiceChange(id, line, pending.Id, new("approve"), ct)).Result);
+        Assert.Equal("Прежняя", (await db.InvoiceLineItems.AsNoTracking().SingleAsync()).Name);
+        var before = await db.Set<ActLineItem>().AsNoTracking().OrderBy(r => r.Id).ToArrayAsync();
+        Assert.All(before, r => Assert.Equal("Прежняя", r.Name));
+        var done = ReadReview(await approver.DecideServiceChange(id, line, pending.Id, new("approve"), ct));
+        Assert.Equal("approved", done.Request!.Status);
+        Assert.Equal(target, done.ServiceId);
+        Assert.Equal("Консультация", done.Name);
+        Assert.NotEqual(read.SourceVersion, done.SourceVersion);
+        Assert.Equal(5000m, (await db.Payments.AsNoTracking().SingleAsync()).Amount);
+        var after = await db.Set<ActLineItem>().AsNoTracking().OrderBy(r => r.Id).ToArrayAsync();
+        Assert.All(after, r => Assert.Equal("Консультация", r.Name));
+        Assert.Equal(before.Select(r => (r.Id, r.SourceKey, r.InvoiceLineItemId, r.Quantity, r.Unit, r.Price, r.VatRate)),
+            after.Select(r => (r.Id, r.SourceKey, r.InvoiceLineItemId, r.Quantity, r.Unit, r.Price, r.VatRate)));
+        Assert.Equal(3, await db.ObjectAuditEvents.CountAsync(a => a.Action == "InvoiceServiceReview" && a.ActorUserId == reviewer));
+        Assert.IsType<ConflictObjectResult>((await approver.DecideServiceChange(id, line, pending.Id, new("approve"), ct)).Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ServiceChange_HtmlUsesAcceptedNamesAcrossTwoPartialActsEvenAfterCatalogueChanges(bool manual)
+    {
+        await using var db = await CreateContextAsync();
+        var (id, line, author, reviewer, manager, target) = await SeedServiceChangeAsync(db);
+        var ct = CancellationToken.None;
+        foreach (var role in await db.RolePermissions.ToListAsync()) role.CanExport = true;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var writer = CreateController(db, false, author);
+        var approver = CreateController(db, false, reviewer);
+        var reader = CreateController(db, false, manager);
+        var acts = new ActsController(db, new NoopFormRequirementsService()) { ControllerContext = reader.ControllerContext };
+        var ids = await db.Acts.AsNoTracking().OrderBy(a => a.Id).Select(a => a.Id).ToArrayAsync();
+        Assert.Equal(2, ids.Length);
+        var proposed = manual ? "Уточнение по договору" : "Консультация";
+
+        async Task CheckDocuments(string expected, string forbidden)
+        {
+            db.ChangeTracker.Clear();
+            var documents = new List<IActionResult> { await reader.GetDocument(id, "html", null, false, ct) };
+            foreach (var act in ids) documents.Add(await acts.GetDocument(act, "html", false, ct));
+            foreach (var result in documents)
+            {
+                var html = System.Net.WebUtility.HtmlDecode(Assert.IsType<ContentResult>(result).Content ?? "");
+                Assert.Contains(expected, html);
+                Assert.DoesNotContain(forbidden, html);
+                Assert.DoesNotContain("Переименовано в справочнике", html);
+            }
+            db.ChangeTracker.Clear();
+        }
+
+        await CheckDocuments("Прежняя", proposed);
+        var before = ReadReview(await writer.GetServiceChange(id, line, ct));
+        var request = new RequestInvoiceServiceChange(Guid.NewGuid(), before.SourceVersion, proposed,
+            manual ? null : target, "Уточнение наименования");
+        ReadReview(await writer.RequestServiceChange(id, line, request, ct));
+        await CheckDocuments("Прежняя", proposed);
+        ReadReview(await approver.DecideServiceChange(id, line, request.RequestId, new("approve"), ct));
+        await CheckDocuments(proposed, "Прежняя");
+        var service = await db.Services.SingleAsync(s => s.Id == target);
+        service.Name = "Переименовано в справочнике";
+        service.IsActive = false;
+        await db.SaveChangesAsync();
+        await CheckDocuments(proposed, "Прежняя");
+        Assert.Equal(5000m, (await db.Payments.SingleAsync()).Amount);
+        Assert.Equal([2m, 3m], await db.Set<ActLineItem>().OrderBy(a => a.Id).Select(a => a.Quantity).ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData("bank")]
+    [InlineData("cash-invoice")]
+    [InlineData("cash-head")]
+    [InlineData("cash-installment")]
+    [InlineData("unrelated")]
+    [InlineData("plan")]
+    [InlineData("cancelled-order")]
+    public async Task ServiceChange_ChecksExternalSettlementBeforeApproval(string source)
+    {
+        await using var db = await CreateContextAsync();
+        await VerifyChecksExternalSettlementBeforeApprovalAsync(db, source);
+    }
+
+    [Theory]
+    [InlineData("bank")]
+    [InlineData("cash-invoice")]
+    [InlineData("cash-head")]
+    [InlineData("cash-installment")]
+    [InlineData("unrelated")]
+    [InlineData("plan")]
+    [InlineData("cancelled-order")]
+    public async Task ServiceChange_ChecksExternalSettlementBeforeApproval_PostgreSql(string source)
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        await using var db = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString).Options);
+        await VerifyChecksExternalSettlementBeforeApprovalAsync(db, source);
+    }
+
+    private static async Task VerifyChecksExternalSettlementBeforeApprovalAsync(PaymentContext db, string source)
+    {
+        var (id, line, author, reviewer, _, target) = await SeedServiceChangeAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, false, author);
+        var approver = CreateController(db, false, reviewer);
+        var initial = ReadReview(await writer.GetServiceChange(id, line, ct));
+        var request = new RequestInvoiceServiceChange(Guid.NewGuid(), initial.SourceVersion, "Консультация", target, "Уточнение");
+        var pending = ReadReview(await writer.RequestServiceChange(id, line, request, ct)).Request!;
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        Assert.NotNull(head.InvoiceId);
+        if (source is "bank" or "plan")
+        {
+            db.MoneyOperations.Add(new MoneyOperation
+            {
+                Date = head.Date,
+                Amount = 100m,
+                Source = MoneyOperationSource.Bank,
+                Direction = MoneyOperationDirection.Income,
+                AccountingType = source == "plan" ? MoneyOperationAccountingType.Plan : MoneyOperationAccountingType.Fact,
+                LinkedInvoiceId = head.InvoiceId
+            });
+        }
+        else
+        {
+            var order = new CashOrder
+            {
+                Number = "P-1",
+                Date = head.Date,
+                Amount = 100m,
+                ClientId = head.ClientId,
+                Status = source == "cancelled-order" ? CashOrderStatus.Cancelled : CashOrderStatus.Posted
+            };
+            if (source == "unrelated")
+            {
+                var other = CreateRequest("OTHER-INVOICE", head.ClientId!.Value, head.Date, head.Amount);
+                var created = await CreateController(db, isAdmin: true, userId: author).Create(other, ct);
+                order.PaymentId = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+            }
+            if (source == "cash-head") order.PaymentId = id;
+            if (source is "cash-invoice" or "cancelled-order") order.InvoiceId = head.InvoiceId;
+            if (source == "cash-installment")
+            {
+                var part = CreateMigratedInvoiceRow(head, 100m, PaymentStatus.Pending);
+                part.DocumentKind = DocumentKind.Payment;
+                order.Payment = part;
+            }
+            db.CashOrders.Add(order);
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var current = ReadReview(await approver.GetServiceChange(id, line, ct));
+        var decision = await approver.DecideServiceChange(id, line, pending.Id, new("approve"), ct);
+        if (source is "unrelated" or "plan" or "cancelled-order")
+        {
+            Assert.True(current.Eligible);
+            Assert.Equal("approved", ReadReview(decision).Request!.Status);
+            return;
+        }
+        Assert.IsType<ConflictObjectResult>(decision.Result);
+        Assert.False(current.Eligible);
+        Assert.True(current.Request!.Outdated);
+        Assert.Equal(initial.Name, (await db.InvoiceLineItems.AsNoTracking().SingleAsync(i => i.Id == line)).Name);
+        var rows = await db.Set<ActLineItem>().AsNoTracking().Where(r => r.InvoiceLineItemId == line).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(initial.Name, r.Name));
+        Assert.Equal("withdrawn", ReadReview(await writer.DecideServiceChange(id, line, pending.Id, new("withdraw"), ct)).Request!.Status);
+        Assert.IsType<ConflictObjectResult>((await writer.RequestServiceChange(id, line,
+            request with { RequestId = Guid.NewGuid(), SourceVersion = current.SourceVersion }, ct)).Result);
+        Assert.Single(await db.InvoiceServiceChanges.AsNoTracking().ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("signed")]
+    [InlineData("quantity")]
+    [InlineData("catalogue")]
+    [InlineData("paid")]
+    [InlineData("old-key")]
+    [InlineData("seller")]
+    public async Task ServiceChange_StopsEntireChangeIfAnyPartBecameStale(string reason)
+    {
+        await using var db = await CreateContextAsync();
+        var (id, line, author, reviewer, _, target) = await SeedServiceChangeAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, false, author);
+        var approver = CreateController(db, false, reviewer);
+        var read = ReadReview(await writer.GetServiceChange(id, line, ct));
+        var pending = ReadReview(await writer.RequestServiceChange(id, line,
+            new(Guid.NewGuid(), read.SourceVersion, "Консультация", target, "Уточнение"), ct)).Request!;
+        var first = await db.Set<ActLineItem>().Include(r => r.Act).OrderBy(r => r.Id).FirstAsync();
+        switch (reason)
+        {
+            case "signed": first.Act.SignedAt = DateTime.UtcNow; break;
+            case "quantity": first.Quantity -= 1; break;
+            case "catalogue": (await db.Services.SingleAsync(s => s.Id == target)).IsActive = false; break;
+            case "paid": (await db.Payments.SingleAsync()).PaidAmount = 10; break;
+            case "old-key": first.SourceKey = "legacy:0"; break;
+            case "seller": first.Act.SellerSnapshotJson = "{}"; break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.True(ReadReview(await approver.GetServiceChange(id, line, ct)).Request!.Outdated);
+        Assert.IsType<ConflictObjectResult>((await approver.DecideServiceChange(id, line, pending.Id, new("approve"), ct)).Result);
+        Assert.Equal("pending", (await db.InvoiceServiceChanges.AsNoTracking().SingleAsync()).Status);
+        Assert.Equal("Прежняя", (await db.InvoiceLineItems.AsNoTracking().SingleAsync()).Name);
+        Assert.All(await db.Set<ActLineItem>().AsNoTracking().ToArrayAsync(), r => Assert.Equal("Прежняя", r.Name));
+        Assert.Equal("withdrawn", ReadReview(await writer.DecideServiceChange(id, line, pending.Id, new("withdraw"), ct)).Request!.Status);
+    }
+
+    [Fact]
+    public async Task ServiceChange_RechecksRightsAndWaitsForAnIndependentReviewer()
+    {
+        await using var db = await CreateContextAsync();
+        var (id, line, author, reviewer, manager, _) = await SeedServiceChangeAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, false, author);
+        var approver = CreateController(db, false, reviewer);
+        var fallback = CreateController(db, false, manager);
+        var read = ReadReview(await writer.GetServiceChange(id, line, ct));
+        var pending = ReadReview(await writer.RequestServiceChange(id, line,
+            new(Guid.NewGuid(), read.SourceVersion, "Другая", null, "Уточнение"), ct)).Request!;
+        var role = await db.Users.Where(u => u.Id == reviewer).Select(u => u.RoleId).SingleAsync();
+        (await db.RolePermissions.SingleAsync(r => r.RoleId == role && r.Section == RolePermissionCatalog.Acts)).CanEdit = false;
+        var setting = await db.SystemSettings.SingleAsync(s => s.Key == "invoices.correctionManagerUserId");
+        setting.Value = author.ToString();
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>((await approver.GetServiceChange(id, line, ct)).Result);
+        Assert.True(ReadReview(await writer.GetServiceChange(id, line, ct)).Request!.WaitingForReviewer);
+        setting.Value = manager.ToString();
+        await db.SaveChangesAsync();
+        Assert.True(ReadReview(await fallback.GetServiceChange(id, line, ct)).Request!.CanReview);
+        Assert.IsType<BadRequestResult>((await fallback.DecideServiceChange(id, line, pending.Id, new("reject"), ct)).Result);
+        Assert.Equal("rejected", ReadReview(await fallback.DecideServiceChange(id, line, pending.Id, new("reject", "Уточните"), ct)).Request!.Status);
+        Assert.Equal("Прежняя", (await db.InvoiceLineItems.AsNoTracking().SingleAsync()).Name);
+    }
+
+    private static T ReadReview<T>(ActionResult<T> result)
+        => Assert.IsType<T>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+    private static PaymentsController ReceiptController(PaymentContext db, int actor)
+        => new(db, new NoopFormRequirementsService())
+        {
+            ControllerContext = CreateController(db, false, actor).ControllerContext
+        };
+
+    private static ProposePaymentServiceChange RequestService(PaymentServiceReviewDto view, ServiceDictionaryItem target)
+        => new(Guid.NewGuid(), view.Version, target.Id, target.Name, "Ошибка выбора услуги");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaymentServiceReview_PreservesOriginalAndUsesLatestIndependentDecision(bool postgres)
+    {
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
+        await using var db = lease == null ? await CreateContextAsync() : new PostgreSqlPaymentContext(
+            new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString).Options);
+        var (head, payment, author, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = ReceiptController(db, author);
+        var approver = ReceiptController(db, reviewer);
+        var fallback = ReceiptController(db, manager);
+        var first = new ServiceDictionaryItem { Name = "Первая услуга" };
+        var second = new ServiceDictionaryItem { Name = "=Итоговая услуга" };
+        db.Services.AddRange(first, second, new ServiceDictionaryItem { Name = "Архив", IsActive = false });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var original = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment);
+        Assert.Null(original.ServiceId);
+        Assert.IsType<NotFoundResult>((await writer.GetServiceReview(head, null, ct)).Result);
+        var view = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        Assert.Null(view.Applied);
+        Assert.DoesNotContain(view.Options, option => option.Name == "Архив");
+        var matching = ReadReview(await writer.GetServiceReview(payment, "первая", ct));
+        Assert.Equal(first.Id, Assert.Single(matching.Options).Id);
+        var command = RequestService(view, first);
+        var pending = ReadReview(await writer.ProposeServiceCorrection(payment, command, ct));
+        Assert.True(pending.CanWithdraw);
+        Assert.False(pending.CanReview);
+        Assert.Equal(1, pending.Revision);
+        Assert.Null(ReadReview(await writer.GetServiceReview(payment, null, ct)).Applied);
+        Assert.Equal(pending.Id, ReadReview(await writer.ProposeServiceCorrection(payment, command, ct)).Id);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposeServiceCorrection(payment, RequestService(view, second), ct)).Result);
+        Assert.IsType<ForbidResult>((await writer.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct)).Result);
+        Assert.IsType<ForbidResult>((await fallback.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct)).Result);
+        Assert.True(Assert.Single(ReadReview(await approver.GetServiceReview(payment, null, ct)).History).CanReview);
+        var done = ReadReview(await approver.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct));
+        Assert.Equal("approved", done.Status);
+        Assert.IsType<ConflictObjectResult>((await approver.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct)).Result);
+        Assert.Equal("approved", ReadReview(await writer.ProposeServiceCorrection(payment, command, ct)).Status);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposeServiceCorrection(payment, RequestService(view, second), ct)).Result);
+        var revised = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        Assert.Equal(first.Id, revised.Applied!.ServiceId);
+        Assert.DoesNotContain(revised.Options, option => option.Id == first.Id);
+        var change = ReadReview(await writer.ProposeServiceCorrection(payment, RequestService(revised, second), ct));
+        Assert.Equal(first.Name, change.FromName);
+        Assert.Equal(first.Id, ReadReview(await writer.GetServiceReview(payment, null, ct)).Applied!.ServiceId);
+        Assert.IsType<BadRequestObjectResult>((await approver.DecideServiceCorrection(payment, change.Id, new("rejected", " "), ct)).Result);
+        ReadReview(await approver.DecideServiceCorrection(payment, change.Id, new("rejected", "Проверить акт"), ct));
+        Assert.Equal(first.Id, ReadReview(await writer.GetServiceReview(payment, null, ct)).Applied!.ServiceId);
+        change = ReadReview(await writer.ProposeServiceCorrection(payment, RequestService(revised, second), ct));
+        ReadReview(await approver.DecideServiceCorrection(payment, change.Id, new("approved", null), ct));
+        var final = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        Assert.Equal(3, final.Applied!.Revision);
+        Assert.Equal(second.Name, final.Applied.Name);
+        Assert.Equal(3, final.History.Count);
+        Assert.Equal(6, await db.ObjectAuditEvents.CountAsync(e => e.ObjectType == "payment"
+            && e.ObjectId == payment && e.Action == "PaymentServiceReview"));
+        var stored = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment);
+        Assert.Null(stored.ServiceId);
+        Assert.Equal(original.PaidAmount, stored.PaidAmount);
+        Assert.Equal(original.Amount, stored.Amount);
+        Assert.Equal(original.ContractId, stored.ContractId);
+        Assert.Equal(original.Status, stored.Status);
+
+        Assert.IsType<NotFoundResult>((await approver.GetServiceCorrectionPrint(payment, 3, ct)).Result);
+        foreach (var role in await db.RolePermissions.ToListAsync()) role.CanExport = true;
+        var renamed = await db.Services.FindAsync(second.Id);
+        renamed!.Name = "После переименования";
+        renamed.IsActive = false;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await approver.GetServiceCorrectionPrint(payment, 1, ct)).Result);
+        var sheet = ReadReview(await approver.GetServiceCorrectionPrint(payment, 3, ct));
+        Assert.Equal(second.Name, sheet.Applied.Name);
+        var invoiceController = CreateController(db, false, reviewer);
+        var links = ReadReview(await invoiceController.GetDocumentLinks(head, ct));
+        var linked = Assert.Single(links.Payments, p => p.Id == payment);
+        Assert.True(linked.CanReviewService);
+        Assert.True(linked.CanPrintService);
+        Assert.Equal(final.Applied, linked.ServiceCorrection);
+        var shown = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(await approver.GetById(payment, ct)).Value);
+        Assert.Equal(second.Name, shown.ServiceCorrection!.Name);
+        Assert.Null(shown.ServiceId);
+        var v1 = new PayPlanner.Api.Controllers.V1.PaymentsV1Controller(db) { ControllerContext = approver.ControllerContext };
+        var v2 = new PayPlanner.Api.Controllers.V2.PaymentsV2Controller(db) { ControllerContext = approver.ControllerContext };
+        var old = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(await v1.GetById(payment, ct)).Value);
+        Assert.Equal(second.Name, old.ServiceCorrection!.Name);
+        var list = ReadReview(await v2.Get(null, null, null, null, ct: ct));
+        Assert.Equal(second.Name, list.Items.Single(item => item.Id == payment).ServiceCorrection!.Name);
+        foreach (var file in new[] { await v2.ExportCsv(null, null, null, null), await v2.ExportExcel(null, null, null, null) })
+        {
+            var content = System.Text.Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(file).FileContents);
+            Assert.Contains(second.Name, content);
+            if (((FileContentResult)file).ContentType.StartsWith("text/csv", StringComparison.Ordinal))
+            {
+                Assert.Contains("\"'" + second.Name + "\"", content);
+                Assert.DoesNotContain("\"" + second.Name + "\"", content);
+            }
+            Assert.DoesNotContain(command.Reason, content);
+            Assert.DoesNotContain(first.Name, content);
+        }
+    }
+
+    [Fact]
+    public async Task PaymentServiceReview_WaitsForIndependentReviewerAndRechecksStaleInput()
+    {
+        await using var db = await CreateContextAsync();
+        var (_, payment, author, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = ReceiptController(db, author);
+        var approver = ReceiptController(db, reviewer);
+        var deputy = ReceiptController(db, manager);
+        var other = ReceiptController(db, await CreateUserAsync(db, "No rights"));
+        var original = new ServiceDictionaryItem { Name = "Консультация" };
+        var target = new ServiceDictionaryItem { Name = "Экспертиза" };
+        db.Services.AddRange(original, target);
+        var row = await db.Payments.FindAsync(payment);
+        row!.Service = original;
+        var settings = await db.SystemSettings.Where(s => s.Key == "invoices.correctionReviewerUserId"
+            || s.Key == "invoices.correctionManagerUserId").ToListAsync();
+        foreach (var setting in settings) setting.Value = author.ToString();
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        Assert.IsType<NotFoundResult>((await other.GetServiceReview(payment, null, ct)).Result);
+        var view = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        Assert.Equal(original.Name, view.OriginalName);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposeServiceCorrection(payment, RequestService(view, original), ct)).Result);
+        var input = RequestService(view, target);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposeServiceCorrection(payment, input with { TargetName = "Не та" }, ct)).Result);
+        var open = ReadReview(await writer.ProposeServiceCorrection(payment, input, ct));
+        Assert.True(open.WaitingForReviewer);
+        Assert.False(open.CanReview);
+        Assert.IsType<ForbidResult>((await approver.DecideServiceCorrection(payment, open.Id, new("approved", null), ct)).Result);
+        var settingManager = await db.SystemSettings.SingleAsync(s => s.Key == "invoices.correctionManagerUserId");
+        settingManager.Value = manager.ToString();
+        var changed = await db.Services.FindAsync(target.Id);
+        changed!.Name = "Другая услуга";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var stale = Assert.Single(ReadReview(await deputy.GetServiceReview(payment, null, ct)).History);
+        Assert.True(stale.CanReview);
+        Assert.True(stale.Outdated);
+        Assert.IsType<ConflictObjectResult>((await deputy.DecideServiceCorrection(payment, open.Id, new("approved", null), ct)).Result);
+        Assert.IsType<ForbidResult>((await deputy.DecideServiceCorrection(payment, open.Id, new("withdrawn", null), ct)).Result);
+        ReadReview(await writer.DecideServiceCorrection(payment, open.Id, new("withdrawn", null), ct));
+        open = ReadReview(await writer.ProposeServiceCorrection(payment, RequestService(view, changed), ct));
+        var paid = await db.Payments.FindAsync(payment);
+        paid!.PaymentOrderNumber = "Изменён";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await deputy.DecideServiceCorrection(payment, open.Id, new("approved", null), ct)).Result);
+        ReadReview(await deputy.DecideServiceCorrection(payment, open.Id, new("rejected", "Новые реквизиты"), ct));
+        var latest = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        open = ReadReview(await writer.ProposeServiceCorrection(payment, RequestService(latest, changed), ct));
+        ReadReview(await deputy.DecideServiceCorrection(payment, open.Id, new("approved", null), ct));
+        Assert.Equal(target.Id, ReadReview(await writer.GetServiceReview(payment, null, ct)).Applied!.ServiceId);
+        Assert.Equal(original.Id, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment)).ServiceId);
+    }
+
+    [Fact]
+    public async Task PaymentServiceReview_DeniesRevokedAccountsPermissionAndRefundedPayment()
+    {
+        await using var db = await CreateContextAsync();
+        var (_, payment, author, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = ReceiptController(db, author);
+        var approver = ReceiptController(db, reviewer);
+        var fallback = ReceiptController(db, manager);
+        var target = new ServiceDictionaryItem { Name = "Другая" };
+        db.Services.Add(target);
+        await db.SaveChangesAsync();
+        var view = ReadReview(await writer.GetServiceReview(payment, null, ct));
+        var pending = ReadReview(await writer.ProposeServiceCorrection(payment, RequestService(view, target), ct));
+
+        var role = await db.Users.Where(u => u.Id == reviewer).Select(u => u.RoleId).SingleAsync();
+        var permission = await db.RolePermissions.SingleAsync(p => p.RoleId == role && p.Section == RolePermissionCatalog.Accounts);
+        permission.CanEdit = false;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<NotFoundResult>((await approver.GetServiceReview(payment, null, ct)).Result);
+        Assert.IsType<NotFoundResult>((await approver.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct)).Result);
+        Assert.True(Assert.Single(ReadReview(await fallback.GetServiceReview(payment, null, ct)).History).CanReview);
+        var receipt = await db.Payments.FindAsync(payment);
+        receipt!.AdvanceReviewStatus = PaymentAdvanceReviewStatus.Refunded;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var outdated = ReadReview(await fallback.GetServiceReview(payment, null, ct));
+        Assert.True(Assert.Single(outdated.History).Outdated);
+        Assert.Empty(outdated.Options);
+        Assert.IsType<ConflictObjectResult>((await fallback.DecideServiceCorrection(payment, pending.Id, new("approved", null), ct)).Result);
+        ReadReview(await writer.DecideServiceCorrection(payment, pending.Id, new("withdrawn", null), ct));
+        Assert.IsType<ConflictObjectResult>((await writer.ProposeServiceCorrection(payment, RequestService(outdated, target), ct)).Result);
+        Assert.Null((await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment)).ServiceId);
+        Assert.Equal("withdrawn", (await db.PaymentServiceCorrections.AsNoTracking().SingleAsync()).Status);
+    }
+
+    private static RequestPaymentContractCorrection NewReview(PaymentContractReviewDto read)
+    {
+        var target = Assert.Single(read.Options);
+        return new(Guid.NewGuid(), target.Id, read.SourceVersion, target.Version, "Correct contract");
+    }
+
+    [Fact]
+    public async Task PaymentContractReview_RequiresIndependentDecisionAndNeverRepostsPayment()
+    {
+        await using var db = await CreateContextAsync();
+        await VerifyRequiresIndependentDecisionAndNeverRepostsPaymentAsync(db);
+    }
+
+    [Fact]
+    public async Task PaymentContractReview_RequiresIndependentDecisionAndNeverRepostsPayment_PostgreSql()
+    {
+        await using var lease = await databases.CreateDatabaseAsync();
+        await using var db = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString).Options);
+        await VerifyRequiresIndependentDecisionAndNeverRepostsPaymentAsync(db);
+    }
+
+    private static async Task VerifyRequiresIndependentDecisionAndNeverRepostsPaymentAsync(PaymentContext db)
+    {
+        var (id, payment, author, reviewer, manager, target) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: author);
+        var approver = CreateController(db, isAdmin: true, userId: reviewer);
+        var fallback = CreateController(db, isAdmin: true, userId: manager);
+        var links = ReadReview(await writer.GetDocumentLinks(id, ct));
+        Assert.True(Assert.Single(links.Payments).CanRequestPaymentReview);
+        var origin = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment);
+        var read = ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct));
+        Assert.Equal("FROM", read.FromNumber);
+        Assert.Equal(500m, read.PaidAmount);
+        Assert.Empty(ReadReview(await writer.GetPaymentContractReview(id, payment, "OTHER", ct)).Options);
+        var input = NewReview(read);
+        Assert.Equal(target, input.TargetContractId);
+        var posted = ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        Assert.True(posted.CanWithdraw);
+        Assert.False(posted.WaitingForReviewer);
+        Assert.False(posted.CanReview);
+        Assert.Equal("pending", posted.Status);
+        Assert.Equal(posted.Id, ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct)).Id);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposePaymentContractCorrection(id, payment, NewReview(read), ct)).Result);
+        Assert.IsType<ForbidResult>((await writer.DecidePaymentContractReview(id, payment, posted.Id, new("approved", null), ct)).Result);
+        Assert.IsType<ForbidResult>((await fallback.DecidePaymentContractReview(id, payment, posted.Id, new("approved", null), ct)).Result);
+        var pending = ReadReview(await approver.GetPaymentContractReview(id, payment, null, ct));
+        Assert.True(pending.Latest!.CanReview);
+        Assert.Empty(pending.Options);
+        var accepted = ReadReview(await approver.DecidePaymentContractReview(id, payment, posted.Id, new("approved", "Checked"), ct));
+        Assert.Equal("approved", accepted.Status);
+        Assert.IsType<ConflictObjectResult>((await approver.DecidePaymentContractReview(id, payment, posted.Id, new("approved", null), ct)).Result);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposePaymentContractCorrection(id, payment, NewReview(read), ct)).Result);
+        db.ChangeTracker.Clear();
+        var saved = await db.PaymentContractCorrections.SingleAsync();
+        Assert.Equal(reviewer, saved.DecisionByUserId);
+        Assert.Equal("Checked", saved.DecisionComment);
+        Assert.Equal(2, await db.ObjectAuditEvents.CountAsync(e => e.Action == "PaymentContractReview" && e.ObjectId == payment));
+        var after = await db.Payments.SingleAsync(p => p.InvoiceId == origin.InvoiceId && p.DocumentKind == DocumentKind.Payment);
+        Assert.Equal((origin.Id, origin.ContractId, origin.PaidAmount, origin.PaidDate, origin.Status, origin.Amount),
+            (after.Id, after.ContractId, after.PaidAmount, after.PaidDate, after.Status, after.Amount));
+    }
+
+    [Fact]
+    public async Task PaymentContractReview_WaitsForIndependentReviewerAndResolvesFallbackOnDecision()
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, author, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: author);
+        var fallback = CreateController(db, isAdmin: true, userId: manager);
+        var stranger = CreateController(db, isAdmin: false, userId: await CreateUserAsync(db, "Reader"));
+        var input = NewReview(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)));
+        Assert.IsType<NotFoundResult>((await stranger.GetPaymentContractReview(id, payment, null, ct)).Result);
+        Assert.IsType<NotFoundResult>((await stranger.ProposePaymentContractCorrection(id, payment, input, ct)).Result);
+        (await db.Users.SingleAsync(u => u.Id == reviewer)).IsActive = false;
+        (await db.SystemSettings.SingleAsync(s => s.Key == "invoices.correctionManagerUserId")).Value = author.ToString();
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        Assert.True(request.WaitingForReviewer);
+        Assert.False(request.CanReview);
+        (await db.SystemSettings.SingleAsync(s => s.Key == "invoices.correctionManagerUserId")).Value = manager.ToString();
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.True(ReadReview(await fallback.GetPaymentContractReview(id, payment, null, ct)).Latest!.CanReview);
+        Assert.IsType<ForbidResult>((await fallback.DecidePaymentContractReview(id, payment, request.Id, new("withdrawn", null), ct)).Result);
+        Assert.IsType<BadRequestObjectResult>((await fallback.DecidePaymentContractReview(id, payment, request.Id, new("rejected", " "), ct)).Result);
+        var decision = ReadReview(await fallback.DecidePaymentContractReview(id, payment, request.Id, new("rejected", "Check"), ct));
+        Assert.Equal("rejected", decision.Status);
+        var retry = input with { RequestId = Guid.NewGuid() };
+        Assert.Equal("pending", ReadReview(await writer.ProposePaymentContractCorrection(id, payment, retry, ct)).Status);
+        Assert.Equal("withdrawn", ReadReview(await writer.DecidePaymentContractReview(id, payment, retry.RequestId, new("withdrawn", null), ct)).Status);
+        Assert.Equal(2, await db.PaymentContractCorrections.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("target")]
+    [InlineData("link")]
+    public async Task PaymentContractReview_ChangedDataPreventsApprovalButAllowsWithdrawal(string change)
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, author, reviewer, _, target) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: author);
+        var approver = CreateController(db, isAdmin: true, userId: reviewer);
+        var input = NewReview(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)));
+        var request = ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        if (change == "payment") (await db.Payments.SingleAsync(p => p.Id == payment)).PaidAmount = 200m;
+        if (change == "link") (await db.Payments.SingleAsync(p => p.Id == payment)).ContractId = null;
+        if (change == "target") (await db.Contracts.SingleAsync(c => c.Id == target)).Number = "CHANGED";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.True(ReadReview(await approver.GetPaymentContractReview(id, payment, null, ct)).Latest!.Outdated);
+        Assert.IsType<ConflictObjectResult>((await approver.DecidePaymentContractReview(id, payment, request.Id, new("approved", null), ct)).Result);
+        Assert.Equal("withdrawn", ReadReview(await writer.DecidePaymentContractReview(id, payment, request.Id, new("withdrawn", null), ct)).Status);
+        Assert.IsType<ConflictObjectResult>((await writer.ProposePaymentContractCorrection(id, payment, input, ct)).Result);
+    }
+
+    [Fact]
+    public async Task DocumentLinks_OnlyShowsPermittedDocumentsAndLeavesOriginalsUnchanged()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Admin");
+        var reader = await CreateUserAsync(db, "Accounts only");
+        var client = await CreateClientAsync(db, "Document client");
+        var contract = await CreateContractAsync(db, client, "LINK-CTR");
+        var actId = await CreateActAsync(db, client, "LINK-ACT");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("LINK-INV", client, new DateTime(2026, 4, 17), 5_000m);
+        request.ContractId = contract;
+        request.ActIds = [actId];
+        request.WorkflowStatus = InvoiceWorkflowStatus.Draft;
+        var created = await controller.Create(request, CancellationToken.None);
+        var id = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        var paid = CreateMigratedInvoiceRow(head, 500m, PaymentStatus.Completed, 500m);
+        paid.DocumentKind = DocumentKind.Payment;
+        paid.ContractId = contract;
+        db.Payments.Add(paid);
+        var act = await db.Acts.SingleAsync(a => a.Id == actId);
+        act.Status = ActStatus.Signed;
+        act.WorkflowStatus = ActWorkflowStatus.Signed;
+        db.ContractActs.Add(new ContractAct { ContractId = contract, ActId = actId });
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = await db.Users.Where(u => u.Id == reader).Select(u => u.RoleId).SingleAsync(),
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var links = await controller.GetDocumentLinks(id, CancellationToken.None);
+        var data = Assert.IsType<InvoiceDocumentLinksDto>(Assert.IsType<OkObjectResult>(links.Result).Value);
+        Assert.Equal("LINK-INV", data.Invoice.Number);
+        Assert.Equal("LINK-CTR", data.Contracts[contract]);
+        Assert.Equal(new[] { contract }, data.Invoice.ContractIds);
+        Assert.Equal("correction", Assert.Single(data.Acts).Handling);
+        Assert.Equal(new[] { contract }, data.Acts[0].ContractIds);
+        Assert.Equal("correction", Assert.Single(data.Payments, row => row.Id == paid.Id).Handling);
+        Assert.False(data.Truncated);
+        Assert.Empty(db.ChangeTracker.Entries());
+
+        var limited = CreateController(db, isAdmin: false, userId: reader);
+        var result = await limited.GetDocumentLinks(id, CancellationToken.None);
+        var visible = Assert.IsType<InvoiceDocumentLinksDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(id, visible.Invoice.Id);
+        Assert.Empty(visible.Invoice.ContractIds);
+        Assert.Empty(visible.Contracts);
+        Assert.Empty(visible.Acts);
+        Assert.Empty(visible.Payments);
+        var fromAct = ReadReview(await controller.GetDocumentLinksForAct(actId, CancellationToken.None));
+        var fromPayment = ReadReview(await controller.GetDocumentLinksForPayment(paid.Id, CancellationToken.None));
+        Assert.Equal(id, fromAct.Invoice.Id);
+        Assert.Equal(id, fromPayment.Invoice.Id);
+        Assert.Contains(fromAct.Payments, row => row.Id == paid.Id);
+        Assert.Contains(fromPayment.Acts, row => row.Id == actId);
+        Assert.IsType<NotFoundResult>((await limited.GetDocumentLinksForAct(actId, CancellationToken.None)).Result);
+        Assert.IsType<NotFoundResult>((await limited.GetDocumentLinksForPayment(paid.Id, CancellationToken.None)).Result);
+        Assert.IsType<NotFoundResult>((await limited.GetDocumentLinks(int.MaxValue, CancellationToken.None)).Result);
+        Assert.Empty(db.ChangeTracker.Entries());
+        Assert.Equal(500m, await db.Payments.AsNoTracking().Where(p => p.Id == paid.Id).Select(p => p.PaidAmount).SingleAsync());
+    }
+
+    [Fact]
+    public async Task DocumentLinks_UsesSavedIdentifiersForEachEntryAndIncludesTheSelectedPaymentBeyondTheLimit()
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, actor, _, _, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var head = await db.Payments.SingleAsync(row => row.Id == id);
+        var original = await db.Payments.SingleAsync(row => row.Id == payment);
+        var client = head.ClientId!.Value;
+        var unlinked = await CreateActAsync(db, client, "NO-LINK");
+        var other = await CreateActAsync(db, await CreateClientAsync(db, "Different party"), "OTHER-ACT");
+        (await db.Acts.SingleAsync(a => a.Id == unlinked)).InvoiceNumber = head.Account;
+        (await db.Acts.SingleAsync(a => a.Id == other)).InvoiceId = id;
+        var role = await db.Users.Where(u => u.Id == actor).Select(u => u.RoleId).SingleAsync();
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = role,
+            Section = RolePermissionCatalog.Acts,
+            CanView = true,
+            ViewScope = DataVisibilityScope.All
+        });
+        var more = Enumerable.Range(0, 101).Select(_ =>
+        {
+            var extra = CreateMigratedInvoiceRow(head, 1m, PaymentStatus.Completed, 1m);
+            extra.DocumentKind = DocumentKind.Payment;
+            return extra;
+        }).ToList();
+        db.Payments.AddRange(more);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<NotFoundResult>((await controller.GetDocumentLinksForAct(unlinked, ct)).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetDocumentLinksForAct(other, ct)).Result);
+        Assert.IsType<NotFoundResult>((await controller.GetDocumentLinksForPayment(id, ct)).Result);
+        var fromPayment = ReadReview(await controller.GetDocumentLinksForPayment(more[^1].Id, ct));
+        Assert.True(fromPayment.Truncated);
+        Assert.Equal(id, fromPayment.Invoice.Id);
+        Assert.Equal(100, fromPayment.Payments.Count);
+        Assert.Equal(more[^1].Id, fromPayment.Payments[0].Id);
+        Assert.DoesNotContain(fromPayment.Acts, row => row.Id == other);
+        Assert.Empty(db.ChangeTracker.Entries());
+        var row = await db.Payments.SingleAsync(p => p.Id == original.Id);
+        row.InvoiceId = null;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<NotFoundResult>((await controller.GetDocumentLinksForPayment(payment, ct)).Result);
+    }
+
+    [Fact]
+    public async Task DocumentLinks_JunctionOnlyPaymentCanBeReviewedButConflictingContractsCannot()
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, actor, _, _, target) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var row = await db.Payments.SingleAsync(p => p.Id == payment);
+        var former = row.ContractId!.Value;
+        row.ContractId = null;
+        db.ContractPayments.Add(new ContractPayment { PaymentId = payment, ContractId = former });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var single = Assert.Single(ReadReview(await controller.GetDocumentLinksForPayment(payment, ct)).Payments);
+        Assert.Equal(new[] { former }, single.ContractIds);
+        Assert.True(single.CanRequestPaymentReview);
+        var proposal = NewReview(ReadReview(await controller.GetPaymentContractReview(id, payment, null, ct)));
+        (await db.Payments.SingleAsync(p => p.Id == payment)).ContractId = target;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var conflict = Assert.Single(ReadReview(await controller.GetDocumentLinksForPayment(payment, ct)).Payments);
+        Assert.Equal("review", conflict.Handling);
+        Assert.False(conflict.CanRequestPaymentReview);
+        Assert.Null(conflict.ApprovedContractChange);
+        Assert.Equal(new[] { target, former }, conflict.ContractIds);
+        Assert.IsType<NotFoundResult>((await controller.ProposePaymentContractCorrection(id, payment, proposal, ct)).Result);
+        Assert.Empty(await db.PaymentContractCorrections.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DocumentLinks_ApprovalShowsSeparateNumbersOnlyForAccessibleDocuments()
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, actor, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: actor);
+        var approver = CreateController(db, isAdmin: true, userId: reviewer);
+        var reader = CreateController(db, isAdmin: false, userId: manager);
+        var input = NewReview(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)));
+        ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        Assert.Null(Assert.Single(ReadReview(await reader.GetDocumentLinks(id, ct)).Payments).ApprovedContractChange);
+        ReadReview(await approver.DecidePaymentContractReview(id, payment, input.RequestId, new("approved", "OK"), ct));
+        var role = await db.Users.Where(u => u.Id == manager).Select(u => u.RoleId).SingleAsync();
+        var access = await db.RolePermissions.SingleAsync(p => p.RoleId == role && p.Section == RolePermissionCatalog.Contracts);
+        access.CanEdit = false;
+        await db.SaveChangesAsync();
+        var chain = ReadReview(await reader.GetDocumentLinksForPayment(payment, ct));
+        Assert.Null(chain.Invoice.ApprovedContractChange);
+        var saved = Assert.Single(chain.Payments);
+        Assert.False(saved.CanRequestPaymentReview);
+        Assert.Equal("FROM", chain.Contracts[Assert.Single(saved.ContractIds)]);
+        Assert.Equal("FROM", saved.ApprovedContractChange!.FromNumber);
+        Assert.Equal("TO", saved.ApprovedContractChange.ToNumber);
+        Assert.Equal(DateTimeKind.Utc, saved.ApprovedContractChange.DecidedAt.Kind);
+        Assert.DoesNotContain(input.TargetContractId, chain.Contracts.Keys);
+        access.CanView = false;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var hidden = ReadReview(await reader.GetDocumentLinksForPayment(payment, ct));
+        Assert.Null(Assert.Single(hidden.Payments).ApprovedContractChange);
+        Assert.Empty(hidden.Contracts);
+    }
+
+    [Theory]
+    [InlineData(RolePermissionCatalog.Accounts)]
+    [InlineData(RolePermissionCatalog.Payments)]
+    [InlineData(RolePermissionCatalog.Contracts)]
+    public async Task PaymentCorrectionPrint_RequiresFreshExportRightsAndIndependentApproval(string section)
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, actor, reviewer, manager, _) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: actor);
+        var approver = CreateController(db, isAdmin: true, userId: reviewer);
+        var reader = CreateController(db, isAdmin: false, userId: manager);
+        var role = await db.Users.Where(u => u.Id == manager).Select(u => u.RoleId).SingleAsync();
+        var permissions = await db.RolePermissions.Where(r => r.RoleId == role).ToListAsync();
+        foreach (var permission in permissions)
+        {
+            permission.CanEdit = false;
+            permission.CanExport = true;
+        }
+        await db.SaveChangesAsync();
+
+        var input = NewReview(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)));
+        ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        Assert.IsType<NotFoundResult>((await reader.GetPaymentContractPrint(id, payment, ct)).Result);
+        var decision = ReadReview(await approver.DecidePaymentContractReview(id, payment, input.RequestId,
+            new("approved", "Internal note"), ct));
+        var row = Assert.Single(ReadReview(await reader.GetDocumentLinksForPayment(payment, ct)).Payments);
+        Assert.False(row.CanRequestPaymentReview);
+        Assert.True(row.CanPrintPaymentCorrection);
+        Assert.False(row.ApprovedContractChange!.Outdated);
+        Assert.IsType<NotFoundResult>((await reader.GetPaymentContractReview(id, payment, null, ct)).Result);
+        Assert.IsType<NotFoundResult>((await reader.GetPaymentContractPrint(payment, id, ct)).Result);
+        var document = ReadReview(await reader.GetPaymentContractPrint(id, payment, ct));
+        Assert.Equal(id, document.InvoicePaymentId);
+        Assert.Equal(payment, document.PaymentId);
+        Assert.Equal("REVIEW", document.InvoiceNumber);
+        Assert.Equal("FROM", document.FromNumber);
+        Assert.Equal("TO", document.ToNumber);
+        Assert.Equal(500m, document.PaidAmount);
+        Assert.Equal(decision.DecidedAt!.Value.Ticks / 10, document.DecidedAt.Ticks / 10);
+        Assert.Equal(DateTimeKind.Utc, document.DecidedAt.Kind);
+        Assert.DoesNotContain("Internal note", System.Text.Json.JsonSerializer.Serialize(document));
+        Assert.DoesNotContain(input.Reason, System.Text.Json.JsonSerializer.Serialize(document));
+
+        var denied = await db.RolePermissions.SingleAsync(r => r.RoleId == role && r.Section == section);
+        denied.CanExport = false;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<NotFoundResult>((await reader.GetPaymentContractPrint(id, payment, ct)).Result);
+        var restricted = Assert.Single(ReadReview(await reader.GetDocumentLinksForPayment(payment, ct)).Payments);
+        Assert.NotNull(restricted.ApprovedContractChange);
+        Assert.False(restricted.CanPrintPaymentCorrection);
+    }
+
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("invoice")]
+    [InlineData("original")]
+    [InlineData("target")]
+    public async Task PaymentCorrectionPrint_RejectsDriftSinceTheDecision(string change)
+    {
+        await using var db = await CreateContextAsync();
+        var (id, payment, actor, reviewer, _, target) = await SeedPaymentReviewAsync(db);
+        var ct = CancellationToken.None;
+        var writer = CreateController(db, isAdmin: true, userId: actor);
+        var approver = CreateController(db, isAdmin: true, userId: reviewer);
+        var role = await db.Users.Where(u => u.Id == actor).Select(u => u.RoleId).SingleAsync();
+        foreach (var permission in await db.RolePermissions.Where(r => r.RoleId == role).ToListAsync())
+            permission.CanExport = true;
+        await db.SaveChangesAsync();
+        var input = NewReview(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)));
+        ReadReview(await writer.ProposePaymentContractCorrection(id, payment, input, ct));
+        ReadReview(await approver.DecidePaymentContractReview(id, payment, input.RequestId, new("approved", null), ct));
+        Assert.Equal("TO", ReadReview(await writer.GetPaymentContractPrint(id, payment, ct)).ToNumber);
+        var paid = await db.Payments.SingleAsync(p => p.Id == payment);
+        if (change == "payment") paid.PaidAmount += 1;
+        if (change == "invoice") (await db.Payments.SingleAsync(p => p.Id == id)).Account = "NEW";
+        if (change == "original") (await db.Contracts.SingleAsync(c => c.Id == paid.ContractId)).Number = "NEW";
+        if (change == "target") (await db.Contracts.SingleAsync(c => c.Id == target)).Number = "NEW";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await writer.GetPaymentContractPrint(id, payment, ct)).Result);
+        var stale = Assert.Single(ReadReview(await writer.GetDocumentLinksForPayment(payment, ct)).Payments);
+        Assert.False(stale.CanPrintPaymentCorrection);
+        Assert.NotNull(stale.ApprovedContractChange);
+        Assert.True(stale.ApprovedContractChange.Outdated);
+        Assert.True(ReadReview(await writer.GetPaymentContractReview(id, payment, null, ct)).Latest!.Outdated);
+        Assert.Equal(PaymentContractCorrection.Approved, (await db.PaymentContractCorrections.SingleAsync()).Status);
+        Assert.NotEqual(target, (await db.Payments.SingleAsync(p => p.Id == payment)).ContractId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DocumentLinks_RechecksOnlyTheChangedApprovalForEqualReceipts(bool postgres)
+    {
+        await using var lease = postgres ? await databases.CreateDatabaseAsync() : null;
+        await using var db = lease == null ? await CreateContextAsync()
+            : new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+                .UseNpgsql(lease.ConnectionString).Options);
+        var (id, first, actor, reviewer, _, _) = await SeedPaymentReviewAsync(db);
+        var original = await db.Payments.SingleAsync(p => p.Id == first);
+        var second = CreateMigratedInvoiceRow(original, original.Amount, PaymentStatus.Completed, original.PaidAmount);
+        second.DocumentKind = DocumentKind.Payment;
+        second.ContractId = original.ContractId;
+        db.Payments.Add(second);
+        var role = await db.Users.Where(u => u.Id == actor).Select(u => u.RoleId).SingleAsync();
+        foreach (var access in await db.RolePermissions.Where(p => p.RoleId == role).ToListAsync())
+            access.CanExport = true;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var writer = CreateController(db, false, actor);
+        var approver = CreateController(db, false, reviewer);
+        var ct = CancellationToken.None;
+        foreach (var key in new[] { first, second.Id })
+        {
+            var request = NewReview(ReadReview(await writer.GetPaymentContractReview(id, key, null, ct)));
+            ReadReview(await writer.ProposePaymentContractCorrection(id, key, request, ct));
+            ReadReview(await approver.DecidePaymentContractReview(id, key, request.RequestId, new("approved", null), ct));
+        }
+
+        (await db.Payments.SingleAsync(p => p.Id == first)).PaymentOrderNumber = "changed";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var page = ReadReview(await writer.GetDocumentLinks(id, ct));
+        Assert.Equal(2, page.Payments.Count);
+        var stale = Assert.Single(page.Payments, row => row.Id == first);
+        var current = Assert.Single(page.Payments, row => row.Id == second.Id);
+        Assert.True(stale.ApprovedContractChange!.Outdated);
+        Assert.False(stale.CanPrintPaymentCorrection);
+        Assert.False(current.ApprovedContractChange!.Outdated);
+        Assert.True(current.CanPrintPaymentCorrection);
+        Assert.IsType<ConflictObjectResult>((await writer.GetPaymentContractPrint(id, first, ct)).Result);
+        Assert.Equal(second.Id, ReadReview(await writer.GetPaymentContractPrint(id, second.Id, ct)).PaymentId);
+        Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    [Fact]
+    public async Task DocumentLinks_RequiresAnActiveApprovedAccountEvenForAnAdminClaim()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Inactive admin");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        (await db.Users.SingleAsync(u => u.Id == actor)).IsApproved = false;
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>((await controller.GetDocumentLinks(1, CancellationToken.None)).Result);
+        var anonymous = CreateController(db, isAdmin: false, userId: null);
+        Assert.IsType<UnauthorizedResult>((await anonymous.GetDocumentLinks(1, CancellationToken.None)).Result);
+    }
+
+    [Fact]
+    public async Task CorrectionReviewerSettings_OmittedFieldsPreserveTheRouteAndUnknownPeopleDoNotReplaceIt()
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var first = await CreateUserAsync(db, "Reviewer", roleName: "admin");
+        var second = await CreateUserAsync(db, "Deputy", roleName: "admin");
+        var controller = CreateController(db, isAdmin: true, userId: first);
+        var set = new InvoiceRulesSettingsRequest { CorrectionReviewerUserId = first, CorrectionManagerUserId = second };
+        Assert.IsType<OkObjectResult>((await controller.UpsertRulesSettings(set, ct)).Result);
+        set.CorrectionManagerUserId = int.MaxValue;
+        set.CorrectionReviewerUserId = 0;
+        Assert.IsType<BadRequestObjectResult>((await controller.UpsertRulesSettings(set, ct)).Result);
+        var legacy = await controller.UpsertRulesSettings(new InvoiceRulesSettingsRequest { MaxActsPerInvoice = 2 }, ct);
+        var rules = Assert.IsType<InvoiceRulesSettingsDto>(Assert.IsType<OkObjectResult>(legacy.Result).Value);
+        Assert.Equal(first, rules.CorrectionReviewerUserId);
+        Assert.Equal(second, rules.CorrectionManagerUserId);
+        var clear = await controller.UpsertRulesSettings(new InvoiceRulesSettingsRequest { CorrectionReviewerUserId = 0 }, ct);
+        var cleared = Assert.IsType<InvoiceRulesSettingsDto>(Assert.IsType<OkObjectResult>(clear.Result).Value);
+        Assert.Equal(0, cleared.CorrectionReviewerUserId);
+        Assert.Equal(second, cleared.CorrectionManagerUserId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Update_ProtectsCorrectionFamilyWithinOneActLimit(bool sendBoth)
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        await ConfigureInvoiceRulesAsync(db, 1, 1);
+        var actor = await CreateUserAsync(db, "Invoice owner");
+        var client = await CreateClientAsync(db, "Client with corrected act");
+        var first = await CreateActAsync(db, client, "FIRST");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("KEEP-FAMILY", client, new DateTime(2026, 4, 18), 1_400m);
+        request.ActIds = [first];
+        var created = await controller.Create(request, ct);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        var draft = await CreateActAsync(db, client, "FIRST-1");
+        var correction = await db.Acts.SingleAsync(a => a.Id == draft);
+        correction.OriginalActId = first;
+        correction.InvoiceId = invoice.Id;
+        correction.InvoiceNumber = invoice.Number;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        request.ActIds = sendBoth ? [first, draft] : [];
+        request.Description = "Примечание";
+        var saved = await controller.Update(invoice.Id, request, ct);
+        Assert.IsType<OkObjectResult>(saved.Result);
+        db.ChangeTracker.Clear();
+        var response = await controller.GetById(invoice.Id, ct);
+        var result = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        Assert.Equal(2, result.Acts.Count);
+        Assert.All(result.Acts, act => Assert.True(act.InvoiceLinkReadOnly));
+        Assert.Equal(first, Assert.Single(result.Acts, x => x.CountsTowardInvoice).Id);
+        Assert.IsType<ConflictObjectResult>(await controller.Delete(invoice.Id, ct));
+        Assert.Equal(2, await db.Acts.CountAsync(a => a.InvoiceId == invoice.Id));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Update_PreservesUsedLineKeysWhenServicesStayTheSame(bool legacy, bool omitItems)
+    {
+        await using var db = await CreateContextAsync();
+        await ConfigureInvoiceRulesAsync(db, 1, 2);
+        var actor = await CreateUserAsync(db, "Invoice owner");
+        var client = await CreateClientAsync(db, "Client with two acts");
+        var first = await CreateActAsync(db, client, "FIRST");
+        var second = await CreateActAsync(db, client, "SECOND");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("KEEP-KEYS", client, new DateTime(2026, 4, 18), 1_400m);
+        request.ActIds = [first, second];
+        request.LineItems =
+        [
+            new() { Name = "Услуга", Quantity = 10, Price = 100, Unit = "шт" },
+            new() { Name = "Услуга", Quantity = 4, Price = 100, Unit = "шт" }
+        ];
+        var created = await controller.Create(request, CancellationToken.None);
+        var invoice = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value);
+        var original = invoice.LineItems;
+        if (legacy)
+        {
+            var payment = await db.Payments.Include(p => p.InvoiceLineItems).SingleAsync(p => p.Id == invoice.Id);
+            db.InvoiceLineItems.RemoveRange(payment.InvoiceLineItems);
+            payment.SystemNotes = PayPlanner.Api.Services.Invoices.InvoiceLineItemStorage.MergeIntoSystemNotes("note", request.LineItems);
+            original = PayPlanner.Api.Services.Invoices.InvoiceLineItemStorage.ExtractFromSystemNotes(payment.SystemNotes);
+        }
+        Assert.Equal(2, original.Count);
+        foreach (var (act, index, quantity) in new[] { (first, 0, 3), (second, 0, 2), (second, 1, 1) })
+        {
+            var line = original[index];
+            db.Set<ActLineItem>().Add(new ActLineItem
+            {
+                ActId = act,
+                InvoiceLineItemId = line.Id,
+                SourceKey = line.SourceKey,
+                SortOrder = index,
+                SourceSortOrder = index,
+                Name = line.Name,
+                Price = line.Price,
+                Unit = line.Unit,
+                Quantity = quantity
+            });
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        request.Description = "Только комментарий";
+        if (omitItems) request.LineItems = null;
+        var updated = await controller.Update(invoice.Id, request, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(updated.Result);
+        db.ChangeTracker.Clear();
+
+        var reloaded = await controller.GetById(invoice.Id, CancellationToken.None);
+        var current = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(reloaded.Result).Value);
+        Assert.Equal(original.Select(item => item.SourceKey), current.LineItems.Select(item => item.SourceKey));
+        var allocations = await db.Set<ActLineItem>().AsNoTracking().Where(item => item.Act.InvoiceId == invoice.Id)
+            .GroupBy(item => item.SourceKey).Select(group => new { Key = group.Key, Used = group.Sum(row => row.Quantity) })
+            .ToDictionaryAsync(row => row.Key, row => row.Used);
+        Assert.Equal(new[] { 5m, 3m }, current.LineItems.Select(line => line.Quantity - allocations.GetValueOrDefault(line.SourceKey)));
+
+        if (omitItems) return;
+        // Same aggregate amount, but the first line would have fewer than its five allocated units.
+        request.LineItems![0].Quantity = 4;
+        request.LineItems[1].Quantity = 10;
+        var refused = await controller.Update(invoice.Id, request, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(refused.Result);
+        db.ChangeTracker.Clear();
+        var after = await controller.GetById(invoice.Id, CancellationToken.None);
+        var saved = Assert.IsType<InvoiceDto>(Assert.IsType<OkObjectResult>(after.Result).Value);
+        Assert.Equal(original.Select(item => item.SourceKey), saved.LineItems.Select(item => item.SourceKey));
+        Assert.Equal(new[] { 10m, 4m }, saved.LineItems.Select(line => line.Quantity));
+    }
+
+    [Theory]
+    [InlineData("paid")]
+    [InlineData("partial")]
+    [InlineData("contract-removal")]
+    [InlineData("advance-task")]
+    [InlineData("legacy-row")]
+    [InlineData("contract-link")]
+    [InlineData("task")]
+    [InlineData("draft")]
+    [InlineData("matching-links")]
+    public async Task Update_ChangesContractOnlyForUnpaidDraftWithoutConflictingLinks(string state)
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var author = await CreateUserAsync(db, "Document admin");
+        var client = await CreateClientAsync(db, "Invoice owner");
+        var from = await CreateContractAsync(db, client, "ORIGINAL");
+        var to = await CreateContractAsync(db, client, "REPLACEMENT");
+        var controller = CreateController(db, isAdmin: true, userId: author);
+        var request = CreateRequest("PROTECTED", client, new DateTime(2026, 4, 18), 2_000m);
+        request.ContractId = from;
+        request.WorkflowStatus = InvoiceWorkflowStatus.Draft;
+        var id = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, ct)).Result).Value).Id;
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        if (state is "paid" or "advance-task")
+        {
+            head.Status = request.Status = PaymentStatus.Completed;
+            head.PaidAmount = head.Amount;
+            head.IsPaid = true;
+            head.PaidDate = request.PaidDate = head.Date;
+        }
+        if (state == "advance-task")
+        {
+            var planned = CreateMigratedInvoiceRow(head, 500m, PaymentStatus.Pending);
+            planned.DocumentKind = DocumentKind.Payment;
+            db.Payments.Add(planned);
+            request.Status = PaymentStatus.Pending;
+            request.PaidDate = null;
+        }
+        if (state == "partial") head.PaidAmount = 200m;
+        if (state == "legacy-row")
+            db.Payments.Add(CreateMigratedInvoiceRow(head, 500m, PaymentStatus.Completed, 500m));
+        if (state is "contract-link" or "matching-links" or "contract-removal")
+            db.ContractInvoices.Add(new ContractInvoice { InvoiceId = id, ContractId = state == "matching-links" ? to : from });
+        if (state is "task" or "matching-links" or "advance-task")
+            db.TaskJournalItems.Add(new TaskJournalItem
+            {
+                Title = "Billed task",
+                ClientId = client,
+                DueAt = head.Date,
+                BillingInvoiceId = id,
+                ClientBillingClassification = TaskClientBillingClassification.Billable,
+                BillingContractId = state == "matching-links" ? to : from,
+                BillingDecisionAt = head.Date
+            });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        request.ContractId = state == "contract-removal" ? null : to;
+        request.Description = "Changed draft";
+        var result = await controller.Update(id, request, ct);
+        var allowed = state is "draft" or "matching-links";
+        if (allowed) Assert.IsType<OkObjectResult>(result.Result);
+        else Assert.IsType<ConflictObjectResult>(result.Result);
+        db.ChangeTracker.Clear();
+        var saved = await db.Payments.SingleAsync(p => p.Id == id);
+        Assert.Equal(allowed ? to : from, saved.ContractId);
+        Assert.Equal(head.PaidAmount, saved.PaidAmount);
+        if (!allowed) Assert.NotEqual(request.Description, saved.Description);
+        if (state is "task" or "matching-links" or "advance-task")
+        {
+            var task = await db.TaskJournalItems.SingleAsync();
+            Assert.Equal(saved.ContractId, task.BillingContractId);
+            Assert.Equal(id, task.BillingInvoiceId);
+            Assert.Equal(DocumentKind.Invoice, saved.DocumentKind);
+        }
+        if (state is "contract-link" or "matching-links" or "contract-removal")
+            Assert.Equal(saved.ContractId, (await db.ContractInvoices.SingleAsync()).ContractId);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Update_OnlyDraftPaymentFollowsInvoiceServiceWhenExistingServiceDiffers(bool paid, bool hadService)
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var (id, paymentId, author, _, _, _) = await SeedPaymentReviewAsync(db);
+        var invoice = await db.Payments.SingleAsync(p => p.Id == id);
+        var receipt = await db.Payments.SingleAsync(p => p.Id == paymentId);
+        var original = await CreateServiceAsync(db, "Original service");
+        var target = await CreateServiceAsync(db, "Invoice service");
+        receipt.ServiceId = hadService ? original : null;
+        invoice.ServiceId = target;
+        if (!paid)
+        {
+            receipt.Status = PaymentStatus.Pending;
+            receipt.IsPaid = false;
+            receipt.PaidAmount = 0;
+            receipt.PaidDate = null;
+            receipt.LastPaymentDate = null;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = CreateRequest("REVIEW", invoice.ClientId!.Value, invoice.AccountDate!.Value, invoice.Amount);
+        request.ContractId = invoice.ContractId;
+        request.ServiceId = target;
+        request.WorkflowStatus = InvoiceWorkflowStatus.Draft;
+        request.Description = "Invoice note";
+        var result = await CreateController(db, isAdmin: true, userId: author).Update(id, request, ct);
+        Assert.IsType<OkObjectResult>(result.Result);
+        db.ChangeTracker.Clear();
+        var stored = await db.Payments.SingleAsync(p => p.Id == paymentId);
+        Assert.Equal(paid ? receipt.ServiceId : target, stored.ServiceId);
+        Assert.Equal(receipt.PaidAmount, stored.PaidAmount);
+        Assert.Equal(receipt.ContractId, stored.ContractId);
+        Assert.Equal(request.Description, (await db.Payments.SingleAsync(p => p.Id == id)).Description);
+    }
+
+    [Theory]
+    [InlineData("paid-installment")]
+    [InlineData("partial-summary")]
+    [InlineData("missing-row")]
+    [InlineData("bad-metadata")]
+    [InlineData("cash-installment")]
+    [InlineData("cash-order")]
+    [InlineData("no-replacement")]
+    public async Task Update_RejectsChangingContractWhenAnUnpaidScheduleCannotBeConfirmed(string risk)
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var user = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var client = await CreateClientAsync(db, "Schedule owner");
+        var first = await CreateContractAsync(db, client, "SCHEDULE-A");
+        var second = await CreateContractAsync(db, client, "SCHEDULE-B");
+        var controller = CreateController(db, isAdmin: true, userId: user);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("SUMMARY", client, date, 12_000m);
+        request.ContractId = first;
+        request.Status = PaymentStatus.Completed;
+        request.PaidDate = date;
+        request.InstallmentPlan = CreateInstallmentPlanRequest(request.Amount, date, date.AddMonths(1), date.AddMonths(2));
+        var id = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, ct)).Result).Value).Id;
+        var head = await db.Payments.SingleAsync(p => p.Id == id);
+        var schedule = await db.Payments.Where(p => p.InvoiceId == head.InvoiceId && p.Id != id).OrderBy(p => p.Id).ToListAsync();
+        Assert.Equal(2, schedule.Count);
+        switch (risk)
+        {
+            case "paid-installment":
+                schedule[0].Status = PaymentStatus.Completed;
+                schedule[0].IsPaid = true;
+                schedule[0].PaidAmount = schedule[0].Amount;
+                schedule[0].PaidDate = date;
+                break;
+            case "partial-summary":
+                head.PaidAmount = 100m;
+                break;
+            case "missing-row":
+                db.Payments.Remove(schedule[1]);
+                break;
+            case "bad-metadata":
+                schedule[1].SystemNotes = "Нет сведений о графике";
+                break;
+            case "cash-installment":
+                db.CashOrders.Add(new CashOrder { Number = "P-2", Date = date, ClientId = client, Amount = 100m, PaymentId = schedule[0].Id });
+                break;
+            case "cash-order":
+                db.CashOrders.Add(new CashOrder { Number = "P-1", Date = date, ClientId = client, Amount = 100m, PaymentId = id });
+                break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var before = await db.Payments.AsNoTracking().OrderBy(p => p.Id)
+            .Select(p => new { p.Id, p.ContractId, p.Amount, p.PaidAmount, p.Status, p.PaidDate }).ToListAsync();
+        var edit = CreateRequest("SUMMARY", client, date, request.Amount);
+        edit.ContractId = second;
+        if (risk != "no-replacement") edit.InstallmentPlan = request.InstallmentPlan;
+        Assert.IsType<ConflictObjectResult>((await controller.Update(id, edit, ct)).Result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(before, await db.Payments.AsNoTracking().OrderBy(p => p.Id)
+            .Select(p => new { p.Id, p.ContractId, p.Amount, p.PaidAmount, p.Status, p.PaidDate }).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Update_PreservesPaidInstallmentServiceWhenSavingInvoiceWithoutPlan()
+    {
+        await using var db = await CreateContextAsync();
+        var ct = CancellationToken.None;
+        var user = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var client = await CreateClientAsync(db, "Installments");
+        var controller = CreateController(db, isAdmin: true, userId: user);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("PAID-SERVICE", client, date, 12_000m);
+        request.InstallmentPlan = CreateInstallmentPlanRequest(request.Amount, date, date.AddMonths(1), date.AddMonths(2));
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>((await controller.Create(request, ct)).Result).Value);
+        var service = await CreateServiceAsync(db, "Original service");
+        var invoice = await db.Payments.SingleAsync(p => p.Id == dto.Id);
+        var installments = await db.Payments.Where(p => p.InvoiceId == invoice.InvoiceId && p.Id != dto.Id)
+            .OrderBy(p => p.Date).ToArrayAsync();
+        Assert.Equal(2, installments.Length);
+        var paid = installments[0];
+        paid.ServiceId = installments[1].ServiceId = service;
+        paid.Status = PaymentStatus.Completed;
+        paid.PaidDate = date;
+        paid.IsPaid = true;
+        paid.PaidAmount = paid.Amount;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var edit = CreateRequest(request.Number, client, date, request.Amount);
+        edit.Description = "Invoice note";
+        Assert.IsType<OkObjectResult>((await controller.Update(dto.Id, edit, ct)).Result);
+        db.ChangeTracker.Clear();
+        var saved = await db.Payments.Where(p => p.InvoiceId == invoice.InvoiceId && p.Id != dto.Id)
+            .OrderBy(p => p.Date).ToArrayAsync();
+        Assert.Equal(2, saved.Length);
+        Assert.Equal(paid.Id, saved[0].Id);
+        Assert.Equal(service, saved[0].ServiceId);
+        Assert.Equal(paid.PaidAmount, saved[0].PaidAmount);
+        Assert.Null(saved[1].ServiceId);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Update_DoesNotRebindProtectedDocumentsThroughTheInvoice(bool signedAct, bool unchangedContract)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Document admin");
+        var client = await CreateClientAsync(db, "Protected documents");
+        var prior = await CreateContractAsync(db, client, "FORMER");
+        var next = await CreateContractAsync(db, client, "NEXT");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("ORIGINAL", client, new DateTime(2026, 4, 18), 2_000m);
+        request.ContractId = unchangedContract ? next : prior;
+        request.WorkflowStatus = InvoiceWorkflowStatus.Draft;
+        var created = await controller.Create(request, CancellationToken.None);
+        var id = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(created.Result).Value).Id;
+        var head = await db.Payments.SingleAsync(item => item.Id == id);
+        var payment = CreateMigratedInvoiceRow(head, 500m, PaymentStatus.Completed, 500m);
+        payment.DocumentKind = DocumentKind.Payment;
+        payment.ContractId = prior;
+        if (signedAct)
+        {
+            var actId = await CreateActAsync(db, client, "SIGNED");
+            var act = await db.Acts.SingleAsync(item => item.Id == actId);
+            act.InvoiceId = head.Id;
+            act.InvoiceNumber = head.Account;
+            act.Status = ActStatus.Signed;
+            act.WorkflowStatus = ActWorkflowStatus.Signed;
+            request.ActIds = [actId];
+        }
+        else
+        {
+            db.Payments.Add(payment);
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        request.ContractId = next;
+        request.Description = "New comment";
+        var result = await controller.Update(id, request, CancellationToken.None);
+        if (unchangedContract) Assert.IsType<OkObjectResult>(result.Result);
+        else Assert.IsType<ConflictObjectResult>(result.Result);
+        db.ChangeTracker.Clear();
+        var stored = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == id);
+        Assert.Equal(unchangedContract ? next : prior, stored.ContractId);
+        if (!unchangedContract) Assert.NotEqual(request.Description, stored.Description);
+        if (!signedAct)
+        {
+            var original = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == payment.Id);
+            Assert.Equal(prior, original.ContractId);
+            Assert.Equal(500m, original.PaidAmount);
+        }
+    }
+
     [Fact]
     public async Task Update_RejectsNewLinkToTerminatedContract()
     {
@@ -2585,8 +4066,9 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
             Assert.Equal("INV-LINKED-OWNER", payment.Account);
             Assert.Equal(new DateTime(2026, 4, 10), payment.AccountDate);
             Assert.Equal(paymentSourceId, payment.PaymentSourceId);
-            Assert.Equal(serviceId, payment.ServiceId);
         });
+        Assert.Equal(serviceId, linkedPayments[0].ServiceId);
+        Assert.Null(linkedPayments[1].ServiceId);
 
         var linkedResponsibleIds = await db.Set<PaymentResponsible>()
             .AsNoTracking()
@@ -2888,7 +4370,14 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
     }
 
     [Fact]
-    public async Task Update_ForksProtectedRepresentativePayment_WhenInvoiceWouldOverwriteLegacyAdvance()
+    public Task Update_ForksProtectedRepresentativePayment_WhenInvoiceWouldOverwriteLegacyAdvance()
+        => VerifyProtectedAdvanceAsync(withContractLink: false);
+
+    [Fact]
+    public Task Update_ForksProtectedRepresentativeWithMatchingContractLink()
+        => VerifyProtectedAdvanceAsync(withContractLink: true);
+
+    private static async Task VerifyProtectedAdvanceAsync(bool withContractLink)
     {
         await using var db = await CreateContextAsync();
         await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
@@ -2990,6 +4479,9 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
             CreatedAt = DateTime.UtcNow,
         });
 
+        if (withContractLink)
+            db.ContractInvoices.Add(new ContractInvoice { InvoiceId = legacyRepresentative.Id, ContractId = contractId2 });
+
         var legacyAct = await db.Acts.SingleAsync(act => act.Id == actId1);
         legacyAct.InvoiceId = legacyRepresentative.Id;
         legacyAct.InvoiceNumber = legacyRepresentative.Account;
@@ -3038,6 +4530,13 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Equal(contractId1, preservedAdvance.ContractId);
         Assert.Equal(caseId1, preservedAdvance.ClientCaseId);
         Assert.Equal("Legacy advance", preservedAdvance.Description);
+        Assert.Equal(serviceId1, preservedAdvance.ServiceId);
+        if (withContractLink)
+        {
+            var moved = await db.ContractInvoices.AsNoTracking().SingleAsync();
+            Assert.Equal(updatedDto.Id, moved.InvoiceId);
+            Assert.Equal(contractId2, moved.ContractId);
+        }
 
         var updatedRepresentative = await db.Payments
             .AsNoTracking()
