@@ -4685,6 +4685,72 @@ describe('CaseDetailPage', () => {
       window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
     });
 
+    it('pages all visible payment links independently of whole calendar months without changing totals', async () => {
+      const detail = await read(15);
+      const payments = Array.from({ length: 25 }, (_, index) => {
+        const date = `2026-${String(Math.min(index + 1, 9)).padStart(2, '0')}-10`;
+        return { ...detail.payments[0], id: index + 1, description: `Взнос №${index + 1}`, date, plannedDate: date, paidDate: date };
+      });
+      read.mockClear().mockResolvedValue({
+        ...detail, payments, hasCompletePaymentVisibility: false,
+        calendar: { ...detail.calendar!, paymentCount: 25, paidCount: 25, planTotal: 875000, paidTotal: 875000 },
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const list = within(await screen.findByRole('navigation', { name: 'Страницы платежей' }));
+      const calendar = within(panel().getByRole('navigation', { name: 'Страницы календаря оплат' }));
+      const links = () => panel().getAllByRole('link').map(link => link.getAttribute('href')).filter(url => url?.startsWith('/payments/'));
+      const seen = links();
+      expect(seen).toHaveLength(12);
+      expect(list.getByRole('button', { name: 'Назад' }).hasAttribute('disabled')).toBe(true);
+      expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+      fireEvent.click(list.getByRole('button', { name: 'Вперёд' }));
+      seen.push(...links());
+      fireEvent.click(list.getByRole('button', { name: 'Вперёд' }));
+      seen.push(...links());
+      expect(seen).toEqual(payments.map(item => `/payments/${item.id}`));
+      expect(list.getByRole('button', { name: 'Вперёд' }).hasAttribute('disabled')).toBe(true);
+      expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+      fireEvent.click(calendar.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/январь 2026/u)).toBeNull();
+      expect(panel().getByText(/План: 595\s*000/u)).toBeTruthy();
+      expect(panel().getAllByText(/875\s*000/u)).toHaveLength(2);
+      expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
+      expect(links()).toEqual(['/payments/25']);
+      fireEvent.click(list.getByRole('combobox'));
+      fireEvent.click(screen.getByRole('option', { name: '24' }));
+      expect(links()).toHaveLength(24);
+      expect(links()[0]).toBe('/payments/1');
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(read).toHaveBeenCalledOnce();
+    });
+
+    it('pages invoices and contracts separately and drops their navigation on access denial', async () => {
+      const detail = await read(15);
+      read.mockClear().mockResolvedValueOnce({
+        ...detail,
+        invoices: Array.from({ length: 13 }, (_, i) => ({ ...detail.invoices[0], id: i + 1, number: `С-${i + 1}` })),
+        contracts: Array.from({ length: 13 }, (_, i) => ({ ...detail.contracts[0], id: i + 1, number: `Д-${i + 1}` })),
+      }).mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const invoices = within(await screen.findByRole('navigation', { name: 'Страницы счетов' }));
+      const contracts = within(panel().getByRole('navigation', { name: 'Страницы договоров' }));
+      expect(panel().queryByRole('navigation', { name: 'Страницы платежей' })).toBeNull();
+      fireEvent.click(invoices.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText('Счет №С-13').closest('a')?.pathname).toBe('/invoices/13');
+      expect(panel().getByText('Договор №Д-1')).toBeTruthy();
+      fireEvent.click(contracts.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText('Договор №Д-13').closest('a')?.pathname).toBe('/contracts/13');
+      fireEvent.click(invoices.getByRole('button', { name: 'Назад' }));
+      expect(panel().getByText('Счет №С-1')).toBeTruthy();
+      const tabs = within(screen.getByRole('navigation', { name: 'Разделы дела' }));
+      fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+      fireEvent.click(tabs.getByRole('button', { name: 'Финансы' }));
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(panel().queryByRole('navigation')).toBeNull();
+    });
+
     it('waits for confirmed totals and retries only the failed finance request', async () => {
       let fail!: (error: Error) => void;
       read.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));

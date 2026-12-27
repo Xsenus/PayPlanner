@@ -898,7 +898,9 @@ function groupPaymentCalendar(payments: CaseFinancePayment[]) {
 
   payments.forEach((payment) => {
     const key = getPaymentCalendarMonthKey(payment);
-    groups.set(key, [...(groups.get(key) ?? []), payment]);
+    const group = groups.get(key);
+    if (group) group.push(payment);
+    else groups.set(key, [payment]);
   });
 
   return Array.from(groups.entries()).map(([key, items]) => ({
@@ -7572,6 +7574,46 @@ function FinancePanel({
   );
 }
 
+const FINANCE_PAGE_SIZES = [12, 24, 48];
+const CALENDAR_MONTH_PAGE_SIZES = [8, 12, 24];
+
+function FinancePages<T>({ items, label, unit, sizes = FINANCE_PAGE_SIZES, children }: {
+  items: T[];
+  label: string;
+  unit: string;
+  sizes?: number[];
+  children: (item: T) => ReactNode;
+}) {
+  const [pageSize, setPageSize] = useState(sizes[0]);
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const start = (currentPage - 1) * pageSize;
+
+  return (
+    <div className="mt-3 space-y-2 [overflow-wrap:anywhere]">
+      {items.length > sizes[0] && (
+        <nav aria-label={label}>
+          <TablePagination
+            page={currentPage}
+            totalPages={totalPages}
+            totalItems={items.length}
+            pageSize={pageSize}
+            pageSizeOptions={sizes}
+            onPageChange={setPage}
+            onPageSizeChange={size => { setPageSize(size); setPage(1); }}
+            recordsLabel={`${unit} всего`}
+            pageSizeLabel={`${unit} на странице`}
+            className="!flex-col !items-stretch !gap-2 rounded-lg !border-0 !p-2 [&>div]:flex-wrap [&>div]:justify-between"
+          />
+          <span className="sr-only" role="status">{label}, {start + 1}–{Math.min(start + pageSize, items.length)} из {items.length}</span>
+        </nav>
+      )}
+      {items.slice(start, start + pageSize).map(children)}
+    </div>
+  );
+}
+
 function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
   const { totals, invoices, payments, contracts, calendar: calendarSummary } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
@@ -7614,8 +7656,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
           {contracts.length === 0 ? <FinanceEmpty label="Доступные вам договоры по делу не найдены." /> : null}
-          <div className="mt-3 space-y-2">
-            {contracts.map((contract) => (
+          <FinancePages items={contracts} label="Страницы договоров" unit="Договоров">
+            {contract => (
               <a key={contract.id} href={`/contracts/${contract.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -7626,15 +7668,15 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                 </div>
                 <div className="mt-2 text-xs text-slate-500">{toRuDate(contract.date)} · {formatMoney(contract.amount)}</div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
           {invoices.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {invoices.map((invoice) => (
+          <FinancePages items={invoices} label="Страницы счетов" unit="Счетов">
+            {invoice => (
               <a key={`${invoice.id}-${invoice.number}`} href={`/invoices/${invoice.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -7649,8 +7691,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   <span>Остаток: <b>{formatMoney(invoice.outstandingAmount)}</b></span>
                 </div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
       </div>
 
@@ -7658,8 +7700,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
           {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {payments.slice(0, 12).map((payment) => (
+          <FinancePages items={payments} label="Страницы платежей" unit="Платежей">
+            {payment => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -7674,8 +7716,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
                 </div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-3">
@@ -7691,15 +7733,15 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
             <FinanceMiniStat label="Оплачено" value={formatMoney(paymentCalendarPaidTotal)} tone="emerald" />
             <FinanceMiniStat label="Остаток" value={formatMoney(paymentCalendarOutstandingTotal)} tone={paymentCalendarOutstandingTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          <div className="mt-3 grid gap-2 sm:grid-cols-4">
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-2">
             <FinanceMiniStat label="Следующая дата" value={toRuDate(paymentCalendarNextDate) || '—'} />
             <FinanceMiniStat label="Плановые" value={`${calendarSummary?.plannedCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'planned').length}`} tone="cyan" />
             <FinanceMiniStat label="Просроченные" value={`${calendarSummary?.overdueCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length}`} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
           {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
-          <div className="mt-3 space-y-3">
-            {paymentCalendarGroups.slice(0, 8).map((group) => (
+          <FinancePages items={paymentCalendarGroups} label="Страницы календаря оплат" unit="Месяцев" sizes={CALENDAR_MONTH_PAGE_SIZES}>
+            {group => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2">
                   <div className="font-semibold text-slate-800">{group.label}</div>
@@ -7736,8 +7778,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   );
                 })}
               </div>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
       </div>
     </>
