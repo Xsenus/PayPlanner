@@ -148,6 +148,7 @@ import {
   type TaskJournalDeadlineChangeRequest,
   type TaskJournalFile,
   type TaskJournalItem,
+  type TaskJournalBulkUpdatePayload,
   type TaskJournalParticipant,
   type TaskJournalParticipantRole,
   type TaskJournalPriority,
@@ -5790,7 +5791,7 @@ export function TaskJournal({
     setBulkDueAt('');
   };
 
-  const handleBulkUpdate = async () => {
+  const handleBulkUpdate = async (links?: BulkTaskLinks) => {
     if (bulkBilling.busy || bulkSaving || bulkDeleting) return;
     const ids = selectedTasksForBulk.map((task) => task.id);
     if (ids.length === 0) {
@@ -5798,15 +5799,10 @@ export function TaskJournal({
       return;
     }
 
-    const payload: {
-      ids: number[];
-      assigneeUserId?: number;
-      priority?: TaskJournalPriority;
-      status?: TaskJournalStatus;
-      cancellationReason?: string;
-      dueAt?: string;
-      expectedDueAtById?: Record<string, string>;
-    } = { ids };
+    const payload: TaskJournalBulkUpdatePayload = { ids, ...links?.fields };
+    if (links) {
+      payload.expectedUpdatedAtById = Object.fromEntries(selectedTasksForBulk.map(task => [task.id, task.updatedAt ?? null]));
+    }
 
     if (bulkAssigneeUserId) {
       payload.assigneeUserId = Number(bulkAssigneeUserId);
@@ -5822,7 +5818,7 @@ export function TaskJournal({
       payload.expectedDueAtById = Object.fromEntries(tasks.filter((task) => selectedTaskIds.has(task.id)).map((task) => [task.id, task.dueAt]));
     }
 
-    if (!payload.assigneeUserId && !payload.priority && !payload.status && !payload.dueAt) {
+    if (!links && !payload.assigneeUserId && !payload.priority && !payload.status && !payload.dueAt) {
       toast.error('Выберите хотя бы одно изменение для задач.', 'Журнал задач');
       return;
     }
@@ -5834,7 +5830,18 @@ export function TaskJournal({
         if (!reason) return;
         payload.cancellationReason = reason;
       }
+      if (links) {
+        if (!links.owner.isCurrent()) return;
+        const accepted = await confirm({
+          title: 'Изменить выбранные задачи?',
+          description: `Выбрано задач: ${ids.length}. ${links.description} Остальные заполненные поля панели также будут применены.`,
+          confirmLabel: 'Применить',
+          cancelLabel: 'Отмена',
+        });
+        if (!accepted || !links.owner.isCurrent()) return;
+      }
       const result = await apiService.bulkUpdateTaskJournalItems(payload);
+      if (links && !links.owner.isCurrent()) return;
       const skippedText = result.skipped > 0 ? ` Пропущено: ${result.skipped}.` : '';
       const deadlineText = result.deadlineSkipped ? ` Срок не изменён у задач: ${result.deadlineSkipped}. Откройте карточку, чтобы проверить срок или запросить перенос.` : '';
       toast.success(`Обновлено задач: ${result.updated}.${skippedText}${deadlineText}`, 'Журнал задач');
@@ -5843,7 +5850,9 @@ export function TaskJournal({
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить массовое изменение задач.'), 'Журнал задач');
+      if (!links || links.owner.isCurrent()) {
+        toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить массовое изменение задач.'), 'Журнал задач');
+      }
     } finally {
       setBulkSaving(false);
     }
@@ -7753,7 +7762,13 @@ export function TaskJournal({
 
         {viewMode === 'list' && !isApprovalsMode && selectedTasksForBulk.length > 0 && !hasInvoiceOnlySelection ? (
           <TaskBulkActionsPanel
-            selectedCount={selectedTasksForBulk.length}
+            key={JSON.stringify([wizardReferenceScope, selectedTasksForBulk.map(task => [task.id, task.updatedAt])])}
+            selectedTasks={selectedTasksForBulk}
+            canChangeAuthor={isAdminUser}
+            authorsReady={canReadTaskAssignees && !assigneeSnapshot.loading && !assigneeSnapshot.error}
+            canViewCases={canViewCases}
+            canChooseClient={canViewClients || canViewLegalEntities}
+            counterpartyOptions={counterpartyOptions}
             assignees={assigneeOptions}
             assigneeUserId={bulkAssigneeUserId}
             priority={bulkPriority}
@@ -9238,8 +9253,19 @@ function MetricCard({
   );
 }
 
+type BulkTaskLinks = {
+  fields: Pick<TaskJournalBulkUpdatePayload, 'authorUserId' | 'clientId' | 'legalEntityId' | 'clientCaseId' | 'clientBillingClassification'>;
+  description: string;
+  owner: DocumentDeliveryRead;
+};
+
 function TaskBulkActionsPanel({
-  selectedCount,
+  selectedTasks,
+  canChangeAuthor,
+  authorsReady,
+  canViewCases,
+  canChooseClient,
+  counterpartyOptions,
   assignees,
   assigneeUserId,
   priority,
@@ -9258,7 +9284,12 @@ function TaskBulkActionsPanel({
   onClear,
   onBilling,
 }: {
-  selectedCount: number;
+  selectedTasks: TaskJournalItem[];
+  canChangeAuthor: boolean;
+  authorsReady: boolean;
+  canViewCases: boolean;
+  canChooseClient: boolean;
+  counterpartyOptions: LookupSelectOption[];
   assignees: TaskJournalAssignee[];
   assigneeUserId: string;
   priority: TaskJournalPriority | '';
@@ -9272,25 +9303,146 @@ function TaskBulkActionsPanel({
   onPriorityChange: (value: TaskJournalPriority | '') => void;
   onStatusChange: (value: TaskJournalStatus | '') => void;
   onDueAtChange: (value: string) => void;
-  onApply: () => void;
+  onApply: (links?: BulkTaskLinks) => void;
   onDelete: () => void;
   onClear: () => void;
   onBilling: () => void;
 }) {
   const busy = saving || deleting;
 
+  const [authorId, setAuthorId] = useState('');
+  const [counterparty, setCounterparty] = useState('');
+  const [searchPending, setSearchPending] = useState(false);
+  const [caseId, setCaseId] = useState('');
+  const [classification, setClassification] = useState<'' | 'internal' | 'billable'>('');
+  const author = canChangeAuthor && authorsReady ? assignees.find(user => String(user.id) === authorId) : undefined;
+  const client = canChooseClient ? counterpartyOptions.find(option => option.value === counterparty) : undefined;
+  const [kind, rawId] = counterparty.split(':');
+  const clientId = client && kind === 'client' ? Number(rawId) : undefined;
+  const legalEntityId = client && kind === 'legal' ? Number(rawId) : undefined;
+  const caseOwner = useDocumentDeliveryOwner(counterparty);
+  const { cases, loading, error, refresh } = useClientCases(clientId, {
+    enabled: canViewCases && Boolean(client),
+    legalEntityId,
+  }, caseOwner);
+  const openCases = !canViewCases || !client || loading || error ? [] : cases.filter(item =>
+    (clientId ? item.clientId === clientId : item.legalEntityId === legalEntityId) && !isClosedClientCase(item));
+  const selectedCase = openCases.find(item => String(item.id) === caseId);
+  const needsBilling = Boolean(client) && selectedTasks.some(task => !task.clientId && !task.legalEntityId);
+  const needsCase = selectedTasks.some(task => task.clientBillingClassification === 'billable');
+  const clientOnly = caseId === 'none' && !needsCase;
+  const incomplete = searchPending || Boolean(authorId && !author)
+    || Boolean(counterparty && (!client || (!clientOnly && !selectedCase) || (needsBilling && !classification)));
+  const owner = useDocumentDeliveryOwner(JSON.stringify([
+    author?.id, counterparty, client?.label, selectedCase?.id, clientOnly, classification, incomplete,
+    assigneeUserId, priority, status, dueAt,
+  ]));
+
+  function applyChanges() {
+    if (busy || incomplete) return;
+    if (!author && !client) return onApply();
+    const captured = owner.capture();
+    if (!captured) return;
+    const fields: BulkTaskLinks['fields'] = {};
+    const changes: string[] = [];
+    if (author) {
+      fields.authorUserId = author.id;
+      changes.push(`Постановщик — ${author.name}.`);
+    }
+    if (client) {
+      if (clientId) fields.clientId = clientId;
+      else if (legalEntityId) fields.legalEntityId = legalEntityId;
+      else return;
+      fields.clientCaseId = selectedCase?.id ?? null;
+      changes.push(selectedCase
+        ? `Клиент — ${client.label}, дело — ${selectedCase.title}.`
+        : `Клиент — ${client.label}, без дела. Прежние связи с делами будут сняты.`);
+      if (needsBilling && classification) {
+        fields.clientBillingClassification = classification;
+        changes.push(`Задачи без клиента станут ${classification === 'billable' ? 'платными' : 'внутренними'}.`);
+      }
+    }
+    onApply({ fields, description: changes.join(' '), owner: captured });
+  }
+
   return (
     <section className="mb-4 rounded-2xl border border-blue-100 bg-blue-50/70 px-4 py-3 shadow-sm" data-testid="task-bulk-actions">
+      {(canChangeAuthor || canChooseClient) && (
+        <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {canChangeAuthor && (
+            <label className="block min-w-0">
+              <span className="text-xs font-semibold text-slate-500">Постановщик</span>
+              <SystemSelect aria-label="Массово изменить постановщика" value={authorId}
+                onChange={event => setAuthorId(event.target.value)} disabled={busy || !authorsReady}
+                className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700">
+                <option value="">Не менять</option>
+                {assignees.map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
+              </SystemSelect>
+            </label>
+          )}
+          {canChooseClient && (
+            <>
+              <div className="min-w-0">
+                <LookupSelect label="Клиент для выбранных задач" presentation="inline-search" value={counterparty}
+                  options={counterpartyOptions} disabled={busy} onSearchPendingChange={setSearchPending}
+                  placeholder="Не менять" emptyOptionLabel="Не менять" searchPlaceholder="ФИО, название, ИНН или телефон"
+                  onChange={value => {
+                    if (counterparty === value) return;
+                    setCounterparty(value);
+                    setCaseId('');
+                    setClassification('');
+                  }} />
+                {searchPending && <p role="status" className="mt-1 text-xs text-slate-700">Выберите клиента из списка или нажмите Esc.</p>}
+              </div>
+              <div className="min-w-0">
+                <label className="block">
+                  <span className="text-xs font-semibold text-slate-500">Дело</span>
+                  <SystemSelect aria-label="Дело для выбранных задач" value={caseId}
+                    disabled={busy || !client || searchPending || loading || Boolean(error)}
+                    onChange={event => { setCaseId(event.target.value); setClassification(''); }}
+                    className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700">
+                    <option value="">{!client ? 'Не менять' : loading ? 'Загрузка дел…' : needsCase ? 'Выберите дело' : 'Выберите вариант'}</option>
+                    {client && !needsCase && <option value="none">Только клиент, без дела</option>}
+                    {openCases.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+                  </SystemSelect>
+                </label>
+                {client && error ? (
+                  <button type="button" className="mt-1 text-xs font-semibold text-blue-700" onClick={() => void refresh()}>
+                    Не удалось загрузить дела. Повторить
+                  </button>
+                ) : client && needsCase ? (
+                  <p className="mt-1 text-xs text-slate-700">Для платных задач обязательно открытое дело.</p>
+                ) : clientOnly ? (
+                  <p role="status" className="mt-1 text-xs text-amber-900">Прежние связи с делами будут сняты.</p>
+                ) : null}
+              </div>
+              {needsBilling && (
+                <label className="block min-w-0">
+                  <span className="text-xs font-semibold text-slate-500">Учёт задач без клиента</span>
+                  <SystemSelect aria-label="Учёт задач без клиента" value={classification}
+                    disabled={busy || (!selectedCase && !clientOnly)}
+                    onChange={event => setClassification(event.target.value as typeof classification)}
+                    className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700">
+                    <option value="">Выберите учёт</option>
+                    <option value="internal">Внутренние</option>
+                    {selectedCase && <option value="billable">Платные</option>}
+                  </SystemSelect>
+                </label>
+              )}
+            </>
+          )}
+        </div>
+      )}
       {assigneeUserId && (
         <p role="status" className="mb-2 text-sm text-amber-900">
           Выбранный сотрудник заменит всех исполнителей в изменённых задачах. Ответственные по клиентам и делам останутся прежними.
         </p>
       )}
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
-        <div className="grid flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="grid min-w-0 flex-[1_1_44rem] gap-3 sm:grid-cols-2 xl:grid-cols-[5rem_repeat(4,minmax(0,1fr))]">
           <div>
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-blue-700">Выбрано</div>
-            <div className="mt-2 text-lg font-semibold text-slate-900">{selectedCount}</div>
+            <div className="mt-2 text-lg font-semibold text-slate-900">{selectedTasks.length}</div>
           </div>
           <label className="block">
             <span className="text-xs font-semibold text-slate-500">Исполнитель</span>
@@ -9345,7 +9497,7 @@ function TaskBulkActionsPanel({
             />
           </label>
         </div>
-        <div className="flex shrink-0 flex-wrap justify-end gap-2">
+        <div className="ml-auto flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onBilling} disabled={busy}
             className="inline-flex h-10 items-center justify-center rounded-xl border border-blue-100 bg-white px-3 text-sm font-semibold disabled:opacity-60">Изменить учёт выбранных</button>
           <button
@@ -9369,8 +9521,8 @@ function TaskBulkActionsPanel({
           ) : null}
           <button
             type="button"
-            onClick={onApply}
-            disabled={busy}
+            onClick={applyChanges}
+            disabled={busy || incomplete}
             className="inline-flex h-10 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? 'Сохраняем...' : 'Применить'}

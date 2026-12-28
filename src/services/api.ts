@@ -2819,6 +2819,7 @@ export interface ContractNumberingSettingsDto {
 export interface ContractRulesSettingsDto {
   autoGenerateWhenEmpty: boolean;
   allowManualNumberEdit: boolean;
+  requireSignedServiceActsOnTermination?: boolean;
 }
 
 export interface NextContractNumberDto extends ContractNumberingSettingsDto {

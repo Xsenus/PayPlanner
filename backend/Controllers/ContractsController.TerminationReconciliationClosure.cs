@@ -61,9 +61,11 @@ public partial class ContractsController
                 return Conflict(new { message = TerminationDraftChanged });
             if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)
                 return serviceActError;
-            var current = await ResolveCurrentTerminationClosingActAsync(contract, draft, date, ct);
+            var current = await ResolveCurrentTerminationClosingActAsync(contract, draft, date, ct,
+                actLease: draft.WorkReviewJson is null ? lease : null);
             if (current.Result is { } error) return error;
             var act = current.Value!;
+            if (await CheckServiceActSignaturesForClosureAsync(act, ct) is { } signatureError) return signatureError;
             var proof = await ReadRecordedTerminationClosingEvidenceAsync(id, act.VersionId, act.Target, access, act.SignatureExceptionId, ct);
             if (proof is null) return Conflict(new
             {
@@ -91,15 +93,26 @@ public partial class ContractsController
     private sealed record TerminationReadinessProof(Guid VersionId, string Fingerprint, TerminationEvidence Proof,
         Guid? SignatureExceptionId = null, bool InstallmentDebtConfirmed = false);
 
-    private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentTerminationClosingActAsync(
-        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct)
+    private async Task<ActionResult?> CheckServiceActSignaturesForClosureAsync(CurrentTerminationAct act, CancellationToken ct)
     {
-        var current = await ResolveCurrentSignedTerminationActAsync(contract, draft, date, ct);
+        if (!act.Financial.Facts!.HasUnsignedServiceAct
+            || !(await GetContractRulesSettingsAsync(ct)).RequireSignedServiceActsOnTermination)
+            return null;
+        return Conflict(new
+        {
+            message = "Перед расторжением получите подпись клиента на действующих актах оказанных услуг и отметьте их как подписанные в разделе «Акты».",
+        });
+    }
+
+    private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentTerminationClosingActAsync(
+        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct, FinancialSourceLease? actLease = null)
+    {
+        var current = await ResolveCurrentSignedTerminationActAsync(contract, draft, date, ct, actLease: actLease);
         if (current.Result is null) return current;
         var approvalId = await ActiveTerminationSignatureExceptions(draft, DateTime.UtcNow)
             .Select(item => (Guid?)item.Id).SingleOrDefaultAsync(ct);
         return approvalId is Guid approved
-            ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, date, approved, ct)
+            ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, date, approved, ct, actLease)
             : current;
     }
 
@@ -108,7 +121,8 @@ public partial class ContractsController
             .AnyAsync(item => item.Version.ProcessId == draftId && item.ResolvedAtUtc == null, ct);
 
     private async Task<ActionResult<CurrentTerminationAct>> ResolveCurrentSignedTerminationActAsync(
-        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct, bool forObjectionResolution = false)
+        Contract contract, ContractTerminationProcess draft, DateOnly date, CancellationToken ct, bool forObjectionResolution = false,
+        FinancialSourceLease? actLease = null)
     {
         if (draft.TerminationDate is not DateTime savedDate || DateOnly.FromDateTime(savedDate) != date)
             return Conflict(new { message = "Сохраните черновик с выбранной датой расторжения и проверьте акт сверки." });
@@ -118,7 +132,7 @@ public partial class ContractsController
             .Where(item => item.ProcessId == draft.Id && item.PeriodTo == date && item.Signature != null);
         if (!await signed.AnyAsync(ct)) return Conflict(new { message = SignedTerminationActRequired });
 
-        var calculation = await CalculateTerminationReconciliationAsync(contract, date, ct);
+        var calculation = await CalculateTerminationReconciliationAsync(contract, date, ct, actLease);
         if (calculation.Result is { } error) return error;
         var source = calculation.Value!;
         var fingerprint = HashReconciliationPreview(source);

@@ -18,9 +18,10 @@ public partial class ContractsController
         IReadOnlyList<ReconciliationMovement> movements, IReadOnlyList<ClientBalanceTransaction> clientBalance,
         IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, IReadOnlySet<int> remainderIds,
         IReadOnlySet<int> retiredScheduleIds, DateOnly through,
-        out IReadOnlyDictionary<int, decimal> effectiveInvoiceAccruals)
+        out IReadOnlyDictionary<int, decimal> effectiveInvoiceAccruals, out bool hasUnsignedServiceAct)
     {
         effectiveInvoiceAccruals = new Dictionary<int, decimal>();
+        hasUnsignedServiceAct = false;
         var rows = new List<ContractTerminationReconciliationRowDto>();
         var recordedCredits = new HashSet<int>();
         var paymentsByInvoice = payments.ToLookup(item => item.InvoiceId);
@@ -134,6 +135,12 @@ public partial class ContractsController
                 && (v.Act.CancelledAt == null || v.Act.CancelledAt.Value.Date > day))?.Act ?? original;
 
             var current = ActiveOn(lastDay);
+            // Unissued originals (including RequiresClientSignature) have no financial row.
+            // Only an accepted correction replaces the original for signature control.
+            if (!cancelled && original.CancelledAt is null && current.CancelledAt is null
+                && current.Status != ActStatus.Signed && current.SignedAt is null
+                && ActWorkflowStatus.Normalize(current.WorkflowStatus) != ActWorkflowStatus.Signed)
+                hasUnsignedServiceAct = true;
             // Approval can issue a replacement even when its original stayed a draft.
             if ((issued || current.Id != original.Id) && (!cancelled || original.CancelledAt?.Date > lastDay))
                 currentIds.Add(current.Id);

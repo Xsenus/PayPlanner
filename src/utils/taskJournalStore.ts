@@ -319,6 +319,11 @@ export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
 
 export interface TaskJournalBulkUpdatePayload {
   ids: number[];
+  authorUserId?: number;
+  clientId?: number;
+  legalEntityId?: number;
+  clientCaseId?: number | null;
+  clientBillingClassification?: 'billable' | 'internal';
   assigneeUserId?: number;
   priority?: TaskJournalPriority;
   status?: TaskJournalStatus;

@@ -88,7 +88,11 @@ export function ContractTerminationSettlementPreview({ contractId, paymentId, re
               ))}
             </ul>
           ) : <p className="text-slate-600">{preview.acts == null ? 'Требуется доступ к разделу «Акты».' : 'В доступных записях связанных актов нет.'}</p>}
-          {preview.actsNeedReview ? <p className="text-amber-800">Перед проведением требуется сверка закрывающих документов.</p> : null}
+          {preview.actsNeedReview ? (
+            <p className="text-amber-800">
+              Перед проведением сторно по счёту требуется сверка закрывающих документов. Готовность договора к расторжению проверяется отдельно.
+            </p>
+          ) : null}
           <p className="text-slate-600">УПД и счета-фактуры сверяются отдельно.</p>
           {calculation ? (
             <>

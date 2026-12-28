@@ -157,6 +157,11 @@ function findLinkByHref(tabHref: string) {
     .find((link) => link.getAttribute('href') === tabHref || (link as HTMLAnchorElement).href === normalizedHref);
 }
 
+function visibleSectionChoices() {
+  return within(screen.getByTestId('more-sections-panel')).getAllByRole('checkbox', { checked: true })
+    .map((input) => input.closest('label')?.textContent);
+}
+
 async function waitForNavigationPermissions() {
   await waitFor(() => {
     expect(findLinkByHref(getTabHref('calendar'))).toBeTruthy();
@@ -500,6 +505,54 @@ describe('Navigation links', () => {
     expect(topLevelLinks[2] ?? '').toContain('Уведомления');
   });
 
+  it('keeps section choices in menu order while moving Messenger from the end to second place and after reload', async () => {
+    setFreshNonAdminRole('Сотрудник с задачами и справочниками');
+    apiMock.getRolePermissions.mockResolvedValue({
+      ...defaultRestrictedRolePermissions,
+      tasks: { ...lawyerTaskSection },
+      dictionaries: { ...lawyerWorkSection },
+    });
+    apiMock.getNavigationSettings.mockResolvedValue({
+      order: ['notifications', 'tasks', 'workspace', 'dictionaries'], labels: {}, groups: [], updatedAt: null,
+    });
+    localStorage.setItem('pp.sidebar_hidden.1', JSON.stringify(['workspace']));
+    let saved: string | undefined;
+    apiMock.getUserSetting.mockImplementation(async (key) => key === MESSENGER_POSITION_KEY && saved ? { key, value: saved } : null);
+    apiMock.upsertUserSetting.mockImplementation(async (key, value) => {
+      if (key === MESSENGER_POSITION_KEY) saved = value;
+      return { key, value };
+    });
+    const user = userEvent.setup();
+    const navigation = <Navigation activeTab="notifications" onTabChange={vi.fn()} />;
+    const first = render(navigation);
+    const menuOrder = () => Array.from(screen.getByRole('navigation').querySelectorAll(':scope > ul > li > div > a'),
+      (link) => link.textContent?.trim());
+    const initial = ['Уведомления', 'Журнал задач', 'Справочники', 'Мессенджер'];
+    const moved = ['Уведомления', 'Мессенджер', 'Журнал задач', 'Справочники'];
+    await waitFor(() => expect(menuOrder()).toEqual(initial));
+    await user.click(screen.getByRole('button', { name: 'Ещё разделы' }));
+    expect(visibleSectionChoices()).toEqual(initial);
+    const up = screen.getByRole('button', { name: 'Поднять «Мессенджер»' });
+    const controls = screen.getByRole('group', { name: 'Положение мессенджера' });
+    controls.scrollIntoView = vi.fn();
+    await user.click(up);
+    expect(visibleSectionChoices()).toEqual(['Уведомления', 'Журнал задач', 'Мессенджер', 'Справочники']);
+    expect(visibleSectionChoices()).toEqual(menuOrder());
+    expect(document.activeElement).toBe(up);
+    expect(controls.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+    await user.click(up);
+    expect(menuOrder()).toEqual(moved);
+    expect(visibleSectionChoices()).toEqual(moved);
+    await waitFor(() => expect(saved).toBe(JSON.stringify({ anchorId: 'tasks', side: 'before' })));
+    first.unmount();
+    render(navigation);
+    await waitFor(() => expect(menuOrder()).toEqual(moved));
+    await user.click(screen.getByRole('button', { name: 'Ещё разделы' }));
+    expect(visibleSectionChoices()).toEqual(moved);
+    expect(screen.getByRole('checkbox', { name: 'Рабочий стол' })).toHaveProperty('checked', false);
+    expect(apiMock.updateNavigationSettings).not.toHaveBeenCalled();
+  });
+
   it('moves Messenger by keyboard for a non-admin and restores each account order after remount', async () => {
     setFreshNonAdminRole('Пользователь мессенджера');
     apiMock.getRolePermissions.mockResolvedValue(defaultRestrictedRolePermissions);
@@ -539,6 +592,8 @@ describe('Navigation links', () => {
     await keyboard.keyboard(' ');
     await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'after' })));
     expect(linkOrder().slice(0, 2)).toEqual([getTabHref('notifications'), getTabHref('messenger')]);
+    expect(visibleSectionChoices().slice(0, 2)).toEqual(['Уведомления', 'Мессенджер']);
+    expect(document.activeElement).toBe(down);
     up.focus();
     await keyboard.keyboard('{Enter}');
     await waitFor(() => expect(saved.get(1)).toBe(JSON.stringify({ anchorId: 'notifications', side: 'before' })));
@@ -585,6 +640,7 @@ describe('Navigation links', () => {
     await waitFor(() => expect(down).toHaveProperty('disabled', false));
     fireEvent.click(down);
     expect(groupedHrefs()).toEqual([getTabHref('calendar'), getTabHref('tasks'), getTabHref('messenger')]);
+    expect(visibleSectionChoices().slice(0, 3)).toEqual(['Календарь', 'Журнал задач', 'Мессенджер']);
     expect(down).toHaveProperty('disabled', true);
     await waitFor(() => expect(apiMock.upsertUserSetting).toHaveBeenCalledWith(
       MESSENGER_POSITION_KEY, JSON.stringify({ anchorId: 'tasks', side: 'after' }), expect.objectContaining({ signal: expect.any(AbortSignal) }),

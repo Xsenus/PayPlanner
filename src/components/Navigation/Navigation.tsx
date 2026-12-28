@@ -718,7 +718,7 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
 
   const messengerPositionOwner = sidebarOwnerId === null ? null : `${sidebarOwnerId}:${getAuthOperationEpoch() ?? ''}`;
   const { ready: messengerPositionReady, position: messengerPosition, save: saveMessengerPosition } = useMessengerPosition(messengerPositionOwner);
-  const navigationNodes = useMemo<SidebarNode[]>(() => {
+  const orderedNodes = useMemo<SidebarNode[]>(() => {
     const itemMap = new Map(sidebarItems.map((item) => [item.id, item]));
     const groupMap = new Map(navigationGroups.map((group) => [group.id, group]));
     const rootOrder = normalizeNavigationRootOrder(globalOrderIds, availableSidebarItemIds, navigationGroups);
@@ -728,20 +728,34 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
         if (group) {
           const items = placeMessenger(group.itemIds, messengerPosition)
             .map((itemId) => itemMap.get(itemId))
-            .filter((item): item is SidebarItem => item !== undefined && !hiddenItemIds.includes(item.id));
+            .filter((item): item is SidebarItem => item !== undefined);
           return items.length > 0 ? { type: 'group', id: group.id, label: group.name, items } : null;
         }
         const item = itemMap.get(entryId);
-        return item && !hiddenItemIds.includes(item.id) ? { type: 'item', item } : null;
+        return item ? { type: 'item', item } : null;
       })
       .filter((node): node is SidebarNode => node !== null);
-  }, [availableSidebarItemIds, globalOrderIds, hiddenItemIds, messengerPosition, navigationGroups, sidebarItems]);
+  }, [availableSidebarItemIds, globalOrderIds, messengerPosition, navigationGroups, sidebarItems]);
+
+  const navigationNodes = useMemo(() => orderedNodes.flatMap<SidebarNode>((node) => {
+    if (node.type === 'item') return hiddenItemIds.includes(node.item.id) ? [] : [node];
+    const items = node.items.filter((item) => !hiddenItemIds.includes(item.id));
+    return items.length > 0 ? [{ ...node, items }] : [];
+  }), [hiddenItemIds, orderedNodes]);
 
   const messengerGroup = navigationNodes.find((node) => node.type === 'group' && node.items.some((item) => item.id === 'messenger'));
   const messengerSiblings = messengerGroup?.type === 'group'
     ? messengerGroup.items.map((item) => item.id)
     : navigationNodes.map((node) => node.type === 'group' ? node.id : node.item.id);
   const messengerIndex = messengerSiblings.indexOf('messenger');
+  const messengerControlsRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const controls = messengerControlsRef.current;
+    if (controls?.contains(document.activeElement)) {
+      controls.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+    }
+  }, [messengerPosition]);
 
   const moveMessenger = (offset: -1 | 1) => {
     const anchorId = messengerSiblings[messengerIndex + offset];
@@ -1359,7 +1373,7 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
                 <div className="mx-1 mt-1 rounded-xl border border-slate-700 bg-slate-900/70 p-2" data-testid="more-sections-panel">
                   <div className="mb-2 px-2 text-xs text-slate-400">Показывать в меню</div>
                   <div className="max-h-64 space-y-0.5 overflow-y-auto">
-                    {sidebarItems.map((item) => {
+                    {orderedNodes.flatMap((node) => node.type === 'group' ? node.items : [node.item]).map((item) => {
                       const ItemIcon = item.icon;
                       const visible = !hiddenItemIds.includes(item.id);
                       return (
@@ -1375,7 +1389,7 @@ export default function Navigation({ activeTab, onTabChange, unreadSummary, onOp
                             <span className="truncate">{item.label}</span>
                           </label>
                           {item.id === 'messenger' && sidebarOwnerId !== null ? (
-                            <div className="flex shrink-0 items-center gap-0.5 pr-1" role="group" aria-label="Положение мессенджера">
+                            <div ref={messengerControlsRef} className="flex shrink-0 items-center gap-0.5 pr-1" role="group" aria-label="Положение мессенджера">
                               <button type="button" onClick={() => moveMessenger(-1)}
                                 disabled={!messengerPositionReady || messengerIndex <= 0}
                                 className="rounded p-1.5 text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-blue-400 disabled:opacity-35"

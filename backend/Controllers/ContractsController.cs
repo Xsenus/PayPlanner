@@ -36,6 +36,7 @@ public partial class ContractsController : ControllerBase
     private const string ContractNumberTemplateSettingKey = "contracts.numbering.template";
     private const string ContractAutoGenerateNumberSettingKey = "contracts.rules.autoGenerateWhenEmpty";
     private const string ContractAllowManualNumberEditSettingKey = "contracts.rules.allowManualNumberEdit";
+    private const string RequireSignedServiceActsOnTerminationKey = "contracts.rules.requireSignedServiceActsOnTermination";
     private const string ContractDocumentTemplatesSettingKey = ContractDocumentTemplateEngine.SettingsKey;
     private const int ContractDocumentTemplateHistoryObjectId = 2;
     private const string LegacyMainCompanySettingKey = "legalEntities.mainCompanyId";
@@ -1457,9 +1458,11 @@ public partial class ContractsController : ControllerBase
 
             if (await RequireTerminationServiceActAsync(contract, draft, lease, ct) is { } serviceActError)
                 return serviceActError;
+            // The work review already locked its acts. Also lock them for closures without a work review.
+            var actLease = draft.WorkReviewJson is null ? lease : null;
             var currentAct = request.SignatureExceptionId is Guid approvalId
-                ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, terminationDay, approvalId, ct)
-                : await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct);
+                ? await ResolveTerminationSignatureExceptionActAsync(contract, draft, terminationDay, approvalId, ct, actLease)
+                : await ResolveCurrentSignedTerminationActAsync(contract, draft, terminationDay, ct, actLease: actLease);
             if (currentAct.Result is { } actError) return actError;
             var approvedAct = currentAct.Value!;
             if (approvedAct.VersionId != request.ReconciliationVersionId) return Conflict(new { message = SignedTerminationActChanged });
@@ -1467,6 +1470,7 @@ public partial class ContractsController : ControllerBase
             if (signatureAccess is null || await ReadRecordedTerminationClosingEvidenceAsync(id, approvedAct.VersionId,
                     approvedAct.Target, signatureAccess, approvedAct.SignatureExceptionId, ct) != closingEvidence)
                 return Conflict(new { message = closingEvidenceError });
+            if (await CheckServiceActSignaturesForClosureAsync(approvedAct, ct) is { } signatureError) return signatureError;
             if (await CheckTerminationDebtDispositionAsync(contract, draft, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
                 return debtError;
             if (await CheckTerminationOverpaymentAsync(contract, draft, work, approvedAct, closingEvidence, balancePreparation, post: true, ct) is { } refundError)
@@ -1606,6 +1610,8 @@ public partial class ContractsController : ControllerBase
         var now = DateTime.UtcNow;
         await UpsertSystemSettingAsync(ContractAutoGenerateNumberSettingKey, request.AutoGenerateWhenEmpty.ToString().ToLowerInvariant(), now, ct);
         await UpsertSystemSettingAsync(ContractAllowManualNumberEditSettingKey, request.AllowManualNumberEdit.ToString().ToLowerInvariant(), now, ct);
+        if (request.RequireSignedServiceActsOnTermination is bool requireSignedActs)
+            await UpsertSystemSettingAsync(RequireSignedServiceActsOnTerminationKey, requireSignedActs.ToString().ToLowerInvariant(), now, ct);
         await _db.SaveChangesAsync(ct);
         return Ok(await GetContractRulesSettingsAsync(ct));
     }
@@ -3054,13 +3060,16 @@ public partial class ContractsController : ControllerBase
     private async Task<ContractRulesSettingsDto> GetContractRulesSettingsAsync(CancellationToken ct)
     {
         var settings = await _db.SystemSettings.AsNoTracking()
-            .Where(x => x.Key == ContractAutoGenerateNumberSettingKey || x.Key == ContractAllowManualNumberEditSettingKey)
+            .Where(x => x.Key == ContractAutoGenerateNumberSettingKey || x.Key == ContractAllowManualNumberEditSettingKey
+                || x.Key == RequireSignedServiceActsOnTerminationKey)
             .ToListAsync(ct);
 
         return new ContractRulesSettingsDto
         {
             AutoGenerateWhenEmpty = ParseBoolSetting(settings.FirstOrDefault(x => x.Key == ContractAutoGenerateNumberSettingKey)?.Value, true),
             AllowManualNumberEdit = ParseBoolSetting(settings.FirstOrDefault(x => x.Key == ContractAllowManualNumberEditSettingKey)?.Value, true),
+            RequireSignedServiceActsOnTermination = ParseBoolSetting(
+                settings.FirstOrDefault(x => x.Key == RequireSignedServiceActsOnTerminationKey)?.Value, true),
         };
     }
 

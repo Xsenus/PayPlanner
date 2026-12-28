@@ -2513,6 +2513,33 @@ describe('ContractDetailPage integration', () => {
     expect(apiService.terminateContract).not.toHaveBeenCalled();
   });
 
+  it('explains the service act blocker, navigates to it and checks again before closing', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    const draft = { ...closingDraft, terms: 'Прекращение по соглашению', confirmation: evidence };
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue({
+      hasUnpaidInvoices: false, version: 'checked-invoices', draft,
+    });
+    const message = 'Перед расторжением получите подпись клиента на действующих актах оказанных услуг и отметьте их как подписанные в разделе «Акты».';
+    const readiness = vi.mocked(apiService.getContractTerminationReconciliationReadiness)
+      .mockRejectedValueOnce(new ApiHttpFailure(409, message))
+      .mockResolvedValue({ versionId: closingVersionId });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    const finish = form.getByRole<HTMLButtonElement>('button', { name: 'Оформить расторжение' });
+    const alert = await form.findByText(message);
+    expect(alert.closest('li')).toBeTruthy();
+    expect(finish.disabled).toBe(true);
+    fireEvent.click(form.getByRole('button', { name: 'Что осталось сделать' }));
+    expect(document.activeElement?.id).toBe(finish.getAttribute('aria-describedby'));
+    fireEvent.click(form.getByRole('button', { name: 'Проверить акт заново' }));
+    await form.findByText('Подписанный акт соответствует текущему расчёту.');
+    expect(readiness).toHaveBeenCalledTimes(2);
+    expect(form.queryByText(message)).toBeNull();
+    expect(finish.disabled).toBe(false);
+  });
+
   it.each([true, false, undefined])('checks installment debt confirmation before finishing (%s)', async confirmed => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = true;

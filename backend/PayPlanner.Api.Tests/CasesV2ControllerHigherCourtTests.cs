@@ -10,6 +10,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Services;
 using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.LegalIntegrations;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -110,6 +111,126 @@ public partial class CasesV2ControllerTests
         var cards = await service.FindHigherCourtAsync(HigherTarget, HigherUid, "cassation", default);
         if (accepted) Assert.Equal("cassation", Assert.Single(cards).Instance);
         else Assert.Empty(cards);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HigherCourt_BackgroundFailureNotifiesVisibleResponsibleOncePerInstance(bool readError)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        var restricted = await CreateUserAsync(db, "restricted@synthetic.local", "Нет доступа к делам");
+        await ChangeCourtSearchAccessAsync(db, restricted, item.Id, "view");
+        user.Role!.Name = "admin";
+        item.Client!.ResponsibleUserId = restricted.Id;
+        item.CourtSyncLastAttemptAt = item.CourtSyncLastSuccessAt = new DateTime(2026, 5, 1, 10, 0, 0);
+        await SeedLinkedChecksAsync(db, item.Id);
+        var reader = new HigherCourtHandler(_ =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            if (readError) throw new HttpRequestException("synthetic-provider-details");
+            return Task.FromResult(HigherHtml("2-999/2026"));
+        });
+        using var http = new HttpClient(reader);
+        var controller = HigherController(db, user, http, CreateNotificationService(db));
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(controller.User.Claims, "CourtSyncScheduler"));
+        foreach (var instance in new[] { "appeal", "cassation", "cassation" })
+        {
+            var result = await controller.RunCourtSync(item.Id, new() { Instance = instance }, default);
+            Assert.IsType<ConflictObjectResult>(result.Result);
+        }
+
+        var notices = await db.UserNotifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notices.Count);
+        Assert.All(notices, notice =>
+        {
+            Assert.Equal(UserNotificationTypes.CourtSyncFailed, notice.Type);
+            Assert.Equal(user.Id, notice.RecipientUserId);
+            Assert.Equal(item.Id, notice.ObjectId);
+            Assert.DoesNotContain(item.CourtCaseNumber, notice.BodyPreview);
+            Assert.DoesNotContain(item.CourtName, notice.BodyPreview);
+            Assert.DoesNotContain("synthetic-provider-details", notice.BodyPreview);
+            Assert.Contains(readError ? "Не удалось прочитать" : "Суд не подтвердил", notice.BodyPreview);
+        });
+        Assert.Contains(notices, row => row.BodyPreview.Contains("Апелляция") && row.BodyPreview.Contains("33-12/2026"));
+        Assert.Contains(notices, row => row.BodyPreview.Contains("Кассация") && row.BodyPreview.Contains("88-123/2026"));
+        var response = Assert.IsType<OkObjectResult>((await controller.GetCourtSyncLogs(item.Id, default)).Result);
+        var logs = Assert.IsAssignableFrom<IReadOnlyList<CasesV2Controller.ClientCaseCourtSyncLogDto>>(response.Value);
+        Assert.Contains(logs, row => row.Status == "external-sync-error" && row.Message.Contains("Кассация"));
+        Assert.Contains(logs, row => row.Status == "external-sync-error" && row.Message.Contains("Апелляция"));
+        var saved = await db.ClientCases.AsNoTracking().SingleAsync();
+        Assert.Equal(HigherSource, saved.CourtUrl);
+        Assert.Equal("2-11/2026", saved.CourtCaseNumber);
+        Assert.Equal("Исходный суд", saved.CourtName);
+        Assert.Equal(item.CourtSyncLastAttemptAt, saved.CourtSyncLastAttemptAt);
+        Assert.Equal(item.CourtSyncLastSuccessAt, saved.CourtSyncLastSuccessAt);
+        Assert.Null(saved.CourtSyncFailureStartedAt);
+        Assert.Empty(saved.CourtSyncLastError);
+        Assert.Empty(await db.ClientCaseCourtEvents.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData("manual")]
+    [InlineData("revoked")]
+    [InlineData("changed")]
+    [InlineData("disabled")]
+    [InlineData("monitoring-off")]
+    public async Task HigherCourt_ManualOrStaleChecksDoNotCreateBackgroundFailures(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, item) = await SeedHigherCourtAsync(db);
+        await SeedLinkedChecksAsync(db, item.Id);
+        var reader = new HigherCourtHandler(async _ =>
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            if (scenario == "revoked") await ChangeCourtSearchAccessAsync(db, user, item.Id, "permission");
+            if (scenario == "changed")
+                await db.ClientCaseCourtInstances.Where(row => row.Instance == "cassation")
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.CourtCaseNumber, "88-124/2026"));
+            if (scenario == "disabled")
+                await db.SystemSettings.Where(row => row.Key == CourtTaskSettings.Key)
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.Value, new CourtTaskSettings().Serialize()));
+            if (scenario == "monitoring-off")
+                await db.ClientCases.Where(row => row.Id == item.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.CourtSyncMonitoringEnabled, false));
+            return HigherHtml("2-999/2026");
+        });
+        using var http = new HttpClient(reader);
+        var controller = HigherController(db, user, http, CreateNotificationService(db));
+        if (scenario != "manual")
+            controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(controller.User.Claims, "CourtSyncScheduler"));
+        var result = await controller.RunCourtSync(item.Id, new() { Instance = "cassation" }, default);
+        if (scenario == "revoked") Assert.IsType<ForbidResult>(result.Result);
+        else Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.Single(reader.Calls);
+        Assert.Empty(await db.UserNotifications.ToListAsync());
+        Assert.Empty((await db.ClientCases.AsNoTracking().SingleAsync()).EventHistory);
+    }
+
+    private static async Task SeedLinkedChecksAsync(PaymentContext db, int caseId)
+    {
+        db.Add(new SystemSetting { Key = CourtTaskSettings.Key, Value = new CourtTaskSettings { SyncLinkedInstances = true }.Serialize() });
+        db.ClientCaseCourtInstances.AddRange(
+            new ClientCaseCourtInstance
+            {
+                ClientCaseId = caseId,
+                Instance = "appeal",
+                CourtName = "Областной суд",
+                CourtCaseNumber = "33-12/2026",
+                CourtUrl = HigherTarget,
+                JudicialUid = HigherUid,
+            },
+            new ClientCaseCourtInstance
+            {
+                ClientCaseId = caseId,
+                Instance = "cassation",
+                CourtName = "Кассационный суд",
+                CourtCaseNumber = "88-123/2026",
+                CourtUrl = HigherTarget.Replace("case_id=20", "case_id=30"),
+                JudicialUid = HigherUid,
+            });
+        await db.SaveChangesAsync();
     }
 
     [Theory]
@@ -510,11 +631,13 @@ public partial class CasesV2ControllerTests
         return (user, item);
     }
 
-    private static CasesV2Controller HigherController(PaymentContext db, User user, HttpClient http)
+    private static CasesV2Controller HigherController(PaymentContext db, User user, HttpClient http,
+        INotificationService? notificationService = null)
     {
         var controller = CreateController(db, user, sudrfCourtSyncService: new SudrfCourtSyncService(http,
             NullLogger<SudrfCourtSyncService>.Instance,
-            new SudrfCourtRequestPolicy(new SudrfCourtRequestPolicyOptions { MinimumRequestIntervalMilliseconds = 0, MaxRetries = 0 })));
+            new SudrfCourtRequestPolicy(new SudrfCourtRequestPolicyOptions { MinimumRequestIntervalMilliseconds = 0, MaxRetries = 0 })),
+            notificationService: notificationService);
         ((ClaimsIdentity)controller.User.Identity!).AddClaim(AuthSessionClaims.CreateTokenVersionClaim(user.AuthTokenVersion));
         return controller;
     }

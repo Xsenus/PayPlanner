@@ -49,6 +49,32 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BulkBindingAndInvoiceLinkCannotCommitIncompatibleClients(bool invoiceFirst)
+    {
+        await using var fixture = await Fixture.CreateAsync(modelTemplate: modelTemplate);
+        if (fixture is null) return;
+        var (first, second) = invoiceFirst
+            ? await fixture.RaceAsync("link", "bulkMove")
+            : await fixture.RaceAsync("bulkMove", "link");
+        Assert.IsType<OkObjectResult>(first);
+        if (invoiceFirst) Assert.IsType<ConflictObjectResult>(second);
+        else Assert.IsType<BadRequestObjectResult>(second);
+
+        await using var db = fixture.Open();
+        var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        var invoice = await db.Payments.AsNoTracking().SingleAsync(payment => payment.Id == fixture.InvoiceId);
+        Assert.Equal(fixture.OriginalClientId, invoice.ClientId);
+        Assert.Equal(fixture.OriginalCaseId, invoice.ClientCaseId);
+        Assert.Equal(invoiceFirst ? invoice.ClientId : fixture.OtherClientId, task.ClientId);
+        Assert.Equal(invoiceFirst ? invoice.ClientCaseId : fixture.OtherCaseId, task.ClientCaseId);
+        Assert.Equal(invoiceFirst ? "normal" : "urgent", task.Priority);
+        if (invoiceFirst) Assert.Equal(invoice.Id, task.BillingInvoiceId);
+        else Assert.Null(task.BillingInvoiceId);
+    }
+
+    [Theory]
     [InlineData("link", "create")]
     [InlineData("create", "link")]
     public async Task ConcurrentInvoiceCreationAndLinkingCannotBillTheSameTaskTwice(string firstOperation, string secondOperation)
@@ -309,6 +335,20 @@ public sealed class TaskBillingConcurrencyTests(PostgreSqlModelTemplate modelTem
             };
             var tasks = new TasksController(db, DispatchProxy.Create<INotificationService, NoOutboundNotifications>()) { ControllerContext = context };
             var invoices = new InvoicesController(db, null!, new NoRequiredFields()) { ControllerContext = context };
+            if (operation == "bulkMove")
+            {
+                // Capture the journal version before waiting for a concurrent invoice writer.
+                var version = await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == TaskId)
+                    .Select(task => task.UpdatedAt).SingleAsync();
+                return (await tasks.BulkUpdateTasks(new BulkUpdateTaskJournalItemsRequest
+                {
+                    Ids = [TaskId],
+                    ExpectedUpdatedAtById = new() { [TaskId] = version is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Utc).ToString("O") : null },
+                    ClientId = OtherClientId,
+                    ClientCaseId = OtherCaseId,
+                    Priority = "urgent",
+                }, CancellationToken.None)).Result!;
+            }
             return operation switch
             {
                 "move" => (await tasks.UpdateTask(TaskId, new UpsertTaskJournalItemRequest

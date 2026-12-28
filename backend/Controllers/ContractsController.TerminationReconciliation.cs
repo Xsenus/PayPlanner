@@ -51,10 +51,11 @@ public partial class ContractsController
     }
 
     private sealed record TerminationFinancialFacts(decimal NetPaid, ContractTerminationReconciliationRowDto[] Settlements,
-        IReadOnlyDictionary<int, decimal> InvoiceAccruals, Act[] Acts, IReadOnlySet<int> IssuedActIds, bool HasOtherAccruals);
+        IReadOnlyDictionary<int, decimal> InvoiceAccruals, Act[] Acts, IReadOnlySet<int> IssuedActIds, bool HasOtherAccruals,
+        bool HasUnsignedServiceAct);
 
     private async Task<ActionResult<ReconciliationPreviewSource>> CalculateTerminationReconciliationAsync(
-        Contract contract, DateOnly date, CancellationToken ct)
+        Contract contract, DateOnly date, CancellationToken ct, FinancialSourceLease? actLease = null)
     {
         var id = contract.Id;
         var money = await ResolveTerminationReconciliationAccessAsync(ct);
@@ -99,11 +100,20 @@ public partial class ContractsController
 
         var directActIds = contract.ContractActs.Select(link => link.ActId).ToArray();
         var through = date.ToDateTime(TimeOnly.MaxValue);
-        var acts = await _db.Acts.AsNoTracking().Where(item => item.Date <= through
+        var actQuery = _db.Acts.AsNoTracking().Where(item => item.Date <= through
                 && (directActIds.Contains(item.Id) || item.InvoiceId.HasValue && paymentIds.Contains(item.InvoiceId.Value)
                     || item.OriginalAct != null && (directActIds.Contains(item.OriginalAct.Id)
                         || item.OriginalAct.InvoiceId.HasValue && paymentIds.Contains(item.OriginalAct.InvoiceId.Value))))
-            .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1).ToArrayAsync(ct);
+            .OrderBy(item => item.Id).Take(ReconciliationSourceLimit + 1);
+        if (actLease is not null && _db.Database.IsNpgsql())
+        {
+            // Status changes on an original act lock its row independently of the contract.
+            var ids = await actQuery.Select(item => item.Id).ToArrayAsync(ct);
+            if (ids.Length > ReconciliationSourceLimit)
+                return Conflict(new { message = "В договоре слишком много актов для одного расчёта." });
+            await actLease.AcquireActRowsAsync(ids, ct);
+        }
+        var acts = await actQuery.ToArrayAsync(ct);
         if (acts.Length > ReconciliationSourceLimit)
             return Conflict(new { message = "В договоре слишком много актов для одного расчёта." });
         if (acts.Any(item => item.ClientId.HasValue && item.ClientId != party!.ClientId
@@ -199,7 +209,7 @@ public partial class ContractsController
         var currentIds = new HashSet<int>();
         var (rows, issue) = BuildTerminationReconciliationRows(invoices, payments, acts, versions, currentIds,
             from, movements, balanceRows,
-            reversals, remainderIds, replacement.Value!, date, out var invoiceAccruals);
+            reversals, remainderIds, replacement.Value!, date, out var invoiceAccruals, out var hasUnsignedServiceAct);
         if (issue is not null) return Conflict(new { message = issue });
         var financialRows = rows!;
         var opening = financialRows.Where(row => row.Date < from).Sum(row => row.Debit - row.Credit);
@@ -216,7 +226,8 @@ public partial class ContractsController
         var netPaid = settlements.Sum(row => row.Kind is "refund" or "creditTransfer" ? -row.Debit : row.Credit);
         return new ReconciliationPreviewSource(companyId.Value, party.ClientId, party.LegalEntityId, contract.SellerBranchId, contract.Number, preview)
         {
-            Facts = new(netPaid, settlements, invoiceAccruals, acts, currentIds, financialRows.Any(row => row.Kind == "accrual" && row.Debit != 0m)),
+            Facts = new(netPaid, settlements, invoiceAccruals, acts, currentIds,
+                financialRows.Any(row => row.Kind == "accrual" && row.Debit != 0m), hasUnsignedServiceAct),
         };
     }
 
