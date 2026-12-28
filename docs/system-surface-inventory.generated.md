@@ -569,8 +569,8 @@
 | GET | api/google-calendar/auth/status/{state} | GoogleCalendarController.GetAuthStatus | чувствительные данные или операция | backend/Controllers/GoogleCalendarController.cs:65 |
 | DELETE | api/google-calendar/connection | GoogleCalendarController.Disconnect | изменение данных | backend/Controllers/GoogleCalendarController.cs:157 |
 | POST | api/google-calendar/sync-now | GoogleCalendarController.SyncNow | изменение данных | backend/Controllers/GoogleCalendarController.cs:127 |
-| PUT | api/internal-chat/threads/{threadId:int}/members | InternalChatController.UpdateChannelMembers | изменение данных | backend/Controllers/InternalChatController.cs:200 |
-| PUT | api/internal-chat/threads/{threadId:int}/notification-mode | InternalChatController.SetNotificationMode | изменение данных | backend/Controllers/InternalChatController.cs:924 |
+| PUT | api/internal-chat/threads/{threadId:int}/members | InternalChatController.UpdateChannelMembers | изменение данных | backend/Controllers/InternalChatController.cs:199 |
+| PUT | api/internal-chat/threads/{threadId:int}/notification-mode | InternalChatController.SetNotificationMode | изменение данных | backend/Controllers/InternalChatController.cs:923 |
 | POST | api/max/correspondence/{publicId:guid}/route | MaxMessengerController.RouteCorrespondence | изменение данных | backend/Controllers/MaxMessengerController.cs:114 |
 | POST | api/max/messages | MaxMessengerController.QueueMessage | изменение данных | backend/Controllers/MaxMessengerController.cs:49 |
 | POST | api/max/messages/{publicId:guid}/retry | MaxMessengerController.RetryMessage | изменение данных | backend/Controllers/MaxMessengerController.cs:90 |
@@ -1053,25 +1053,25 @@
 | POST | api/google-calendar/webhook | GoogleCalendarController | Webhook | backend/Controllers/GoogleCalendarController.cs:181 | публичный ([AllowAnonymous]) | да | нет |
 | GET | api/[controller] | HealthController | Get | backend/Controllers/HealthController.cs:12 | публичный ([AllowAnonymous]) | да | docs/company-reference-ownership-checkpoint-2026-11-01.md, docs/full-project-audit-2026-06-10.md |
 | POST | api/[controller]/calc | InstallmentsController | Calc | backend/Controllers/InstallmentsController.cs:19 | [Authorize]; [RequireSectionPermission(RolePermissionCatalog.Accounts)] | нет | нет |
-| GET | api/internal-chat/threads | InternalChatController | GetThreads | backend/Controllers/InternalChatController.cs:74 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
-| GET | api/internal-chat/people | InternalChatController | GetPeople | backend/Controllers/InternalChatController.cs:151 | [Authorize] | нет | нет |
-| POST | api/internal-chat/channels | InternalChatController | CreateChannel | backend/Controllers/InternalChatController.cs:164 | [Authorize] | да | нет |
-| PUT | api/internal-chat/threads/{threadId:int}/members | InternalChatController | UpdateChannelMembers | backend/Controllers/InternalChatController.cs:200 | [Authorize] | нет | нет |
-| PUT | api/internal-chat/threads/{threadId:int}/task-guests | InternalChatController | UpdateTaskGuests | backend/Controllers/InternalChatController.cs:229 | [Authorize] | да | нет |
-| PUT | api/internal-chat/threads/{threadId:int}/personal-state | InternalChatController | SetPersonalState | backend/Controllers/InternalChatController.cs:260 | [Authorize] | да | нет |
-| POST | api/internal-chat/direct/{otherUserId:int} | InternalChatController | OpenDirect | backend/Controllers/InternalChatController.cs:278 | [Authorize] | да | нет |
-| POST | api/internal-chat/tasks/{taskId:int} | InternalChatController | OpenTaskChat | backend/Controllers/InternalChatController.cs:345 | [Authorize] | да | нет |
-| GET | api/internal-chat/threads/{threadId:int}/messages | InternalChatController | GetMessages | backend/Controllers/InternalChatController.cs:415 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
-| POST | api/internal-chat/threads/{threadId:int}/messages | InternalChatController | SendMessage | backend/Controllers/InternalChatController.cs:489 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
-| PUT | api/internal-chat/messages/{messageId:int} | InternalChatController | EditMessage | backend/Controllers/InternalChatController.cs:747 | [Authorize] | да | нет |
-| DELETE | api/internal-chat/messages/{messageId:int} | InternalChatController | DeleteMessage | backend/Controllers/InternalChatController.cs:771 | [Authorize] | да | docs/storage-backup-snapshot-boundary-audit-2026-09-28.md |
-| POST | api/internal-chat/messages/{messageId:int}/no-reply-reminder | InternalChatController | SetNoReplyReminder | backend/Controllers/InternalChatController.cs:824 | [Authorize] | да | нет |
-| POST | api/internal-chat/messages/{messageId:int}/reactions | InternalChatController | ToggleReaction | backend/Controllers/InternalChatController.cs:855 | [Authorize] | да | нет |
-| POST | api/internal-chat/messages/{messageId:int}/pin | InternalChatController | TogglePin | backend/Controllers/InternalChatController.cs:874 | [Authorize] | да | нет |
-| POST | api/internal-chat/threads/{threadId:int}/read | InternalChatController | MarkRead | backend/Controllers/InternalChatController.cs:896 | [Authorize] | да | нет |
-| PUT | api/internal-chat/threads/{threadId:int}/notification-mode | InternalChatController | SetNotificationMode | backend/Controllers/InternalChatController.cs:924 | [Authorize] | нет | нет |
-| GET | api/internal-chat/attachments/{attachmentId:int} | InternalChatController | DownloadAttachment | backend/Controllers/InternalChatController.cs:940 | [Authorize] | да | нет |
-| POST | api/internal-chat/messages/{messageId:int}/task | InternalChatController | CreateTaskFromMessage | backend/Controllers/InternalChatController.cs:958 | [Authorize] | да | нет |
+| GET | api/internal-chat/threads | InternalChatController | GetThreads | backend/Controllers/InternalChatController.cs:73 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
+| GET | api/internal-chat/people | InternalChatController | GetPeople | backend/Controllers/InternalChatController.cs:150 | [Authorize] | нет | нет |
+| POST | api/internal-chat/channels | InternalChatController | CreateChannel | backend/Controllers/InternalChatController.cs:163 | [Authorize] | да | нет |
+| PUT | api/internal-chat/threads/{threadId:int}/members | InternalChatController | UpdateChannelMembers | backend/Controllers/InternalChatController.cs:199 | [Authorize] | нет | нет |
+| PUT | api/internal-chat/threads/{threadId:int}/task-guests | InternalChatController | UpdateTaskGuests | backend/Controllers/InternalChatController.cs:228 | [Authorize] | да | нет |
+| PUT | api/internal-chat/threads/{threadId:int}/personal-state | InternalChatController | SetPersonalState | backend/Controllers/InternalChatController.cs:259 | [Authorize] | да | нет |
+| POST | api/internal-chat/direct/{otherUserId:int} | InternalChatController | OpenDirect | backend/Controllers/InternalChatController.cs:277 | [Authorize] | да | нет |
+| POST | api/internal-chat/tasks/{taskId:int} | InternalChatController | OpenTaskChat | backend/Controllers/InternalChatController.cs:344 | [Authorize] | да | нет |
+| GET | api/internal-chat/threads/{threadId:int}/messages | InternalChatController | GetMessages | backend/Controllers/InternalChatController.cs:414 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
+| POST | api/internal-chat/threads/{threadId:int}/messages | InternalChatController | SendMessage | backend/Controllers/InternalChatController.cs:488 | [Authorize] | да | docs/payplanner-storage-roadmap-2026-10-14.md |
+| PUT | api/internal-chat/messages/{messageId:int} | InternalChatController | EditMessage | backend/Controllers/InternalChatController.cs:746 | [Authorize] | да | нет |
+| DELETE | api/internal-chat/messages/{messageId:int} | InternalChatController | DeleteMessage | backend/Controllers/InternalChatController.cs:770 | [Authorize] | да | docs/storage-backup-snapshot-boundary-audit-2026-09-28.md |
+| POST | api/internal-chat/messages/{messageId:int}/no-reply-reminder | InternalChatController | SetNoReplyReminder | backend/Controllers/InternalChatController.cs:823 | [Authorize] | да | нет |
+| POST | api/internal-chat/messages/{messageId:int}/reactions | InternalChatController | ToggleReaction | backend/Controllers/InternalChatController.cs:854 | [Authorize] | да | нет |
+| POST | api/internal-chat/messages/{messageId:int}/pin | InternalChatController | TogglePin | backend/Controllers/InternalChatController.cs:873 | [Authorize] | да | нет |
+| POST | api/internal-chat/threads/{threadId:int}/read | InternalChatController | MarkRead | backend/Controllers/InternalChatController.cs:895 | [Authorize] | да | нет |
+| PUT | api/internal-chat/threads/{threadId:int}/notification-mode | InternalChatController | SetNotificationMode | backend/Controllers/InternalChatController.cs:923 | [Authorize] | нет | нет |
+| GET | api/internal-chat/attachments/{attachmentId:int} | InternalChatController | DownloadAttachment | backend/Controllers/InternalChatController.cs:939 | [Authorize] | да | нет |
+| POST | api/internal-chat/messages/{messageId:int}/task | InternalChatController | CreateTaskFromMessage | backend/Controllers/InternalChatController.cs:957 | [Authorize] | да | нет |
 | GET | threads/{threadId:int}/history-visibility | InternalChatController | GetHistoryVisibility | backend/Controllers/InternalChatHistoryController.cs:14 | не задано | да | нет |
 | PUT | threads/{threadId:int}/history-visibility | InternalChatController | SetHistoryVisibility | backend/Controllers/InternalChatHistoryController.cs:38 | не задано | да | нет |
 | GET | threads/{threadId:int}/sends/{clientRequestId:guid} | InternalChatController | GetSendStatus | backend/Controllers/InternalChatSendController.cs:12 | не задано | да | нет |

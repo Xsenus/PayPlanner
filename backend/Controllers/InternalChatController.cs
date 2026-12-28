@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
@@ -1267,16 +1266,7 @@ public sealed partial class InternalChatController : ControllerBase
     }
 
     private static HashSet<int> ParseMentionIds(string text, IEnumerable<int>? explicitIds)
-    {
-        var ids = (explicitIds ?? []).Where(id => id > 0).ToHashSet();
-        // ChatMessageText renders a bare HTTP(S) link as a single token. Preserve
-        // the precedence of inline code and emphasis when locating those links.
-        if (text.Contains("@[", StringComparison.Ordinal) && text.Contains("http", StringComparison.Ordinal))
-            text = InlineChatTokenPattern().Replace(text, match => match.Groups[1].Success ? " " : match.Value);
-        foreach (Match match in MentionPattern().Matches(text))
-            if (int.TryParse(match.Groups[1].Value, out var id) && id > 0) ids.Add(id);
-        return ids;
-    }
+        => InternalChatText.MentionIds(text, explicitIds);
 
     private static string SafeFileName(string value)
     {
@@ -1298,12 +1288,6 @@ public sealed partial class InternalChatController : ControllerBase
 
     private string AttachmentPath(int threadId, string storedFileName)
         => Path.Combine(_filesRoot, threadId.ToString(), Path.GetFileName(storedFileName));
-
-    [GeneratedRegex(@"(https?://[^\s\uFEFF]+)|\*\*[^*\r\n]+\*\*|`[^`\r\n]+`|\*[^*\r\n]+\*", RegexOptions.CultureInvariant)]
-    private static partial Regex InlineChatTokenPattern();
-
-    [GeneratedRegex(@"@\[(\d+)\]", RegexOptions.CultureInvariant)]
-    private static partial Regex MentionPattern();
 }
 
 public sealed record InternalChatThreadDto(int Id, string Kind, string Name, int? TaskJournalItemId, string Role, string NotificationMode, bool IsArchived, IReadOnlyList<int> MemberUserIds, IReadOnlyList<int> GuestUserIds, int UnreadCount, string? LastMessagePreview, DateTime? LastMessageAt, DateTime CreatedAt, int? LastReadMessageId = null, int? FirstUnreadMessageId = null);

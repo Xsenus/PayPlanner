@@ -97,6 +97,13 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         Assert.Empty(replay.MentionUserIds);
         Assert.Empty(events);
 
+        var list = new SendInternalChatMessageRequest { Text = $"Список\n* *https://example.test/u/@[{colleague.Id}]*" };
+        var emphasized = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(
+            (await controller.SendMessage(thread.Id, list, CancellationToken.None)).Result).Value);
+        Assert.Equal(colleague.Id, Assert.Single(emphasized.MentionUserIds));
+        Assert.Equal(colleague.Id, Assert.Single(events).RecipientUserId);
+        events.Clear();
+
         var explicitRequest = new SendInternalChatMessageRequest { Text = request.Text, MentionUserIds = [colleague.Id] };
         var direct = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(
             (await controller.SendMessage(thread.Id, explicitRequest, CancellationToken.None)).Result).Value);

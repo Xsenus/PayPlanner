@@ -4,6 +4,7 @@ type ChatMentionPerson = { name: string };
 
 type ChatTextOptions<T extends ChatMentionPerson> = {
   peopleById?: ReadonlyMap<number, T>;
+  linkParticipantIds?: ReadonlySet<number>;
   onOpenTask?: (taskId: number) => void;
   onOpenPerson?: (person: T) => void;
   hideUnknownMentionId?: boolean;
@@ -12,7 +13,7 @@ type ChatTextOptions<T extends ChatMentionPerson> = {
 const plainTokenPattern = () => /(https?:\/\/[^\s]+|№\s*\d+\b|#\d+\b|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
 const mentionTokenPattern = () => /(@\[\d+\]|@\d+\b)/g;
 
-function splitMentions<T extends ChatMentionPerson>(text: string, { peopleById, hideUnknownMentionId }: ChatTextOptions<T>) {
+function splitMentions<T extends ChatMentionPerson>(text: string, { peopleById, linkParticipantIds, hideUnknownMentionId }: ChatTextOptions<T>) {
   const mentions = [...text.matchAll(mentionTokenPattern())];
   if (mentions.length === 0) return [text];
 
@@ -22,7 +23,7 @@ function splitMentions<T extends ChatMentionPerson>(text: string, { peopleById, 
     .filter(match => !hideUnknownMentionId || [...match[0].matchAll(mentionTokenPattern())].every(mention => {
       const id = Number(mention[0].match(/\d+/)?.[0]);
       // Preserve the existing redaction of unknown mentions, even in a URL.
-      return Boolean(peopleById?.get(id));
+      return peopleById?.has(id) || linkParticipantIds?.has(id);
     }))
     .map(match => ({ start: match.index!, end: match.index! + match[0].length }));
 
@@ -49,8 +50,9 @@ function splitMentions<T extends ChatMentionPerson>(text: string, { peopleById, 
   return parts;
 }
 
-function renderInlineFormattedText<T extends ChatMentionPerson>(text: string, { peopleById, onOpenTask, onOpenPerson, hideUnknownMentionId }: ChatTextOptions<T>): ReactNode {
-  const mentions = splitMentions(text, { peopleById, hideUnknownMentionId });
+function renderInlineFormattedText<T extends ChatMentionPerson>(text: string, options: ChatTextOptions<T>): ReactNode {
+  const { peopleById, onOpenTask, onOpenPerson, hideUnknownMentionId } = options;
+  const mentions = splitMentions(text, options);
   return mentions.map((part, partIndex) => {
     const mention = /^@(?:\[(\d+)\]|(\d+))$/.exec(part);
     if (mention) {

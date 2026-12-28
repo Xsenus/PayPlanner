@@ -6096,6 +6096,25 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText('Будущая задача')).toBeNull();
   });
 
+  it('keeps participant URLs intact in the case feed without unmasking standalone IDs', async () => {
+    const url = 'https://example.test/items/@[8]';
+    const taskMessage = {
+      id: 17, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
+      text: `${url} затем @[8] https://example.test/hidden/@[999]`,
+      attachments: [], mentions: [], linkParticipantIds: [8],
+    };
+    vi.mocked(apiService.getCaseConversationFeed).mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    const link = await screen.findByRole('link', { name: url });
+    expect(link.getAttribute('href')).toBe(url);
+    const body = link.closest('[data-conversation-body]')!;
+    expect(body.innerHTML).not.toContain('999');
+    expect(body.textContent?.match(/@участник/g)).toHaveLength(2);
+  });
+
   it('shows a single chronological feed without merging messages that share a numeric ID', async () => {
     const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче', createdAt: '2026-05-18T11:00:00Z', attachments: [] };
     const caseMessage = { id: 17, clientCaseId: 15, text: 'Решение по делу', occurredAt: '2026-05-18T10:00:00Z', kind: 'message' };

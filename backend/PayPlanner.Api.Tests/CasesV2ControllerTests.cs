@@ -72,7 +72,12 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         {
             ThreadId = thread.Id,
             CaseIdAtPublication = original.Id,
-            Text = index == 51 ? $"Сообщение {index} @[{owner.Id}] @[{disabledUser.Id}] @[{outsider.Id}]" : $"Сообщение {index}",
+            Text = index switch
+            {
+                51 => $"Сообщение {index} @[{owner.Id}] @[{disabledUser.Id}] @[{outsider.Id}]",
+                50 => $"Сообщение {index} https://example.test/@[{owner.Id}] https://example.test/@[{disabledUser.Id}] https://example.test/@[{outsider.Id}]",
+                _ => $"Сообщение {index}",
+            },
             Mentions = index == 51
                 ? [new InternalChatMention { UserId = owner.Id }, new InternalChatMention { UserId = disabledUser.Id }]
                 : [],
@@ -94,6 +99,11 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var namedMention = new CasesV2Controller.CaseTaskConversationMention(owner.Id, owner.FullName);
         Assert.Equal(namedMention, Assert.Single(firstPage.Items[0].Mentions));
         Assert.All(firstPage.Items.Skip(1), item => Assert.Empty(item.Mentions));
+        Assert.Equal(owner.Id, Assert.Single(firstPage.Items[1].LinkParticipantIds));
+        Assert.Empty(firstPage.Items[0].LinkParticipantIds);
+        var linked = Assert.Single((await Read(owner, search: "СООБЩЕНИЕ 50")).Items);
+        Assert.Equal(owner.Id, Assert.Single(linked.LinkParticipantIds));
+        Assert.Empty(linked.Mentions);
         var searched = await Read(owner, search: "СООБЩЕНИЕ 51");
         Assert.Equal(namedMention, Assert.Single(Assert.Single(searched.Items).Mentions));
         var mentionSearch = Assert.Single((await Read(owner, search: "@ВЛАДЕЛЕЦ")).Items);

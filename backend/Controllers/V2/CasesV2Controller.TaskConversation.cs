@@ -133,6 +133,26 @@ public partial class CasesV2Controller
             var row = rows[index];
             if (mentionsByMessage.Contains(row.Id)) rows[index] = row with { Mentions = mentionsByMessage[row.Id].ToArray() };
         }
+
+        // Only resolve identifiers present in links on this page. Keep them out
+        // of mention search, notifications and the list of named participants.
+        var links = rows.Where(row => row.Text.Contains('@')).ToDictionary(row => row.Id, row => InternalChatText.LinkIds(row.Text));
+        var linkedUsers = links.Values.SelectMany(ids => ids).Distinct().ToArray();
+        if (linkedUsers.Length == 0) return;
+        var linkedMessages = links.Where(pair => pair.Value.Count > 0).Select(pair => pair.Key).ToArray();
+        var participants = await (
+            from message in query
+            join member in InternalChatAccess.ActiveAuthorizedMembers(_db) on message.ThreadId equals member.ThreadId
+            where linkedMessages.Contains(message.Id) && linkedUsers.Contains(member.UserId)
+                && member.User.IsActive && member.User.IsApproved && member.User.FullName.Trim() != ""
+            select new { MessageId = message.Id, member.UserId }).ToListAsync(ct);
+        var allowed = participants.Where(item => links[item.MessageId].Contains(item.UserId))
+            .ToLookup(item => item.MessageId, item => item.UserId);
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (allowed.Contains(row.Id)) rows[index] = row with { LinkParticipantIds = allowed[row.Id].Order().ToArray() };
+        }
     }
 
     private static IOrderedQueryable<InternalChatMessage> OrderTaskConversation(
@@ -187,6 +207,7 @@ public partial class CasesV2Controller
         string? AuthorName, string Text, IReadOnlyList<CaseTaskConversationFile> Attachments)
     {
         public IReadOnlyList<CaseTaskConversationMention> Mentions { get; init; } = [];
+        public IReadOnlyList<int> LinkParticipantIds { get; init; } = [];
     }
     public sealed record CaseTaskConversationMention(int UserId, string Name);
     public sealed record CaseTaskConversationFile(int Id, string FileName, string ContentType, long Size);
