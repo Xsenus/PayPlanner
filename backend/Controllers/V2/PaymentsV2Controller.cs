@@ -123,6 +123,7 @@ public class PaymentsV2Controller : ControllerBase
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .AsNoTracking();
+        var contractorLinks = TaskContractorRecipient.Query(_db);
         var pageRows = await (
             from payment in pagePayments
             join decision in PaymentServiceDecisions.LatestApproved(_db)
@@ -229,15 +230,11 @@ public class PaymentsV2Controller : ControllerBase
                             Inn = payment.ExpenseLegalEntity.Inn,
                         },
                 },
-                Contractor = _db.TaskJournalItems
-                    .Where(task => task.ContractorPaymentId == payment.Id)
-                    .OrderByDescending(task => task.AssigneeUserId.HasValue)
-                    .ThenBy(task => task.Id)
-                    .Select(task => new
-                    {
-                        UserId = task.AssigneeUserId,
-                        UserName = task.AssigneeName,
-                    })
+                StoredName = payment.CounterpartyName,
+                Contractor = contractorLinks
+                    .Where(link => link.PaymentId == payment.Id)
+                    .OrderByDescending(link => link.UserId.HasValue)
+                    .ThenBy(link => link.TaskId)
                     .FirstOrDefault(),
             })
             .ToListAsync(ct);
@@ -245,10 +242,11 @@ public class PaymentsV2Controller : ControllerBase
         FillPaymentListCounterpartyNames(items);
         foreach (var row in pageRows.Where(row => row.Contractor is not null))
         {
-            row.Item.ContractorUserId = row.Contractor!.UserId;
-            row.Item.ContractorUserName = string.IsNullOrWhiteSpace(row.Contractor.UserName)
-                ? row.Item.CounterpartyName
-                : row.Contractor.UserName.Trim();
+            var item = row.Item;
+            var preserve = item.Type == PaymentType.Expense && InvoiceManagedPaymentRules.HasProtectedActivity(
+                item.Status, item.PaidAmount, item.IsPaid, item.PaidDate, item.LastPaymentDate);
+            (item.ContractorUserId, item.ContractorUserName) = row.Contractor!.Resolve(preserve,
+                preserve ? row.StoredName : item.CounterpartyName);
         }
 
         var summary = await query

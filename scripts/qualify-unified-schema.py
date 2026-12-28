@@ -204,3 +204,27 @@ assert delta == proof.reviewed_unified_delta(review), 'Unreviewed corrections sc
 proof.compare_payment_attempt_schema(before, after, review['schemaDeltaSha256'])
 proof.compare_unified_rows(before, after, delta, True)
 proof.compare_unified_rows(before, again, delta, True)
+
+
+# An upgrade from 1.14.1000 must also protect existing, potentially non-empty
+# correction rows. Capture a fresh installed baseline after the historical upgrade.
+installed_1000 = proof.read_json(scripts / "deployment-baseline-1.14.1000-installed.json")
+assert installed_1000["previousRevision"] == proof.CORRECTIONS_INSTALLED_REVISION
+assert proof.validate_candidate_plan(installed_1000) == []
+current = measure("corrections-installed", source=installed_1000)
+assert current["migrationRows"] == installed_1000["expectedBaselineMigrationRows"] == after["migrationRows"]
+assert current["controls"]["migrations"] == installed_1000["expectedBaselineMigrations"]
+protected = proof.installed_unified_tables(delta)
+assert set(proof.CORRECTION_TABLES) | {"ActLineItem"} <= set(protected)
+assert set(current["unifiedProjectionColumns"]) == set(protected)
+assert not current["unifiedNewColumnCounts"] and not current["unifiedNewTableCounts"]
+apply(scripts.parent)
+no_migration = measure("corrections-installed-repeat", "corrections-installed", installed_1000)
+proof.require_security_fingerprints(current)
+proof.require_security_fingerprints(no_migration)
+proof.compare_unified_fingerprints(current, no_migration, protected)
+assert no_migration["baselineSha256"] == proof.digest(evidence_dir / "corrections-installed.private.json")
+assert {k: v for k, v in current.items() if k not in ("utc", "baselineSha256")} == {
+    k: v for k, v in no_migration.items() if k not in ("utc", "baselineSha256")
+}, "Repeat update changed the installed corrections schema or rows"
+print(json.dumps({"installedMigrationCount": len(current["migrationRows"]), "protectedTables": len(protected)}))

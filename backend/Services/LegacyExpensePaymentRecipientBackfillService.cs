@@ -27,6 +27,11 @@ public static class LegacyExpensePaymentRecipientBackfillService
         var changed = 0;
         foreach (var payment in payments)
         {
+            if (InvoiceManagedPaymentRules.HasProtectedActivity(payment))
+            {
+                continue;
+            }
+
             var recipient = ResolveRecipient(payment, recipients);
             if (recipient is null)
             {

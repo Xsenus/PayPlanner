@@ -88,6 +88,159 @@ public class TaskContractorPaymentBackfillServiceTests
         Assert.Equal(0, secondRunChanged);
     }
 
+    [Theory]
+    [InlineData(PaymentStatus.Completed, true, 2_000, 1, null, 1)]
+    [InlineData(PaymentStatus.Completed, false, 0, 1, 2, 1)]
+    [InlineData(PaymentStatus.Pending, true, 0, null, 2, null)]
+    [InlineData(PaymentStatus.Pending, false, 500, 1, 2, 1)]
+    [InlineData(PaymentStatus.Overdue, false, 500, null, 2, null)]
+    [InlineData(PaymentStatus.Pending, false, 0, 1, null, null)]
+    [InlineData(PaymentStatus.Pending, false, 0, 1, 2, 2)]
+    public async Task EnsureGeneratedPaymentDetailsAsync_SyncsCaseOnlyBeforePayment(
+        PaymentStatus status, bool isPaid, int paidAmount, int? paymentCaseId, int? taskCaseId, int? expectedCaseId)
+    {
+        await using var db = await CreateContextAsync();
+        var client = new Client { Name = "Клиент" };
+        db.ClientCases.AddRange(
+            new ClientCase { Id = 1, Client = client, Title = "Первое дело" },
+            new ClientCase { Id = 2, Client = client, Title = "Второе дело" });
+        await db.SaveChangesAsync();
+
+        var payment = new Payment
+        {
+            Type = PaymentType.Expense,
+            Status = status,
+            Amount = 2_000m,
+            IsPaid = isPaid,
+            PaidAmount = paidAmount,
+            Date = new DateTime(2026, 6, 10),
+            PlannedDate = new DateTime(2026, 6, 10),
+            ExpenseClientId = client.Id,
+            ClientCaseId = paymentCaseId,
+            SystemNotes = "[PayPlanner:TaskContractorPayment]:42",
+        };
+        db.TaskJournalItems.Add(new TaskJournalItem
+        {
+            Id = 42,
+            Title = "Подготовить документы",
+            Status = "done",
+            DueAt = payment.Date,
+            ClientId = client.Id,
+            ClientCaseId = taskCaseId,
+            ContractorPaymentEnabled = true,
+            ContractorPaymentAmount = payment.Amount,
+            ContractorPayment = payment,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var changed = await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(db);
+
+        Assert.Equal(expectedCaseId == paymentCaseId ? 0 : 1, changed);
+        Assert.Equal(expectedCaseId, await db.Payments.AsNoTracking().Select(item => item.ClientCaseId).SingleAsync());
+        Assert.Equal(0, await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(db));
+    }
+
+    [Theory]
+    [InlineData(PaymentStatus.Completed, false, false)]
+    [InlineData(PaymentStatus.Processing, false, false)]
+    [InlineData(PaymentStatus.Pending, true, false)]
+    [InlineData(PaymentStatus.Overdue, false, true)]
+    public async Task Startup_ProtectsOriginalPayoutAndRecipientAcrossBothBackfills(
+        PaymentStatus status, bool paidDate, bool lastPaymentDate)
+    {
+        await using var db = await CreateContextAsync();
+        var recipient = await CreateUserAsync(db, "executor@example.com", "Исполнитель Иван");
+        var former = new Client { Name = "Исходный клиент" };
+        var current = new LegalEntity { ShortName = "Новая организация" };
+        var originalCase = new ClientCase { Client = former, Title = "Исходное дело" };
+        db.ClientCases.Add(originalCase);
+        db.LegalEntities.Add(current);
+        await db.SaveChangesAsync();
+
+        var day = new DateTime(2026, 6, 10);
+        var payment = new Payment
+        {
+            Type = PaymentType.Expense,
+            Status = status,
+            Date = day,
+            PlannedDate = day,
+            PaidDate = paidDate ? day : null,
+            LastPaymentDate = lastPaymentDate ? day : null,
+            Amount = 2_000m,
+            ExpenseClientId = former.Id,
+            ClientCaseId = originalCase.Id,
+            Description = "Исполнитель Иван — подготовка искового заявления",
+            CounterpartyName = "",
+            SystemNotes = "[PayPlanner:TaskContractorPayment]:42",
+        };
+        db.TaskJournalItems.Add(new TaskJournalItem
+        {
+            Id = 42,
+            Title = "Дело изменено",
+            DueAt = day,
+            LegalEntityId = current.Id,
+            AssigneeUserId = recipient.Id,
+            AssigneeName = recipient.FullName,
+            ContractorPaymentEnabled = true,
+            ContractorPaymentAmount = 1_500m,
+            ContractorPayment = payment,
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var before = await db.ObjectAuditEvents.CountAsync();
+
+        Assert.Equal(0, await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(db));
+        Assert.Equal(0, await LegacyExpensePaymentRecipientBackfillService.EnsureRecognizedRecipientsAsync(db));
+        var stored = await db.Payments.AsNoTracking().Include(p => p.Responsibles).SingleAsync();
+        Assert.Equal(originalCase.Id, stored.ClientCaseId);
+        Assert.Equal(former.Id, stored.ExpenseClientId);
+        Assert.Null(stored.ExpenseLegalEntityId);
+        Assert.Empty(stored.Responsibles);
+        Assert.True(string.IsNullOrEmpty(stored.CounterpartyName));
+        Assert.Equal(2_000m, stored.Amount);
+        Assert.Equal(payment.PaidDate, stored.PaidDate);
+        Assert.Equal(payment.LastPaymentDate, stored.LastPaymentDate);
+        Assert.Equal(before, await db.ObjectAuditEvents.CountAsync());
+    }
+
+    [Theory]
+    [InlineData(42, 1)]
+    [InlineData(420, 2)]
+    public async Task Startup_DoesNotDuplicateMarkerOnlyPayoutOrConfuseTaskNumberPrefix(int markedTask, int expectedCount)
+    {
+        await using var db = await CreateContextAsync();
+        var contractor = await CreateUserAsync(db, "marker@example.com", "Подрядчик");
+        var day = new DateTime(2026, 7, 1);
+        db.TaskJournalItems.Add(new TaskJournalItem
+        {
+            Id = 42,
+            Title = "Проверка связи",
+            DueAt = day,
+            AssigneeUserId = contractor.Id,
+            AssigneeName = contractor.FullName,
+            ContractorPaymentEnabled = true,
+            ContractorPaymentAmount = 700m,
+            ContractorPaymentDueDate = day,
+        });
+        db.Payments.Add(new Payment
+        {
+            Type = PaymentType.Expense,
+            Status = PaymentStatus.Completed,
+            Amount = 700m,
+            Date = day,
+            PlannedDate = day,
+            SystemNotes = $"[PayPlanner:TaskContractorPayment]:{markedTask}",
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(expectedCount - 1, await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(db));
+        Assert.Equal(0, await TaskContractorPaymentBackfillService.EnsureGeneratedPaymentDetailsAsync(db));
+        Assert.Equal(expectedCount, await db.Payments.CountAsync());
+        Assert.Equal(1, await db.Payments.CountAsync(p => p.Status == PaymentStatus.Completed));
+    }
+
     [Fact]
     public async Task EnsureGeneratedPaymentDetailsAsync_DoesNotChangeManualPaymentLinkedToTask()
     {

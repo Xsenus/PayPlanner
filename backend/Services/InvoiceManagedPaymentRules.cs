@@ -30,9 +30,18 @@ public static class InvoiceManagedPaymentRules
 
     internal const string PostedServiceMessage = "Услуга проведённого платежа меняется только через согласованную корректировку.";
 
+    internal static bool HasSettlementEvidence(Payment payment)
+        => HasSettlementEvidence(payment.Status, payment.PaidAmount, payment.IsPaid, payment.PaidDate, payment.LastPaymentDate);
+
+    private static bool HasSettlementEvidence(PaymentStatus status, decimal paidAmount, bool isPaid, DateTime? paidDate, DateTime? lastPaymentDate)
+        => paidAmount > 0m || isPaid || paidDate.HasValue || lastPaymentDate.HasValue || status == PaymentStatus.Completed;
+
     internal static bool HasProtectedActivity(Payment payment)
-        => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue || payment.LastPaymentDate.HasValue
-            || payment.Status is PaymentStatus.Completed or PaymentStatus.Processing or PaymentStatus.Cancelled;
+        => HasProtectedActivity(payment.Status, payment.PaidAmount, payment.IsPaid, payment.PaidDate, payment.LastPaymentDate);
+
+    internal static bool HasProtectedActivity(PaymentStatus status, decimal paidAmount, bool isPaid, DateTime? paidDate, DateTime? lastPaymentDate)
+        => HasSettlementEvidence(status, paidAmount, isPaid, paidDate, lastPaymentDate)
+            || status is PaymentStatus.Processing or PaymentStatus.Cancelled;
 
     // Inspect the stored row before applying the command. The initial settlement
     // can still choose its own service. Legacy partial updates may omit the field.

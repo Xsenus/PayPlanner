@@ -113,7 +113,7 @@ db_proof "$BACKUP/database-started.json"
         self.history['manualTransfer'] = self.plan['historyTransfer']
         self.admission(1)
 
-    def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
+    def incremental_history_fixture(self):
         self.history_manifest['entries'].append(dict(path='new.backup', kind='file'))
         self.history['currentManifestSha256'] = self.write('history-manifest.json', self.history_manifest)
         self.plan['historyManifest']['sha256'] = self.history['currentManifestSha256']
@@ -125,6 +125,10 @@ db_proof "$BACKUP/database-started.json"
             previousManifestSha256='c'*64, previousCoverageSha256='d'*64,
             archives=refs, archiveReferences=refs, sourceEntryCount=3, coverage=coverage,
             coverageSha256=hashlib.sha256((json.dumps(coverage, sort_keys=True, separators=(',', ':'))+'\n').encode()).hexdigest())
+        return refs
+
+    def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
+        refs = self.incremental_history_fixture()
         self.admission()
         for field, value in [('status', ''), ('archiveReferences', refs[:2]), ('previousCoverageSha256', ''),
                              ('qualifiedReleaseSha', 'b'*40), ('archives', refs[::-1]),
@@ -653,14 +657,33 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
 
     def test_corrections_admit_only_the_qualified_1000_package_with_all_reviewed_proofs(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
+        self.check_corrections_evidence('1', 3)
+
+    def test_installed_1000_admits_only_1001_without_reapplying_corrections(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
+        self.assertEqual(self.plan['previousRevision'], '2fe009004d292d253496d43e5c26f4a1fcf4e51e')
+        self.assertIsNone(self.plan['expectedMigration'])
+        self.assertEqual(len(self.plan['expectedBaselineMigrationRows']), 277)
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.1001'])
+        upgrade = json.loads((self.scripts/'deployment-baseline-corrections.json').read_text(encoding='utf-8'))
+        original = self.plan
+        for key in ('previousRevision', 'expectedMigration', 'expectedBaselineMigrationRows', 'expectedReleaseSeeds',
+                    'expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256'):
+            with self.subTest(substituted=key):
+                self.plan = {**original, key: upgrade[key]}
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.check_corrections_evidence('0', 0)
+
+    def check_corrections_evidence(self, corrections, migration_count):
         for profile in ('security-center', 'corrections'):
             for kind in ('review', 'delta'):
                 name = f'deploy-{profile}-{kind}.json'
                 (self.root/name).write_bytes((self.scripts/name).read_bytes())
         values = self.admission().stdout
         self.assertTrue(values.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
-        self.check_snapshot_profile(values, '1')
-        self.check_recovery_copy(3, corrections='1')
+        self.check_snapshot_profile(values, corrections)
+        self.check_recovery_copy(migration_count, corrections=corrections)
         for profile in ('andrey', 'case-workflow', 'security-center', 'corrections'):
             for kind in ('review', 'delta'):
                 with self.subTest(profile=profile, kind=kind):
@@ -671,6 +694,25 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
                     path.write_bytes(original)
         self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
         self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
+    def test_installed_1000_manual_transfer_requires_its_own_rollback(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
+        for profile in ('security-center', 'corrections'):
+            for kind in ('review', 'delta'):
+                name = f'deploy-{profile}-{kind}.json'
+                (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        refs = self.incremental_history_fixture()
+        refs[0]['sha256'] = 'af4065316e53683467949f0767612594f84811c46fcc6ba0c6e2b9b403a20205'
+        self.history['previousRecoveryReceipt']['sha256'] = '2702b23997286c896864c652ba61750e1e4821112e06b8dc6ed021e45aaf306c'
+        transfer = dict(profile='offsite-manual-20260922-v1', manifestSha256=self.history['currentManifestSha256'])
+        self.history.update(sourceHardlinkRecords=[], manualTransfer=dict(transfer, originalManifestBase64='',
+            archiveSha256=refs[0]['sha256'], manualEntriesSha256='4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654'))
+        self.plan['historyTransfer'] = dict(transfer, previousRevision=self.plan['previousRevision'],
+            releaseSha=self.revision, rollbackSha256='05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5')
+        self.assertIn('Wrong 1000 rollback archive', self.admission(1).stderr)
+        self.plan['historyTransfer']['rollbackSha256'] = 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df'
+        # Even the reviewed rollback cannot authorize the empty synthetic source manifest.
+        self.assertIn('Unexpected original history manifest', self.admission(1).stderr)
 
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.982', '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50', '1.14.981')
@@ -849,7 +891,8 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.assertEqual(source.count('cp -a "$SELF" "$DB_PROOF"'), 1)
         start = source.index('cp -a "$SELF" "$DB_PROOF"')
         commands = source[start:source.index('CHECKPOINT=systemd-inputs', start)]
-        env = {**os.environ, 'CORRECTIONS': corrections, 'HERE': self.root.as_posix(), 'SELF': (self.root/'deploy-vps.sh').as_posix(),
+        env = {**os.environ, 'CORRECTIONS': corrections, 'OLD': self.plan['previousRevision'],
+               'HERE': self.root.as_posix(), 'SELF': (self.root/'deploy-vps.sh').as_posix(),
                'DB_PROOF': (self.root/'deploy-db-proof.py').as_posix(),
                'HISTORY_PROOF': (self.root/'deploy-history-source-proof.py').as_posix(),
                'STOPPED_PROOF': (self.root/'deploy-stopped-source-proof.py').as_posix(), 'BACKUP': backup.as_posix()}
