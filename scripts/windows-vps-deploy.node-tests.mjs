@@ -161,6 +161,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.1000-installed.json',
     'deployment-baseline-1.14.1001-installed.json',
     'deployment-baseline-1.14.1002-installed.json',
+    'deployment-baseline-1.14.1007-installed.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
@@ -189,7 +190,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
 });
 
 const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed', '1.14.983-fe10d3ced-installed', '1.14.983-046ee33af-installed', '1.14.983-9b91fa9ee-installed', '1.14.984-installed', '1.14.985-installed', '1.14.986-installed', '1.14.987-installed', '1.14.988-installed', '1.14.989-installed', '1.14.990-installed', '1.14.991-installed', '1.14.992-installed', '1.14.993-installed', '1.14.994-installed', '1.14.995-installed', '1.14.996-installed'];
-const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed'];
+const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed', '1.14.1007-installed'];
 for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines, ...correctionBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
@@ -219,6 +220,11 @@ test('rejects a mismatched corrections plan before transferring installer contro
   const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-corrections.json'), 'utf8'));
   const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1000-installed.json'), 'utf8'));
   const workflows = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1002-installed.json'), 'utf8'));
+  const journal = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1007-installed.json'), 'utf8'));
+  assert.equal(journal.previousRevision, 'b752d13b82250e4b239ed9b6725599c66b047b45');
+  assert.deepEqual(journal.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1008']);
+  assert.equal(journal.expectedMigration, null);
+  assert.deepEqual(journal.expectedBaselineMigrationRows, workflows.expectedBaselineMigrationRows);
   const migrations = baseline.expectedMigration.split('+');
   for (const [name, patch, reason] of [
     ['wrong revision', { previousRevision: 'b'.repeat(40) }, /Corrections require installed/],
@@ -229,6 +235,15 @@ test('rejects a mismatched corrections plan before transferring installer contro
     ['wrong workflow revision', { ...workflows, previousRevision: baseline.previousRevision }, /1\.14\.1007 requires installed/],
     ['workflow missing journal release', { ...workflows, expectedReleaseSeeds: workflows.expectedReleaseSeeds.slice(1) }, /plan differs: expectedReleaseSeeds/],
     ['workflow missing payment pages', { ...workflows, expectedReleaseSeeds: workflows.expectedReleaseSeeds.slice(0, -1) }, /plan differs: expectedReleaseSeeds/],
+    ['1008 catalog on older revision', { ...journal, previousRevision: workflows.previousRevision }, /1\.14\.1008 requires installed 1\.14\.1007/],
+    ['1007 with old catalog', { ...journal, expectedReleaseCatalogSha256: workflows.expectedReleaseCatalogSha256 }, /plan differs: expectedReleaseCatalogSha256/],
+    ['1008 missing release', { ...journal, expectedReleaseSeeds: [] }, /plan differs: expectedReleaseSeeds/],
+    ['1008 replays old release', { ...journal, expectedReleaseSeeds: [...journal.expectedReleaseSeeds, workflows.expectedReleaseSeeds[0]] }, /plan differs: expectedReleaseSeeds/],
+    ['1008 reapplies corrections', { ...journal, expectedMigration: baseline.expectedMigration }, /plan differs: expectedMigration/],
+    ['1008 loses migration rows', { ...journal, expectedBaselineMigrationRows: baseline.expectedBaselineMigrationRows }, /plan differs: expectedBaselineMigrationRows/],
+    ['1008 loses protected table', { ...journal, expectedProtectedTables: journal.expectedProtectedTables.slice(1) }, /plan differs: expectedProtectedTables/],
+    ['1008 stale API', { ...journal, expectedPreviousApiSha256: workflows.expectedPreviousApiSha256 }, /plan differs: expectedPreviousApiSha256/],
+    ['1008 stale migrations assembly', { ...journal, expectedPreviousMigrationsSha256: workflows.expectedPreviousMigrationsSha256 }, /plan differs: expectedPreviousMigrationsSha256/],
     ['wrong installed revision', { ...installed, previousRevision: baseline.previousRevision }, /1\.14\.1001 requires installed/],
     ['replayed migrations', { ...installed, expectedMigration: baseline.expectedMigration }, /plan differs: expectedMigration/],
     ['missing installed rows', { ...installed, expectedBaselineMigrationRows: baseline.expectedBaselineMigrationRows }, /plan differs: expectedBaselineMigrationRows/],
@@ -248,6 +263,23 @@ test('rejects a mismatched corrections plan before transferring installer contro
       assert.ok(!existsSync(state.directory()));
     });
   }
+});
+
+test('rejects a substituted 1.14.1007 baseline even when the supplied plan matches it', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const path = join(config.root, 'scripts', 'deployment-baseline-1.14.1007-installed.json');
+  const journal = JSON.parse(readFileSync(path, 'utf8'));
+  journal.expectedReleaseSeeds[0].items[0].text += ' altered';
+  writeFileSync(path, JSON.stringify(journal));
+  const prepared = state.options.prepare();
+  Object.assign(prepared.plan, journal);
+  state.options.prepare = () => prepared;
+  await assert.rejects(deploy(config, state.options), /Reviewed installed Andrey baseline differs/);
+  assert.ok(!state.calls.some(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-')));
+  assert.ok(!state.calls.some(call => call.args.includes(config.archive)));
+  assert.ok(!state.calls.some(call => call.args.at(-1).includes('--execute ')));
+  assert.ok(!existsSync(state.directory()));
 });
 
 test('delivers the reviewed Andrey evidence to the Linux installer from the Windows snapshot', async t => {
@@ -586,6 +618,7 @@ test('changed history, security-center or corrections evidence after Linux prefl
     'deployment-baseline-1.14.1000-installed.json',
     'deployment-baseline-1.14.1001-installed.json',
     'deployment-baseline-1.14.1002-installed.json',
+    'deployment-baseline-1.14.1007-installed.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {

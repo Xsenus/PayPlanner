@@ -68,13 +68,14 @@ function describeInspection(row: TaskBillingBulkPreviewItem): string {
   return row.reason ? BILLING_REASONS[row.reason] : '';
 }
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onReviewContract, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, covered, billingReason, onBillingReason, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onReviewContract, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
   refreshedTaskIds: ReadonlySet<number> | null; retryBlocks: ReadonlyMap<number, TaskBillingBulkReason>; confirmedInvoiceCount: number; invoiceAccessKey?: string | null;
-  onTarget: (value: BillingTarget, includeContracts: boolean) => void; onIncludeCompleted: (value: boolean) => void;
+  covered: boolean; billingReason: string; onBillingReason: (value: string) => void;
+  onTarget: (value: BillingTarget, includeContracts: boolean, covered: boolean) => void; onIncludeCompleted: (value: boolean) => void;
   inspection: TaskBillingBulkPreview | null; inspectionError: string; inspecting: boolean; onInspect?: () => void;
   requirePreview?: boolean; onApply?: () => void; onReconcile?: (task: TaskJournalItem) => void; onRefresh: () => void; onReplace: () => void; onClose: () => void;
   onReviewContract?: (task: TaskJournalItem) => void;
@@ -92,7 +93,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
   const classifyWithoutInvoice = requirePreview && target === 'internal';
   const showContractChoice = !requirePreview || allowContracts || Boolean(snapshot?.tasks.some(hasTaskBillingContract));
   const canChooseContract = policyReady && contractMode === 'allowFutureClassification';
-  const chosenType = target === 'internal' && allowContracts ? 'contractUnpaid' : target;
+  const chosenType = covered ? 'contractCovered' : target === 'internal' && allowContracts ? 'contractUnpaid' : target;
   const canRefresh = refreshRequired || Object.keys(readErrors).length > 0 || retryBlocks.size > 0
     || inspection?.items.some((item) => item.outcome === 'conflict');
   // The existing DialogProvider confirmation is z=2400; keep this caller below its portal.
@@ -106,13 +107,19 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           <SystemSelect aria-label="Новый тип учёта выбранных задач" value={chosenType} disabled={busy || attempted}
             onChange={(event) => {
               const value = event.target.value;
-              onTarget(value === 'billable' ? 'billable' : 'internal', value === 'contractUnpaid');
+              onTarget(value === 'billable' ? 'billable' : 'internal', value === 'contractUnpaid' || value === 'contractCovered', value === 'contractCovered');
             }}>
             <option value="internal">Внутренняя (без договора)</option>
             {showContractChoice ? <option value="contractUnpaid" disabled={!canChooseContract}>Неоплачиваемая по договору</option> : null}
+            {showContractChoice ? <option value="contractCovered" disabled={!canChooseContract}>Работа уже учтена в договоре</option> : null}
             <option value="billable">Платная</option>
           </SystemSelect>
         </label>
+        {target === 'internal' ? <label className="block text-sm">Причина для истории задач{covered ? ' (обязательно)' : ' (по желанию)'}
+          <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-blue-600" maxLength={300} value={billingReason} required={covered}
+            disabled={busy || attempted} onChange={event => onBillingReason(event.target.value)} />
+          {covered ? <span className="mt-1 block text-xs text-slate-600">После проверки отдельный счёт по выбранным договорным задачам не потребуется. Существующие документы сохранятся.</span> : null}
+        </label> : null}
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}
         {policyError ? <p role="alert" className="text-sm text-rose-700">{policyError}</p> : null}
@@ -128,7 +135,8 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
           </button>
         ) : null}
         {classifyWithoutInvoice ? <div className="space-y-1 text-xs text-slate-600">
-          <p>Разовые задачи станут внутренними. Для смены учёта дело не требуется.</p>
+          {covered ? <p>Задачи без договора будут пропущены.</p>
+            : <p>Разовые задачи станут внутренними. Для смены учёта дело не требуется.</p>}
           {showContractChoice ? <p>{allowContracts
             ? 'Допустимые договорные задачи станут неоплачиваемыми по договору. Договор, его сумма и прошлые начисления сохранятся.'
             : 'Чтобы включить договорные задачи, выберите «Неоплачиваемая по договору».'}
@@ -165,6 +173,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
               && (!retryReason || retryReason === 'contractual');
             const contractBlock = inspected ? inspected.contractBlock
               : !retryReason || retryReason === 'contractual' ? item?.contractBlock : undefined;
+            const review = inspected ?? item;
             const needsContractReview = contractBlock === 'reviewRequired';
             const needsFinancialReview = contractBlock === 'financialHistory';
             const canOpenReview = scopeCurrent && !busy && !readErrors[task.id];
@@ -186,8 +195,20 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
                   : contractDetail ?? (item.reason ? BILLING_REASONS[item.reason] : 'Не изменена; причина не указана.');
             return <li key={task.id} className="rounded border border-slate-200 p-2"><span className="font-semibold">#{task.id} · {task.title}</span>
               {!inspected && !item && classifyWithoutInvoice && !allowContracts && getBillingPreviewReason(task, target, includeCompleted) === 'contractual'
-                ? <div>{contractNextStep}</div> : <div>{details}</div>}
-              {invoiceAccessKey && invoiceLinked && canOpenReview ? (
+                ? <div>{contractNextStep}</div>
+                : <div>{(needsContractReview || needsFinancialReview) && canOpenReview && review?.contractDetail
+                  ? review.contractDetail : details}</div>}
+              {(needsContractReview || needsFinancialReview) && canOpenReview && review ? (
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-sm">
+                {review.reviewContractId && review.reviewContractId === task.billingContractId ?
+                  <a href={`/contracts/${review.reviewContractId}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">Открыть договор</a> : null}
+                {invoiceAccessKey && review.reviewInvoiceId && review.reviewContractId === task.billingContractId ?
+                  <a href={`/invoices/${review.reviewInvoiceId}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
+                    {review.reviewInvoiceNumber ? `Открыть счёт №${review.reviewInvoiceNumber}` : 'Открыть счёт'}
+                  </a> : null}
+              </div>
+            ) : null}
+            {invoiceAccessKey && invoiceLinked && canOpenReview ? (
                 <LinkedInvoiceLookup key={JSON.stringify([invoiceAccessKey, task.updatedAt, task.billingInvoiceId])} taskId={task.id} />
               ) : null}
               {needsContractReview && canOpenReview ? (
@@ -228,7 +249,7 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, target, includeCompl
         {canRefresh ? <button type="button" disabled={busy || !scopeCurrent || !remaining} onClick={onRefresh} className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">
           {attempted ? 'Обновить оставшиеся задачи' : 'Обновить выбранные задачи'}
         </button> : null}
-        {snapshot && (onInspect || inspecting) ? <button type="button" disabled={busy} onClick={onInspect} className="rounded border px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">
+        {snapshot && (onInspect || inspecting || covered) ? <button type="button" disabled={busy || !onInspect} onClick={onInspect} className="rounded border px-3 py-1.5 text-sm font-semibold text-blue-700 disabled:opacity-50">
           {inspecting ? 'Проверяем задачи…' : 'Проверить без изменения'}
         </button> : null}
         <button type="button" disabled={busy || !onApply} onClick={onApply} className="rounded bg-blue-600 px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? 'Ожидание операции…' : attempted ? 'Подтвердить повтор оставшихся' : 'Изменить учёт'}</button>

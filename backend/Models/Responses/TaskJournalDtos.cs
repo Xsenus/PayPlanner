@@ -380,6 +380,7 @@ public class TaskJournalSettingsDto
     public int ApprovalDueDays { get; set; } = 5;
     public string TaskCardWindowMode { get; set; } = "legacy";
     public string ContractTaskBillingMode { get; set; } = "retainContractTasks";
+    public bool AllowActualInvoicesWithoutCase { get; set; } = true;
     public bool RequireContractOnTaskCreation { get; set; } = true;
     public string CourtHearingBillingClassification { get; set; } = TaskClientBillingClassification.Internal;
     public string CourtAttendanceBillingClassification { get; set; } = TaskClientBillingClassification.Internal;

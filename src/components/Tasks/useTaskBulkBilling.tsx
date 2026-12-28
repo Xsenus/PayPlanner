@@ -36,6 +36,8 @@ export function useTaskBulkBilling(params: Params) {
   const [target, setTarget] = useState<BillingTarget>('internal');
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [allowContracts, setAllowContracts] = useState(false);
+  const [covered, setCovered] = useState(false);
+  const [billingReason, setBillingReason] = useState('');
   const [policy, setPolicy] = useState<ContractPolicy | null>(null);
   const [outcomes, setOutcomes] = useState<TaskBillingBulkItemResult[]>([]);
   const [needsRefresh, setRefreshRequired] = useState(false);
@@ -140,11 +142,11 @@ export function useTaskBulkBilling(params: Params) {
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
   const currentScope = () => currentOrigin() && !live.current.loading;
   const currentInspection = inspection?.operationId === snapshot?.operationId && inspection?.authorityRevision === authorityRef.current.revision ? inspection : null;
-  const canSubmit = Boolean(snapshot && candidates.length && !refreshRequired && currentScope() && policyReady
+  const canSubmit = Boolean(snapshot && (!covered || allowContracts && billingReason.trim()) && candidates.length && !refreshRequired && currentScope() && policyReady
     && (!allowContracts || contractMode === 'allowFutureClassification'));
   const inspectedItems = currentInspection?.result?.items;
   const eligibleIds = new Set(inspectedItems?.filter((item) => item.outcome === 'eligible').map((item) => item.id));
-  const requirePreview = params.requirePreview || snapshot?.single;
+  const requirePreview = covered || params.requirePreview || snapshot?.single;
   const approvable = requirePreview ? candidates.filter((task) => eligibleIds.has(task.id)) : candidates;
   const canApply = canSubmit && approvable.length > 0;
   const startSelection = (selection: BillingSnapshot, identityKey: string, single = false) => {
@@ -152,6 +154,8 @@ export function useTaskBulkBilling(params: Params) {
     setPolicy(null);
     setSnapshot({ ...selection, identityKey, operationId: ++operationId.current, single });
     setTarget('internal');
+    setBillingReason('');
+    setCovered(false);
     setIncludeCompleted(single ? selection.tasks[0].status === 'done' : live.current.includeCompletedByDefault ?? false);
     setAllowContracts(false);
     setOutcomes([]);
@@ -194,7 +198,7 @@ export function useTaskBulkBilling(params: Params) {
     const isCurrent = () => !controller.signal.aborted && currentScope() && snapshotRef.current?.operationId === ownership.operationId
       && authorityRef.current.revision === ownership.authorityRevision;
     try {
-      const payload = billingPayload(candidates, target, includeCompleted, allowContracts);
+      const payload = billingPayload(candidates, target, includeCompleted, allowContracts, billingReason, covered);
       const response = await apiService.previewTaskBilling(payload, controller.signal);
       if (isCurrent()) setInspection({ ...ownership, result: checkedBillingPreview(response, payload.ids), error: '' });
     } catch (reason) {
@@ -221,7 +225,8 @@ export function useTaskBulkBilling(params: Params) {
         fixed.length > contractCount ? `Внутренние без договора — ${fixed.length - contractCount}.` : '',
         contractCount ? contractDecision : '',
       ].filter(Boolean).join(' ');
-      const decisions = fixedTarget === 'billable' ? 'Тип: платная.' : internalDecisions;
+      const decisions = (fixedTarget === 'billable' ? 'Тип: платная.' : covered ? 'Работа уже учтена в договоре.' : internalDecisions)
+        + (billingReason.trim() ? ' Причина: ' + billingReason.trim() : '');
       const contractNotice = fixedAllowContracts
         ? ' Для договорных задач договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.'
         : '';
@@ -236,7 +241,7 @@ export function useTaskBulkBilling(params: Params) {
       }
       setInspection(null);
       setAttempted(true);
-      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts)), fixed.map((task) => task.id));
+      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts, billingReason, covered)), fixed.map((task) => task.id));
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       for (const item of excluded ?? []) {
@@ -307,6 +312,7 @@ export function useTaskBulkBilling(params: Params) {
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
       setAllowContracts(nextAllowContracts);
+      if (!nextAllowContracts) setCovered(false);
       if (change === 'includeCompleted' || change === 'includeBoth') setIncludeCompleted(true);
       setFreshRead({ ids: [...fetched.keys()], authorityRevision: revision });
       setReadErrors(failures); setRefreshRequired(fetched.size === 0);
@@ -364,7 +370,11 @@ export function useTaskBulkBilling(params: Params) {
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
       refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={!snapshot.single && params.canEdit && !params.loading && params.tasks.length > 0}
-      onTarget={(value, includeContracts) => {
+      covered={covered} billingReason={visibleSnapshot ? billingReason : ''}
+      onBillingReason={value => { if (!saving.current) { setInspection(null); setBillingReason(value); } }}
+      onTarget={(value, includeContracts, isCovered) => {
+        setCovered(isCovered);
+        if (value !== target || isCovered !== covered) setBillingReason('');
         setInspection(null);
         setTarget(value);
         setAllowContracts(includeContracts);

@@ -6,6 +6,7 @@ import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { SystemSelect } from '../ui/SystemSelect';
+import { isCaseFreeTaskGroup } from './taskBulkBilling';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
 import { getBillingPreviewReason, hasTaskBillingContract } from './taskBulkBilling';
 
@@ -19,6 +20,7 @@ type Props = {
   initialIds: number[];
   fixedSelection?: boolean;
   requireBillingPreview?: boolean;
+  allowActualInvoicesWithoutCase?: boolean;
   returningToBilling?: boolean;
   identityKey: string;
   canLink: boolean;
@@ -34,7 +36,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, requireBillingPreview, returningToBilling, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ anchor, initialIds, allowActualInvoicesWithoutCase, fixedSelection, requireBillingPreview, returningToBilling, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
@@ -68,13 +70,17 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     if (task.billingInvoiceId != null) return 'Работа уже привязана к счёту.';
     if (task.status === 'cancelled') return 'Отменённую задачу нельзя привязать к счёту.';
     if (task.billingMode === 'Fixed') return 'Работа по фиксированной сумме входит в договор.';
-    if (!task.clientCaseId) return 'Для привязки к счёту нужно дело.';
+    if (!task.clientCaseId && !isCaseFreeTaskGroup([task], allowActualInvoicesWithoutCase)) return 'Для привязки к счёту нужно дело.';
     return null;
   };
   const hasCases = selected.length > 0 && selected.every(task => Boolean(task.clientCaseId));
   const invoiceCases = new Set([invoice?.clientCaseId, ...(invoice?.clientCaseIds ?? []), ...(invoice?.clientCases ?? []).map(item => item.id)]
     .filter((id): id is number => typeof id === 'number' && id > 0));
-  const matchesInvoice = hasCases && (!invoiceCases.size || selected.every(task => invoiceCases.has(task.clientCaseId!)));
+  const caseFree = isCaseFreeTaskGroup(selected, allowActualInvoicesWithoutCase);
+  const hasScope = hasCases || caseFree;
+  const matchesInvoice = caseFree
+    ? !invoiceCases.size && invoice?.contractId === selected[0].billingContractId
+    : hasCases && (!invoiceCases.size || selected.every(task => invoiceCases.has(task.clientCaseId!)));
   const canLinkSelected = canLink && matchesInvoice && selected.every(task => !taskLinkBlock(task));
   const pageGroups = new Map<number | null, TaskJournalItem[]>();
   for (const task of tasks?.items ?? []) {
@@ -281,7 +287,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
                             <span className="block text-xs text-slate-600">№{task.id} от {dateFormatter.format(new Date(task.createdAt))}{task.billingContractNumber ? ` · Договор №${task.billingContractNumber}` : ''}</span>
                           </span>
                         </label>
-                        {restriction ? <p className="mb-2 ml-5 text-xs text-amber-800">{restriction}
+                        {restriction || (fixedSelection && !caseId) ? <p className="mb-2 ml-5 text-xs text-amber-800">{restriction}
                           {fixedSelection ? <a className="ml-1 font-medium underline" href={`/tasks/${task.id}`}
                             target="_blank" rel="noopener noreferrer">Открыть задачу</a> : null}
                         </p> : null}
@@ -341,11 +347,17 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
                 {invoice.lineItems.map((item, index) => <li key={item.id ?? index}>{item.name} · {item.quantity} {item.unit}</li>)}
               </ol> : <p className="whitespace-pre-wrap">{invoice.description || 'У счёта нет описания или позиций.'}</p>}
             </div> : null}
-            {selected.length > 0 && !hasCases && (canLink || canCreate) ? (
+            {selected.length > 0 && !hasScope && (canLink || canCreate) ? (
               <p className="text-sm text-slate-600">Для подготовки или привязки счёта выберите задачи с делом.</p>
             ) : null}
-            {selected.length > 0 && !hasCases && canEdit ? (
+            {selected.length > 0 && !hasScope && canEdit ? (
               <p className="text-sm text-slate-600">Смену учёта можно проверить без дела через «Изменить учёт выбранных задач».</p>
+            ) : null}
+            {caseFree ? (
+              <p className="text-sm text-slate-600">Без дела можно выставить счёт по одному действующему договору с оплатой по факту. Для привязки выберите счёт без дела по этому же договору.</p>
+            ) : null}
+            {caseFree && invoice && !matchesInvoice ? (
+              <p className="text-sm text-amber-800">У выбранного счёта другой договор или указано дело. Проверьте состав счёта.</p>
             ) : null}
             {selected.length > 0 && invoice && hasCases && !matchesInvoice ? (
               <p className="text-sm text-amber-800">Выбранный счёт относится к другому делу. Проверьте состав и выберите счёт по делу задачи.</p>
@@ -360,7 +372,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
           {canLink ? <button type="button" className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-50"
             disabled={busy || !invoice || !canLinkSelected || Boolean(writeError)} onClick={() => void linkSelected()}>Привязать к счёту</button> : null}
           {canCreate ? <button type="button" className="rounded bg-blue-700 px-3 py-1.5 text-white disabled:opacity-50"
-            disabled={busy || !hasCases} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
+            disabled={busy || !hasScope} onClick={() => onCreate(selected)}>Подготовить новый счёт</button> : null}
           {canEdit ? <button type="button" className="rounded border px-3 py-1.5 disabled:opacity-50" disabled={busy || selected.length === 0} onClick={bulk.begin}>Изменить учёт выбранных задач</button> : null}
         </div>
       </div>

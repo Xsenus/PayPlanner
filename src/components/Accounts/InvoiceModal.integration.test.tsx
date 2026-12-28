@@ -903,6 +903,40 @@ describe('InvoiceModal integration', () => {
       expect(pinInvoice.take(actor)).toBeNull();
       expect(current.onSubmit).not.toHaveBeenCalled();
     });
+    it.each(['client', 'company'] as const)('keeps the task contract without a case for a %s even when a newer contract exists', async (owner) => {
+      const current = referenceProps();
+      const company = owner === 'company';
+      const clientId = company ? null : 1;
+      const legalEntityId = company ? 12 : null;
+      vi.mocked(apiService.getContracts).mockResolvedValueOnce(createPagedResult([
+        { id: 78, number: 'CT-078', date: '2026-04-17' } as Contract,
+        { id: 77, number: 'CT-077', date: '2026-04-15' } as Contract,
+      ]));
+      vi.mocked(apiService.getCases).mockResolvedValue([
+        { id: 440, clientId, legalEntityId, title: 'Другое дело', status: 'Open', createdAt: '2026-04-10' } as ClientCase,
+      ]);
+      const resumeDraft: InvoiceEditorDraftState = {
+        mode: 'create', presentation: 'modal', pageViewMode: false,
+        form: {
+          number: 'СЧ-77', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Income',
+          status: 'Pending', workflowStatus: 'Draft', clientId: String(clientId ?? ''), legalEntityId: String(legalEntityId ?? ''),
+          expenseClientId: '', expenseLegalEntityId: '', contractId: '77', clientCaseReference: '', description: 'Оплата работ',
+          isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [],
+        },
+        lineItems: [{ id: 'billing-task-42', name: 'Работа', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' }],
+        selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42],
+      };
+      render(<InvoiceModal {...current} clients={[createTestClient(1, 'Клиент счёта')]}
+        legalEntities={[{ id: 12, shortName: 'Организация' } as LegalEntitySummary]} resumeDraft={resumeDraft} />);
+      const ownerFilter = expect.objectContaining(company ? { legalEntityId: 12 } : { clientId: 1 });
+      await screen.findAllByText(/CT-077/);
+      expect(apiService.getContracts).toHaveBeenCalledWith(ownerFilter);
+      expect(apiService.getCases).toHaveBeenCalledWith(ownerFilter);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        clientId, legalEntityId, contractId: 77, clientCaseId: null, clientCaseIds: [], billingTaskIds: [42],
+      })));
+    });
     it('restores a matching bridge draft once and does not carry it into another login', async () => {
       const current = props(); const resumeDraft: InvoiceEditorDraftState = { mode: 'edit', presentation: 'modal', invoiceId: 91, pageViewMode: false,
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',

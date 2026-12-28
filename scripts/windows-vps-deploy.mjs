@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, correctionMigrations, createPlan, fileHash, isAndreyInstalledRevision,
-  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, validateReviewedBaseline,
+  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, release1007InstalledRevision, validateReviewedBaseline,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
   release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
@@ -53,6 +53,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.1000-installed.json',
   'deployment-baseline-1.14.1001-installed.json',
   'deployment-baseline-1.14.1002-installed.json',
+  'deployment-baseline-1.14.1007-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
@@ -364,7 +365,8 @@ export async function deploy(config, options = {}) {
           prepared.plan.expectedMigration?.endsWith('+20261203153001_AddTaskObserverSubscriptionsPostgres')) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
-      const correctionsInstalled = [release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision].includes(prepared.plan.previousRevision);
+      const correctionsInstalled = [release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision,
+        release1007InstalledRevision].includes(prepared.plan.previousRevision);
       const securityInstalled = correctionsInstalled || [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
         release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
@@ -375,34 +377,26 @@ export async function deploy(config, options = {}) {
       const corrections = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-corrections.json')));
       const installed = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1000-installed.json')));
       const paidCase = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1001-installed.json')));
-      const latest = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1002-installed.json')));
-      if (prepared.plan.previousRevision === release1002InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === latest.expectedReleaseCatalogSha256) {
-        assert.equal(prepared.plan.previousRevision, release1002InstalledRevision, '1.14.1007 requires installed 1.14.1002');
-        assert.equal(latest.previousRevision, release1002InstalledRevision);
-        validateReviewedBaseline(latest, config.root);
-        for (const [field, value] of Object.entries(latest)) {
-          assert.deepEqual(prepared.plan[field], value, 'Installed 1.14.1002 plan differs: ' + field);
+      const workflows = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1002-installed.json')));
+      const journal = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1007-installed.json')));
+      const addInstalledCorrections = (baseline, revision, version, message) => {
+        assert.equal(prepared.plan.previousRevision, revision, message);
+        assert.equal(baseline.previousRevision, revision);
+        validateReviewedBaseline(baseline, config.root);
+        for (const [field, value] of Object.entries(baseline)) {
+          assert.deepEqual(prepared.plan[field], value, 'Installed ' + version + ' plan differs: ' + field);
         }
         controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
           'deploy-corrections-review.json', 'deploy-corrections-delta.json');
+      };
+      if (prepared.plan.previousRevision === release1007InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === journal.expectedReleaseCatalogSha256) {
+        addInstalledCorrections(journal, release1007InstalledRevision, '1.14.1007', '1.14.1008 requires installed 1.14.1007');
+      } else if (prepared.plan.previousRevision === release1002InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === workflows.expectedReleaseCatalogSha256) {
+        addInstalledCorrections(workflows, release1002InstalledRevision, '1.14.1002', '1.14.1007 requires installed 1.14.1002');
       } else if (prepared.plan.previousRevision === release1001InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === paidCase.expectedReleaseCatalogSha256) {
-        assert.equal(prepared.plan.previousRevision, release1001InstalledRevision, '1.14.1002 requires latest 1.14.1001');
-        assert.equal(paidCase.previousRevision, release1001InstalledRevision);
-        validateReviewedBaseline(paidCase, config.root);
-        for (const [field, value] of Object.entries(paidCase)) {
-          assert.deepEqual(prepared.plan[field], value, 'Installed 1.14.1001 plan differs: ' + field);
-        }
-        controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
-          'deploy-corrections-review.json', 'deploy-corrections-delta.json');
+        addInstalledCorrections(paidCase, release1001InstalledRevision, '1.14.1001', '1.14.1002 requires latest 1.14.1001');
       } else if (correctionsInstalled || prepared.plan.expectedReleaseCatalogSha256 === installed.expectedReleaseCatalogSha256) {
-        assert.equal(prepared.plan.previousRevision, release1000InstalledRevision, '1.14.1001 requires installed 1.14.1000');
-        assert.equal(installed.previousRevision, release1000InstalledRevision);
-        validateReviewedBaseline(installed, config.root);
-        for (const [field, value] of Object.entries(installed)) {
-          assert.deepEqual(prepared.plan[field], value, 'Installed 1.14.1000 plan differs: ' + field);
-        }
-        controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
-          'deploy-corrections-review.json', 'deploy-corrections-delta.json');
+        addInstalledCorrections(installed, release1000InstalledRevision, '1.14.1000', '1.14.1001 requires installed 1.14.1000');
       } else if (prepared.plan.expectedReleaseCatalogSha256 === corrections.expectedReleaseCatalogSha256 ||
           prepared.plan.expectedMigration === correctionMigrations) {
         assert.equal(prepared.plan.previousRevision, release996InstalledRevision, 'Corrections require installed 1.14.996');

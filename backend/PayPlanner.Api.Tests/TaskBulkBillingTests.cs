@@ -315,6 +315,9 @@ public sealed class TaskBulkBillingTests
         var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
             (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
         Assert.Equal(canViewAccounts ? "financialHistory" : "reviewRequired", Assert.Single(preview.Items).ContractBlock);
+        Assert.Equal(contract.Id, preview.Items.Single().ReviewContractId);
+        Assert.Equal(canViewAccounts ? "SYNTHETIC-VISIBLE-INVOICE" : null, preview.Items.Single().ReviewInvoiceNumber);
+        Assert.Equal(canViewAccounts, preview.Items.Single().ReviewInvoiceId.HasValue);
         var result = await fixture.ApplyAsync(request);
         Assert.Equal("contractual", Assert.Single(result.Items).Reason);
         Assert.Equal(canViewAccounts ? "financialHistory" : "reviewRequired", Assert.Single(result.Items).ContractBlock);
@@ -1569,6 +1572,104 @@ public sealed class TaskBulkBillingTests
 
     private static string? Token(DateTime? value) => value.HasValue
         ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture) : null;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FirstLinkEstablishesWhetherAnInvoiceContainsCaseFreeTasks(bool caseFreeFirst)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var without = fixture.AddTask("done");
+        without.ClientCaseId = null;
+        var withCase = fixture.AddTask();
+        var contract = await fixture.AttachContractAsync(without, ContractBillingMode.Actual);
+        (await fixture.Db.Contracts.SingleAsync(c => c.Id == contract.Id)).Status = ContractStatus.Concluded;
+        var invoice = new Payment
+        {
+            ClientId = without.ClientId,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Account = "SYNTHETIC-CASE-FREE",
+            Amount = 350m
+        };
+        fixture.Db.Payments.Add(invoice);
+        await fixture.SaveAsync();
+
+        var first = caseFreeFirst ? without : withCase;
+        var other = caseFreeFirst ? withCase : without;
+        var request = new LinkTaskBillingInvoiceRequest { InvoiceId = invoice.Id, ConfirmedIncludedInInvoice = true };
+        Assert.IsType<OkObjectResult>((await fixture.Controller().LinkTaskBillingInvoice(first.Id, request, CancellationToken.None)).Result);
+        fixture.Db.ChangeTracker.Clear();
+        var candidates = await fixture.Controller().GetTaskBillingInvoices(other.Id, null, CancellationToken.None);
+        Assert.Empty(Assert.IsAssignableFrom<IEnumerable<TaskBillingInvoiceOptionDto>>(Assert.IsType<OkObjectResult>(candidates.Result).Value));
+        Assert.IsType<BadRequestObjectResult>((await fixture.Controller().LinkTaskBillingInvoice(other.Id, request, CancellationToken.None)).Result);
+        var stored = await fixture.Db.TaskJournalItems.AsNoTracking().ToDictionaryAsync(t => t.Id);
+        Assert.Equal(invoice.Id, stored[first.Id].BillingInvoiceId);
+        Assert.Null(stored[other.Id].BillingInvoiceId);
+        Assert.Null(stored[without.Id].ClientCaseId);
+        Assert.Equal(350m, (await fixture.Db.Payments.AsNoTracking().SingleAsync()).Amount);
+    }
+
+    [Fact]
+    public async Task CoveredWorkRequiresAReasonAndLeavesOneHistoryRecordOnlyForContractTasks()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = fixture.AddTask("done");
+        task.ClientCaseId = null;
+        var other = fixture.AddTask();
+        var contract = await fixture.AttachContractAsync(task, ContractBillingMode.Actual);
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+        var request = await fixture.RequestAsync([task.Id, other.Id]);
+        request.CoveredByContract = request.AllowContractClassification = request.IncludeCompleted = true;
+        request.BillingReason = "  ";
+        Assert.IsType<BadRequestObjectResult>((await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result);
+        request.BillingReason = "Включено в обслуживание";
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal("eligible", preview.Items.Single(row => row.Id == task.Id).Outcome);
+        Assert.Equal("skipped", preview.Items.Single(row => row.Id == other.Id).Outcome);
+        Assert.Empty(await fixture.Db.TaskJournalComments.ToArrayAsync());
+        Assert.Equal(1, (await fixture.ApplyAsync(request)).Updated);
+        Assert.Equal(1, (await fixture.ApplyAsync(request)).Unchanged);
+        var saved = await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Null(saved.ClientCaseId);
+        Assert.Equal(contract.Id, saved.BillingContractId);
+        Assert.Equal(TaskClientBillingClassification.Internal, saved.ClientBillingClassification);
+        Assert.Contains(request.BillingReason, (await fixture.Db.TaskJournalComments.AsNoTracking().SingleAsync()).Text);
+        Assert.Empty(await fixture.Db.Payments.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task BulkBinding_AllowsFirstCaseOfSameOwnerOnlyKeepingOriginalContract()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = fixture.AddTask();
+        var first = task.ClientCaseId;
+        task.ClientCaseId = null;
+        var contract = await fixture.AttachContractAsync(task, ContractBillingMode.Actual);
+        (await fixture.Db.Contracts.SingleAsync(c => c.Id == contract.Id)).Status = ContractStatus.Concluded;
+        var other = new ClientCase { Title = "Another case", ClientId = task.ClientId };
+        fixture.Db.ClientCases.Add(other);
+        await fixture.SaveAsync();
+        async Task<ActionResult<object>> Bind(int? id)
+        {
+            var request = await fixture.RequestAsync([task.Id]);
+            request.BillingClassification = null;
+            request.ClientId = task.ClientId;
+            request.ClientCaseId = id;
+            return await fixture.Controller(true).BulkUpdateTasks(request, CancellationToken.None);
+        }
+        Assert.IsType<OkObjectResult>((await Bind(first)).Result);
+        fixture.Db.ChangeTracker.Clear();
+        Assert.IsType<BadRequestObjectResult>((await Bind(other.Id)).Result);
+        var saved = await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(first, saved.ClientCaseId);
+        Assert.Equal(contract.Id, saved.BillingContractId);
+        Assert.Equal(ContractBillingMode.Actual, saved.BillingModeSnapshot);
+        Assert.Equal(TaskClientBillingClassification.Billable, saved.ClientBillingClassification);
+        Assert.Empty(await fixture.Db.Payments.ToArrayAsync());
+    }
 
     private sealed class Fixture(PaymentContext db, int userId, int otherUserId, int clientId, int caseId) : IAsyncDisposable
     {

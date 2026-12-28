@@ -17,7 +17,7 @@ import { submitTaskFileUpload, TaskFileUploadWaitingError } from '../../services
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
-import { hasTaskBillingContract } from './taskBulkBilling';
+import { hasTaskBillingContract, isCaseFreeTaskGroup } from './taskBulkBilling';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   AlarmClock,
@@ -5722,7 +5722,7 @@ export function TaskJournal({
       return false;
     }
 
-    if (selection.some(task => !task.clientCaseId)) {
+    if (selection.some(task => !task.clientCaseId) && !isCaseFreeTaskGroup(selection, taskSettings.allowActualInvoicesWithoutCase)) {
       toast.error('Для подготовки счёта выберите задачи с делом.', 'Платные задачи');
       return false;
     }
@@ -5758,7 +5758,7 @@ export function TaskJournal({
         expenseClientId: '',
         expenseLegalEntityId: '',
         contractId: contractIds.length === 1 ? contractIds[0] : '',
-        clientCaseReference: caseIds.length === 1 ? `Дело: ${first.clientCaseTitle || first.objectName}` : `${caseIds.length} дел(а) по платным задачам`,
+        clientCaseReference: caseIds.length === 0 ? '' : caseIds.length === 1 ? `Дело: ${first.clientCaseTitle || first.objectName}` : `${caseIds.length} дел(а) по платным задачам`,
         description: buildPaidTasksInvoiceDescription(selection),
         isNotForAccounting: false,
         actReference: '',
@@ -7733,6 +7733,7 @@ export function TaskJournal({
         ) : null}
         {activeReconciliation ? (
           <TaskBillingReconciliation
+            allowActualInvoicesWithoutCase={taskSettings.allowActualInvoicesWithoutCase}
             anchor={activeReconciliation.anchor}
             initialIds={activeReconciliation.initialIds}
             fixedSelection={activeReconciliation.fixedSelection}
@@ -10076,6 +10077,8 @@ function TaskBillingEditDialog({
   const [task] = useState(() => ({ ...initialTask }));
   const hasContractContext = hasTaskBillingContract(task);
   const [preserveContractConfirmed, setPreserveContractConfirmed] = useState(false);
+  const [coveredByContract, setCoveredByContract] = useState(false);
+  const [billingReason, setBillingReason] = useState('');
   const contractModeAllowed = taskSettings.contractTaskBillingMode === 'allowFutureClassification';
   const mounted = useRef(false);
   const savingRef = useRef(false);
@@ -10143,7 +10146,7 @@ function TaskBillingEditDialog({
   };
 
   const saveClassification = async () => {
-    if (savingRef.current || !currentScope() || isInvoiced
+    if (savingRef.current || !currentScope() || isInvoiced || (coveredByContract && !billingReason.trim())
       || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed))) return;
     savingRef.current = true;
     setSaving(true);
@@ -10161,7 +10164,8 @@ function TaskBillingEditDialog({
       const updated = await apiService.updateTaskBillingClassification(
         task.id, classification, hasContractContext ? task.billingContractId ?? null
           : classification === 'billable' && contractId ? Number(contractId) : null,
-        { expectedUpdatedAt: task.updatedAt ?? null, ...(hasContractContext ? { allowContractClassification: true } : {}) },
+        { expectedUpdatedAt: task.updatedAt ?? null, ...(hasContractContext ? { allowContractClassification: true } : {}),
+          ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}), ...(coveredByContract ? { coveredByContract } : {}) },
       );
       if (!currentScope()) return;
       await onUpdated(updated);
@@ -10214,10 +10218,21 @@ function TaskBillingEditDialog({
         ) : (
           <section className="space-y-2 rounded-xl border border-slate-200 p-3">
             <div className="text-sm font-semibold text-slate-800">Изменить тип оплаты</div>
-            <SystemSelect aria-label="Тип оплаты задачи" value={classification} onChange={(event) => setClassification(event.target.value as 'billable' | 'internal')} className="form-input w-full">
+            <SystemSelect aria-label="Тип оплаты задачи" value={coveredByContract ? 'covered' : classification} disabled={saving || !canEdit}
+              onChange={(event) => {
+                setCoveredByContract(event.target.value === 'covered');
+                setClassification(event.target.value === 'billable' ? 'billable' : 'internal');
+                setBillingReason('');
+                setPreserveContractConfirmed(false);
+              }} className="form-input w-full">
               <option value="internal">{hasContractContext ? 'Неоплачиваемая по договору' : 'Неоплачиваемая / внутренняя'}</option>
+              {hasContractContext ? <option value="covered" disabled={!contractModeAllowed}>Работа уже учтена в договоре</option> : null}
               <option value="billable" disabled={!task.clientCaseId}>Платная</option>
             </SystemSelect>
+            {classification === 'internal' ? <label className="block text-sm">Причина для истории задачи{coveredByContract ? ' (обязательно)' : ' (по желанию)'}
+              <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-blue-600" disabled={saving || !canEdit} maxLength={300} value={billingReason}
+                required={coveredByContract} onChange={event => setBillingReason(event.target.value)} />
+            </label> : null}
             {hasContractContext ? <div className="space-y-2 text-xs text-slate-700">
               <p>Договор №{task.billingContractNumber || task.billingContractId || 'не определён'} · {task.billingMode === 'Fixed' ? 'фиксированная оплата' : task.billingMode === 'Actual' ? 'по факту' : 'режим требует проверки'}. Договор, его сумма и прошлые начисления сохраняются. Фиксированная оплата не становится отдельным счётом.</p>
               {contractModeAllowed ? <label className="flex items-start gap-2"><input type="checkbox" checked={preserveContractConfirmed} disabled={saving || !canEdit} onChange={(event) => setPreserveContractConfirmed(event.target.checked)} />Подтверждаю смену только будущего учёта без изменения договора и его суммы</label>
@@ -10235,12 +10250,17 @@ function TaskBillingEditDialog({
                 {task.clientBillingClassification !== 'internal' ? ' Без дела можно выбрать «Неоплачиваемая / внутренняя» и нажать «Сохранить тип оплаты».' : ''}
               </p>
             ) : null}
-            <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
+            <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (coveredByContract && !billingReason.trim()) || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
           </section>
         )}
         {task.billingStatus === 'unbilled' ? (
           <section className="space-y-2 rounded-xl border border-slate-200 p-3">
             <div className="text-sm font-semibold text-slate-800">Привязать ранее выставленный счёт</div>
+            {!task.clientCaseId ? <p className="text-xs text-slate-700">
+              {isCaseFreeTaskGroup([task], taskSettings.allowActualInvoicesWithoutCase)
+                ? 'Подойдёт счёт без дела по тому же действующему договору с оплатой по факту.'
+                : 'Для привязки нужен счёт по делу. Проверьте настройки журнала и договор задачи.'}
+            </p> : null}
             <p className="text-xs text-slate-600">Привязка помечает задачу как учтённую, но не меняет сумму или услуги в счёте. Убедитесь, что работа уже входит в выбранный счёт.</p>
             <div className="flex gap-2">
               <input aria-label="Номер счёта" value={invoiceSearch} onChange={(event) => setInvoiceSearch(event.target.value)} className="form-input min-w-0 flex-1" placeholder="Номер счёта" />

@@ -84,6 +84,8 @@ public class BulkUpdateTaskJournalItemsRequest
     public string? BillingClassification { get; set; }
     public bool IncludeCompleted { get; set; }
     public bool AllowContractClassification { get; set; }
+    public string? BillingReason { get; set; }
+    public bool CoveredByContract { get; set; }
     public Dictionary<int, string?>? ExpectedUpdatedAtById { get; set; }
 
     internal bool HasClientBinding => ClientId.HasValue || LegalEntityId.HasValue
@@ -107,6 +109,8 @@ public sealed class UpdateTaskBillingClassificationRequest
     public int? BillingContractId { get; set; }
     public bool HasExpectedUpdatedAt { get; set; }
     public bool AllowContractClassification { get; set; }
+    public string? BillingReason { get; set; }
+    public bool CoveredByContract { get; set; }
     public string? ExpectedUpdatedAt { get; set; }
 }
 

@@ -692,7 +692,7 @@ describe('TaskJournal', () => {
     expect(await reconciliation.findByText('Состав счёта №1980')).toBeTruthy();
     expect(link()).toHaveProperty('disabled', !linkTask);
     if (!linkTask) {
-      expect(reconciliation.getByText('Для привязки к счёту нужно дело.')).toBeTruthy();
+      expect(reconciliation.getByText(/У выбранного счёта другой договор или указано дело/)).toBeTruthy();
       expect(reconciliation.getByRole('link', { name: 'Открыть задачу' }).getAttribute('href')).toBe('/tasks/411');
     }
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
@@ -931,6 +931,59 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
   });
 
+  it('requires a reason and rechecks the selection after editing a covered-work decision', async () => {
+    const task = createTask({ id: 614, title: 'Услуги по договору', clientCaseId: null, billingContractId: 51,
+      billingStatus: 'unbilled', billingMode: 'Actual', clientBillingClassification: 'billable' });
+    apiMock.previewTaskBilling.mockResolvedValue({ requested: 1, items: [{ id: task.id, outcome: 'eligible' }] });
+    await renderJournal([task], { billingAnalysisMode: true, initialBillingFilter: 'unbilled',
+      settings: { contractTaskBillingMode: 'allowFutureClassification' } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    const wizard = within(await screen.findByRole('dialog', { name: 'Массовая смена учёта задач' }));
+    fireEvent.click(wizard.getByRole('combobox', { name: /^Новый тип учёта выбранных задач/ }));
+    const option = await screen.findByRole('option', { name: 'Работа уже учтена в договоре' });
+    await waitFor(() => expect(option).toHaveProperty('disabled', false));
+    fireEvent.click(option);
+    const inspect = wizard.getByRole('button', { name: 'Проверить без изменения' });
+    expect(inspect).toHaveProperty('disabled', true);
+    const input = wizard.getByRole('textbox', { name: /Причина для истории/ });
+    fireEvent.change(input, { target: { value: ' По договору ' } });
+    fireEvent.click(inspect);
+    await wizard.findByText('Можно перевести → «Неоплачиваемая по договору».');
+    expect(apiMock.previewTaskBilling).toHaveBeenCalledWith(expect.objectContaining({
+      ids: [614], coveredByContract: true, allowContractClassification: true, billingReason: 'По договору',
+    }), expect.anything());
+    const apply = wizard.getByRole('button', { name: 'Изменить учёт' });
+    expect(apply).toHaveProperty('disabled', false);
+    fireEvent.change(input, { target: { value: 'После дополнительной сверки' } });
+    expect(apply).toHaveProperty('disabled', true);
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('prepares an actual contract invoice without inventing a case and rejects an unrelated invoice', async () => {
+    const task = createTask({ id: 613, title: 'Работа без дела по факту', clientCaseId: null, clientCaseTitle: undefined,
+      billingStatus: 'unbilled', clientBillingClassification: 'billable', billingContractId: 51, billingMode: 'Actual' });
+    const invoice = { id: 619, number: 'TEST-619', date: '2026-11-01', amount: 1000, type: 'Income', status: 'Pending',
+      clientId: task.clientId, contractId: 52, billingReconciliationUpdatedAt: task.updatedAt };
+    apiMock.getInvoices.mockResolvedValue({ items: [invoice], total: 1 });
+    apiMock.getInvoice.mockResolvedValue(invoice);
+    const onCreateInvoiceDraft = vi.fn();
+    await renderJournal([task], { billingAnalysisMode: true, initialBillingFilter: 'unbilled', onCreateInvoiceDraft });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const review = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    await review.findByText(/Без дела можно выставить счёт/);
+    fireEvent.click(review.getByRole('combobox', { name: /^Счёт для сверки/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /TEST-619/ }));
+    await review.findByText('Состав счёта №TEST-619');
+    expect(review.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+    fireEvent.click(review.getByRole('button', { name: 'Подготовить новый счёт' }));
+    expect(onCreateInvoiceDraft).toHaveBeenCalledTimes(1);
+    expect(onCreateInvoiceDraft.mock.calls[0][0]).toMatchObject({
+      form: { contractId: '51', clientCaseReference: '' }, selectedClientCaseIds: [], billingTaskIds: [613],
+    });
+  });
+
   it.each([false, true])('changes only the selected task without a case from client reconciliation (contract: %s)', async (contractual) => {
     const task = createTask({ id: 611, title: 'Выбранная работа без дела', clientCaseId: undefined, clientCaseTitle: undefined,
       billingStatus: 'unbilled', clientBillingClassification: 'billable', ...(contractual ? { billingContractId: 51, billingMode: 'Actual' } : {}),
@@ -952,7 +1005,7 @@ describe('TaskJournal', () => {
     });
     const onCreateInvoiceDraft = vi.fn();
     await renderJournal(tasks, { billingAnalysisMode: true, initialBillingFilter: 'unbilled', onCreateInvoiceDraft,
-      settings: { contractTaskBillingMode: 'allowFutureClassification' },
+      settings: { contractTaskBillingMode: 'allowFutureClassification', allowActualInvoicesWithoutCase: false },
     });
     fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
     fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
