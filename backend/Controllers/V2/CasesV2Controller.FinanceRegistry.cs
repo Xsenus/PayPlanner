@@ -18,13 +18,15 @@ public partial class CasesV2Controller
     private Task<BankStatementImportAccessContext?> ResolveCaseMoneyAccessAsync(CancellationToken ct)
         => _caseMoneyAccess ??= BankStatementImportAccess.ResolveAsync(_db, User, ct);
 
+    private static bool HasCompleteCasePaymentVisibility(BankStatementImportAccessContext access)
+        => access.Visibility.SeesAll && access.OwnCompanyIds.Length == access.AllowedCompanyIds.Length;
+
     private sealed record CaseFinanceSnapshot(
         ClientCase Case, BankStatementImportAccessContext Access, bool CompleteContractVisibility,
         List<Payment> Payments, IReadOnlyList<CaseFinancePayment> Balances, decimal IncomeReduction,
         Dictionary<int, Contract> Contracts)
     {
-        public bool CompletePaymentVisibility => Access.Visibility.SeesAll
-            && Access.OwnCompanyIds.Length == Access.AllowedCompanyIds.Length;
+        public bool CompletePaymentVisibility => HasCompleteCasePaymentVisibility(Access);
     }
 
     // Both views start with the same case, seller grants, payment scope and reversal calculations.

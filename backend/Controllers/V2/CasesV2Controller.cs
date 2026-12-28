@@ -11719,8 +11719,7 @@ public partial class CasesV2Controller : ControllerBase
 
         foreach (var clientCase in cases)
         {
-            clientCase.HasCompletePaymentVisibility = paymentsVisibility.SeesAll
-                && access.OwnCompanyIds.Length == access.AllowedCompanyIds.Length;
+            clientCase.HasCompletePaymentVisibility = HasCompleteCasePaymentVisibility(access);
         }
 
         var caseIds = cases

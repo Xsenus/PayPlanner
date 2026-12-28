@@ -29,12 +29,44 @@ public partial class CasesV2Controller
             {
                 header.Id,
                 InvoiceId = header.InvoiceId!.Value,
+                Parent = new Payment
+                {
+                    Id = header.Id,
+                    Account = header.Account,
+                    LegacyAccountNumber = header.LegacyAccountNumber,
+                    AccountDate = header.AccountDate,
+                    LegacyAccountDate = header.LegacyAccountDate,
+                    Date = header.Date,
+                    SellerCompanyId = header.SellerCompanyId,
+                    Description = header.Description,
+                    Type = header.Type,
+                    Amount = header.Amount,
+                },
                 // A receipt belongs to the entire invoice. An instalment shared with
                 // another case does not authorize attributing the entire amount here.
                 Shared = _db.Payments.Any(p => p.InvoiceId == header.InvoiceId && p.Status != PaymentStatus.Cancelled
                     && (p.ClientCaseId.HasValue && p.ClientCaseId != caseId
                         || p.InvoiceClientCases.Any(link => link.ClientCaseId != caseId)))
             }).ToListAsync(ct);
+        // A case may be linked only through its instalments. Show the authorized
+        // parent once, without contributing its face value to the case balance.
+        var linked = payments.Select(payment => payment.Id).ToHashSet();
+        foreach (var header in caseHeaders.Where(h => !linked.Contains(h.Id)))
+        {
+            var parent = header.Parent;
+            if (!Enum.IsDefined(parent.Type))
+            {
+                limited = true;
+                continue;
+            }
+            rows.Add(new($"invoice:{parent.Id}", "invoice", parent.Id, parent.SellerCompanyId ?? 0,
+                FinanceDay(parent.LegacyAccountDate ?? parent.AccountDate ?? parent.Date), ResolveFinanceInvoiceNumber(parent),
+                RegistryTitle(parent.Description, "Счёт"), "В составе графика", parent.Type.ToString(), parent.Amount)
+            {
+                LinkedInvoiceId = header.InvoiceId,
+                RelatedPaymentId = parent.Id,
+            });
+        }
         var exclusiveHeaders = caseHeaders.Where(h => !h.Shared).Select(h => h.Id).ToArray();
         var exclusiveInvoices = caseHeaders.Where(h => !h.Shared).Select(h => h.InvoiceId).Distinct().ToArray();
         limited |= exclusiveInvoices.Length != invoiceIds.Length;

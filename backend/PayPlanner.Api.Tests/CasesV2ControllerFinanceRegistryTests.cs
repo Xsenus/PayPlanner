@@ -422,6 +422,91 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task GetFinanceRegistry_BranchInstalmentReplacesLegacyHeaderInSummaryAndRegister()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedRegistryCaseAsync(db);
+        var branch = new CompanyBranch { LegalEntityId = seed.First.Id, Name = "First office" };
+        db.Add(branch);
+        await db.SaveChangesAsync();
+        var header = RegistryInvoice(seed, seed.First.Id, 80m, 0m);
+        header.Invoice = null;
+        var instalment = RegistryPayment(seed, null, 50m, 20m, "Платёж филиала");
+        instalment.SellerBranchId = branch.Id;
+        instalment.Account = header.Account;
+        instalment.AccountDate = header.AccountDate;
+        db.AddRange(header, instalment);
+        await db.SaveChangesAsync();
+
+        var detail = Assert.IsType<ClientCase>(Assert.IsType<OkObjectResult>(
+            await CreateController(db, seed.Actor).GetById(seed.Case.Id, default)).Value);
+        var company = Assert.Single((await ReadRegistryAsync(db, seed)).Totals);
+        Assert.Equal(seed.First.Id, company.CompanyId);
+        Assert.Equal(50m, company.Income.Accrued);
+        Assert.Equal(company.Income.Accrued, detail.IncomeTotal);
+        Assert.Equal(20m, detail.IncomePaid);
+        Assert.Equal(30m, detail.IncomeOutstanding);
+    }
+
+    [Fact]
+    public async Task GetFinanceRegistry_ShowsParentOnceThroughInstalmentsWithoutCountingItsFaceValue()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedRegistryCaseAsync(db);
+        var seller = seed.First.Id;
+        var header = RegistryInvoice(seed, seller, 100m, 20m);
+        header.ClientCase = null;
+        var first = RegistryPayment(seed, seller, 35m, 20m, "Первая часть");
+        var second = RegistryPayment(seed, seller, 15m, 0m, "Вторая часть");
+        first.Invoice = second.Invoice = header.Invoice;
+        db.AddRange(header, first, second);
+        await db.SaveChangesAsync();
+
+        var full = await ReadRegistryAsync(db, seed);
+        var income = Assert.Single(full.Totals).Income;
+        Assert.Equal(50m, income.Accrued);
+        Assert.Equal(20m, income.Paid);
+        Assert.Equal(30m, income.Outstanding);
+        var invoices = new RegistryQuery { Kind = "invoice" };
+        var filtered = await ReadRegistryAsync(db, seed, invoices);
+        var row = Assert.Single(filtered.Items);
+        Assert.Equal(header.Id, row.DocumentId);
+        Assert.Equal(header.Account, row.Number);
+        Assert.Equal(100m, row.Amount);
+        Assert.Null(row.Paid);
+        Assert.Null(row.Outstanding);
+        Assert.Empty(filtered.Totals); // A document without a posting creates no reconciliation group.
+        var workbook = await ReadFinanceWorkbookAsync(db, seed, invoices);
+        Assert.Equal(row.Key, FinanceCell(Assert.Single(workbook.Registry.Rows), "M")!.Value);
+
+        await GrantSectionPermissionAsync(db, seed.Actor, RolePermissionCatalog.Accounts, canView: false);
+        Assert.Empty((await ReadRegistryAsync(db, seed, invoices)).Items);
+    }
+
+    [Fact]
+    public async Task GetFinanceRegistry_ReportsLabelPartialAmountsWhenAllUsersButOnlyOneSellerIsVisible()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedRegistryCaseAsync(db);
+        await GrantSectionPermissionAsync(db, seed.Actor, RolePermissionCatalog.Cases);
+        await db.UserCompanyAccesses.Where(x => x.UserId == seed.Actor.Id && x.LegalEntityId == seed.Second.Id).ExecuteDeleteAsync();
+        db.Payments.AddRange(RegistryPayment(seed, seed.First.Id, 10m, 5m, "Доступно"),
+            RegistryPayment(seed, seed.Second.Id, 999m, 999m, "Скрыто"));
+        await db.SaveChangesAsync();
+        var pdf = new FakeInvoiceDocumentPdfService("pdf");
+        using var server = CourtSearchServer(db, seed.Actor, new CourtSearchProvider(() => Task.CompletedTask), pdf);
+        using var client = server.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Court-Search-User", seed.Actor.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (var route in new[] { "export.csv", "export.xls", "print", "print?printColumns=incomePaid", "export.pdf" })
+        {
+            var content = await client.GetStringAsync("/api/v2/cases/" + route);
+            var report = route == "export.pdf" ? pdf.LastHtml : content;
+            Assert.Contains("Оплачено (доступные платежи)", report);
+            if (route != "export.csv") Assert.Contains("могут быть неполными", report);
+        }
+    }
+
+    [Fact]
     public async Task GetFinanceRegistry_DoesNotMergeSameNumberLegacyInvoiceAcrossSellers()
     {
         await using var db = await CreateContextAsync();

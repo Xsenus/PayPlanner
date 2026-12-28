@@ -86,6 +86,15 @@ public partial class CasesV2Controller
         return report with { Query = report.Query!.Where(item => ids.Contains(item.Id)) };
     }
 
+    private enum RegistryFinanceAccess { None, Partial, Complete }
+
+    private async Task<RegistryFinanceAccess> ResolveRegistryFinanceAccessAsync(DataVisibilityAccess? visibility, CancellationToken ct)
+    {
+        if (visibility is null || await ResolveCaseMoneyAccessAsync(ct) is not { } access)
+            return RegistryFinanceAccess.None;
+        return HasCompleteCasePaymentVisibility(access) ? RegistryFinanceAccess.Complete : RegistryFinanceAccess.Partial;
+    }
+
     private async Task<IActionResult> WriteRegistryReportAsync(
         Func<Task<RegistryReportQuery>> prepare,
         RegistryReportFormat format, CancellationToken ct, string downloadName = "cases-registry",
@@ -118,18 +127,19 @@ public partial class CasesV2Controller
             };
             output = CreateRegistryExportTempFile(extension);
             var rows = ReadRegistryExportRowsAsync(query!, paymentsVisibility, ct, paymentFilter, contractLinks);
+            var finance = await ResolveRegistryFinanceAccessAsync(paymentsVisibility, ct);
             switch (format)
             {
                 case RegistryReportFormat.Csv:
-                    await WriteRegistryCsvAsync(rows, paymentsVisibility, clock.TimeZone, output, ct, contractLinks is not null);
+                    await WriteRegistryCsvAsync(rows, finance, clock.TimeZone, output, ct, contractLinks is not null);
                     break;
                 case RegistryReportFormat.Excel:
-                    await WriteRegistryExcelAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct,
+                    await WriteRegistryExcelAsync(rows, finance, clock.NowLocal, clock.TimeZone, output, ct,
                         contractLinks is not null, await ShowRegistryGeneratedAtAsync(ct));
                     break;
                 case RegistryReportFormat.Print:
-                    var columns = ResolveRegistryPrintColumns(printColumns, paymentsVisibility, contractLinks is not null);
-                    await WriteRegistryPrintHtmlAsync(rows, paymentsVisibility, clock.NowLocal, clock.TimeZone, output, ct,
+                    var columns = ResolveRegistryPrintColumns(printColumns, finance, contractLinks is not null);
+                    await WriteRegistryPrintHtmlAsync(rows, finance, clock.NowLocal, clock.TimeZone, output, ct,
                         await ShowRegistryGeneratedAtAsync(ct), columns: columns);
                     break;
             }
@@ -169,14 +179,15 @@ public partial class CasesV2Controller
         }
     }
 
-    private static IQueryable<Payment> SelectRegistryPaymentFacts(IQueryable<Payment> query)
+    private IQueryable<Payment> SelectRegistryPaymentFacts(IQueryable<Payment> query)
         => query.Select(payment => new Payment
         {
             Id = payment.Id,
             Account = payment.Account,
             AccountDate = payment.AccountDate,
             InvoiceId = payment.InvoiceId,
-            SellerCompanyId = payment.SellerCompanyId,
+            SellerCompanyId = payment.SellerCompanyId ?? _db.CompanyBranches
+                .Where(branch => branch.Id == payment.SellerBranchId).Select(branch => (int?)branch.LegalEntityId).FirstOrDefault(),
             LegacyAccountNumber = payment.LegacyAccountNumber,
             LegacyAccountDate = payment.LegacyAccountDate,
             Amount = payment.Amount,
@@ -193,7 +204,7 @@ public partial class CasesV2Controller
             PlannedDate = payment.PlannedDate,
         });
 
-    private static async Task<List<Payment>> CompleteRegistryPaymentGroupsAsync(
+    private async Task<List<Payment>> CompleteRegistryPaymentGroupsAsync(
         IQueryable<Payment> allowedPayments, List<Payment> payments, HashSet<int> batchCaseIds,
         IQueryable<int> registryCaseIds, CancellationToken ct)
     {
@@ -248,13 +259,13 @@ public partial class CasesV2Controller
         => Path.Combine(Path.GetTempPath(), $"pp_case_registry_{Guid.NewGuid():N}.{extension}");
 
     private static async Task WriteRegistryCsvAsync(IAsyncEnumerable<ClientCase> cases,
-        DataVisibilityAccess? paymentsVisibility, TimeZoneInfo timeZone, Stream output, CancellationToken ct, bool includeContracts)
+        RegistryFinanceAccess finance, TimeZoneInfo timeZone, Stream output, CancellationToken ct, bool includeContracts)
     {
         await using var writer = new StreamWriter(output, Encoding.UTF8, bufferSize: 8192, leaveOpen: true);
         await using var rows = cases.GetAsyncEnumerator(ct);
         var hasRow = await rows.MoveNextAsync();
-        var canViewFinance = paymentsVisibility is not null;
-        var hasPartialFinance = hasRow && paymentsVisibility is { SeesAll: false };
+        var canViewFinance = finance != RegistryFinanceAccess.None;
+        var hasPartialFinance = hasRow && finance == RegistryFinanceAccess.Partial;
         var header = BuildRegistryTableColumns(canViewFinance, hasPartialFinance, includeContracts);
         await writer.WriteAsync(string.Join(';', header.Select(CsvCell)).AsMemory(), ct);
         while (hasRow)
