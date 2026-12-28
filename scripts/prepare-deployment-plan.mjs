@@ -98,7 +98,7 @@ const andreyInstalledBaselines = new Map([
   [release995InstalledRevision, { file: 'deployment-baseline-1.14.995-installed.json', sha256: '48f18e60035ef1a9e8c09e09c4af2f5c2a349a93c8173aabb2437a8bcb21090c' }],
   [release996InstalledRevision, { file: 'deployment-baseline-1.14.996-installed.json', sha256: 'e344a822b2dfdefe05f1bb7bc2433896d70e4adef2c376156f178807c0fbf313' }],
   [release1000InstalledRevision, { file: 'deployment-baseline-1.14.1000-installed.json', sha256: '46266b72b96b354cc917c7192b8c8eaf9eb81f005dc938e9760b1aabb33c95ac' }],
-  [release1001InstalledRevision, { file: 'deployment-baseline-1.14.1001-installed.json', sha256: '8cd7854aec54b6184d308c6d96cef3981289e58283244dcac59313f24c78bf23' }],
+  [release1001InstalledRevision, { file: 'deployment-baseline-1.14.1001-installed.json', sha256: '9d9c16ca5943cd1b42d8c56a3a834e6ce330958ef2b2e818b3329abfdc200262' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -182,8 +182,7 @@ export function validateReviewedBaseline(baseline, root) {
     if ([release1000InstalledRevision, release1001InstalledRevision].includes(baseline.previousRevision)) {
       assert.equal(baseline.expectedBaselineMigrationRows.length, 277);
       assert.deepEqual(baseline.expectedBaselineMigrationRows.slice(-3).map(row => row.MigrationId), correctionMigrations.split('+'));
-      assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), baseline.previousRevision === release1001InstalledRevision
-        ? ['1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003', '1.14.1002'] : ['1.14.1001']);
+      assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), [baseline.previousRevision === release1001InstalledRevision ? '1.14.1002' : '1.14.1001']);
     }
     return;
   }

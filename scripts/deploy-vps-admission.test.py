@@ -659,14 +659,14 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
         self.check_corrections_evidence('1', 3)
 
-    def test_installed_1001_preserves_schema_and_requires_all_five_releases(self):
+    def test_installed_1001_preserves_schema_and_requires_workflow_release(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1001-installed.json')
         original = self.plan
         self.assertEqual(original['previousRevision'], 'bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c')
         self.assertIsNone(original['expectedMigration'])
         self.assertEqual(len(original['expectedBaselineMigrationRows']), 277)
         self.assertEqual([seed['version'] for seed in original['expectedReleaseSeeds']],
-                         ['1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003', '1.14.1002'])
+                         ['1.14.1002'])
         for change in (dict(expectedReleaseSeeds=original['expectedReleaseSeeds'][:-1]),
                        dict(expectedReleaseCatalogSha256='f'*64),
                        dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1])):

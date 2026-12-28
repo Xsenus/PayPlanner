@@ -375,7 +375,7 @@ export async function deploy(config, options = {}) {
       const installed = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1000-installed.json')));
       const latest = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1001-installed.json')));
       if (prepared.plan.previousRevision === release1001InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === latest.expectedReleaseCatalogSha256) {
-        assert.equal(prepared.plan.previousRevision, release1001InstalledRevision, '1.14.1006 requires latest 1.14.1001');
+        assert.equal(prepared.plan.previousRevision, release1001InstalledRevision, '1.14.1002 requires latest 1.14.1001');
         assert.equal(latest.previousRevision, release1001InstalledRevision);
         validateReviewedBaseline(latest, config.root);
         for (const [field, value] of Object.entries(latest)) {
