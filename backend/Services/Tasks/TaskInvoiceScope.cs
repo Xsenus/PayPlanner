@@ -36,7 +36,7 @@ internal static class TaskInvoiceScope
     }
 
     internal static async Task<HashSet<int>> MatchingTasksAsync(PaymentContext db, ClaimsPrincipal user,
-        int[] ids, bool actualOnly, CancellationToken ct)
+        int[] ids, bool actualOnly, CancellationToken ct, bool withCase = false)
     {
         if (ids.Length == 0) return [];
         var visibility = await db.ResolveDataVisibilityAsync(user, RolePermissionCatalog.Contracts, ct);
@@ -46,7 +46,7 @@ internal static class TaskInvoiceScope
             .Where(c => c.Status == ContractStatus.Concluded && !c.CancelledAt.HasValue && !c.TerminationDate.HasValue
                 && c.Date.Date <= today && (!c.StartDate.HasValue || c.StartDate.Value.Date <= today)
                 && (!c.ValidUntil.HasValue || c.ValidUntil.Value.Date >= today));
-        var tasks = db.TaskJournalItems.AsNoTracking().Where(t => ids.Contains(t.Id) && !t.ClientCaseId.HasValue
+        var tasks = db.TaskJournalItems.AsNoTracking().Where(t => ids.Contains(t.Id) && t.ClientCaseId.HasValue == withCase
             && t.BillingContractId.HasValue && (t.BillingModeSnapshot == ContractBillingMode.Actual
                 || !actualOnly && t.BillingModeSnapshot == ContractBillingMode.Fixed)
             && contracts.Any(c => c.Id == t.BillingContractId && c.BillingMode == t.BillingModeSnapshot
@@ -58,18 +58,21 @@ internal static class TaskInvoiceScope
     }
 
     internal static async Task<bool> CanInvoiceAsync(PaymentContext db, ClaimsPrincipal user,
-        IReadOnlyCollection<TaskJournalItem> tasks, int? contractId, CancellationToken ct)
+        IReadOnlyCollection<TaskJournalItem> tasks, int? contractId, CancellationToken ct, bool withCase = false)
     {
         if (contractId is not > 0 || tasks.Count is 0 or > 500
-            || tasks.Select(t => (t.ClientId, t.LegalEntityId)).Distinct().Count() != 1 || tasks.Any(t => t.ClientCaseId.HasValue
+            || tasks.Select(t => (t.ClientId, t.LegalEntityId)).Distinct().Count() != 1 || tasks.Any(t => t.ClientCaseId.HasValue != withCase
             || t.BillingContractId != contractId || t.BillingModeSnapshot != ContractBillingMode.Actual
             || t.ClientBillingClassification != TaskClientBillingClassification.Billable || t.BillingInvoiceId.HasValue
             || t.Status == "cancelled")) return false;
-        var value = await db.SystemSettings.AsNoTracking().Where(row => row.Key == Setting)
-            .Select(row => row.Value).SingleOrDefaultAsync(ct);
-        if (!Enabled(value)) return false;
+        if (!withCase)
+        {
+            var value = await db.SystemSettings.AsNoTracking().Where(row => row.Key == Setting)
+                .Select(row => row.Value).SingleOrDefaultAsync(ct);
+            if (!Enabled(value)) return false;
+        }
         var ids = tasks.Select(t => t.Id).ToArray();
-        var matches = await MatchingTasksAsync(db, user, ids, true, ct);
+        var matches = await MatchingTasksAsync(db, user, ids, true, ct, withCase);
         return matches.Count == ids.Length;
     }
 }

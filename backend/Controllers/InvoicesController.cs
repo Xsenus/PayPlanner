@@ -1823,13 +1823,16 @@ public partial class InvoicesController : ControllerBase
                 return BadRequest(new { message = TaskInvoiceScope.Mismatch });
             if (!await TaskInvoiceScope.CanEditTasksAsync(_db, User, billingTaskIds.ToArray(), ct)) return Forbid();
         }
-        else if (billingTasks.Count > 0 && request.LegalEntityId.HasValue && request.ContractId.HasValue)
-        {
-            return BadRequest("Для счёта организации по договору выберите задачи без дела по фактической оплате.");
-        }
         else if (billingTasks.Any(task => !clientCaseValidation.ClientCaseIds.Contains(task.ClientCaseId!.Value)))
         {
             return BadRequest(new { message = "Добавьте в счёт все дела, к которым относятся выбранные задачи." });
+        }
+        else if (billingTasks.Count > 0 && request.LegalEntityId.HasValue && request.ContractId.HasValue)
+        {
+            if (request.Type != PaymentType.Income
+                || !await TaskInvoiceScope.CanInvoiceAsync(_db, User, billingTasks, request.ContractId, ct, withCase: true))
+                return BadRequest(new { message = "Проверьте договор организации и условия оплаты выбранных задач по делам." });
+            if (!await TaskInvoiceScope.CanEditTasksAsync(_db, User, billingTaskIds.ToArray(), ct)) return Forbid();
         }
 
         var actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, null, null, ct);

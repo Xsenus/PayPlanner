@@ -937,6 +937,39 @@ describe('InvoiceModal integration', () => {
         clientId, legalEntityId, contractId: 77, clientCaseId: null, clientCaseIds: [], billingTaskIds: [42],
       })));
     });
+    it('leaves a removed task unbilled in the saved draft and in the submitted invoice', async () => {
+      const current = referenceProps();
+      const actor = { ...printAuthState.user, isActive: true, isApproved: true } as PinUser;
+      const pinInvoice = createPinInvoice();
+      const resumeDraft: InvoiceEditorDraftState = {
+        mode: 'create', presentation: 'modal', pageViewMode: false,
+        form: {
+          number: 'СЧ-78', date: '2026-11-02', dueDate: '2026-11-05', amount: '2000', type: 'Income',
+          status: 'Pending', workflowStatus: 'Draft', clientId: '1', legalEntityId: '',
+          expenseClientId: '', expenseLegalEntityId: '', contractId: '77', clientCaseReference: '', description: 'Работы',
+          isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [],
+        },
+        lineItems: [42, 43].map(id => ({ id: `billing-task-${id}`, name: `Услуга ${id}`, quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' })),
+        selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42, 43],
+      };
+      const clients = [createTestClient(1, 'Клиент счёта')];
+      const contracts = createPagedResult([{ id: 77, number: 'CT-077', date: '2026-04-15' } as Contract]);
+      vi.mocked(apiService.getContracts).mockResolvedValueOnce(contracts).mockResolvedValueOnce(contracts);
+      const view = render(<InvoiceModal {...current} clients={clients} pinInvoice={pinInvoice} resumeDraft={resumeDraft} />);
+      await screen.findAllByText(/CT-077/);
+      fireEvent.click(screen.getAllByTitle('Удалить позицию')[0]);
+      await waitFor(() => expect(screen.getAllByLabelText('Цена')).toHaveLength(1));
+      const saved = pinInvoice.capture(actor, { userId: actor.id, sessionId: 'tab-session' });
+      expect(saved?.snapshot.draft.billingTaskIds).toEqual([43]);
+      view.unmount();
+      const restored = { ...resumeDraft, ...saved!.snapshot.draft, billingTaskIds: [42, 43] };
+      render(<InvoiceModal {...current} clients={clients} resumeDraft={restored} />);
+      await screen.findAllByText(/CT-077/);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        billingTaskIds: [43], amount: 1000, lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
+      })));
+    });
     it('restores a matching bridge draft once and does not carry it into another login', async () => {
       const current = props(); const resumeDraft: InvoiceEditorDraftState = { mode: 'edit', presentation: 'modal', invoiceId: 91, pageViewMode: false,
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',

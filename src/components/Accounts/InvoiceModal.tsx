@@ -569,6 +569,13 @@ function normalizeInvoiceClientCaseIds(invoice: Invoice | null, defaultClientCas
   return Array.from(new Set(rawIds.filter((value): value is number => typeof value === 'number' && value > 0)));
 }
 
+function retainedBillingTasks(draft: InvoiceEditorDraftState | null, rows: readonly { id: string }[]) {
+  const ids = draft?.billingTaskIds;
+  if (!ids?.length || draft?.mode !== 'create') return ids;
+  const present = new Set(rows.map(row => row.id));
+  return ids.filter(id => present.has(`billing-task-${id}`));
+}
+
 type InvoiceEditorContent = Pick<InvoiceEditorDraftState,
   'form' | 'lineItems' | 'selectedActs' | 'selectedClientCaseIds' | 'sellerSelection'>;
 
@@ -3295,6 +3302,11 @@ export function InvoiceModal({
       throw new Error('Перед изменением графика подтвердите актуальные платежи по счёту.');
     }
 
+    const submittedLines = lineItems.filter(item => {
+      const quantity = parseMoneyInput(item.quantity);
+      const price = parseMoneyInput(item.price);
+      return item.name.trim() && Number.isFinite(quantity) && Number.isFinite(price) && quantity >= 0 && price >= 0;
+    });
     return {
       ...(mode === 'create' && form.type !== 'Expense'
         ? { sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId } : {}),
@@ -3312,7 +3324,7 @@ export function InvoiceModal({
       contractId: form.contractId ? Number(form.contractId) : undefined,
       clientCaseId: clientCaseIds[0] ?? null,
       clientCaseIds,
-      billingTaskIds: activeResumeDraft.current?.billingTaskIds,
+      billingTaskIds: retainedBillingTasks(activeResumeDraft.current, submittedLines),
       clientCaseReference: form.clientCaseReference.trim() ? form.clientCaseReference.trim() : undefined,
       description: form.description.trim() ? form.description.trim() : undefined,
       isNotForAccounting: form.isNotForAccounting,
@@ -3321,7 +3333,7 @@ export function InvoiceModal({
       actIds,
       paidDate: form.paidDate ? fromInputToApiDate(form.paidDate) ?? form.paidDate : undefined,
       responsibleIds: form.responsibleIds.slice(0, 1).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0),
-      lineItems: lineItems
+      lineItems: submittedLines
         .map((item) => ({
           serviceId: item.serviceId ? Number(item.serviceId) : undefined,
           name: item.name.trim(),
@@ -3329,8 +3341,7 @@ export function InvoiceModal({
           unit: item.unit.trim() || 'шт',
           price: parseMoneyInput(item.price),
           vatRate: item.vatRate ? item.vatRate : null,
-        }))
-        .filter((item) => item.name && Number.isFinite(item.quantity) && Number.isFinite(item.price) && item.quantity >= 0 && item.price >= 0),
+        })),
       replaceInstallmentPlan: shouldReplaceInstallmentPlan || undefined,
       ...(mode === 'edit' && shouldReplaceInstallmentPlan ? { expectedInstallmentPayments } : {}),
       installmentPlan: shouldReplaceInstallmentPlan
@@ -3403,7 +3414,7 @@ export function InvoiceModal({
     lineItems,
     selectedActs,
     selectedClientCaseIds,
-    billingTaskIds: activeResumeDraft.current?.billingTaskIds,
+    billingTaskIds: retainedBillingTasks(activeResumeDraft.current, lineItems),
     installmentPlan,
   }), [form, installmentPlan, invoice?.id, isPageMode, lineItems, mode, pageViewMode, selectedActs, selectedClientCaseIds, sellerSelection]);
 
