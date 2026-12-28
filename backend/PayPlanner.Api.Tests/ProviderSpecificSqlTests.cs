@@ -11,6 +11,9 @@ namespace PayPlanner.Api.Tests;
 
 public partial class ProviderSpecificSqlTests
 {
+    private const string BulkThreadLock = """await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"InternalChatThreads\" WHERE \"TaskJournalItemId\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);""";
+    private const string BulkTaskLock = """await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);""";
+
     [Fact]
     public async Task InvoiceDeletionLock_ExecutesAgainstPostgreSql()
     {
@@ -73,6 +76,9 @@ public partial class ProviderSpecificSqlTests
     [InlineData("service-lease-missing-source")]
     [InlineData("bulk-unparameterized")]
     [InlineData("bulk-assignee-without-transaction")]
+    [InlineData("bulk-atomic-without-transaction")]
+    [InlineData("bulk-reversed-locks")]
+    [InlineData("bulk-thread-without-atomic-guard")]
     [InlineData("unsupported-provider-fallback")]
     [InlineData("unregistered-share-owner")]
     [InlineData("unregistered-key-share-owner")]
@@ -195,7 +201,8 @@ public partial class ProviderSpecificSqlTests
                 => "backend/Services/Companies/CompanyBankAccountBindingProfileGuard.cs",
             "unregistered-owner" or "unregistered-share-owner" or "unregistered-key-share-owner"
                 or "unregistered-multiline-share-owner" => "backend/Controllers/UnexpectedLocksController.cs",
-            "bulk-unparameterized" or "bulk-assignee-without-transaction" or "contract-root-unparameterized" or "policy-key-unparameterized"
+            "bulk-unparameterized" or "bulk-assignee-without-transaction" or "bulk-atomic-without-transaction"
+                or "bulk-reversed-locks" or "bulk-thread-without-atomic-guard" or "contract-root-unparameterized" or "policy-key-unparameterized"
                 => "backend/Controllers/TasksController.cs",
             "seller-share-without-nowait" or "seller-unbounded-addresses" or "seller-unsupported-provider" or "profile-lock-without-nowait" or "profile-lock-wrong-provider" or "act-invoice-lock-without-nowait"
                 => "backend/Services/Companies/DocumentSellerLease.cs",
@@ -268,7 +275,11 @@ public partial class ProviderSpecificSqlTests
             "service-lease-wrong-table" => original.Replace("""FROM \"Services\" WHERE""", """FROM \"Payments\" WHERE""", StringComparison.Ordinal),
             "service-lease-missing-source" => original.Replace("Ids([sourceId ?? 0, targetId])", "Ids([targetId])", StringComparison.Ordinal),
             "bulk-unparameterized" => original.Replace("ANY({visibleIds})", "ANY(1, 2)", StringComparison.Ordinal),
-            "bulk-assignee-without-transaction" => original.Replace("var updateTransaction = hasAssigneeChange || ", "var updateTransaction = ", StringComparison.Ordinal),
+            "bulk-assignee-without-transaction" => original.Replace("var updateTransaction = atomic || hasAssigneeChange || ", "var updateTransaction = atomic || ", StringComparison.Ordinal),
+            "bulk-atomic-without-transaction" => original.Replace("var updateTransaction = atomic || ", "var updateTransaction = ", StringComparison.Ordinal),
+            "bulk-reversed-locks" => original.Replace(BulkThreadLock, "__thread_lock__", StringComparison.Ordinal)
+                .Replace(BulkTaskLock, BulkThreadLock, StringComparison.Ordinal).Replace("__thread_lock__", BulkTaskLock, StringComparison.Ordinal),
+            "bulk-thread-without-atomic-guard" => original.Replace("if (atomic && ids.Count > 0)", "if (ids.Count > 0)", StringComparison.Ordinal),
             "unsupported-provider-fallback" => original.Replace("if (!db.Database.IsSqlite())", "if (false)", StringComparison.Ordinal),
             "unregistered-share-owner" => "SELECT 1 FOR SHARE",
             "unregistered-key-share-owner" => "SELECT 1 FOR KEY SHARE",
@@ -986,17 +997,19 @@ public partial class ProviderSpecificSqlTests
         var scheduleStart = taskSource.IndexOf("public async Task<ActionResult<object>> BulkUpdateTasks(", StringComparison.Ordinal);
         var scheduleEnd = taskSource.IndexOf("public async Task<ActionResult<object>> PreviewTaskBilling(", scheduleStart, StringComparison.Ordinal);
         Assert.True(scheduleStart >= 0 && scheduleEnd > scheduleStart);
-        AssertOrdered(taskSource[scheduleStart..scheduleEnd].ReplaceLineEndings("\n"), ".Take(500)",
-            "await using var updateTransaction = hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
+        AssertOrdered(taskSource[scheduleStart..scheduleEnd].ReplaceLineEndings("\n"), "var atomic = request.HasAuthorOrBindingChange;", ".Take(500)",
+            "await using var updateTransaction = atomic || hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null",
             "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)", "if (updateTransaction is not null)", "if (_db.Database.IsNpgsql())",
             "ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))",
-            ".Select(task => task.Id).ToListAsync(ct)", "if (ids.Count > 0)", "ANY({ids.ToArray()}) ORDER BY",
+            ".Select(task => task.Id).ToListAsync(ct)", "if (atomic && ids.Count > 0)", BulkThreadLock, "if (ids.Count > 0)", BulkTaskLock,
             "access = await GetTaskAccessAsync(ct)", "return Forbid();", "BuildVisibleTasksQuery(access)", ".Where(task => ids.Contains(task.Id))",
             "if (becameCancelled)\n            {\n                AddCancellationHistory(entity, access, cancellation.Reason);\n                TaskBillingDefaults.Apply(entity, settings, now);\n            }",
             "await _db.SaveChangesAsync(ct)", "await ReroutePendingDeadlinesAsync(",
-            "notifications.Where(item => item.AssigneeChanged)", "await updateTransaction.CommitAsync(ct)");
+            "notifications.Where(item => item.AssigneeChanged && !formerAuthors.ContainsKey(item.Task.Id))",
+            "entities.Where(task => formerAuthors.ContainsKey(task.Id))", "authorChanged: true",
+            "if (atomic) await SynchronizeChatsAsync();", "await updateTransaction.CommitAsync(ct)");
         Approve("backend/Controllers/TasksController.cs", taskSource, "BulkUpdateTasks", scheduleStart, scheduleEnd,
-            ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);"""]);
+            [BulkThreadLock, BulkTaskLock]);
 
         const string escalationPath = "backend/Services/Notifications/TaskOverdueEscalation.cs";
         var escalationSource = ReadSource(escalationPath);
@@ -1072,8 +1085,8 @@ public partial class ProviderSpecificSqlTests
         Approve(chatPath, chatSource, "ReadCaseForPublicationAsync", chatStart, chatEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId.Value} FOR SHARE", ct);"""], "FOR SHARE");
 
-        Assert.Equal(126, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(260, approved.Count);
+        Assert.Equal(127, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(261, approved.Count);
 
         var contractorStart = taskSource.IndexOf("private async Task<(Payment? Payment, bool Ambiguous)> ResolveContractorPaymentAsync(", StringComparison.Ordinal);
         var contractorEnd = taskSource.IndexOf("private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(", contractorStart, StringComparison.Ordinal);
@@ -1084,10 +1097,10 @@ public partial class ProviderSpecificSqlTests
         Approve("backend/Controllers/TasksController.cs", taskSource, "ResolveContractorPaymentAsync", contractorStart, contractorEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {paymentId.Value} FOR UPDATE")"""]);
 
-        Assert.Equal(127, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
+        Assert.Equal(128, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(133, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));
         Assert.Equal(1, approved.Count(statement => statement.Contains("FOR NO KEY UPDATE", StringComparison.Ordinal)));
-        Assert.Equal(261, approved.Count);
+        Assert.Equal(262, approved.Count);
 
         // Exact identities include owner, method range, line and complete SQL call.
         // An extra statement in any other production file/method remains a failure.
