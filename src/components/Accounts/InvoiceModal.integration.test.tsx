@@ -970,6 +970,45 @@ describe('InvoiceModal integration', () => {
         billingTaskIds: [43], amount: 1000, lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
       })));
     });
+    it('offers an explicit contract reset after the last company task is removed, including draft recovery', async () => {
+      const current = referenceProps();
+      const actor = { ...printAuthState.user, isActive: true, isApproved: true } as PinUser;
+      const pinInvoice = createPinInvoice();
+      const resumeDraft: InvoiceEditorDraftState = {
+        mode: 'create', presentation: 'modal', pageViewMode: false,
+        form: {
+          number: 'СЧ-78', date: '2026-11-02', dueDate: '2026-11-05', amount: '2000', type: 'Income',
+          status: 'Pending', workflowStatus: 'Draft', clientId: '', legalEntityId: '12',
+          expenseClientId: '', expenseLegalEntityId: '', contractId: '77', clientCaseReference: '', description: 'Работы',
+          isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [],
+        },
+        lineItems: [42, 43].map(id => ({ id: id === 42 ? 'billing-task-42' : 'manual-service', name: `Услуга ${id}`, quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' })),
+        selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42],
+      };
+      const legalEntities = [{ id: 12, shortName: 'Организация' } as LegalEntitySummary];
+      const contracts = createPagedResult([{ id: 77, number: 'CT-077', date: '2026-04-15' } as Contract]);
+      vi.mocked(apiService.getContracts).mockResolvedValueOnce(contracts).mockResolvedValueOnce(contracts);
+      const view = render(<InvoiceModal {...current} legalEntities={legalEntities} pinInvoice={pinInvoice} resumeDraft={resumeDraft} />);
+      await screen.findAllByText(/CT-077/);
+      expect(getContractSelect().disabled).toBe(true);
+      fireEvent.click(screen.getAllByTitle('Удалить позицию')[0]);
+      await waitFor(() => expect(getContractSelect().disabled).toBe(false));
+      expect(getContractSelect().value).toBe('77');
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('не осталось позиций из задач'), 'Проверьте данные счета'));
+      expect(current.onSubmit).not.toHaveBeenCalled();
+      fireEvent.change(getContractSelect(), { target: { value: '' } });
+      const saved = pinInvoice.capture(actor, { userId: actor.id, sessionId: 'tab-session' });
+      expect(saved?.snapshot.draft).toMatchObject({ billingTaskIds: [], form: { contractId: '' } });
+      view.unmount();
+      render(<InvoiceModal {...current} legalEntities={legalEntities} resumeDraft={saved!.snapshot.draft} />);
+      await waitFor(() => expect(getContractSelect().value).toBe(''));
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        legalEntityId: 12, contractId: undefined, billingTaskIds: [], amount: 1000,
+        lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
+      })));
+    });
     it('restores a matching bridge draft once and does not carry it into another login', async () => {
       const current = props(); const resumeDraft: InvoiceEditorDraftState = { mode: 'edit', presentation: 'modal', invoiceId: 91, pageViewMode: false,
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',

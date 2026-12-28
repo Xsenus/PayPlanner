@@ -2054,6 +2054,13 @@ export function InvoiceModal({
   const selectedResponsibleId = form.responsibleIds[0] ?? '';
   const contractOwnerKey = form.clientId ? `client:${form.clientId}` : `legal:${form.legalEntityId}`;
   const contractListIsCurrent = contractsLoadedClientId === contractOwnerKey;
+  const submittedLines = useMemo(() => lineItems.filter(item => {
+    const quantity = parseMoneyInput(item.quantity);
+    const price = parseMoneyInput(item.price);
+    return item.name.trim() && Number.isFinite(quantity) && Number.isFinite(price) && quantity >= 0 && price >= 0;
+  }), [lineItems]);
+  const canClearCompanyContract = mode === 'create' && !form.clientId && !!form.legalEntityId && !!form.contractId
+    && !submittedLines.some(row => /^billing-task-[1-9]\d*$/.test(row.id));
   // A failed or paginated lookup is not evidence that the stored link was removed.
   const selectedContract = useMemo(
     () => contractListIsCurrent ? contractOptions.find((contract) => String(contract.id) === form.contractId) ?? null : null,
@@ -3302,11 +3309,10 @@ export function InvoiceModal({
       throw new Error('Перед изменением графика подтвердите актуальные платежи по счёту.');
     }
 
-    const submittedLines = lineItems.filter(item => {
-      const quantity = parseMoneyInput(item.quantity);
-      const price = parseMoneyInput(item.price);
-      return item.name.trim() && Number.isFinite(quantity) && Number.isFinite(price) && quantity >= 0 && price >= 0;
-    });
+    const billingTaskIds = retainedBillingTasks(activeResumeDraft.current, submittedLines);
+    if (mode === 'create' && form.legalEntityId && form.contractId && !billingTaskIds?.length) {
+      throw new Error('В счёте организации не осталось позиций из задач. Для ручных услуг выберите «Без договора» в поле «Договор».');
+    }
     return {
       ...(mode === 'create' && form.type !== 'Expense'
         ? { sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId } : {}),
@@ -3324,7 +3330,7 @@ export function InvoiceModal({
       contractId: form.contractId ? Number(form.contractId) : undefined,
       clientCaseId: clientCaseIds[0] ?? null,
       clientCaseIds,
-      billingTaskIds: retainedBillingTasks(activeResumeDraft.current, submittedLines),
+      billingTaskIds,
       clientCaseReference: form.clientCaseReference.trim() ? form.clientCaseReference.trim() : undefined,
       description: form.description.trim() ? form.description.trim() : undefined,
       isNotForAccounting: form.isNotForAccounting,
@@ -3360,7 +3366,7 @@ export function InvoiceModal({
     installmentReadBlocked,
     expectedInstallmentPayments,
     invoice?.number,
-    lineItems,
+    submittedLines,
     mode,
     selectedActs,
     selectedClientCaseIds,
@@ -6022,13 +6028,14 @@ export function InvoiceModal({
                                   value={form.contractId}
                                   onChange={handleChange('contractId')}
                                   className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200"
-                                  disabled={!form.clientId || contractsLoading}
+                                  disabled={(!form.clientId && !canClearCompanyContract) || contractsLoading}
                                 >
                                   <option value="">Без договора</option>
                                   {form.contractId && !selectedContract && (
                                     <option value={form.contractId}>{linkedContractLabel}</option>
                                   )}
-                                  {contractListIsCurrent && contractOptions.map((contract) => (
+                                  {contractListIsCurrent && contractOptions.filter(contract =>
+                                    !canClearCompanyContract || String(contract.id) === form.contractId).map((contract) => (
                                     <option key={contract.id} value={String(contract.id)}>
                                       {contract.number}{contract.title ? ` — ${contract.title}` : ''}
                                     </option>
@@ -6050,10 +6057,13 @@ export function InvoiceModal({
                               </div>
                               {contractsLoading && <span className="text-xs text-slate-500">Загрузка договоров...</span>}
                               {contractsError && <span className="text-xs text-rose-600">{contractsError}</span>}
-                              {form.contractId && contractListIsCurrent && !contractsLoading && !selectedContract && (
+                              {canClearCompanyContract && (
+                                <span className="text-xs text-slate-600">В счёте нет позиций из задач. Для ручных услуг выберите «Без договора».</span>
+                              )}
+                              {!canClearCompanyContract && form.contractId && contractListIsCurrent && !contractsLoading && !selectedContract && (
                                 <span className="text-xs text-slate-600">Договора нет в списке. Текущая связь сохранится.</span>
                               )}
-                              {!form.clientId && (
+                              {!form.clientId && !form.legalEntityId && (
                                 <span className="text-xs text-slate-500">
                                   Сначала выберите {counterpartyObjectLabel}, затем можно будет быстро создать договор.
                                 </span>
