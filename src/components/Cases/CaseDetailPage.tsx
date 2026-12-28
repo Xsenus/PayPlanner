@@ -35,7 +35,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
-import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -777,6 +777,11 @@ type CaseFinancePayment = ClientCaseFinanceDetail['payments'][number];
 type CaseFinanceRead =
   | { status: 'ready'; detail: ClientCaseFinanceDetail }
   | { status: 'denied' | 'error' };
+
+function isFinanceAccessDenied(error: unknown) {
+  return [401, 403, 404].some(status => error instanceof ApiHttpFailure
+    ? error.status === status : isHttpErrorStatus(error, status));
+}
 
 function isCaseFinanceDetail(detail: ClientCaseFinanceDetail, caseId: number) {
   if (detail?.caseId !== caseId || !detail.totals || !Array.isArray(detail.invoices)
@@ -2880,7 +2885,7 @@ function CaseDetailScreen({
       })
       .catch((err) => {
         if (!isReadCurrent()) return;
-        const denied = [401, 403, 404].some(status => err instanceof ApiHttpFailure ? err.status === status : isHttpErrorStatus(err, status));
+        const denied = isFinanceAccessDenied(err);
         if (denied) onFinanceAccess(false);
         setFinanceResult({ request: financeRequest, value: { status: denied ? 'denied' : 'error' } });
       });
@@ -5746,7 +5751,11 @@ function CaseDetailScreen({
               capture={captureScreen}
               onAccessDenied={denyRegistryAccess}
               canExportPayments={canUseFinance && canExportPayments}
-              canExportNow={() => Boolean(captureScreen())}
+              onRecheck={value => {
+                if (!financeRequest || !captureScreen()) return;
+                if (value.status === 'denied') onFinanceAccess(false);
+                setFinanceResult({ request: financeRequest, value });
+              }}
               onRetry={() => setFinanceReadAttempt(value => value + 1)}
               onOpenFinance={canUseFinance ? onOpenFinance : undefined}
               onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
@@ -7479,7 +7488,8 @@ function WorkOrderTextInput({
 
 type FinanceExportAccess = {
   canExportPayments: boolean;
-  canExportNow: () => boolean;
+  capture: CaseOperationParent['capture'];
+  onRecheck: (value: CaseFinanceRead) => void;
 };
 
 const CaseFinanceRegistry = lazy(() => import('./CaseFinanceRegistry').then(module => ({ default: module.CaseFinanceRegistry })));
@@ -7490,7 +7500,7 @@ function FinancePanel({
   capture,
   onAccessDenied,
   canExportPayments,
-  canExportNow,
+  onRecheck,
   onRetry,
   onOpenFinance,
   onCreateInvoice,
@@ -7498,7 +7508,6 @@ function FinancePanel({
 }: FinanceExportAccess & {
   caseItem: ClientCase;
   read: CaseFinanceRead | null;
-  capture: CaseOperationParent['capture'];
   onAccessDenied: () => void;
   onRetry: () => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
@@ -7565,7 +7574,8 @@ function FinancePanel({
               <CaseFinanceRegistry caseId={caseItem.id} capture={capture} onAccessDenied={onAccessDenied} />
             </Suspense>
           ) : (
-            <FinanceDetails detail={read.detail} canExportPayments={canExportPayments} canExportNow={canExportNow} />
+            <FinanceDetails detail={read.detail} canExportPayments={canExportPayments && read.detail.canExportPayments === true}
+              capture={capture} onRecheck={onRecheck} />
           )}
         </>
       ) : (
@@ -7630,22 +7640,63 @@ function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZ
 // Same bound as the payment journal. Never silently truncate a selection.
 const MAX_PAYMENT_EXPORT_ROWS = 5000;
 
-function FinanceDetails({ detail, canExportPayments, canExportNow }: FinanceExportAccess & { detail: ClientCaseFinanceDetail }) {
+function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: FinanceExportAccess & { detail: ClientCaseFinanceDetail }) {
   const { totals } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
   const [filters, setFilters] = useState<CaseFinanceFilters>({ search: '', from: '', to: '' });
   const selection = useMemo(() => filterCaseFinance(detail, filters), [detail, filters]);
   const { active, invalid, contracts, invoices, payments } = selection;
-  const [failedExport, setFailedExport] = useState<CaseFinanceFilters | null>(null);
+  const pending = useRef<AbortController | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState('');
   const tooManyPayments = payments.length > MAX_PAYMENT_EXPORT_ROWS;
-  const exportEnabled = canExportPayments && payments.length > 0 && !tooManyPayments && !invalid;
-  const exportPayments = () => {
-    if (!exportEnabled || !canExportNow()) return;
+  const exportEnabled = canExportPayments && payments.length > 0 && !tooManyPayments && !invalid && !exporting;
+
+  useLayoutEffect(() => () => pending.current?.abort(), [detail, canExportPayments]);
+
+  const changeFilters = (next: CaseFinanceFilters) => {
+    pending.current?.abort();
+    pending.current = null;
+    setExporting(false);
+    setNotice('');
+    setFilters(next);
+  };
+
+  const exportPayments = async () => {
+    if (!exportEnabled || pending.current) return;
+    const owner = capture();
+    if (!owner) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    pending.current = controller;
+    setExporting(true);
+    setNotice('');
     try {
-      downloadCsv(`case-${detail.caseId}-payments.csv`, buildCaseFinanceCsv(payments));
-      setFailedExport(null);
-    } catch {
-      setFailedExport(filters);
+      const current = await apiService.getCaseFinance(detail.caseId, { signal: controller.signal });
+      if (!isCurrent()) return;
+      if (!isCaseFinanceDetail(current, detail.caseId)) {
+        onRecheck({ status: 'error' });
+        return;
+      }
+      const fresh = filterCaseFinance(current, filters).payments;
+      if (current.canExportPayments !== true || detail.hasCompletePaymentVisibility !== current.hasCompletePaymentVisibility
+        || fresh.length !== payments.length || JSON.stringify(fresh) !== JSON.stringify(payments)) {
+        onRecheck({ status: 'ready', detail: current });
+        setNotice(current.canExportPayments === true
+          ? 'Список обновился. Проверьте платежи и повторите выгрузку.'
+          : 'Выгрузка больше недоступна. Файл не создан.');
+        return;
+      }
+      downloadCsv(`case-${detail.caseId}-payments.csv`, buildCaseFinanceCsv(fresh));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (isFinanceAccessDenied(error)) onRecheck({ status: 'denied' });
+      else setNotice('Не удалось скачать платежи. Попробуйте ещё раз.');
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setExporting(false);
+      }
     }
   };
 
@@ -7674,16 +7725,16 @@ function FinanceDetails({ detail, canExportPayments, canExportNow }: FinanceExpo
           <label className="col-span-2 min-w-0 text-xs font-medium text-slate-600 lg:col-span-1">
             Поиск по финансам
             <input type="search" value={filters.search} placeholder="Номер, название, назначение или статус"
-              onChange={event => setFilters({ ...filters, search: event.target.value })}
+              onChange={event => changeFilters({ ...filters, search: event.target.value })}
               className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-200 px-3 text-sm" />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период с
             <SystemDateInput type="date" aria-label="Период с" value={filters.from} className="mt-1 w-full"
-              onChange={event => setFilters({ ...filters, from: event.target.value })} />
+              onChange={event => changeFilters({ ...filters, from: event.target.value })} />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период по
             <SystemDateInput type="date" aria-label="Период по" value={filters.to} className="mt-1 w-full"
-              onChange={event => setFilters({ ...filters, to: event.target.value })} />
+              onChange={event => changeFilters({ ...filters, to: event.target.value })} />
           </label>
         </div>
         <p className="text-xs text-slate-500">
@@ -7700,21 +7751,19 @@ function FinanceDetails({ detail, canExportPayments, canExportNow }: FinanceExpo
           )}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={!active && !filters.search}
-              onClick={() => setFilters({ search: '', from: '', to: '' })}
+              onClick={() => changeFilters({ search: '', from: '', to: '' })}
               className="rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:text-slate-400">
               Сбросить фильтры
             </button>
             {canExportPayments && (
-              <button type="button" disabled={!exportEnabled} onClick={exportPayments}
+              <button type="button" disabled={!exportEnabled} aria-busy={exporting} onClick={exportPayments}
                 className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
-                <Download aria-hidden="true" className="h-4 w-4" /> Платежи в CSV
+                <Download aria-hidden="true" className="h-4 w-4" /> {exporting ? 'Проверяем платежи…' : 'Платежи в CSV'}
               </button>
             )}
           </div>
         </div>
-        {failedExport === filters && (
-          <p role="alert" className="text-sm text-rose-700">Не удалось скачать платежи. Попробуйте ещё раз.</p>
-        )}
+        {notice && <p role="alert" className="text-sm text-rose-700">{notice}</p>}
         {canExportPayments && tooManyPayments && (
           <p className="text-sm text-amber-800">Для выгрузки выберите не более 5 000 платежей. Уточните поиск или период.</p>
         )}

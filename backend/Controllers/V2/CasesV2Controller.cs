@@ -4651,6 +4651,7 @@ public partial class CasesV2Controller : ControllerBase
     /// на стороне БД одной командой без повторной загрузки одинаковых записей.
     /// </summary>
     [HttpGet("{id:int}/finance")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ClientCaseFinanceDetailDto>> GetFinance(int id, CancellationToken ct)
     {
         var source = await ReadCaseFinanceAsync(id, ct);
@@ -4669,6 +4670,8 @@ public partial class CasesV2Controller : ControllerBase
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
             HasCompletePaymentVisibility = data.CompletePaymentVisibility,
+            CanExportPayments = data.Access.Visibility.IsAdmin
+                || (data.Access.Section.Permission?.CanExport == true && (await ResolveCasesAccessAsync(ct))?.Permission?.CanExport == true),
             Totals = BuildFinanceTotals(clientCase, paymentBalances, data.IncomeReduction),
             Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
             Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
@@ -16358,6 +16361,7 @@ public partial class CasesV2Controller : ControllerBase
         public string CaseTitle { get; set; } = string.Empty;
         public string OwnerName { get; set; } = string.Empty;
         public bool HasCompletePaymentVisibility { get; set; } = true;
+        public bool CanExportPayments { get; set; }
         public ClientCaseFinanceTotalsDto Totals { get; set; } = new();
         public ClientCaseFinanceCalendarDto Calendar { get; set; } = new();
         public IReadOnlyList<ClientCaseFinanceInvoiceDto> Invoices { get; set; } = [];

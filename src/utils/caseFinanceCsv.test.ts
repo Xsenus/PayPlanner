@@ -49,6 +49,10 @@ describe('case finance CSV', () => {
     expect(csv).toContain(`"'=1+2";"'  +A1";"'-1+2";"'@SUM(1)";"-15,75";"0,00";"0,00"`);
   });
 
+  it.each(['\u200B=1', '\u2060＋2', '  ＠3', '－4'])('escapes hidden and full-width formula prefixes %s', description => {
+    expect(buildCaseFinanceCsv([{ ...payment, description }])).toContain(`;"'${description.trim()}";`);
+  });
+
   it('excludes service JSON, contract details and internal references', () => {
     const csv = buildCaseFinanceCsv([{
       ...payment, description: '{"serviceId":765432}', contractId: 891234, contractNumber: 'Договор №321',

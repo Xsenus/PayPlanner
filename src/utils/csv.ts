@@ -1,7 +1,7 @@
 // Spreadsheet applications interpret formulas even inside quoted CSV cells.
 export function csvCell(value: string | number | null | undefined): string {
   let text = String(value ?? '');
-  if (/^[\s\uFEFF]*[=+\-@]/u.test(text) || /^[\t\r\n]/u.test(text)) text = `'${text}`;
+  if (/^[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠]/u.test(text) || /^[\t\r\n]/u.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 }
 

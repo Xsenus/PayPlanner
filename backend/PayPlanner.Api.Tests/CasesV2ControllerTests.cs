@@ -2379,7 +2379,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var dto = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(ok.Value);
 
         Assert.Equal(clientCase.Id, dto.CaseId);
-        // Payment visibility is checked independently of the case access check.
+        Assert.True(dto.CanExportPayments);
+        // The company scope still needs its own query. CSV rights reuse the section reads.
         Assert.Equal(9, interceptor.Commands.Count);
         var linkedContractsCommand = Assert.Single(interceptor.Commands, command =>
             command.Contains("ClientCaseContracts", StringComparison.OrdinalIgnoreCase) &&
@@ -2409,12 +2410,20 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.All(dto.Payments, payment => Assert.Equal("Касса", payment.PaymentSourceName));
 
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts, viewScope: DataVisibilityScope.Own);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, canExport: false);
         var ownContractsResult = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);
         var ownContractsDto = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(
             Assert.IsType<OkObjectResult>(ownContractsResult.Result).Value);
         Assert.Equal(contract.Id, Assert.Single(ownContractsDto.Contracts).Id);
         Assert.DoesNotContain(ownContractsDto.Contracts, item => item.Id == directlyLinkedContract.Id);
         Assert.Equal(2, ownContractsDto.Payments.Count);
+        Assert.False(ownContractsDto.CanExportPayments);
+
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Cases, canExport: false);
+        var missingCaseExport = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);
+        Assert.False(Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(
+            Assert.IsType<OkObjectResult>(missingCaseExport.Result).Value).CanExportPayments);
 
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts, canView: false);
         var noContractsResult = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);

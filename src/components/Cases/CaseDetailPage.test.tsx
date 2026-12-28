@@ -2160,6 +2160,7 @@ describe('CaseDetailPage', () => {
     vi.mocked(apiService.getCaseFinance).mockReset();
     vi.mocked(apiService.getCaseFinance).mockResolvedValue({
       caseId: 15,
+      canExportPayments: true,
       caseTitle: 'ЗЕМЦОВ - банкротство',
       ownerName: 'Земцов Виктор Александрович',
       totals: {
@@ -4778,7 +4779,7 @@ describe('CaseDetailPage', () => {
       expect(stat('Просрочка')).toContain('75');
       expect(stat('Следующая дата')).toBe('01.05.2026');
       fireEvent.click(pages().getByRole('button', { name: 'Вперёд' }));
-      fireEvent.click(exportButton);
+      await act(async () => { fireEvent.click(exportButton); });
       expect(download).toHaveBeenCalledOnce();
       const [filename, body] = download.mock.calls[0];
       expect(filename).toBe('case-15-payments.csv');
@@ -4787,14 +4788,14 @@ describe('CaseDetailPage', () => {
       expect(panel().getByRole('alert').textContent).toMatch(/позже/u);
       expect(panel().queryAllByRole('link')).toHaveLength(0);
       expect(exportButton.hasAttribute('disabled')).toBe(true);
-      fireEvent.click(exportButton);
+      await act(async () => { fireEvent.click(exportButton); });
       expect(download).toHaveBeenCalledOnce();
       fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
       expect(panel().getByText('Счет №8')).toBeTruthy();
       expect(panel().getByText('Договор №1-2026')).toBeTruthy();
       expect(stat('План оплат')).toMatch(/1\s*500/u);
       expect(pages().getByRole('button', { name: 'Назад' }).hasAttribute('disabled')).toBe(true);
-      expect(read).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledTimes(2); // Initial load and the pre-download permission check.
     });
 
     it('disables empty downloads and rejects a cached control after a new login or revoked export right', async () => {
@@ -4814,11 +4815,11 @@ describe('CaseDetailPage', () => {
       fireEvent.change(search, { target: { value: 'касса' } });
       expect(button.hasAttribute('disabled')).toBe(false);
       session.replace();
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       rerender(<CaseDetailPage {...props} />);
       await screen.findByText('Счет №8');
       expect(panel().queryByRole('button', { name: 'Платежи в CSV' })).toBeNull();
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       expect(download).not.toHaveBeenCalled();
     });
 
@@ -4838,7 +4839,7 @@ describe('CaseDetailPage', () => {
       expect(button.hasAttribute('disabled')).toBe(true);
       fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'взнос' } });
       expect(panel().queryByText(/не более 5 000 платежей/u)).toBeNull();
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       expect(download.mock.calls[0][1].split('\r\n')).toHaveLength(5001); // Header plus 5000 payments.
       expect(download.mock.calls[0][1]).not.toContain('Последний');
     });
@@ -4850,12 +4851,67 @@ describe('CaseDetailPage', () => {
       onTestFinished(() => download.mockRestore());
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
       const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       expect(panel().getByRole('alert').textContent).toContain('Не удалось скачать');
       expect(panel().queryByText(/private object URL/u)).toBeNull();
-      fireEvent.click(button);
+      await act(async () => { fireEvent.click(button); });
       expect(download).toHaveBeenCalledTimes(2);
       expect(panel().queryByRole('alert')).toBeNull();
+    });
+
+    it('requires an explicit server grant and removes the CSV action when the grant is revoked', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const props = { caseId: 15, onBack: vi.fn(), canExportPayments: true };
+      const csvAction = () => panel().queryByRole('button', { name: 'Платежи в CSV' });
+      read.mockResolvedValueOnce({ ...detail, canExportPayments: undefined });
+      const first = render(<CaseDetailPage {...props} />);
+      await screen.findByText('Счет №8');
+      expect(csvAction()).toBeNull();
+      first.unmount();
+      render(<CaseDetailPage {...props} />);
+      await screen.findByText('Счет №8');
+      read.mockResolvedValueOnce({ ...detail, canExportPayments: false });
+      fireEvent.click(csvAction()!);
+      await screen.findByText(/Выгрузка больше недоступна/u);
+      expect(csvAction()).toBeNull();
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('refreshes changed payment rows and rechecks them before allowing a second CSV click', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      read.mockResolvedValue({ ...detail, payments: detail.payments.map(row => ({ ...row, description: 'Новый платёж' })) });
+      fireEvent.click(button);
+      await screen.findByText(/Список обновился/u);
+      expect(download).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(button); });
+      expect(download).toHaveBeenCalledOnce();
+      expect(download.mock.calls[0][1]).toContain('Новый платёж');
+    });
+
+    it('cancels a pending CSV on filter change and clears the summary on access denial', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      let finish!: (value: typeof detail) => void;
+      read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(button);
+      const pending = read.mock.calls.at(-1)?.[1]?.signal;
+      fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'касса' } });
+      expect(pending?.aborted).toBe(true);
+      await act(async () => { finish(detail); });
+      read.mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      fireEvent.click(button);
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(download).not.toHaveBeenCalled();
     });
 
     it('pages all visible payment links independently of whole calendar months without changing totals', async () => {

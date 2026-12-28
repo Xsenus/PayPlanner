@@ -1583,6 +1583,7 @@ export interface CaseFinanceRegistryPage {
 }
 
 export interface ClientCaseFinanceDetail {
+  canExportPayments?: boolean;
   caseId: number;
   hasCompletePaymentVisibility?: boolean;
   caseTitle: string;
