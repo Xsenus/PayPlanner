@@ -86,7 +86,7 @@ public partial class CasesV2Controller
         return report with { Query = report.Query!.Where(item => ids.Contains(item.Id)) };
     }
 
-    private enum RegistryFinanceAccess { None, Partial, Complete }
+    internal enum RegistryFinanceAccess { None, Partial, Complete }
 
     private async Task<RegistryFinanceAccess> ResolveRegistryFinanceAccessAsync(DataVisibilityAccess? visibility, CancellationToken ct)
     {

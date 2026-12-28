@@ -9,7 +9,7 @@ public partial class CasesV2Controller
     // Leave room for the report summary and column headings within the .xls worksheet limit.
     private const int RegistryExcelWorksheetRows = 65_000;
 
-    private static async Task WriteRegistryExcelAsync(IAsyncEnumerable<ClientCase> cases,
+    internal static async Task WriteRegistryExcelAsync(IAsyncEnumerable<ClientCase> cases,
         RegistryFinanceAccess finance, DateTime generatedAtLocal, TimeZoneInfo timeZone,
         Stream output, CancellationToken ct, bool includeContracts, bool showGeneratedAt)
     {
