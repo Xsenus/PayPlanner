@@ -15,6 +15,42 @@ async function chooseUnpaidContract(wizard: ReturnType<typeof within>) {
 describe('TaskJournal', () => {
   setupTaskJournalTests();
 
+  it('requires a reason and confirmation for covered work in the billable card', async () => {
+    const task = createTask({ clientBillingClassification: 'billable', billingStatus: 'unbilled',
+      billingContractId: 301, billingMode: 'Actual', clientCaseId: undefined });
+    await renderJournal([task], { settings: { taskCardWindowMode: 'modern', contractTaskBillingMode: 'allowFutureClassification' } });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const card = await screen.findByTestId('task-modern-card-window');
+    fireEvent.click(within(card).getByRole('button', { name: 'Учёт и счёт' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Учёт задачи и счёт' }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Тип оплаты задачи/ }));
+    fireEvent.click(await screen.findByRole('option', { name: 'Работа уже учтена в договоре' }));
+    const save = dialog.getByRole('button', { name: 'Сохранить тип оплаты' });
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.change(dialog.getByLabelText(/Причина для истории задачи/), { target: { value: 'Сверено по договору' } });
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.click(dialog.getByRole('checkbox', { name: /Подтверждаю смену/ }));
+    expect(save).toHaveProperty('disabled', false);
+    expect(apiMock.updateTaskBillingClassification).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('prevents a redundant choice of covered work in the %s card', async (taskCardWindowMode) => {
+    const task = createTask({ clientBillingClassification: 'internal', billingStatus: 'internal',
+      billingContractId: 301, billingMode: 'Actual', clientCaseId: undefined });
+    await renderJournal([task], { settings: { taskCardWindowMode, contractTaskBillingMode: 'allowFutureClassification' } });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.click(within(card).getByRole('button', { name: 'Учёт и счёт' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Учёт задачи и счёт' }));
+    fireEvent.click(dialog.getByRole('combobox', { name: /^Тип оплаты задачи/ }));
+    expect(await screen.findByRole('option', { name: 'Работа уже учтена в договоре' })).toHaveProperty('disabled', true);
+    expect(dialog.getByText(/Задача уже отмечена как неоплачиваемая по договору/)).toBeTruthy();
+    expect(dialog.queryByLabelText(/Причина для истории задачи/)).toBeNull();
+    expect(dialog.queryByRole('checkbox', { name: /Подтверждаю смену/ })).toBeNull();
+    expect(dialog.getByRole('button', { name: 'Сохранить тип оплаты' })).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskBillingClassification).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('offers an explicit unpaid contract choice and confirms mixed work (unbilled view: %s)', async (unbilledView) => {
     const oneOff = createTask({ id: 521, title: 'Разовая работа без дела', clientCaseId: undefined, billingStatus: 'unbilled',
       clientBillingClassification: 'billable' });
@@ -947,15 +983,19 @@ describe('TaskJournal', () => {
     const inspect = wizard.getByRole('button', { name: 'Проверить без изменения' });
     expect(inspect).toHaveProperty('disabled', true);
     const input = wizard.getByRole('textbox', { name: /Причина для истории/ });
+    const reviewed = wizard.getByRole('checkbox', { name: /Как администратор подтверждаю сверку/ });
+    expect(reviewed).toHaveProperty('disabled', true);
     fireEvent.change(input, { target: { value: ' По договору ' } });
+    fireEvent.click(reviewed);
     fireEvent.click(inspect);
     await wizard.findByText('Можно перевести → «Неоплачиваемая по договору».');
     expect(apiMock.previewTaskBilling).toHaveBeenCalledWith(expect.objectContaining({
-      ids: [614], coveredByContract: true, allowContractClassification: true, billingReason: 'По договору',
+      ids: [614], coveredByContract: true, confirmedContractReview: true, allowContractClassification: true, billingReason: 'По договору',
     }), expect.anything());
     const apply = wizard.getByRole('button', { name: 'Изменить учёт' });
     expect(apply).toHaveProperty('disabled', false);
     fireEvent.change(input, { target: { value: 'После дополнительной сверки' } });
+    expect(reviewed).toHaveProperty('checked', false);
     expect(apply).toHaveProperty('disabled', true);
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
   });

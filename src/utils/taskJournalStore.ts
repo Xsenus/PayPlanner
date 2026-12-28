@@ -335,6 +335,7 @@ export interface TaskJournalBulkUpdatePayload {
   allowContractClassification?: boolean;
   billingReason?: string;
   coveredByContract?: boolean;
+  confirmedContractReview?: boolean;
   expectedUpdatedAtById?: Record<string, string | null>;
 }
 

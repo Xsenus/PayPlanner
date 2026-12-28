@@ -6725,7 +6725,7 @@ export class ApiService {
     id: number,
     classification: 'billable' | 'internal',
     billingContractId: number | null,
-    options?: { expectedUpdatedAt: string | null; allowContractClassification?: boolean; billingReason?: string; coveredByContract?: boolean },
+    options?: { expectedUpdatedAt: string | null; allowContractClassification?: boolean; billingReason?: string; coveredByContract?: boolean; confirmedContractReview?: boolean },
   ) {
     return this.request<TaskJournalItem>(`/tasks/${id}/billing-classification`, {
       method: 'PUT',
@@ -6735,6 +6735,7 @@ export class ApiService {
         ...(options === undefined ? {} : { expectedUpdatedAt: options.expectedUpdatedAt, hasExpectedUpdatedAt: true }),
         ...(options?.billingReason?.trim() ? { billingReason: options.billingReason.trim() } : {}),
         ...(options?.coveredByContract ? { coveredByContract: true } : {}),
+        ...(options?.coveredByContract && options.confirmedContractReview ? { confirmedContractReview: true } : {}),
         ...(options?.allowContractClassification === true ? { allowContractClassification: true } : {}),
       }),
     });

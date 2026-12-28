@@ -21,6 +21,7 @@ type Props = {
   fixedSelection?: boolean;
   requireBillingPreview?: boolean;
   allowActualInvoicesWithoutCase?: boolean;
+  isAdmin?: boolean;
   returningToBilling?: boolean;
   identityKey: string;
   canLink: boolean;
@@ -36,7 +37,7 @@ const isActiveIncomeInvoice = (invoice: Invoice) =>
   invoice.type === 'Income' && invoice.status !== 'Cancelled'
   && invoice.workflowStatus !== 'Cancelled' && !invoice.auditIsDeleted;
 
-export function TaskBillingReconciliation({ anchor, initialIds, allowActualInvoicesWithoutCase, fixedSelection, requireBillingPreview, returningToBilling, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
+export function TaskBillingReconciliation({ anchor, initialIds, allowActualInvoicesWithoutCase, isAdmin, fixedSelection, requireBillingPreview, returningToBilling, identityKey, canLink, canCreate, canEdit, canEditTask, onChanged, onCreate, onClose }: Props) {
   const { confirm } = useDialog();
   const root = useRef<HTMLDivElement>(null);
   const invoiceSearchInput = useRef<HTMLInputElement>(null);
@@ -103,6 +104,7 @@ export function TaskBillingReconciliation({ anchor, initialIds, allowActualInvoi
   };
   const bulk = useTaskBulkBilling({
     tasks: selected,
+    isAdmin,
     scopeKey: identityKey,
     scopeLabel: `Сверка по клиенту, ${anchor.objectName}`,
     identityKey,

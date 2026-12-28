@@ -1671,6 +1671,75 @@ public sealed class TaskBulkBillingTests
         Assert.Empty(await fixture.Db.Payments.ToArrayAsync());
     }
 
+    [Fact]
+    public async Task ConfirmedReview_AdministratorCanResolveOnlyUnlinkedWorkAfterReconciliation()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = fixture.AddTask("done");
+        task.ClientCaseId = null;
+        var contract = await fixture.AttachContractAsync(task, ContractBillingMode.Actual);
+        (await fixture.Db.Contracts.SingleAsync()).Status = ContractStatus.Concluded;
+        var invoice = new Payment
+        {
+            ClientId = task.ClientId,
+            ContractId = contract.Id,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Account = "PRIOR-INVOICE",
+            Amount = 1200m,
+            PaidAmount = 1200m,
+            IsPaid = true,
+        };
+        fixture.Db.Payments.Add(invoice);
+        var invoiced = fixture.AddTask();
+        var payout = fixture.AddTask();
+        foreach (var row in new[] { invoiced, payout })
+        {
+            row.BillingContractId = contract.Id;
+            row.BillingModeSnapshot = ContractBillingMode.Actual;
+        }
+        invoiced.BillingInvoice = invoice;
+        payout.ContractorPaymentAmount = 600m;
+        await fixture.SaveAsync();
+        await fixture.SetContractPolicyAsync("allowFutureClassification");
+        var request = await fixture.RequestAsync([task.Id, invoiced.Id, payout.Id]);
+        request.IncludeCompleted = request.AllowContractClassification = request.CoveredByContract = true;
+        request.BillingReason = "Сверено с актом";
+        var before = await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false);
+        Assert.Equal(0, (await fixture.ApplyAsync(request)).Updated);
+        request.ConfirmedContractReview = true;
+        var preview = Assert.IsType<TaskBulkBillingPreviewDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller().PreviewTaskBilling(request, CancellationToken.None)).Result).Value);
+        Assert.Equal("eligible", preview.Items.Single(row => row.Id == task.Id).Outcome);
+        Assert.Equal("invoiced", preview.Items.Single(row => row.Id == invoiced.Id).Reason);
+        Assert.Equal("contractorPaymentProtected", preview.Items.Single(row => row.Id == payout.Id).Reason);
+        Assert.Equal(1, (await fixture.ApplyAsync(request)).Updated);
+        Assert.Equal(0, (await fixture.ApplyAsync(request)).Updated);
+        var history = await fixture.Db.TaskJournalComments.AsNoTracking().SingleAsync();
+        Assert.Contains("Сверено с актом", history.Text);
+        Assert.Contains("Администратор подтвердил сверку", history.Text);
+        Assert.Equal(before, await ReadContractBillingStateAsync(fixture.Db, includeTaskChanges: false));
+    }
+
+    [Theory]
+    [InlineData(false, true, "Проверено")]
+    [InlineData(true, false, "Проверено")]
+    [InlineData(true, true, "   ")]
+    public async Task ConfirmedReview_RequiresAdminCoveredDecisionAndReason(bool admin, bool covered, string reason)
+    {
+        await using var fixture = await Fixture.CreateAsync(admin: admin);
+        var task = fixture.AddTask();
+        await fixture.AttachContractAsync(task, ContractBillingMode.Actual);
+        var request = await fixture.RequestAsync([task.Id]);
+        request.AllowContractClassification = request.ConfirmedContractReview = true;
+        request.CoveredByContract = covered;
+        request.BillingReason = reason;
+        var result = await fixture.Controller().BulkUpdateTasks(request, CancellationToken.None);
+        if (admin) Assert.IsType<BadRequestObjectResult>(result.Result);
+        else Assert.IsType<ForbidResult>(result.Result);
+        Assert.Empty(await fixture.Db.TaskJournalComments.ToArrayAsync());
+    }
+
     private sealed class Fixture(PaymentContext db, int userId, int otherUserId, int clientId, int caseId) : IAsyncDisposable
     {
         public PaymentContext Db { get; } = db;

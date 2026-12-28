@@ -5414,6 +5414,7 @@ export function TaskJournal({
   };
 
   const bulkBilling = useTaskBulkBilling({
+    isAdmin: isAdminUser,
     tasks: selectedTasksForBulk,
     requirePreview: true,
     includeCompletedByDefault: unbilledEntry,
@@ -7733,6 +7734,7 @@ export function TaskJournal({
         ) : null}
         {activeReconciliation ? (
           <TaskBillingReconciliation
+            isAdmin={isAdminUser}
             allowActualInvoicesWithoutCase={taskSettings.allowActualInvoicesWithoutCase}
             anchor={activeReconciliation.anchor}
             initialIds={activeReconciliation.initialIds}
@@ -10058,6 +10060,7 @@ function TaskBillingBadge({
 }
 
 function TaskBillingEditDialog({
+  isAdmin,
   task: initialTask,
   taskSettings,
   canEdit,
@@ -10066,6 +10069,7 @@ function TaskBillingEditDialog({
   onUpdated,
 }: {
   task: TaskJournalItem;
+  isAdmin: boolean;
   taskSettings: TaskJournalSettingsDto;
   canEdit: boolean;
   scopeKey: string;
@@ -10078,6 +10082,7 @@ function TaskBillingEditDialog({
   const hasContractContext = hasTaskBillingContract(task);
   const [preserveContractConfirmed, setPreserveContractConfirmed] = useState(false);
   const [coveredByContract, setCoveredByContract] = useState(false);
+  const [confirmedContractReview, setConfirmedContractReview] = useState(false);
   const [billingReason, setBillingReason] = useState('');
   const contractModeAllowed = taskSettings.contractTaskBillingMode === 'allowFutureClassification';
   const mounted = useRef(false);
@@ -10165,7 +10170,8 @@ function TaskBillingEditDialog({
         task.id, classification, hasContractContext ? task.billingContractId ?? null
           : classification === 'billable' && contractId ? Number(contractId) : null,
         { expectedUpdatedAt: task.updatedAt ?? null, ...(hasContractContext ? { allowContractClassification: true } : {}),
-          ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}), ...(coveredByContract ? { coveredByContract } : {}) },
+          ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}), ...(coveredByContract ? { coveredByContract } : {}),
+          ...(coveredByContract && isAdmin && confirmedContractReview ? { confirmedContractReview: true } : {}) },
       );
       if (!currentScope()) return;
       await onUpdated(updated);
@@ -10200,6 +10206,8 @@ function TaskBillingEditDialog({
     : classification === 'billable' && contractId ? Number(contractId) : null;
   const classificationChanged = classification !== task.clientBillingClassification
     || nextContractId !== (task.billingContractId ?? null);
+  const alreadyUnpaid = hasContractContext && task.clientBillingClassification === 'internal';
+  const unchangedUnpaid = alreadyUnpaid && !classificationChanged;
 
   return (
     <div className="fixed inset-0 z-[2500] flex items-center justify-center bg-slate-950/50 p-3" role="dialog" aria-modal="true" aria-label="Учёт задачи и счёт">
@@ -10220,22 +10228,29 @@ function TaskBillingEditDialog({
             <div className="text-sm font-semibold text-slate-800">Изменить тип оплаты</div>
             <SystemSelect aria-label="Тип оплаты задачи" value={coveredByContract ? 'covered' : classification} disabled={saving || !canEdit}
               onChange={(event) => {
+                setConfirmedContractReview(false);
                 setCoveredByContract(event.target.value === 'covered');
                 setClassification(event.target.value === 'billable' ? 'billable' : 'internal');
                 setBillingReason('');
                 setPreserveContractConfirmed(false);
               }} className="form-input w-full">
               <option value="internal">{hasContractContext ? 'Неоплачиваемая по договору' : 'Неоплачиваемая / внутренняя'}</option>
-              {hasContractContext ? <option value="covered" disabled={!contractModeAllowed}>Работа уже учтена в договоре</option> : null}
+              {hasContractContext ? <option value="covered" disabled={!contractModeAllowed || alreadyUnpaid}>Работа уже учтена в договоре</option> : null}
               <option value="billable" disabled={!task.clientCaseId}>Платная</option>
             </SystemSelect>
-            {classification === 'internal' ? <label className="block text-sm">Причина для истории задачи{coveredByContract ? ' (обязательно)' : ' (по желанию)'}
+            {unchangedUnpaid ? <p className="text-sm text-slate-700">Задача уже отмечена как неоплачиваемая по договору. Отдельный счёт не требуется. Повторно сохранять этот выбор не нужно.</p> : null}
+            {classification === 'internal' && !unchangedUnpaid ? <label className="block text-sm">Причина для истории задачи{coveredByContract ? ' (обязательно)' : ' (по желанию)'}
               <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-blue-600" disabled={saving || !canEdit} maxLength={300} value={billingReason}
-                required={coveredByContract} onChange={event => setBillingReason(event.target.value)} />
+                required={coveredByContract} onChange={event => { setConfirmedContractReview(false); setBillingReason(event.target.value); }} />
+            </label> : null}
+            {coveredByContract && isAdmin ? <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={confirmedContractReview} disabled={saving || !canEdit || !billingReason.trim()}
+                onChange={event => setConfirmedContractReview(event.target.checked)} />
+              Как администратор подтверждаю сверку актов и оплат по договору. У задачи нет своего счёта и расчёта с исполнителем.
             </label> : null}
             {hasContractContext ? <div className="space-y-2 text-xs text-slate-700">
               <p>Договор №{task.billingContractNumber || task.billingContractId || 'не определён'} · {task.billingMode === 'Fixed' ? 'фиксированная оплата' : task.billingMode === 'Actual' ? 'по факту' : 'режим требует проверки'}. Договор, его сумма и прошлые начисления сохраняются. Фиксированная оплата не становится отдельным счётом.</p>
-              {contractModeAllowed ? <label className="flex items-start gap-2"><input type="checkbox" checked={preserveContractConfirmed} disabled={saving || !canEdit} onChange={(event) => setPreserveContractConfirmed(event.target.checked)} />Подтверждаю смену только будущего учёта без изменения договора и его суммы</label>
+              {contractModeAllowed ? !unchangedUnpaid && <label className="flex items-start gap-2"><input type="checkbox" checked={preserveContractConfirmed} disabled={saving || !canEdit} onChange={(event) => setPreserveContractConfirmed(event.target.checked)} />Подтверждаю смену только будущего учёта без изменения договора и его суммы</label>
                 : <p className="text-amber-800">Изменение договорных задач запрещено настройкой журнала. Сохранённые договор и учёт остаются без изменений.</p>}
             </div> : null}
             {!hasContractContext && classification === 'billable' && task.clientCaseId ? (
@@ -13263,7 +13278,8 @@ function TaskModal({
 
   const billingEditDialog = billingEditOpen && state?.task ? (
     <TaskBillingEditDialog
-      key={`${currentUserId}:${state.task.id}:${chrome}`}
+      isAdmin={isAdminUser}
+      key={`${currentUserId}:${state.task.id}:${chrome}:${isAdminUser}`}
       task={state.task}
       taskSettings={taskSettings}
       canEdit={canSwitchToEdit}

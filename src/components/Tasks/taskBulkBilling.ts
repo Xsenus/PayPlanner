@@ -56,7 +56,7 @@ export function freezeBillingSelection(tasks: TaskJournalItem[], scopeKey: strin
   return { scopeKey, scopeLabel, tasks: [...unique.values()] };
 }
 
-export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean, allowContractClassification = false, billingReason = '', coveredByContract = false) {
+export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean, allowContractClassification = false, billingReason = '', coveredByContract = false, confirmedContractReview = false) {
   const fixed = freezeBillingSelection(tasks, '', '').tasks;
   return {
     ids: fixed.map((task) => task.id), billingClassification: target, includeCompleted,
@@ -64,6 +64,7 @@ export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, 
     expectedUpdatedAtById: Object.fromEntries(fixed.map((task) => [String(task.id), task.updatedAt ?? null])),
     ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}),
     ...(coveredByContract ? { coveredByContract: true } : {}),
+    ...(coveredByContract && confirmedContractReview ? { confirmedContractReview: true } : {}),
     ...(allowContractClassification === true ? { allowContractClassification: true } : {}),
   };
 }

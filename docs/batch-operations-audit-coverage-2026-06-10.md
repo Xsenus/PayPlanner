@@ -1,7 +1,7 @@
 ## 1.14.1008 — сверка задач и массовое редактирование в журнале
 
-- При удалении файла строку задачи удерживает `backend/Controllers/TasksController.cs:3940`. При изменении учёта блокировки задачи и настройки договора находятся в `backend/Controllers/TasksController.cs:6083` и `backend/Controllers/TasksController.cs:6393`.
-- Блокировки перед групповым и одиночным удалением находятся в `backend/Controllers/TasksController.cs:6559` и `backend/Controllers/TasksController.cs:6877`. Эти операции не меняют значения полей. Массовые изменения постановщика и привязки клиента сохраняются вместе с историей задачи через SaveChangesAsync.
+- При удалении файла строку задачи удерживает `backend/Controllers/TasksController.cs:3940`. При изменении учёта блокировки задачи и настройки договора находятся в `backend/Controllers/TasksController.cs:6089` и `backend/Controllers/TasksController.cs:6403`.
+- Блокировки перед групповым и одиночным удалением находятся в `backend/Controllers/TasksController.cs:6578` и `backend/Controllers/TasksController.cs:6896`. Эти операции не меняют значения полей. Массовые изменения постановщика и привязки клиента сохраняются вместе с историей задачи через SaveChangesAsync.
 
 ## 1.14.1003–1.14.1006 — финансы дела
 

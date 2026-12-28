@@ -68,12 +68,13 @@ function describeInspection(row: TaskBillingBulkPreviewItem): string {
   return row.reason ? BILLING_REASONS[row.reason] : '';
 }
 
-export function TaskBulkBillingDialog({ snapshot, outcomes, covered, billingReason, onBillingReason, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onReviewContract, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
+export function TaskBulkBillingDialog({ snapshot, outcomes, covered, reviewed, onReview, billingReason, onBillingReason, target, includeCompleted, policyReady, policyLoading, policyError, contractMode, allowContracts, onAllowContracts, onPolicyRetry, busy, attempted, error, scopeCurrent, refreshRequired, remaining, readyCount, readErrors, refreshedTaskIds, retryBlocks, confirmedInvoiceCount, invoiceAccessKey, canReplace, onTarget, onIncludeCompleted, inspection, inspectionError, inspecting, requirePreview, onInspect, onApply, onRefresh, onReconcile, onReviewContract, onIncludeContractsInRetry, onIncludeCompletedInRetry, onIncludeBoth, onContinueWithoutContracts, onReplace, onClose }: {
   snapshot: BillingSnapshot | null; outcomes: TaskBillingBulkItemResult[]; target: BillingTarget; includeCompleted: boolean;
   policyReady: boolean; policyLoading: boolean; policyError: string; contractMode: ContractTaskBillingMode; allowContracts: boolean;
   onAllowContracts: (value: boolean) => void; onPolicyRetry: () => void;
   busy: boolean; attempted: boolean; error: string; scopeCurrent: boolean; refreshRequired: boolean; remaining: number; readyCount: number; readErrors: Record<number, string>; canReplace: boolean;
   refreshedTaskIds: ReadonlySet<number> | null; retryBlocks: ReadonlyMap<number, TaskBillingBulkReason>; confirmedInvoiceCount: number; invoiceAccessKey?: string | null;
+  reviewed: boolean; onReview?: (checked: boolean) => void;
   covered: boolean; billingReason: string; onBillingReason: (value: string) => void;
   onTarget: (value: BillingTarget, includeContracts: boolean, covered: boolean) => void; onIncludeCompleted: (value: boolean) => void;
   inspection: TaskBillingBulkPreview | null; inspectionError: string; inspecting: boolean; onInspect?: () => void;
@@ -119,6 +120,10 @@ export function TaskBulkBillingDialog({ snapshot, outcomes, covered, billingReas
           <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-blue-600" maxLength={300} value={billingReason} required={covered}
             disabled={busy || attempted} onChange={event => onBillingReason(event.target.value)} />
           {covered ? <span className="mt-1 block text-xs text-slate-600">После проверки отдельный счёт по выбранным договорным задачам не потребуется. Существующие документы сохранятся.</span> : null}
+        </label> : null}
+        {covered && onReview ? <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" checked={reviewed} disabled={busy || !billingReason.trim()} onChange={event => onReview(event.target.checked)} />
+          Как администратор подтверждаю сверку актов и оплат по договору. Учесть работу без отдельного счёта. Задачи со счётом или расчётом с исполнителем останутся без изменений.
         </label> : null}
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={includeCompleted} disabled={busy || attempted} onChange={(event) => onIncludeCompleted(event.target.checked)} />Также включить выбранные завершённые задачи без счёта</label>
         {policyLoading ? <p className="text-sm">Проверяем настройку учёта договорных задач…</p> : null}

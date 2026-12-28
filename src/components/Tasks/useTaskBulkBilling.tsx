@@ -12,6 +12,7 @@ type Params = {
   scopeLabel: string;
   identityKey: string;
   canEdit: boolean;
+  isAdmin?: boolean;
   invoiceAccessKey?: string | null;
   loading?: boolean;
   resetOnClose?: boolean;
@@ -37,6 +38,7 @@ export function useTaskBulkBilling(params: Params) {
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [allowContracts, setAllowContracts] = useState(false);
   const [covered, setCovered] = useState(false);
+  const [reviewRevision, setReviewRevision] = useState<number | null>(null);
   const [billingReason, setBillingReason] = useState('');
   const [policy, setPolicy] = useState<ContractPolicy | null>(null);
   const [outcomes, setOutcomes] = useState<TaskBillingBulkItemResult[]>([]);
@@ -57,7 +59,7 @@ export function useTaskBulkBilling(params: Params) {
   snapshotRef.current = snapshot;
   const operationId = useRef(0);
   const policyRequest = useRef(0);
-  const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit]);
+  const authority = JSON.stringify([params.identityKey, params.scopeKey, params.canEdit, params.isAdmin]);
   const authorityRef = useRef({ key: authority, revision: 0 });
   if (authorityRef.current.key !== authority) authorityRef.current = { key: authority, revision: authorityRef.current.revision + 1 };
   const loadPolicy = useCallback(async (owner: ActiveSnapshot): Promise<ContractPolicy | null> => {
@@ -142,6 +144,7 @@ export function useTaskBulkBilling(params: Params) {
     && live.current.scopeKey === snapshot.scopeKey && live.current.canEdit);
   const currentScope = () => currentOrigin() && !live.current.loading;
   const currentInspection = inspection?.operationId === snapshot?.operationId && inspection?.authorityRevision === authorityRef.current.revision ? inspection : null;
+  const reviewed = Boolean(covered && params.isAdmin && reviewRevision === authorityRef.current.revision);
   const canSubmit = Boolean(snapshot && (!covered || allowContracts && billingReason.trim()) && candidates.length && !refreshRequired && currentScope() && policyReady
     && (!allowContracts || contractMode === 'allowFutureClassification'));
   const inspectedItems = currentInspection?.result?.items;
@@ -153,6 +156,7 @@ export function useTaskBulkBilling(params: Params) {
     policyRequest.current += 1;
     setPolicy(null);
     setSnapshot({ ...selection, identityKey, operationId: ++operationId.current, single });
+    setReviewRevision(null);
     setTarget('internal');
     setBillingReason('');
     setCovered(false);
@@ -198,7 +202,7 @@ export function useTaskBulkBilling(params: Params) {
     const isCurrent = () => !controller.signal.aborted && currentScope() && snapshotRef.current?.operationId === ownership.operationId
       && authorityRef.current.revision === ownership.authorityRevision;
     try {
-      const payload = billingPayload(candidates, target, includeCompleted, allowContracts, billingReason, covered);
+      const payload = billingPayload(candidates, target, includeCompleted, allowContracts, billingReason, covered, reviewed);
       const response = await apiService.previewTaskBilling(payload, controller.signal);
       if (isCurrent()) setInspection({ ...ownership, result: checkedBillingPreview(response, payload.ids), error: '' });
     } catch (reason) {
@@ -226,6 +230,7 @@ export function useTaskBulkBilling(params: Params) {
         contractCount ? contractDecision : '',
       ].filter(Boolean).join(' ');
       const decisions = (fixedTarget === 'billable' ? 'Тип: платная.' : covered ? 'Работа уже учтена в договоре.' : internalDecisions)
+        + (reviewed ? ' Сверку документов по договору подтвердил администратор.' : '')
         + (billingReason.trim() ? ' Причина: ' + billingReason.trim() : '');
       const contractNotice = fixedAllowContracts
         ? ' Для договорных задач договор, его сумма и способ расчёта сохраняются. Задачи по фиксированной сумме не включаются в отдельный счёт.'
@@ -241,7 +246,7 @@ export function useTaskBulkBilling(params: Params) {
       }
       setInspection(null);
       setAttempted(true);
-      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts, billingReason, covered)), fixed.map((task) => task.id));
+      const result = checkedBillingResult(await apiService.bulkUpdateTaskJournalItems(billingPayload(fixed, fixedTarget, fixedCompleted, fixedAllowContracts, billingReason, covered, reviewed)), fixed.map((task) => task.id));
       if (!mounted.current) return;
       const merged = new Map(outcomes.map((item) => [item.id, item]));
       for (const item of excluded ?? []) {
@@ -311,6 +316,7 @@ export function useTaskBulkBilling(params: Params) {
       if (!currentScope() || revision !== authorityRef.current.revision) return;
       ids.forEach((id) => { if (!fetched.has(id) && !failures[id]) failures[id] = 'Свежие сведения не получены; в повтор не включена.'; });
       setSnapshot((previous) => previous ? { ...previous, tasks: previous.tasks.map((task) => fetched.get(task.id) ? { ...fetched.get(task.id)!, updatedAt: fetched.get(task.id)!.updatedAt ?? null } : task) } : previous);
+      setReviewRevision(null);
       setAllowContracts(nextAllowContracts);
       if (!nextAllowContracts) setCovered(false);
       if (change === 'includeCompleted' || change === 'includeBoth') setIncludeCompleted(true);
@@ -370,16 +376,22 @@ export function useTaskBulkBilling(params: Params) {
       scopeCurrent={currentScope()} refreshRequired={refreshRequired} remaining={remaining.length} readyCount={candidates.length} readErrors={freshReadExpired ? {} : readErrors}
       refreshedTaskIds={retryIds} retryBlocks={retryBlocks} confirmedInvoiceCount={confirmedInvoiceCount} invoiceAccessKey={params.invoiceAccessKey}
       canReplace={!snapshot.single && params.canEdit && !params.loading && params.tasks.length > 0}
+      reviewed={reviewed} onReview={params.isAdmin && covered ? (checked) => {
+        if (saving.current) return;
+        setInspection(null);
+        setReviewRevision(checked ? authorityRef.current.revision : null);
+      } : undefined}
       covered={covered} billingReason={visibleSnapshot ? billingReason : ''}
-      onBillingReason={value => { if (!saving.current) { setInspection(null); setBillingReason(value); } }}
+      onBillingReason={value => { if (!saving.current) { setInspection(null); setReviewRevision(null); setBillingReason(value); } }}
       onTarget={(value, includeContracts, isCovered) => {
+        setReviewRevision(null);
         setCovered(isCovered);
         if (value !== target || isCovered !== covered) setBillingReason('');
         setInspection(null);
         setTarget(value);
         setAllowContracts(includeContracts);
       }}
-      onIncludeCompleted={(value) => { setInspection(null); setIncludeCompleted(value); }}
+      onIncludeCompleted={(value) => { setInspection(null); setReviewRevision(null); setIncludeCompleted(value); }}
       inspection={visibleSnapshot ? currentInspection?.result ?? null : null}
       inspectionError={visibleSnapshot ? currentInspection?.error ?? '' : ''} inspecting={inspecting}
       requirePreview={requirePreview} onInspect={canSubmit ? () => void inspect() : undefined}
