@@ -64,15 +64,41 @@ function normalize(value: string) {
   return value.trim().toLocaleLowerCase('ru').replaceAll('ё', 'е').replace(/\s+/gu, ' ');
 }
 
-export type CaseFinanceFilters = { search: string; from: string; to: string };
+export const paymentOrders = {
+  default: 'По умолчанию',
+  dateAsc: 'Сначала ранние',
+  dateDesc: 'Сначала поздние',
+  amountDesc: 'Сначала крупные суммы',
+  amountAsc: 'Сначала малые суммы',
+  balanceDesc: 'Сначала большой остаток',
+};
+
+// Keep the API order for ties. Never mutate the list used for the calendar or reset.
+export function sortCasePayments(rows: ClientCaseFinancePayment[], order: string) {
+  switch (order) {
+    case 'dateAsc':
+    case 'dateDesc': {
+      const direction = order === 'dateAsc' ? 1 : -1;
+      return rows.map(payment => ({ payment, day: getPaymentCalendarDate(payment) }))
+        .sort((a, b) => a.day && b.day ? direction * a.day.localeCompare(b.day) : Number(!a.day) - Number(!b.day))
+        .map(row => row.payment);
+    }
+    case 'amountDesc': return [...rows].sort((a, b) => b.amount - a.amount);
+    case 'amountAsc': return [...rows].sort((a, b) => a.amount - b.amount);
+    case 'balanceDesc': return [...rows].sort((a, b) => b.outstandingAmount - a.outstandingAmount);
+    default: return rows;
+  }
+}
+
+export type CaseFinanceFilters = { search: string; from: string; to: string; kind?: '' | 'Income' | 'Expense' };
 
 export function filterCaseFinance(
   { contracts, invoices, payments }: Pick<ClientCaseFinanceDetail, 'contracts' | 'invoices' | 'payments'>,
-  { search, from, to }: CaseFinanceFilters,
+  { search, from, to, kind }: CaseFinanceFilters,
 ) {
   const query = normalize(search);
   const invalid = Boolean(from && to && from > to);
-  const active = Boolean(query || from || to);
+  const active = Boolean(query || from || to || kind);
   if (!active) return { contracts, invoices, payments, active, invalid };
   if (invalid) return { contracts: [], invoices: [], payments: [], active, invalid };
 
@@ -88,8 +114,8 @@ export function filterCaseFinance(
       && matches(row.number, row.title, row.status)),
     invoices: invoices.filter(row => withinPeriod(financeDate(row.date))
       && matches(row.number, row.contractNumber, formatFinanceStatus(row.status))),
-    payments: payments.filter(row => withinPeriod(getPaymentCalendarDate(row))
-      && matches(financePaymentDescription(row), row.invoiceNumber, row.paymentOrderNumber, row.paymentSourceName,
+    payments: payments.filter(row => (!kind || row.type === kind) && withinPeriod(getPaymentCalendarDate(row))
+      && matches(`#${row.id}`, financePaymentDescription(row), row.invoiceNumber, row.paymentOrderNumber, row.paymentSourceName,
         formatFinanceStatus(row.status), formatDocumentKind(row.documentKind), formatFinanceType(row.type))),
   };
 }

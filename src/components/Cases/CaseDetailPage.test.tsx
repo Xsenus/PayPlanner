@@ -4914,6 +4914,45 @@ describe('CaseDetailPage', () => {
       expect(download).not.toHaveBeenCalled();
     });
 
+    it('sorts the entire CSV, keeps the calendar page and applies payment direction without hiding contracts', async () => {
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const detail = await read(15);
+      const payments = Array.from({ length: 14 }, (_, index) => {
+        const date = `2026-${String(Math.min(index + 1, 9)).padStart(2, '0')}-10`;
+        return { ...detail.payments[0], id: index + 1, description: `Позиция №${index + 1}`,
+          type: index === 0 ? 'Income' : 'Expense', amount: index + 1, paidAmount: index + 1,
+          date, plannedDate: index === 1 ? '0001-01-01T00:00:00' : date, paidDate: date };
+      });
+      read.mockClear().mockResolvedValue({ ...detail, payments, calendar: {
+        ...detail.calendar!, paymentCount: 14, paidCount: 14, planTotal: 105, paidTotal: 105,
+      } });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const order = await screen.findByRole('combobox', { name: /Порядок платежей/u });
+      const links = () => panel().getAllByRole('link').map(a => a.getAttribute('href')).filter(url => url?.startsWith('/payments/'));
+      for (const name of ['Страницы календаря оплат', 'Страницы платежей']) {
+        fireEvent.click(within(panel().getByRole('navigation', { name })).getByRole('button', { name: 'Вперёд' }));
+      }
+      expect(links()[0]).toBe('/payments/13');
+      fireEvent.click(order);
+      fireEvent.click(screen.getByRole('option', { name: 'Сначала крупные суммы' }));
+      expect(links()[0]).toBe('/payments/14');
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/январь 2026/u)).toBeNull();
+      fireEvent.click(panel().getByRole('button', { name: 'Расходы' }));
+      expect(panel().getByText('Договор №1-2026')).toBeTruthy();
+      expect(panel().getByText(/февраль 2026/u)).toBeTruthy();
+      expect(panel().getByText('План оплат').nextElementSibling?.textContent).toContain('104');
+      await act(async () => { fireEvent.click(panel().getByRole('button', { name: 'Платежи в CSV' })); });
+      expect(download).toHaveBeenCalledOnce();
+      const lines = download.mock.calls[0][1].split('\r\n').slice(1);
+      expect(lines.map(line => line.split(';')[6])).toEqual(payments.slice(1).reverse().map(row => `"${row.description}"`));
+      expect(lines.at(-1)?.split(';')[1]).toContain('10.02.2026');
+      fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
+      expect(links()[0]).toBe('/payments/1');
+      expect(panel().getByText('План оплат').nextElementSibling?.textContent).toContain('105');
+    });
+
     it('pages all visible payment links independently of whole calendar months without changing totals', async () => {
       const detail = await read(15);
       const payments = Array.from({ length: 25 }, (_, index) => {

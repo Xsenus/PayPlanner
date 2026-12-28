@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterCaseFinance, financePaymentDescription, getPaymentCalendarDate } from './caseFinanceFilters';
+import { filterCaseFinance, financePaymentDescription, getPaymentCalendarDate, sortCasePayments } from './caseFinanceFilters';
 
 const payment = {
   id: 21, documentKind: 'Accrual', type: 'Expense', status: 'ClosedByTermination',
@@ -18,6 +18,23 @@ const records = {
 const select = (search = '', from = '', to = '') => filterCaseFinance(records, { search, from, to });
 
 describe('case finance filters', () => {
+  it('orders all payments stably, keeps missing dates last and applies direction only to payments', () => {
+    const rows = [payment, records.payments[1], { ...payment, id: 23, type: 'Income', amount: 10,
+      plannedDate: '0001-01-01T00:00:00', outstandingAmount: 7 }, { ...payment, id: 24, type: 'Unknown', amount: 40 }];
+    const ids = (order: string) => sortCasePayments(rows, order).map(row => row.id);
+    expect(ids('dateAsc')).toEqual([21, 24, 23, 22]);
+    expect(ids('dateDesc')).toEqual([23, 21, 24, 22]);
+    expect(ids('amountAsc')).toEqual([23, 21, 22, 24]);
+    expect(ids('amountDesc')).toEqual([24, 21, 22, 23]);
+    expect(ids('balanceDesc')).toEqual([23, 21, 22, 24]);
+    expect(ids('default')).toEqual([21, 22, 23, 24]);
+    const incoming = filterCaseFinance({ ...records, payments: rows }, { search: '', from: '', to: '', kind: 'Income' });
+    expect(incoming.payments).toEqual([rows[2]]);
+    expect(incoming.contracts).toEqual(records.contracts);
+    expect(incoming.invoices).toEqual(records.invoices);
+    expect(select('#21').payments).toEqual([payment]);
+  });
+
   it('uses inclusive civil dates with no timezone shift and never substitutes the actual payment date', () => {
     expect(select('  ').payments).toBe(records.payments);
     expect(select('', '', '2026-03-31').contracts).toEqual(records.contracts);
