@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Profiler } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TaskTemplatesPanel } from './TaskTemplatesPanel';
@@ -112,6 +113,107 @@ describe('TaskTemplatesPanel', () => {
 
   afterEach(() => {
     cleanup();
+    apiMock.getTaskJournalTemplates.mockReset();
+  });
+
+  const expectNoWrites = (onUseTemplate: ReturnType<typeof vi.fn>) => {
+    expect(apiMock.createTaskJournalTemplate).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalTemplate).not.toHaveBeenCalled();
+    expect(apiMock.deleteTaskJournalTemplate).not.toHaveBeenCalled();
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(onUseTemplate).not.toHaveBeenCalled();
+  };
+
+  it('shows loading in the initial commit before the first template read', async () => {
+    let finish!: (items: TaskJournalTemplate[]) => void;
+    apiMock.getTaskJournalTemplates.mockReturnValueOnce(new Promise<TaskJournalTemplate[]>(resolve => { finish = resolve; }));
+    const commits: Array<{ phase: string; reads: number; text: string }> = [];
+    const container = document.body.appendChild(document.createElement('div'));
+    const onUseTemplate = vi.fn();
+    render(
+      <Profiler id="task-templates" onRender={(_, phase) => {
+        commits.push({ phase, reads: apiMock.getTaskJournalTemplates.mock.calls.length, text: container.textContent ?? '' });
+      }}>
+        <TaskTemplatesPanel assignees={assignees} canCreate canEdit canDelete onUseTemplate={onUseTemplate} />
+      </Profiler>,
+      { container },
+    );
+    expect(apiMock.getTaskJournalTemplates).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Загружаем шаблоны...')).toBeTruthy();
+    await act(async () => { finish([]); });
+    expect(screen.getByText('Шаблоны задач не найдены.')).toBeTruthy();
+    const first = commits.find(commit => commit.phase === 'mount' && commit.reads === 0);
+    expect(first).toBeDefined();
+    expect(first!.text).toContain('Загружаем шаблоны...');
+    expect(first!.text).not.toContain('Шаблоны задач не найдены.');
+    expectNoWrites(onUseTemplate);
+  });
+
+  it('distinguishes a failed read from empty and nonempty successful retries', async () => {
+    let finishEmpty!: (items: TaskJournalTemplate[]) => void;
+    let finishFull!: (items: TaskJournalTemplate[]) => void;
+    apiMock.getTaskJournalTemplates
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockReturnValueOnce(new Promise<TaskJournalTemplate[]>(resolve => { finishEmpty = resolve; }))
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockReturnValueOnce(new Promise<TaskJournalTemplate[]>(resolve => { finishFull = resolve; }));
+    const onUseTemplate = renderPanel();
+    const error = 'Не удалось загрузить шаблоны задач.';
+    const empty = 'Шаблоны задач не найдены.';
+    try {
+      expect(await screen.findByText(error)).toBeTruthy();
+      await waitFor(() => expect(screen.queryByText('Загружаем шаблоны...')).toBeNull());
+      expect(screen.queryByText(empty)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(screen.getByText('Загружаем шаблоны...')).toBeTruthy();
+      expect(screen.queryByText(error)).toBeNull();
+      expect(screen.queryByText(empty)).toBeNull();
+      await act(async () => { finishEmpty([]); });
+      expect(await screen.findByText(empty)).toBeTruthy();
+      expect(screen.queryByText(error)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(await screen.findByText(error)).toBeTruthy();
+      await waitFor(() => expect(screen.queryByText('Загружаем шаблоны...')).toBeNull());
+      expect(screen.queryByText(empty)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+      expect(screen.getByText('Загружаем шаблоны...')).toBeTruthy();
+      expect(screen.queryByText(empty)).toBeNull();
+      await act(async () => { finishFull([createTemplate()]); });
+      expect(await screen.findByText('Проверка дела')).toBeTruthy();
+      expect(screen.queryByText(empty)).toBeNull();
+      expect(screen.queryByText(error)).toBeNull();
+      const filters = { search: undefined, active: true, type: 'all', priority: 'all' };
+      expect(apiMock.getTaskJournalTemplates.mock.calls).toEqual([[filters], [filters], [filters], [filters]]);
+      expectNoWrites(onUseTemplate);
+    } finally {
+      await act(async () => { finishEmpty([]); finishFull([createTemplate()]); });
+      apiMock.getTaskJournalTemplates.mockReset();
+    }
+  });
+
+  it('retains the previous rows on a failed refresh without reporting an empty result', async () => {
+    let rejectRefresh!: (error: Error) => void;
+    apiMock.getTaskJournalTemplates
+      .mockResolvedValueOnce([createTemplate()])
+      .mockReturnValueOnce(new Promise<TaskJournalTemplate[]>((_, reject) => { rejectRefresh = reject; }))
+      .mockResolvedValueOnce([createTemplate({ id: 32, name: 'Учебный новый шаблон' })]);
+    const onUseTemplate = renderPanel();
+    expect(await screen.findByText('Проверка дела')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(screen.getByText('Загружаем шаблоны...')).toBeTruthy();
+    expect(screen.queryByText('Проверка дела')).toBeNull();
+    expect(screen.queryByText('Шаблоны задач не найдены.')).toBeNull();
+    await act(async () => { rejectRefresh(new Error('Failed to fetch')); });
+    expect(screen.getByText('Не удалось загрузить шаблоны задач.')).toBeTruthy();
+    expect(screen.getByText('Проверка дела')).toBeTruthy();
+    expect(screen.queryByText('Шаблоны задач не найдены.')).toBeNull();
+    expect(screen.getByRole('button', { name: /Применить/u })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByText('Учебный новый шаблон')).toBeTruthy();
+    expect(screen.queryByText('Проверка дела')).toBeNull();
+    expect(screen.queryByText('Не удалось загрузить шаблоны задач.')).toBeNull();
+    expect(apiMock.getTaskJournalTemplates).toHaveBeenCalledTimes(3);
+    expectNoWrites(onUseTemplate);
   });
 
   it('loads saved task templates and applies one to a new task', async () => {

@@ -1441,6 +1441,7 @@ export interface CaseTaskConversationMessage {
   authorName?: string | null;
   text: string;
   mentions?: { userId: number; name: string }[];
+  linkParticipantIds?: number[];
   attachments: { id: number; fileName: string; contentType: string; size: number }[];
 }
 

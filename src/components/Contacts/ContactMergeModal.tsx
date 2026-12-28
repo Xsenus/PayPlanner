@@ -181,6 +181,7 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
           <div>
             <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900"><GitMerge className="h-5 w-5" /> Объединение дублей</h2>
             <p className="text-sm text-slate-600">Выберите основную карточку вручную. Дубль останется в архиве, связи перейдут к основной.</p>
+            <p role="status" aria-label="Результат поиска дублей" className="sr-only">{!loading && !readError ? `Групп возможных совпадений: ${groups.length}.` : ''}</p>
           </div>
           <button type="button" onClick={handleClose} disabled={merging} aria-label="Закрыть объединение" className="rounded-lg p-2 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </div>

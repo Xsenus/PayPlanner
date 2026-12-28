@@ -305,11 +305,14 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
               )}
             </div>
           )}
-          {journal.loading ? (
-            <p role="status" className="text-slate-500">Загрузка журнала ФССП…</p>
-          ) : !journal.error && (
+          {(journal.loading || (!journal.error && !journal.items.length)) && (
+            <p role="status" className={journal.loading ? 'text-slate-500' : 'rounded-lg border border-dashed border-slate-200 p-3 text-slate-500'}>
+              {journal.loading ? 'Загрузка журнала ФССП…' : history ? 'Нет доступных событий производства.' : filtered ? 'По выбранным условиям записей нет.' : 'По делу пока нет записей ФССП.'}
+            </p>
+          )}
+          {!journal.loading && !journal.error && (
             <>
-              {journal.items.length ? (
+              {journal.items.length > 0 && (
                 <ol className="divide-y divide-slate-100 border-y border-slate-100">
                   {journal.items.map(row => (
                     <EnforcementEvent key={row.id} caseId={caseId} row={row} timeZoneId={zone} history={history}
@@ -317,10 +320,6 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
                       onHistory={() => journal.setEntryId(row.entryId)} />
                   ))}
                 </ol>
-              ) : (
-                <p className="rounded-lg border border-dashed border-slate-200 p-3 text-slate-500">
-                  {history ? 'Нет доступных событий производства.' : filtered ? 'По выбранным условиям записей нет.' : 'По делу пока нет записей ФССП.'}
-                </p>
               )}
               <JournalPagination page={journal.page} pageSize={journal.pageSize} total={journal.total} onChange={journal.setPage} />
             </>

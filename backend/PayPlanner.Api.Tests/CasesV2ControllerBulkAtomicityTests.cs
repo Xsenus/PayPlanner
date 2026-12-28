@@ -61,6 +61,34 @@ public partial class CasesV2ControllerTests
         Assert.Equal(2, GetAnonymousInt(result.Value, "updated")); Assert.Equal(500, GetAnonymousInt(result.Value, "requested")); Assert.Equal(0, publisher.Count); await AssertBulkCasesUnchangedAsync(db, ids);
     }
 
+    [Theory]
+    [InlineData("billable", "billable")]
+    [InlineData("internal", "internal")]
+    [InlineData("unknown", "internal")]
+    public async Task CaseBulk_ClassifiesEachNewFinalReportOnClosure(string rule, string expected)
+    {
+        await using var db = await CreateContextAsync();
+        var (user, ids) = await SeedBulkCasesAsync(db);
+        var second = await db.ClientCases.SingleAsync(item => item.Id == ids[1]);
+        second.CourtName = "Второй суд";
+        db.SystemSettings.Add(new SystemSetting { Key = "tasks.caseFinalReportBillingClassification", Value = rule });
+        await db.SaveChangesAsync();
+
+        var result = await CreateController(db, user).BulkUpdate(new() { Ids = ids, Status = ClientCaseStatus.Closed }, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result);
+        var reports = await db.TaskJournalItems.AsNoTracking().Where(item => item.IsCaseFinalReport).ToListAsync();
+        Assert.Equal(ids.Order(), reports.Select(item => item.ClientCaseId!.Value).Order());
+        Assert.All(reports, report =>
+        {
+            Assert.Equal(expected, report.ClientBillingClassification);
+            Assert.Equal(report.CreatedAt, report.BillingDecisionAt);
+            Assert.Null(report.BillingInvoiceId);
+            Assert.Null(report.BillingContractId);
+        });
+        Assert.Empty(await db.Payments.ToArrayAsync());
+    }
+
     [Fact]
     public async Task CaseBulk_PublishesOnceOnlyAfterItsTransactionHasCommitted()
     {
