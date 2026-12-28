@@ -1,3 +1,4 @@
+import { confirmedPaymentSelection, paymentExportLimit } from './caseFinancePayments';
 import { buildCaseFinanceCsv } from '../../utils/caseFinanceCsv';
 import {
   type CaseFinanceFilters, filterCaseFinance, financePaymentDescription, formatDocumentKind, formatFinanceStatus,
@@ -7612,6 +7613,7 @@ function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZ
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
   const currentPage = position.filters === filters ? Math.min(position.page, totalPages) : 1;
   const start = (currentPage - 1) * pageSize;
+  const end = Math.min(start + pageSize, items.length);
 
   return (
     <div className="mt-3 space-y-2 [overflow-wrap:anywhere]">
@@ -7629,7 +7631,10 @@ function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZ
             pageSizeLabel={`${unit} на странице`}
             className="!flex-col !items-stretch !gap-2 rounded-lg !border-0 !p-2 [&>div]:flex-wrap [&>div]:justify-between"
           />
-          <span className="sr-only" role="status">{label}, {start + 1}–{Math.min(start + pageSize, items.length)} из {items.length}</span>
+          <span className="block px-2 text-xs text-slate-600" role="status">
+            <span className="sr-only">{label}, </span>
+            <span>{end === start + 1 ? end : `${start + 1}–${end}`} из {items.length}</span>
+          </span>
         </nav>
       )}
       {items.slice(start, start + pageSize).map(children)}
@@ -7637,12 +7642,10 @@ function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZ
   );
 }
 
-// Same bound as the payment journal. Never silently truncate a selection.
-const MAX_PAYMENT_EXPORT_ROWS = 5000;
-
 function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: FinanceExportAccess & { detail: ClientCaseFinanceDetail }) {
   const { totals } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
+  const searchInput = useRef<HTMLInputElement>(null);
   const [filters, setFilters] = useState<CaseFinanceFilters>({ search: '', from: '', to: '' });
   const [order, setOrder] = useState('default');
   const selection = useMemo(() => filterCaseFinance(detail, filters), [detail, filters]);
@@ -7651,7 +7654,7 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
   const pending = useRef<AbortController | null>(null);
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState('');
-  const tooManyPayments = payments.length > MAX_PAYMENT_EXPORT_ROWS;
+  const tooManyPayments = payments.length > paymentExportLimit;
   const exportEnabled = canExportPayments && payments.length > 0 && !tooManyPayments && !invalid && !exporting;
 
   useLayoutEffect(() => () => pending.current?.abort(), [detail, canExportPayments]);
@@ -7681,9 +7684,8 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
         onRecheck({ status: 'error' });
         return;
       }
-      const fresh = sortCasePayments(filterCaseFinance(current, filters).payments, order);
-      if (current.canExportPayments !== true || detail.hasCompletePaymentVisibility !== current.hasCompletePaymentVisibility
-        || fresh.length !== payments.length || JSON.stringify(fresh) !== JSON.stringify(payments)) {
+      const fresh = confirmedPaymentSelection(detail, current, payments, filters, order);
+      if (!fresh) {
         onRecheck({ status: 'ready', detail: current });
         setNotice(current.canExportPayments === true
           ? 'Список обновился. Проверьте платежи и повторите выгрузку.'
@@ -7712,7 +7714,7 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
       ) : null}
 
       <h3 className="text-sm font-semibold text-slate-800">Итоги по всему делу</h3>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div role="group" aria-label="Итоги по делу за всё время" className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard label="Гонорар" value={formatMoney(totals.feeAmount)} />
         <SummaryCard label="Доходы" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
         <SummaryCard label="Оплачено" value={formatMoney(totals.incomePaid)} tone="emerald" />
@@ -7727,16 +7729,16 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
         <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_10rem_10rem]">
           <label className="col-span-2 min-w-0 text-xs font-medium text-slate-600 lg:col-span-1">
             Поиск по финансам
-            <input type="search" value={filters.search} placeholder="Номер, название, назначение или статус"
+            <input ref={searchInput} type="search" value={filters.search} placeholder="Номер, название, назначение или статус"
               onChange={event => changeFilters({ ...filters, search: event.target.value })}
               className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-200 px-3 text-sm" />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период с
-            <SystemDateInput type="date" aria-label="Период с" value={filters.from} className="mt-1 w-full"
+            <SystemDateInput type="date" aria-label={`Период с, ${toRuDate(filters.from) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.from} className="mt-1 w-full"
               onChange={event => changeFilters({ ...filters, from: event.target.value })} />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период по
-            <SystemDateInput type="date" aria-label="Период по" value={filters.to} className="mt-1 w-full"
+            <SystemDateInput type="date" aria-label={`Период по, ${toRuDate(filters.to) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.to} className="mt-1 w-full"
               onChange={event => changeFilters({ ...filters, to: event.target.value })} />
           </label>
         </div>
@@ -7769,11 +7771,12 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
           ) : (
             <p role="status" className="text-sm font-medium text-slate-700">
               Договоров {contracts.length} · Счетов {invoices.length} · Платежей {payments.length}
+              <span className="block text-xs text-slate-600">Найдено: {payments.length} из {detail.payments.length}</span>
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={!active && !filters.search && order === 'default'}
-              onClick={() => changeFilters({ search: '', from: '', to: '' }, 'default')}
+              onClick={() => { changeFilters({ search: '', from: '', to: '' }, 'default'); searchInput.current?.focus(); }}
               className="rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:text-slate-400">
               Сбросить фильтры
             </button>
@@ -8119,7 +8122,7 @@ function SummaryCard({ label, value, tone = 'slate', hint }: { label: string; va
               value: 'text-slate-900',
             };
   return (
-    <div aria-label={`${label}: ${value}${hint ? `. ${hint}` : ''}`} className={`min-w-0 rounded-xl border border-l-4 p-3 shadow-sm ${toneClasses.surface}`}>
+    <div role="group" aria-label={`${label}: ${value}${hint ? `. ${hint}` : ''}`} className={`min-w-0 rounded-xl border border-l-4 p-3 shadow-sm ${toneClasses.surface}`}>
       <div className={`text-[11px] font-semibold uppercase tracking-[0.12em] ${toneClasses.label}`}>{label}</div>
       <div className={`mt-1.5 break-words text-base font-bold leading-5 ${toneClasses.value}`}>{value}</div>
       {hint ? <div className={`mt-1 break-words text-xs font-medium leading-4 ${toneClasses.value} opacity-75`}>{hint}</div> : null}

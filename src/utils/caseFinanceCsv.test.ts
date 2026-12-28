@@ -22,10 +22,10 @@ const payment: ClientCaseFinancePayment = {
 describe('case finance CSV', () => {
   it('exports localized visible fields with separate document, calendar and paid dates', () => {
     const header = buildCaseFinanceCsv([]);
-    expect(header.startsWith('\uFEFF"Дата";"Дата в календаре";"Дата оплаты"')).toBe(true);
-    expect(header.split(';')).toHaveLength(13);
+    expect(header.startsWith('\uFEFF"ID";"Дата";"Дата в календаре";"Дата оплаты"')).toBe(true);
+    expect(header.split(';')).toHaveLength(14);
     expect(buildCaseFinanceCsv([payment])).toBe(
-      header + '\r\n"01.03.2026";"20.03.2026";"21.03.2026";"Оплата";"Доход";"Оплачен";'
+      header + '\r\n713;"01.03.2026";"20.03.2026";"21.03.2026";"Оплата";"Доход";"Оплачен";'
       + '"Оплата; ""А""";"Д-16";"П-5";"Касса";"12500,50";"12500,50";"0,00"',
     );
   });

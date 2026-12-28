@@ -10,7 +10,7 @@ import { csvCell } from './csv';
 import { toRuDate } from './dateUtils';
 
 const header = [
-  'Дата', 'Дата в календаре', 'Дата оплаты', 'Документ', 'Вид', 'Статус', 'Назначение',
+  'ID', 'Дата', 'Дата в календаре', 'Дата оплаты', 'Документ', 'Вид', 'Статус', 'Назначение',
   '№ счёта', '№ платёжного документа', 'Источник оплаты', 'Сумма', 'Оплачено', 'Остаток',
 ].map(csvCell).join(';');
 
@@ -26,17 +26,19 @@ function moneyCell(amount: number): string {
 }
 
 export function buildCaseFinanceCsv(payments: readonly ClientCaseFinancePayment[]): string {
+  const text = (value?: string | null) => csvCell(value?.replace(/[\r\n\t]+/gu, ' '));
   const rows = payments.map(payment => [
+    Number.isSafeInteger(payment.id) ? String(payment.id) : '""',
     csvCell(toRuDate(payment.date)),
     csvCell(toRuDate(getPaymentCalendarDate(payment))),
     csvCell(toRuDate(payment.paidDate)),
-    csvCell(formatDocumentKind(payment.documentKind)),
-    csvCell(formatFinanceType(payment.type)),
-    csvCell(formatFinanceStatus(payment.status)),
-    csvCell(financePaymentDescription(payment)),
-    csvCell(payment.invoiceNumber),
-    csvCell(payment.paymentOrderNumber),
-    csvCell(payment.paymentSourceName),
+    text(formatDocumentKind(payment.documentKind)),
+    text(formatFinanceType(payment.type)),
+    text(formatFinanceStatus(payment.status)),
+    text(financePaymentDescription(payment)),
+    text(payment.invoiceNumber),
+    text(payment.paymentOrderNumber),
+    text(payment.paymentSourceName),
     moneyCell(payment.amount),
     moneyCell(payment.paidAmount),
     moneyCell(payment.outstandingAmount),

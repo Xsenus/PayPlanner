@@ -2790,6 +2790,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var finance = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(Assert.IsType<OkObjectResult>(
             (await controller.GetFinance(clientCase.Id, CancellationToken.None)).Result).Value);
         Assert.False(finance.HasCompletePaymentVisibility);
+        Assert.True(finance.CanExportPayments);
         Assert.Equal(10_000m, finance.Totals.IncomeTotal);
         Assert.Equal(visiblePayment.Id, Assert.Single(finance.Payments).Id);
 

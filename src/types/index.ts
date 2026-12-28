@@ -1583,9 +1583,9 @@ export interface CaseFinanceRegistryPage {
 }
 
 export interface ClientCaseFinanceDetail {
-  canExportPayments?: boolean;
   caseId: number;
   hasCompletePaymentVisibility?: boolean;
+  canExportPayments?: boolean;
   caseTitle: string;
   ownerName: string;
   totals: ClientCaseFinanceTotals;
