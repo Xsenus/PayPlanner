@@ -68,15 +68,17 @@ public partial class CasesV2Controller
             });
         }
         var exclusiveHeaders = caseHeaders.Where(h => !h.Shared).Select(h => h.Id).ToArray();
-        var exclusiveInvoices = caseHeaders.Where(h => !h.Shared).Select(h => h.InvoiceId).Distinct().ToArray();
-        limited |= exclusiveInvoices.Length != invoiceIds.Length;
+        var invoiceNumbers = caseHeaders.Where(h => !h.Shared)
+            .GroupBy(h => h.InvoiceId)
+            .ToDictionary(g => g.Key, g => ResolveFinanceInvoiceNumber(g.First().Parent));
+        limited |= invoiceNumbers.Count != invoiceIds.Length;
 
         var standalone = payments.Where(p => !p.InvoiceId.HasValue && p.DocumentKind != DocumentKind.Invoice
             && p.Status == PaymentStatus.Completed).ToArray();
         var standaloneIds = standalone.Where(p => (!p.ClientCaseId.HasValue || p.ClientCaseId == caseId)
             && p.InvoiceClientCases.All(link => link.ClientCaseId == caseId)).Select(p => p.Id).ToArray();
         limited |= standaloneIds.Length != standalone.Length;
-        limited |= await AddCaseJournalFactsAsync(rows, access, exclusiveHeaders, exclusiveInvoices, standaloneIds, ct);
+        limited |= await AddCaseJournalFactsAsync(rows, access, exclusiveHeaders, invoiceNumbers, standaloneIds, ct);
 
         var headerIds = caseHeaders.Select(h => h.Id).ToList();
         if (accounts?.Permission?.CanView == true)
@@ -93,9 +95,10 @@ public partial class CasesV2Controller
     }
 
     private async Task<bool> AddCaseJournalFactsAsync(List<FinanceRegistryRow> rows,
-        BankStatementImportAccessContext access, int[] headerIds, int[] invoiceIds, int[] standaloneIds,
-        CancellationToken ct)
+        BankStatementImportAccessContext access, int[] headerIds, IReadOnlyDictionary<int, string> invoiceNumbers,
+        int[] standaloneIds, CancellationToken ct)
     {
+        var invoiceIds = invoiceNumbers.Keys.ToArray();
         if (invoiceIds.Length == 0 && standaloneIds.Length == 0) return false;
 
         // Follow the money journal's own visibility, settlement date and paid-amount
@@ -169,7 +172,12 @@ public partial class CasesV2Controller
             var title = fact.Direction == nameof(MoneyOperationDirection.Income) ? "Поступление" : "Расход";
             if (fact.IsLateInvoiceReceipt) title = "Позднее поступление";
             if (fact.IsLateReceiptRefundDebit) title = "Возврат позднего поступления";
-            if (!string.IsNullOrWhiteSpace(fact.LinkedInvoiceNumber)) title += $" по счёту №{fact.LinkedInvoiceNumber}";
+            // Late movements have no direct invoice link. Use only the already
+            // authorized, unshared header and its displayed number, never bank text.
+            var number = fact.LinkedInvoiceNumber;
+            if ((fact.IsLateInvoiceReceipt || fact.IsLateReceiptRefundDebit) && fact.LinkedInvoiceId is int id)
+                number = invoiceNumbers.GetValueOrDefault(id);
+            if (!string.IsNullOrWhiteSpace(number)) title += $" по счёту №{number}";
             rows.Add(new FinanceRegistryRow($"operation:{fact.Id}", "operation", null, fact.CompanyId ?? 0,
                 FinanceDay(fact.Date), fact.PaymentOrderNumber, title, fact.IsAdvancePayment ? "Аванс" : "Проведено",
                 fact.Direction, fact.Amount, Currency: currency)

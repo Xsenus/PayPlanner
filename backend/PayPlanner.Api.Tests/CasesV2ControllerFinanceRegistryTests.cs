@@ -142,7 +142,12 @@ public partial class CasesV2ControllerTests
         Assert.Equal(30m, totals.Expense.Actual);
         Assert.Equal(0m, totals.Income.Paid);
         Assert.Equal(2, confirmed.Items.Count(x => x.Kind == "operation"));
-        Assert.Contains(confirmed.Items, x => x.Key == $"operation:{refund.Id}" && x.Title == "Возврат позднего поступления");
+        Assert.Contains(confirmed.Items, x => x.Key == $"operation:{refund.Id}" && x.Title == "Возврат позднего поступления по счёту №INV-17");
+        var search = new RegistryQuery { Search = "inv-17", Kind = "operation" };
+        var byInvoice = await ReadRegistryAsync(db, seed, search);
+        Assert.Equal(2, byInvoice.Total);
+        Assert.Equal(30m, Assert.Single(byInvoice.Totals).Income.Actual);
+        Assert.Equal(30m, Assert.Single(byInvoice.Totals).Expense.Actual);
 
         await GrantSectionPermissionAsync(db, seed.Actor, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.Own);
         var colleague = await CreateUserAsync(db, "late-hidden@example.test", "Коллега");
@@ -151,6 +156,7 @@ public partial class CasesV2ControllerTests
         var own = await ReadRegistryAsync(db, seed);
         Assert.Equal($"operation:{receipt.Id}", Assert.Single(own.Items, x => x.Kind == "operation").Key);
         Assert.Equal(0m, Assert.Single(own.Totals).Expense.Actual);
+        Assert.Equal($"operation:{receipt.Id}", Assert.Single((await ReadRegistryAsync(db, seed, search)).Items).Key);
 
         batch.CompanyId = seed.Second.Id;
         await db.SaveChangesAsync();
