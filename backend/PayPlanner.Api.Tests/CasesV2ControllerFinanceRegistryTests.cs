@@ -103,6 +103,61 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task GetFinanceRegistry_ShowsLateCashAndOnlyConfirmedRefundWithoutAllocatingEither()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedRegistryCaseAsync(db);
+        var company = seed.First.Id;
+        var header = RegistryInvoice(seed, company, 100m, 0m);
+        var bank = RegistryAccount(company);
+        var batch = new BankStatementImportBatch { MoneyAccount = bank, CompanyId = company };
+        var receipt = RegistryOperation(header, 30m, bank);
+        var refund = RegistryOperation(header, 30m, bank);
+        foreach (var operation in new[] { receipt, refund })
+        {
+            operation.LinkedInvoice = null;
+            operation.SourceMovementKey = Guid.NewGuid().ToString("N");
+            operation.BankStatementImportBatch = batch;
+        }
+        receipt.MatchStatus = MoneyOperationMatchStatus.ClarificationRequired;
+        refund.Direction = MoneyOperationDirection.Expense;
+        var late = new BankLateInvoiceReceipt
+        {
+            MoneyOperation = receipt,
+            Invoice = header.Invoice,
+            RefundTask = new TaskJournalItem { Title = "Возврат", DueAt = RegistryDate(7) },
+        };
+        db.AddRange(header, late, refund);
+        await db.SaveChangesAsync();
+
+        var pending = await ReadRegistryAsync(db, seed);
+        Assert.Equal($"operation:{receipt.Id}", Assert.Single(pending.Items, x => x.Kind == "operation").Key);
+        Assert.Equal(0m, Assert.Single(pending.Totals).Expense.Actual);
+
+        late.RefundBankOperation = refund;
+        await db.SaveChangesAsync();
+        var confirmed = await ReadRegistryAsync(db, seed);
+        var totals = Assert.Single(confirmed.Totals);
+        Assert.Equal(30m, totals.Income.Actual);
+        Assert.Equal(30m, totals.Expense.Actual);
+        Assert.Equal(0m, totals.Income.Paid);
+        Assert.Equal(2, confirmed.Items.Count(x => x.Kind == "operation"));
+        Assert.Contains(confirmed.Items, x => x.Key == $"operation:{refund.Id}" && x.Title == "Возврат позднего поступления");
+
+        await GrantSectionPermissionAsync(db, seed.Actor, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.Own);
+        var colleague = await CreateUserAsync(db, "late-hidden@example.test", "Коллега");
+        refund.ResponsibleUserId = colleague.Id;
+        await db.SaveChangesAsync();
+        var own = await ReadRegistryAsync(db, seed);
+        Assert.Equal($"operation:{receipt.Id}", Assert.Single(own.Items, x => x.Kind == "operation").Key);
+        Assert.Equal(0m, Assert.Single(own.Totals).Expense.Actual);
+
+        batch.CompanyId = seed.Second.Id;
+        await db.SaveChangesAsync();
+        Assert.DoesNotContain((await ReadRegistryAsync(db, seed)).Items, x => x.Kind == "operation");
+    }
+
+    [Fact]
     public async Task GetFinanceRegistry_ReconcilesTwoSellersWithoutAddingHeadersSchedulesAndCash()
     {
         await using var db = await CreateContextAsync();

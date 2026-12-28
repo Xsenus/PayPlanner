@@ -103,14 +103,33 @@ public partial class CasesV2Controller
         var accounts = BankStatementImportAccess.CoherentAccounts(_db,
             BankStatementImportAccess.ScopeAccounts(_db.MoneyAccounts.AsNoTracking(), access, ignoreQueryFilters: false));
         var headers = _db.Payments.AsNoTracking().Where(p => headerIds.Contains(p.Id));
-        var operations = _db.MoneyOperations.AsNoTracking().Where(op => op.LinkedInvoiceId.HasValue
+        var direct = _db.MoneyOperations.AsNoTracking().Where(op => op.LinkedInvoiceId.HasValue
             && op.MatchStatus == MoneyOperationMatchStatus.Matched
             && invoiceIds.Contains(op.LinkedInvoiceId.Value)
             && (op.Direction == MoneyOperationDirection.Income || op.Direction == MoneyOperationDirection.Expense)
             && accounts.Any(account => account.Id == op.MoneyAccountId));
-        var readable = operations.Where(op => headers.Any(h => h.InvoiceId == op.LinkedInvoiceId
+        var readable = direct.Where(op => headers.Any(h => h.InvoiceId == op.LinkedInvoiceId
             && h.SellerCompanyId == op.MoneyAccount!.CompanyId
             && h.Type == (op.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income)));
+        // A late receipt and its confirmed refund are bank facts, not allocations.
+        // Both refer to the original income invoice, even for the outgoing debit.
+        var late = from op in _db.MoneyOperations.AsNoTracking()
+                   where op.LinkedInvoiceId == null && op.Source == MoneyOperationSource.Bank
+                       && op.AccountingType == MoneyOperationAccountingType.Fact && op.SourceMovementKey != null
+                       && op.BankStatementImportBatch != null && op.BankStatementImportBatch.MoneyAccountId == op.MoneyAccountId
+                       && op.BankStatementImportBatch.CompanyId == op.MoneyAccount!.CompanyId
+                       && accounts.Any(account => account.Id == op.MoneyAccountId)
+                       && (op.Direction == MoneyOperationDirection.Income && op.LateInvoiceReceipt != null
+                           && op.MatchStatus == MoneyOperationMatchStatus.ClarificationRequired
+                           || op.Direction == MoneyOperationDirection.Expense && op.ConfirmedLateReceiptRefund != null
+                           && op.MatchStatus == MoneyOperationMatchStatus.Matched)
+                   let invoiceId = op.Direction == MoneyOperationDirection.Income
+                       ? op.LateInvoiceReceipt!.InvoiceId : op.ConfirmedLateReceiptRefund!.InvoiceId
+                   where invoiceId.HasValue && invoiceIds.Contains(invoiceId.Value)
+                       && headers.Any(h => h.InvoiceId == invoiceId && h.Type == PaymentType.Income
+                           && h.SellerCompanyId == op.MoneyAccount!.CompanyId)
+                   select new { op.Id, InvoiceId = invoiceId };
+        var operations = direct.Concat(_db.MoneyOperations.AsNoTracking().Where(op => late.Any(x => x.Id == op.Id)));
         var standalone = _db.Payments.AsNoTracking().Where(p => standaloneIds.Contains(p.Id));
         var journal = new MoneyJournalQuery(_db, new MoneyJournalQuerySources(operations, standalone, readable,
             PreserveInheritedVisibility: !access.Visibility.SeesAll));
@@ -120,7 +139,9 @@ public partial class CasesV2Controller
             {
                 f.Id,
                 f.RelatedPaymentId,
-                f.LinkedInvoiceId,
+                LinkedInvoiceId = f.LinkedInvoiceId ?? late.Where(x => x.Id == f.Id).Select(x => x.InvoiceId).FirstOrDefault(),
+                f.IsLateInvoiceReceipt,
+                f.IsLateReceiptRefundDebit,
                 f.CompanyId,
                 f.Direction,
                 f.Amount,
@@ -146,6 +167,8 @@ public partial class CasesV2Controller
 
             limited |= currency != "RUB";
             var title = fact.Direction == nameof(MoneyOperationDirection.Income) ? "Поступление" : "Расход";
+            if (fact.IsLateInvoiceReceipt) title = "Позднее поступление";
+            if (fact.IsLateReceiptRefundDebit) title = "Возврат позднего поступления";
             if (!string.IsNullOrWhiteSpace(fact.LinkedInvoiceNumber)) title += $" по счёту №{fact.LinkedInvoiceNumber}";
             rows.Add(new FinanceRegistryRow($"operation:{fact.Id}", "operation", null, fact.CompanyId ?? 0,
                 FinanceDay(fact.Date), fact.PaymentOrderNumber, title, fact.IsAdvancePayment ? "Аванс" : "Проведено",

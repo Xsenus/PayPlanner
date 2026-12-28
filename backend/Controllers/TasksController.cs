@@ -5432,7 +5432,8 @@ public class TasksController : ControllerBase
                 return (null, null, "При привязке клиента укажите, оплачивается ли задача.");
             firstBilling = await ResolveTaskBillingDecisionAsync(draft, binding, ct);
             if (firstBilling.Error is not null) return (null, null, firstBilling.Error);
-            if (firstBinding && settings.RequireContractOnTaskCreation && binding.ClientCaseId.HasValue
+            if (firstBinding && firstBilling.Classification == TaskClientBillingClassification.Billable
+                && settings.RequireContractOnTaskCreation && binding.ClientCaseId.HasValue
                 && await CurrentTaskContracts(binding.ClientId, binding.LegalEntityId)
                     .AnyAsync(contract => contract.Status == ContractStatus.Concluded, ct))
                 return (null, null, "Для привязки задачи к делу откройте карточку и выберите действующий договор.");

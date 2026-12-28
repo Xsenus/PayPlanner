@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Controllers;
+using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
@@ -21,16 +22,9 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlModelTemplate template) : IClassFixture<PostgreSqlModelTemplate>
 {
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task ServiceActSignatureUsesTheEffectiveVersionEvenWithoutWorkReview(bool postgres, bool disableRule)
+    private static async Task<(ContractsController Controller, Contract Contract, DateTime Date, LegalEntity Company, Client Client)>
+        SeedServiceActCaseAsync(PaymentContext db, int actorId)
     {
-        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
-        var db = fixture.Db;
-        const int actorId = 501;
         await TerminationEvidenceTestData.EnableCaseAccessAsync(db, actorId);
         var controller = new ContractsController(db, new FormRequirementsService(db), caseDocumentStorage: TerminationEvidenceTestData.Storage)
         {
@@ -58,6 +52,113 @@ public sealed class ContractTerminationReconciliationClosureTests(PostgreSqlMode
         };
         db.Add(contract);
         await db.SaveChangesAsync();
+        return (controller, contract, date, company, client);
+    }
+
+    [Theory]
+    [InlineData(false, false, -1, 0)]
+    [InlineData(false, false, 0, 0)]
+    [InlineData(false, false, 1, 100)]
+    [InlineData(false, true, -1, 100)]
+    [InlineData(false, true, 0, 100)]
+    [InlineData(false, true, 1, 120)]
+    [InlineData(true, false, -1, 0)]
+    [InlineData(true, false, 0, 0)]
+    [InlineData(true, false, 1, 100)]
+    [InlineData(true, true, -1, 100)]
+    [InlineData(true, true, 0, 100)]
+    [InlineData(true, true, 1, 120)]
+    public async Task ServiceActSignatureUsesCancellationDayForOriginalAndAcceptedCorrection(
+        bool postgres, bool correction, int cancelledDaysAfterTermination, int expectedBalance)
+    {
+        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
+        var db = fixture.Db;
+        const int actorId = 501;
+        var (controller, contract, date, company, client) = await SeedServiceActCaseAsync(db, actorId);
+        // An afternoon cancellation is already effective on the same calendar day.
+        var cancelledAt = date.AddDays(cancelledDaysAfterTermination).AddHours(15);
+        var original = new Act
+        {
+            Number = "АКТ-1",
+            Date = date.AddDays(-8),
+            Amount = 100m,
+            ClientId = client.Id,
+            SellerCompanyId = company.Id,
+            SentForSigningAt = date.AddDays(-7),
+            Status = correction ? ActStatus.Signed : ActStatus.Terminated,
+            WorkflowStatus = correction ? ActWorkflowStatus.Signed : ActWorkflowStatus.Cancelled,
+            SignedAt = correction ? date.AddDays(-6) : null,
+            CancelledAt = correction ? null : cancelledAt,
+            ContractActs = { new() { ContractId = contract.Id } },
+        };
+        db.Add(original);
+        await db.SaveChangesAsync();
+        if (correction)
+        {
+            // Cancelling the unsigned replacement restores its signed original.
+            var replacement = new Act
+            {
+                Number = "АКТ-1/1",
+                OriginalActId = original.Id,
+                Date = date.AddDays(-4),
+                Amount = 120m,
+                ClientId = client.Id,
+                SellerCompanyId = company.Id,
+                Status = ActStatus.Terminated,
+                WorkflowStatus = ActWorkflowStatus.Cancelled,
+                CancelledAt = cancelledAt,
+            };
+            db.Add(replacement);
+            await db.SaveChangesAsync();
+            db.Add(new ObjectAuditEvent
+            {
+                ObjectType = "act",
+                ObjectId = replacement.Id,
+                Action = "CorrectionApproved",
+                CreatedAt = date.AddDays(-3),
+                ActorUserId = actorId,
+            });
+        }
+
+        var confirmation = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
+        var request = new TerminateContractRequest
+        {
+            TerminationDate = date,
+            Terms = "Условия расторжения согласованы",
+            ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version,
+            ConfirmationDocumentId = confirmation.Id,
+        };
+        var day = DateOnly.FromDateTime(date);
+        Assert.Equal((decimal)expectedBalance, Value(await controller.GetTerminationReconciliation(contract.Id, day, default)).Balance);
+        await TerminationEvidenceTestData.PrepareSignedTerminationActAsync(db, controller, contract.Id, request);
+        var readiness = await controller.GetTerminationReconciliationReadiness(
+            contract.Id, request.DraftId!.Value, request.DraftVersion!.Value, day, default);
+        var closure = await controller.Terminate(contract.Id, request, default);
+        if (cancelledDaysAfterTermination > 0)
+        {
+            Assert.Contains("подпись клиента", Assert.IsType<ConflictObjectResult>(readiness.Result).Value!.ToString());
+            Assert.Contains("подпись клиента", Assert.IsType<ConflictObjectResult>(closure.Result).Value!.ToString());
+            Assert.Equal(ContractStatus.Concluded, (await db.Contracts.AsNoTracking().SingleAsync()).Status);
+            Assert.Null((await db.ContractTerminationProcesses.AsNoTracking().SingleAsync()).CompletedAtUtc);
+        }
+        else
+        {
+            Assert.Equal(request.ReconciliationVersionId, Value(readiness).VersionId);
+            Assert.Equal(ContractStatus.Terminated, Value(closure).Status);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ServiceActSignatureUsesTheEffectiveVersionEvenWithoutWorkReview(bool postgres, bool disableRule)
+    {
+        await using var fixture = await BankImportProvenanceModelTests.ModelDatabase.CreateFromModelTemplateAsync(postgres, template);
+        var db = fixture.Db;
+        const int actorId = 501;
+        var (controller, contract, date, company, client) = await SeedServiceActCaseAsync(db, actorId);
         var original = new Act
         {
             Number = "ОРИГИНАЛ-1",

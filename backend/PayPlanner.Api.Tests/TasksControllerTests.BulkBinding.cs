@@ -234,6 +234,61 @@ public partial class TasksControllerTests
     }
 
     [Theory]
+    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Internal)]
+    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Internal)]
+    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Billable)]
+    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Billable)]
+    public async Task BulkJournal_FirstBindingRequiresContractChoiceOnlyForBillableWork(string mode, string classification)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "admin@example.test", "Администратор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var matter = await CreateCaseAsync(db, client.Id, "Дело");
+        db.ClientContracts.Add(new ClientContract
+        {
+            ClientId = client.Id,
+            Contract = new Contract
+            {
+                Number = "C-11",
+                Status = ContractStatus.Concluded,
+                Date = DateTime.UtcNow.Date.AddDays(-2),
+                BillingMode = mode,
+            },
+        });
+        var task = await CreateTaskAsync(db, admin.Id, null, admin.Id);
+        task.ClientBillingClassification = TaskClientBillingClassification.Internal;
+        await db.SaveChangesAsync();
+        var request = BulkJournalRequest(task);
+        request.ClientId = client.Id;
+        request.ClientCaseId = matter.Id;
+        request.ClientBillingClassification = classification;
+        request.Priority = "urgent";
+        db.ChangeTracker.Clear();
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+        var result = await controller.BulkUpdateTasks(request, default);
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Null(stored.BillingContractId);
+        Assert.Null(stored.BillingModeSnapshot);
+        Assert.Equal(TaskClientBillingClassification.Internal, stored.ClientBillingClassification);
+        if (classification == TaskClientBillingClassification.Billable)
+        {
+            var error = Assert.IsType<BadRequestObjectResult>(result.Result);
+            Assert.Contains("выберите действующий договор", error.Value?.ToString());
+            Assert.Null(stored.ClientId);
+            Assert.Null(stored.ClientCaseId);
+            Assert.Null(stored.BillingDecisionAt);
+            Assert.Equal("normal", stored.Priority);
+            return;
+        }
+
+        Assert.Equal(1, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        Assert.Equal(client.Id, stored.ClientId);
+        Assert.Equal(matter.Id, stored.ClientCaseId);
+        Assert.NotNull(stored.BillingDecisionAt);
+        Assert.Equal("urgent", stored.Priority);
+    }
+
+    [Theory]
     [InlineData("caseOnly")]
     [InlineData("wrongClient")]
     [InlineData("bothOwners")]
@@ -242,7 +297,6 @@ public partial class TasksControllerTests
     [InlineData("missingDecision")]
     [InlineData("billableNoCase")]
     [InlineData("unknownDecision")]
-    [InlineData("contractRequired")]
     [InlineData("disabledAuthor")]
     [InlineData("unapprovedAuthor")]
     [InlineData("missingVersion")]
@@ -278,19 +332,6 @@ public partial class TasksControllerTests
                 request.ClientCaseId = null;
                 break;
             case "unknownDecision": request.ClientBillingClassification = "legacy"; break;
-            case "contractRequired":
-                db.ClientContracts.Add(new ClientContract
-                {
-                    ClientId = client.Id,
-                    Contract = new Contract
-                    {
-                        Number = "C-11",
-                        Status = ContractStatus.Concluded,
-                        Date = DateTime.UtcNow.Date.AddDays(-2),
-                        BillingMode = ContractBillingMode.Actual,
-                    },
-                });
-                break;
             case "disabledAuthor": request.AuthorUserId = other.Id; other.IsActive = false; break;
             case "unapprovedAuthor": request.AuthorUserId = other.Id; other.IsApproved = false; break;
             case "missingVersion": request.ExpectedUpdatedAtById = null; break;

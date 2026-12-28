@@ -135,14 +135,15 @@ public partial class ContractsController
                 && (v.Act.CancelledAt == null || v.Act.CancelledAt.Value.Date > day))?.Act ?? original;
 
             var current = ActiveOn(lastDay);
+            var activeOnLastDay = !cancelled || original.CancelledAt?.Date > lastDay;
             // Unissued originals (including RequiresClientSignature) have no financial row.
-            // Only an accepted correction replaces the original for signature control.
-            if (!cancelled && original.CancelledAt is null && current.CancelledAt is null
+            // ActiveOn already applies the effective and cancellation dates of accepted corrections.
+            if (activeOnLastDay
                 && current.Status != ActStatus.Signed && current.SignedAt is null
                 && ActWorkflowStatus.Normalize(current.WorkflowStatus) != ActWorkflowStatus.Signed)
                 hasUnsignedServiceAct = true;
             // Approval can issue a replacement even when its original stayed a draft.
-            if ((issued || current.Id != original.Id) && (!cancelled || original.CancelledAt?.Date > lastDay))
+            if ((issued || current.Id != original.Id) && activeOnLastDay)
                 currentIds.Add(current.Id);
             if (!issued && !family.Any()) continue;
             if (original.InvoiceId is int reference && byPaymentId.TryGetValue(reference, out var linked))
