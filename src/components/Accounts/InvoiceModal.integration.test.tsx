@@ -1009,6 +1009,37 @@ describe('InvoiceModal integration', () => {
         lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
       })));
     });
+    it.each([true, false])('blocks a priced unnamed row without detaching a task or inflating the total (unnamed task: %s)', async unnamedTask => {
+      const current = referenceProps();
+      const resumeDraft: InvoiceEditorDraftState = {
+        mode: 'create', presentation: 'modal', pageViewMode: false,
+        form: {
+          number: 'СЧ-78', date: '2026-11-02', dueDate: '2026-11-05', amount: '2000', type: 'Income',
+          status: 'Pending', workflowStatus: 'Draft', clientId: '', legalEntityId: '12',
+          expenseClientId: '', expenseLegalEntityId: '', contractId: '77', clientCaseReference: '', description: 'Работы',
+          isNotForAccounting: false, actReference: '', paidDate: '', responsibleIds: [],
+        },
+        lineItems: [42, 43].map(id => ({ id: id === 42 ? 'billing-task-42' : 'manual-service', name: (id === 42) === unnamedTask ? '   ' : 'Работа', quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' })),
+        selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42],
+      };
+      const legalEntities = [{ id: 12, shortName: 'Организация' } as LegalEntitySummary];
+      vi.mocked(apiService.getContracts).mockResolvedValueOnce(createPagedResult([{ id: 77, number: 'CT-077', date: '2026-04-15' } as Contract]));
+      render(<InvoiceModal {...current} legalEntities={legalEntities} resumeDraft={resumeDraft} />);
+      await screen.findAllByText(/CT-077/);
+      expect(getContractSelect().disabled).toBe(true);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('Заполните наименование'), 'Проверьте данные счета'));
+      expect(current.onSubmit).not.toHaveBeenCalled();
+      expect(getContractSelect().value).toBe('77');
+      if (unnamedTask) return;
+      fireEvent.click(screen.getAllByTitle('Удалить позицию')[1]);
+      await waitFor(() => expect(screen.getAllByLabelText('Цена')).toHaveLength(1));
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        legalEntityId: 12, contractId: 77, billingTaskIds: [42], amount: 1000,
+        lineItems: [expect.objectContaining({ name: 'Работа' })],
+      })));
+    });
     it('restores a matching bridge draft once and does not carry it into another login', async () => {
       const current = props(); const resumeDraft: InvoiceEditorDraftState = { mode: 'edit', presentation: 'modal', invoiceId: 91, pageViewMode: false,
         form: { number: 'ВОССТАНОВЛЕН-91', date: '2026-11-02', dueDate: '2026-11-05', amount: '1000', type: 'Expense', status: 'Pending', workflowStatus: 'Draft',

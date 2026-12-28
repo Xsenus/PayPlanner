@@ -569,6 +569,16 @@ function normalizeInvoiceClientCaseIds(invoice: Invoice | null, defaultClientCas
   return Array.from(new Set(rawIds.filter((value): value is number => typeof value === 'number' && value > 0)));
 }
 
+function isInvoicePosition(row: LineItem): boolean {
+  const quantity = parseMoneyInput(row.quantity);
+  const price = parseMoneyInput(row.price);
+  return !!row.name.trim() && Number.isFinite(quantity) && Number.isFinite(price) && quantity >= 0 && price >= 0;
+}
+
+function isBillingTaskLine(row: LineItem): boolean {
+  return /^billing-task-[1-9]\d*$/.test(row.id);
+}
+
 function retainedBillingTasks(draft: InvoiceEditorDraftState | null, rows: readonly { id: string }[]) {
   const ids = draft?.billingTaskIds;
   if (!ids?.length || draft?.mode !== 'create') return ids;
@@ -2054,13 +2064,14 @@ export function InvoiceModal({
   const selectedResponsibleId = form.responsibleIds[0] ?? '';
   const contractOwnerKey = form.clientId ? `client:${form.clientId}` : `legal:${form.legalEntityId}`;
   const contractListIsCurrent = contractsLoadedClientId === contractOwnerKey;
-  const submittedLines = useMemo(() => lineItems.filter(item => {
-    const quantity = parseMoneyInput(item.quantity);
-    const price = parseMoneyInput(item.price);
-    return item.name.trim() && Number.isFinite(quantity) && Number.isFinite(price) && quantity >= 0 && price >= 0;
-  }), [lineItems]);
+  const submittedLines = useMemo(() => lineItems.filter(isInvoicePosition), [lineItems]);
   const canClearCompanyContract = mode === 'create' && !form.clientId && !!form.legalEntityId && !!form.contractId
-    && !submittedLines.some(row => /^billing-task-[1-9]\d*$/.test(row.id));
+    && !lineItems.some(isBillingTaskLine);
+  // A manual invoice can consist of an amount alone. Once it lists services or tasks,
+  // a priced row must never count in the total while being left out of the payload.
+  const incompleteInvoiceLine = mode === 'create' && submittedLines.length !== lineItems.length
+    && lineItems.some(row => !isInvoicePosition(row) && (isBillingTaskLine(row) || row.name.trim()
+      || (submittedLines.length > 0 && parseMoneyInput(row.price) !== 0)));
   // A failed or paginated lookup is not evidence that the stored link was removed.
   const selectedContract = useMemo(
     () => contractListIsCurrent ? contractOptions.find((contract) => String(contract.id) === form.contractId) ?? null : null,
@@ -3309,6 +3320,9 @@ export function InvoiceModal({
       throw new Error('Перед изменением графика подтвердите актуальные платежи по счёту.');
     }
 
+    if (incompleteInvoiceLine) {
+      throw new Error('Заполните наименование, количество и цену каждой позиции или удалите лишнюю строку.');
+    }
     const billingTaskIds = retainedBillingTasks(activeResumeDraft.current, submittedLines);
     if (mode === 'create' && form.legalEntityId && form.contractId && !billingTaskIds?.length) {
       throw new Error('В счёте организации не осталось позиций из задач. Для ручных услуг выберите «Без договора» в поле «Договор».');
@@ -3366,6 +3380,7 @@ export function InvoiceModal({
     installmentReadBlocked,
     expectedInstallmentPayments,
     invoice?.number,
+    incompleteInvoiceLine,
     submittedLines,
     mode,
     selectedActs,
