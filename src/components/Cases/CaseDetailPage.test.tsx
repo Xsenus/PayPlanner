@@ -1,4 +1,5 @@
 import * as uploadStatusPanel from './CaseDocumentUploadStatusPanel';
+import * as downloads from '../../utils/downloadBlob';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -4690,6 +4691,7 @@ describe('CaseDetailPage', () => {
       read.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
       await screen.findByRole('region', { name: 'Финансы дела' });
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
       expect(panel().getByRole('status').textContent).toContain('Загрузка финансов');
       expectUnconfirmed();
       await act(async () => { fail(new ApiHttpFailure(503, 'Private database response')); });
@@ -4763,6 +4765,382 @@ describe('CaseDetailPage', () => {
       }
       expect(await panel().findByText('Календарь оплат')).toBeTruthy();
       expect(panel().getAllByText('Оплата по счету №8').length).toBeGreaterThan(0);
+    });
+
+    describe('case finance pagination', () => {
+      const paymentsNav = 'Страницы платежей и начислений';
+      const calendarNav = 'Страницы календаря оплат';
+      const pages = (name: string) => within(panel().getByRole('navigation', { name }));
+      const months = [9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1];
+
+      async function financeForMonths(paymentMonths = months) {
+        const detail = await read(15);
+        const payments = paymentMonths.map((month, index) => {
+          const date = `2026-0${month}-15`;
+          return { ...detail.payments[0], id: index + 1, description: `Взнос №${index + 1}`, date, plannedDate: date, paidDate: date };
+        });
+        const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        return {
+          ...detail, payments,
+          calendar: { ...detail.calendar!, paymentCount: payments.length, paidCount: payments.length, planTotal: total, paidTotal: total },
+        };
+      }
+
+      it('pages payments and calendar months independently without refetching or changing restricted totals', async () => {
+        const detail = await financeForMonths();
+        read.mockClear().mockResolvedValue({
+          ...detail, hasCompletePaymentVisibility: false, calendar: { ...detail.calendar, planTotal: 456000 },
+        });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Календарь оплат');
+        const payments = pages(paymentsNav);
+        const calendar = pages(calendarNav);
+        const paymentLinks = () => panel().getAllByRole('link', { name: /Взнос №/u });
+        expect(payments.getByText('1–12 из 13')).toBeTruthy();
+        expect(calendar.getByText('1–8 из 9')).toBeTruthy();
+        expect(paymentLinks()).toHaveLength(12);
+        expect(panel().queryByRole('link', { name: /Взнос №13/u })).toBeNull();
+        expect(panel().getByText(/август 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        for (const nav of [payments, calendar]) {
+          const previous = nav.getByRole('button', { name: 'Назад' });
+          expect(previous.getAttribute('aria-disabled')).toBe('true');
+          fireEvent.click(previous);
+        }
+
+        const nextPayment = payments.getByRole('button', { name: 'Вперёд' });
+        nextPayment.focus();
+        await userEvent.keyboard('{Enter}');
+        expect(document.activeElement).toBe(nextPayment);
+        expect(nextPayment.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(nextPayment);
+        expect(payments.getByText('13 из 13')).toBeTruthy();
+        expect(paymentLinks()).toHaveLength(1);
+        expect(panel().getByRole('link', { name: /Взнос №13/u }).getAttribute('href')).toBe('/payments/13');
+        expect(calendar.getByText('1–8 из 9')).toBeTruthy();
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+
+        const nextMonth = calendar.getByRole('button', { name: 'Вперёд' });
+        fireEvent.click(nextMonth);
+        expect(nextMonth.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(nextMonth);
+        expect(calendar.getByText('9 из 9')).toBeTruthy();
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/январь 2026/u)).toBeNull();
+        expect(panel().getByRole('link', { name: /Взнос №13/u })).toBeTruthy();
+        expect(panel().getByRole('note').textContent).toContain('Показаны только доступные вам платежи');
+        expect(panel().getByRole('group', { name: /Долг: 115\s*000\s*₽/u })).toBeTruthy();
+        expect(panel().getByText(/456\s*000\s*₽/u)).toBeTruthy();
+
+        fireEvent.click(payments.getByRole('button', { name: 'Назад' }));
+        expect(paymentLinks()).toHaveLength(12);
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        fireEvent.click(calendar.getByRole('button', { name: 'Назад' }));
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        expect(read).toHaveBeenCalledOnce();
+      });
+
+      it('shares an inclusive calendar period and search across pages without changing the overall totals', async () => {
+        const detail = await financeForMonths();
+        detail.payments[12].plannedDate = '2026-01-15T00:00:00+07:00';
+        detail.payments[12].date = '2025-12-01';
+        detail.payments[12].paymentOrderNumber = 'Счёт-13';
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const search = await screen.findByRole('searchbox', { name: 'Поиск по платежам' });
+        const overall = panel().getByRole('group', { name: 'Итоги по делу за всё время' }).textContent;
+        const from = panel().getByLabelText('Период с, Любая дата');
+        const to = panel().getByLabelText('Период по, Любая дата');
+        const enter = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        enter(search, 'Взнос');
+        expect(pages(paymentsNav).getByText('1–12 из 13')).toBeTruthy();
+        expect(pages(calendarNav).getByText('1–8 из 9')).toBeTruthy();
+        enter(from, '2026-01-15');
+        enter(to, '2026-01-15');
+        expect(panel().getByRole('button', { name: 'Выбрать: Период по, 15.01.2026' })).toBeTruthy();
+        expect(panel().getByText('Найдено: 5 из 13')).toBeTruthy();
+        enter(search, '  СЧЕТ-13  ');
+        expect(panel().getByText('Найдено: 1 из 13')).toBeTruthy();
+        expect(panel().getByText('1 платёж')).toBeTruthy();
+        expect(panel().getAllByText('Взнос №13')).toHaveLength(2);
+        expect(panel().getByText('План оплат').parentElement?.textContent?.replace(/\s/gu, '')).toContain('35000');
+        expect(panel().getByRole('group', { name: 'Итоги по делу за всё время' }).textContent).toBe(overall);
+        expect(panel().queryByRole('button', { name: 'Скачать CSV' })).toBeNull();
+        enter(to, '2026-01-14');
+        expect(panel().getByRole('alert').textContent).toContain('Дата начала');
+        expect(panel().queryByText('Взнос №13')).toBeNull();
+        enter(from, '');
+        expect(panel().getByText('По этим условиям платежей нет.')).toBeTruthy();
+        fireEvent.click(panel().getByRole('button', { name: 'Сбросить' }));
+        expect(document.activeElement).toBe(search);
+        expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
+        expect(read).toHaveBeenCalledOnce();
+      });
+
+      it('keeps reversed rows out of planned and overdue amounts and uses the payment date when no plan is set', async () => {
+        const detail = await financeForMonths([1, 2, 3, 4]);
+        const [reversed, planned, overdue, outside] = detail.payments;
+        const payments = [
+          { ...reversed, amount: 0, paidAmount: 0, status: 'ClosedByTermination' },
+          { ...planned, plannedDate: '', paidDate: null, paidAmount: 0, outstandingAmount: 35000, status: 'Pending' },
+          { ...overdue, paidDate: null, paidAmount: 5000, outstandingAmount: 30000, status: 'Overdue' },
+          outside,
+        ];
+        read.mockClear().mockResolvedValue({ ...detail, calendar: null, payments });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        fireEvent.change(await screen.findByLabelText('Период по, Любая дата'), { target: { value: '2026-03-15' } });
+        const stat = (label: string) => panel().getByText(label).nextElementSibling?.textContent?.replace(/\s/gu, '');
+        expect(panel().getByText('3 платежа')).toBeTruthy();
+        expect(stat('Плановые')).toBe('1');
+        expect(stat('Следующая дата')).toBe('15.02.2026');
+        expect(stat('Просроченные')).toBe('1');
+        expect(stat('Просрочка')).toContain('30000');
+        expect(stat('Остаток')).toContain('65000');
+        expect(panel().queryByText('Взнос №4')).toBeNull();
+      });
+
+      function observeDownload() {
+        const download = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => {});
+        onTestFinished(() => { download.mockRestore(); });
+        return download;
+      }
+
+      function readCsv(file: Blob) {
+        return new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsText(file);
+        });
+      }
+
+      it('uses the payment date for a .NET default planned date in rows, calendar, period and CSV', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths([2, 3]);
+        detail.payments[0].plannedDate = '0001-01-01T00:00:00';
+        detail.payments[0].date = '2026-02-15T00:00:00+07:00';
+        detail.payments[0].paidDate = '2026-04-04';
+        read.mockClear().mockResolvedValue({ ...detail, canExportPayments: true });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        expect(panel().queryAllByText(/01\.01\.0001/u)).toHaveLength(0);
+        fireEvent.change(panel().getByLabelText('Период с, Любая дата'), { target: { value: '2026-02-15' } });
+        fireEvent.change(panel().getByLabelText('Период по, Любая дата'), { target: { value: '2026-02-15' } });
+        expect(panel().getAllByText('Взнос №1')).toHaveLength(2);
+        expect(panel().getByText(/февраль 2026/u)).toBeTruthy();
+        expect(panel().queryByText('Взнос №2')).toBeNull();
+        expect(panel().getByText('План оплат').nextElementSibling?.textContent?.replace(/\s/gu, '')).toContain('35000');
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        const csv = await readCsv(download.mock.calls[0][0]);
+        expect(csv).toContain('1;"15.02.2026";"15.02.2026";"04.04.2026"');
+        expect(csv).not.toContain('01.01.0001');
+        expect(csv).not.toContain('Взнос №2');
+      });
+
+      function chooseOrder(name: string) {
+        fireEvent.click(panel().getByRole('combobox', { name: /Порядок платежей/u }));
+        fireEvent.click(screen.getByRole('option', { name }));
+      }
+
+      const visiblePaymentIds = () => panel().getAllByRole('link', { name: /Взнос №/u })
+        .map(link => link.getAttribute('href')?.split('/').pop());
+
+      it('sorts the whole list and exported selection, preserving the calendar page, totals and API order on reset', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths();
+        detail.payments[12].amount = 48000;
+        detail.payments[12].paidAmount = 48000;
+        detail.payments[12].plannedDate = '0001-01-01T00:00:00';
+        detail.payments[12].date = '2026-03-16';
+        detail.payments[11].amount = 100;
+        detail.payments[11].paidAmount = 100;
+        read.mockClear().mockResolvedValue({ ...detail, canExportPayments: true,
+          calendar: { ...detail.calendar, planTotal: 456000 } });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        chooseOrder('Сначала крупные суммы');
+        expect(pages(paymentsNav).getByText('1–12 из 13')).toBeTruthy();
+        expect(visiblePaymentIds().slice(0, 3)).toEqual(['13', '1', '2']);
+        expect(pages(calendarNav).getByText('9 из 9')).toBeTruthy();
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        expect(panel().getByText('План оплат').nextElementSibling?.textContent?.replace(/\s/gu, '')).toContain('456000');
+        expect(read).toHaveBeenCalledOnce();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        const csv = await readCsv(download.mock.calls[0][0]);
+        const ids = csv.split('\r\n').slice(1).map(row => row.split(';')[0]);
+        expect(ids).toEqual(['13', ...Array.from({ length: 12 }, (_, i) => String(i + 1))]);
+        chooseOrder('Сначала малые суммы');
+        expect(visiblePaymentIds()[0]).toBe('12');
+        chooseOrder('Сначала ранние');
+        expect(visiblePaymentIds().slice(0, 8)).toEqual(['9', '10', '11', '12', '8', '7', '13', '6']);
+        chooseOrder('Сначала поздние');
+        expect(visiblePaymentIds().slice(0, 8)).toEqual(['1', '2', '3', '4', '5', '6', '13', '7']);
+        fireEvent.click(panel().getByRole('button', { name: 'Сбросить' }));
+        expect(visiblePaymentIds()).toEqual(Array.from({ length: 12 }, (_, i) => String(i + 1)));
+        expect(detail.payments[0].id).toBe(1);
+        expect(read).toHaveBeenCalledTimes(2);
+      });
+
+      it('filters both lists and CSV by direction without guessing unknown payment types or including other rows', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths([1, 2, 3, 4]);
+        const [income, first, second, other] = detail.payments;
+        const payments = [income, { ...first, type: 'Expense' },
+          { ...second, type: 'Expense', paidAmount: 30000, outstandingAmount: 5000, status: 'Pending' },
+          { ...other, type: 'Unknown' }];
+        read.mockClear().mockResolvedValue({ ...detail, canExportPayments: true, hasCompletePaymentVisibility: false, calendar: null, payments });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        const kind = (name: string) => panel().getByRole('button', { name });
+        fireEvent.click(kind('Доходы'));
+        expect(visiblePaymentIds()).toEqual(['1']);
+        fireEvent.click(kind('Расходы'));
+        expect(kind('Расходы').getAttribute('aria-pressed')).toBe('true');
+        expect(panel().getByText('Найдено: 2 из 4')).toBeTruthy();
+        expect(panel().getByText('План оплат').nextElementSibling?.textContent?.replace(/\s/gu, '')).toContain('70000');
+        expect(panel().queryByText(/январь 2026/u)).toBeNull();
+        expect(panel().getByText(/февраль 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/апрель 2026/u)).toBeNull();
+        chooseOrder('Сначала большой остаток');
+        expect(visiblePaymentIds()).toEqual(['3', '2']);
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        const csv = await readCsv(download.mock.calls[0][0]);
+        expect(csv.split('\r\n').slice(1).map(row => row.split(';')[0])).toEqual(['3', '2']);
+        fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'Взнос №1' } });
+        expect(panel().getByText('По этим условиям платежей нет.')).toBeTruthy();
+        expect(button.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(kind('Сбросить'));
+        expect(kind('Все').getAttribute('aria-pressed')).toBe('true');
+        expect(visiblePaymentIds()).toEqual(['1', '2', '3', '4']);
+        expect(read).toHaveBeenCalledTimes(2);
+      });
+
+      it('exports all matching visible pages after a fresh check and a retry, escaping spreadsheet cells', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths([...months, 1]);
+        detail.payments[12].paymentOrderNumber = '  =1+1;"test"\n';
+        detail.payments[13].description = 'Другой документ';
+        read.mockClear().mockResolvedValue({ ...detail, canExportPayments: true, hasCompletePaymentVisibility: false });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'взнос' } });
+        read.mockRejectedValueOnce(new ApiHttpFailure(503, 'Private database response'));
+        fireEvent.click(button);
+        expect((await panel().findByRole('alert')).textContent).toContain('Попробуйте ещё раз');
+        expect(download).not.toHaveBeenCalled();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        expect(read).toHaveBeenCalledTimes(3);
+        const [file, name] = download.mock.calls[0];
+        expect(name).toBe('case-15-payments.csv');
+        const text = await readCsv(file);
+        expect(text.split('\r\n')).toHaveLength(14);
+        expect(text).toContain('Взнос №13');
+        expect(text).toContain(`"'  =1+1;""test"" "`);
+        expect(text).not.toContain('Другой документ');
+      });
+
+      it('does not export after an access change, a revised amount or a denied recheck', async () => {
+        const download = observeDownload();
+        const detail = { ...await financeForMonths(), canExportPayments: true };
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        read.mockResolvedValueOnce({ ...detail, payments: detail.payments.map(row => ({ ...row, amount: 25 })) });
+        fireEvent.click(button);
+        await panel().findByText(/Список обновился/u);
+        read.mockResolvedValueOnce({ ...detail, canExportPayments: false });
+        fireEvent.click(button);
+        await panel().findByText(/Выгрузка больше недоступна/u);
+        expect(panel().queryByRole('button', { name: 'Скачать CSV' })).toBeNull();
+        expect(panel().getByText('План оплат')).toBeTruthy();
+        const tabs = within(screen.getByRole('navigation', { name: 'Разделы дела' }));
+        fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+        fireEvent.click(tabs.getByRole('button', { name: 'Финансы' }));
+        const again = await screen.findByRole('button', { name: 'Скачать CSV' });
+        read.mockRejectedValueOnce(new ApiHttpFailure(403, 'Denied'));
+        fireEvent.click(again);
+        await panel().findByText(/Финансы этого дела недоступны/u);
+        expectUnconfirmed();
+        expect(download).not.toHaveBeenCalled();
+      });
+
+      it('discards an export after a session change even before the next render', async () => {
+        const session = documentCopyTestSession();
+        onTestFinished(() => session.restore());
+        window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+        const download = observeDownload();
+        const detail = { ...await financeForMonths(), canExportPayments: true };
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        let finish!: () => void;
+        read.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(detail); }));
+        fireEvent.click(button);
+        expect(read).toHaveBeenCalledTimes(2);
+        session.replace();
+        await act(async () => { finish(); });
+        expect(download).not.toHaveBeenCalled();
+      });
+
+      it('cancels a pending export when the selection or the tab changes', async () => {
+        const download = observeDownload();
+        const detail = { ...await financeForMonths(), canExportPayments: true };
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const button = await screen.findByRole('button', { name: 'Скачать CSV' });
+        for (const change of ['search', 'sort', 'direction', 'tab']) {
+          let finish!: () => void;
+          read.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(detail); }));
+          fireEvent.click(button);
+          const signal = read.mock.calls.at(-1)?.[1]?.signal;
+          expect(signal?.aborted).toBe(false);
+          if (change === 'search') fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'Касса' } });
+          else if (change === 'sort') chooseOrder('Сначала ранние');
+          else if (change === 'direction') fireEvent.click(panel().getByRole('button', { name: 'Доходы' }));
+          else fireEvent.click(within(screen.getByRole('navigation', { name: 'Разделы дела' })).getByRole('button', { name: 'Обзор' }));
+          expect(signal?.aborted).toBe(true);
+          await act(async () => { finish(); });
+        }
+        expect(download).not.toHaveBeenCalled();
+      });
+
+      it('omits controls for exactly twelve payments in eight months', async () => {
+        const detail = await financeForMonths(months.slice(1));
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Календарь оплат');
+        expect(panel().getAllByRole('link', { name: /Взнос №/u })).toHaveLength(12);
+        expect(panel().getByText(/август 2026/u)).toBeTruthy();
+        expect(panel().queryByRole('navigation', { name: paymentsNav })).toBeNull();
+        expect(panel().queryByRole('navigation', { name: calendarNav })).toBeNull();
+      });
+
+      it('starts both lists on their first page for another case', async () => {
+        const detail = await financeForMonths();
+        window.sessionStorage.setItem(detailViewStateKey(16), JSON.stringify({ activeTab: 'finance' }));
+        vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id }));
+        read.mockClear().mockResolvedValueOnce(detail).mockResolvedValue({ ...detail, caseId: 16, invoices: [] });
+        const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Счет №8');
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        expect(panel().getByRole('link', { name: /Взнос №13/u })).toBeTruthy();
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        view.rerender(<CaseDetailPage caseId={16} onBack={vi.fn()} />);
+        await screen.findByText('Счета по делу пока не найдены.');
+        expect(pages(paymentsNav).getByText('1–12 из 13')).toBeTruthy();
+        expect(pages(calendarNav).getByText('1–8 из 9')).toBeTruthy();
+        expect(read).toHaveBeenCalledTimes(2);
+      });
     });
 
     it.each(['denied', 'replaced'] as const)('blocks uploading to a pending or %s invoice source', async outcome => {
