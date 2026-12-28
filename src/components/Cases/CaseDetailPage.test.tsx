@@ -4690,6 +4690,7 @@ describe('CaseDetailPage', () => {
       read.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
       await screen.findByRole('region', { name: 'Финансы дела' });
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
       expect(panel().getByRole('status').textContent).toContain('Загрузка финансов');
       expectUnconfirmed();
       await act(async () => { fail(new ApiHttpFailure(503, 'Private database response')); });
@@ -4763,6 +4764,110 @@ describe('CaseDetailPage', () => {
       }
       expect(await panel().findByText('Календарь оплат')).toBeTruthy();
       expect(panel().getAllByText('Оплата по счету №8').length).toBeGreaterThan(0);
+    });
+
+    describe('case finance pagination', () => {
+      const paymentsNav = 'Страницы платежей и начислений';
+      const calendarNav = 'Страницы календаря оплат';
+      const pages = (name: string) => within(panel().getByRole('navigation', { name }));
+      const months = [9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1];
+
+      async function financeForMonths(paymentMonths = months) {
+        const detail = await read(15);
+        const payments = paymentMonths.map((month, index) => {
+          const date = `2026-0${month}-15`;
+          return { ...detail.payments[0], id: index + 1, description: `Взнос №${index + 1}`, date, plannedDate: date, paidDate: date };
+        });
+        const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
+        return {
+          ...detail, payments,
+          calendar: { ...detail.calendar!, paymentCount: payments.length, paidCount: payments.length, planTotal: total, paidTotal: total },
+        };
+      }
+
+      it('pages payments and calendar months independently without refetching or changing restricted totals', async () => {
+        const detail = await financeForMonths();
+        read.mockClear().mockResolvedValue({
+          ...detail, hasCompletePaymentVisibility: false, calendar: { ...detail.calendar, planTotal: 456000 },
+        });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Календарь оплат');
+        const payments = pages(paymentsNav);
+        const calendar = pages(calendarNav);
+        const paymentLinks = () => panel().getAllByRole('link', { name: /Взнос №/u });
+        expect(payments.getByText('1–12 из 13')).toBeTruthy();
+        expect(calendar.getByText('1–8 из 9')).toBeTruthy();
+        expect(paymentLinks()).toHaveLength(12);
+        expect(panel().queryByRole('link', { name: /Взнос №13/u })).toBeNull();
+        expect(panel().getByText(/август 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        for (const nav of [payments, calendar]) {
+          const previous = nav.getByRole('button', { name: 'Назад' });
+          expect(previous.getAttribute('aria-disabled')).toBe('true');
+          fireEvent.click(previous);
+        }
+
+        const nextPayment = payments.getByRole('button', { name: 'Вперёд' });
+        nextPayment.focus();
+        await userEvent.keyboard('{Enter}');
+        expect(document.activeElement).toBe(nextPayment);
+        expect(nextPayment.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(nextPayment);
+        expect(payments.getByText('13 из 13')).toBeTruthy();
+        expect(paymentLinks()).toHaveLength(1);
+        expect(panel().getByRole('link', { name: /Взнос №13/u }).getAttribute('href')).toBe('/payments/13');
+        expect(calendar.getByText('1–8 из 9')).toBeTruthy();
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+
+        const nextMonth = calendar.getByRole('button', { name: 'Вперёд' });
+        fireEvent.click(nextMonth);
+        expect(nextMonth.getAttribute('aria-disabled')).toBe('true');
+        fireEvent.click(nextMonth);
+        expect(calendar.getByText('9 из 9')).toBeTruthy();
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/январь 2026/u)).toBeNull();
+        expect(panel().getByRole('link', { name: /Взнос №13/u })).toBeTruthy();
+        expect(panel().getByRole('note').textContent).toContain('Показаны только доступные вам платежи');
+        expect(panel().getByRole('group', { name: /Долг: 115\s*000\s*₽/u })).toBeTruthy();
+        expect(panel().getByText(/456\s*000\s*₽/u)).toBeTruthy();
+
+        fireEvent.click(payments.getByRole('button', { name: 'Назад' }));
+        expect(paymentLinks()).toHaveLength(12);
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        fireEvent.click(calendar.getByRole('button', { name: 'Назад' }));
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        expect(read).toHaveBeenCalledOnce();
+      });
+
+      it('omits controls for exactly twelve payments in eight months', async () => {
+        const detail = await financeForMonths(months.slice(1));
+        read.mockClear().mockResolvedValue(detail);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Календарь оплат');
+        expect(panel().getAllByRole('link', { name: /Взнос №/u })).toHaveLength(12);
+        expect(panel().getByText(/август 2026/u)).toBeTruthy();
+        expect(panel().queryByRole('navigation', { name: paymentsNav })).toBeNull();
+        expect(panel().queryByRole('navigation', { name: calendarNav })).toBeNull();
+      });
+
+      it('starts both lists on their first page for another case', async () => {
+        const detail = await financeForMonths();
+        window.sessionStorage.setItem(detailViewStateKey(16), JSON.stringify({ activeTab: 'finance' }));
+        vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id }));
+        read.mockClear().mockResolvedValueOnce(detail).mockResolvedValue({ ...detail, caseId: 16, invoices: [] });
+        const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        await screen.findByText('Счет №8');
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        expect(panel().getByRole('link', { name: /Взнос №13/u })).toBeTruthy();
+        expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+        view.rerender(<CaseDetailPage caseId={16} onBack={vi.fn()} />);
+        await screen.findByText('Счета по делу пока не найдены.');
+        expect(pages(paymentsNav).getByText('1–12 из 13')).toBeTruthy();
+        expect(pages(calendarNav).getByText('1–8 из 9')).toBeTruthy();
+        expect(read).toHaveBeenCalledTimes(2);
+      });
     });
 
     it.each(['denied', 'replaced'] as const)('blocks uploading to a pending or %s invoice source', async outcome => {

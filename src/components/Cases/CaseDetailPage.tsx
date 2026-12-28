@@ -36,6 +36,8 @@ import {
   Briefcase,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   ClipboardPlus,
   Copy,
@@ -7555,7 +7557,7 @@ function FinancePanel({
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
         </div>
       ) : read.status === 'ready' ? (
-        <FinanceDetails detail={read.detail} />
+        <FinanceDetails key={caseItem.id} detail={read.detail} />
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (
@@ -7569,6 +7571,44 @@ function FinancePanel({
         </div>
       )}
     </section>
+  );
+}
+
+function FinanceList<T>({ items, pageSize, label, className, children }: {
+  items: T[];
+  pageSize: number;
+  label: string;
+  className: string;
+  children: (item: T) => ReactNode;
+}) {
+  const [page, setPage] = useState(0);
+  const lastPage = Math.max(0, Math.ceil(items.length / pageSize) - 1);
+  const current = Math.min(page, lastPage);
+  const start = current * pageSize;
+  const end = Math.min(start + pageSize, items.length);
+  const buttonClass = 'inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 aria-disabled:cursor-default aria-disabled:opacity-50';
+
+  return (
+    <>
+      {lastPage > 0 && (
+        <nav aria-label={label} className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span role="status" aria-atomic="true" className="text-sm tabular-nums text-slate-600">
+            {start + 1 === end ? end : `${start + 1}–${end}`} из {items.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <button type="button" className={buttonClass} aria-disabled={current === 0}
+              onClick={() => setPage(Math.max(0, current - 1))}>
+              <ChevronLeft aria-hidden="true" className="h-4 w-4" /> Назад
+            </button>
+            <button type="button" className={buttonClass} aria-disabled={current === lastPage}
+              onClick={() => setPage(Math.min(lastPage, current + 1))}>
+              Вперёд <ChevronRight aria-hidden="true" className="h-4 w-4" />
+            </button>
+          </div>
+        </nav>
+      )}
+      <div className={className}>{items.slice(start, end).map(children)}</div>
+    </>
   );
 }
 
@@ -7655,14 +7695,14 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
       </div>
 
       <div className="grid gap-3 xl:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 bg-white p-3">
+        <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 [overflow-wrap:anywhere]">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
           {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {payments.slice(0, 12).map((payment) => (
+          <FinanceList items={payments} pageSize={12} label="Страницы платежей и начислений" className="mt-3 space-y-2">
+            {(payment) => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 flex-auto basis-40">
                     <div className="font-semibold text-slate-900">{formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}</div>
                     <div className="mt-1 text-sm text-slate-600">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
                   </div>
@@ -7674,11 +7714,11 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
                 </div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinanceList>
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-3">
+        <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 [overflow-wrap:anywhere]">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Календарь оплат</h3>
@@ -7698,8 +7738,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
           {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
-          <div className="mt-3 space-y-3">
-            {paymentCalendarGroups.slice(0, 8).map((group) => (
+          <FinanceList items={paymentCalendarGroups} pageSize={8} label="Страницы календаря оплат" className="mt-3 space-y-3">
+            {(group) => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2">
                   <div className="font-semibold text-slate-800">{group.label}</div>
@@ -7736,8 +7776,8 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   );
                 })}
               </div>
-            ))}
-          </div>
+            )}
+          </FinanceList>
         </section>
       </div>
     </>
@@ -7755,7 +7795,7 @@ function FinanceMiniStat({ label, value, tone = 'slate' }: { label: string; valu
 
   return (
     <div className={`rounded-lg px-3 py-2 ${toneClass}`}>
-      <div className="text-xs font-semibold uppercase tracking-[0.12em] opacity-70">{label}</div>
+      <div className="text-xs font-semibold uppercase tracking-[0.12em]">{label}</div>
       <div className="mt-1 font-semibold">{value}</div>
     </div>
   );
@@ -7910,7 +7950,7 @@ function SummaryCard({ label, value, tone = 'slate', hint }: { label: string; va
               value: 'text-slate-900',
             };
   return (
-    <div aria-label={`${label}: ${value}${hint ? `. ${hint}` : ''}`} className={`min-w-0 rounded-xl border border-l-4 p-3 shadow-sm ${toneClasses.surface}`}>
+    <div role="group" aria-label={`${label}: ${value}${hint ? `. ${hint}` : ''}`} className={`min-w-0 rounded-xl border border-l-4 p-3 shadow-sm ${toneClasses.surface}`}>
       <div className={`text-[11px] font-semibold uppercase tracking-[0.12em] ${toneClasses.label}`}>{label}</div>
       <div className={`mt-1.5 break-words text-base font-bold leading-5 ${toneClasses.value}`}>{value}</div>
       {hint ? <div className={`mt-1 break-words text-xs font-medium leading-4 ${toneClasses.value} opacity-75`}>{hint}</div> : null}
