@@ -2369,8 +2369,9 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var dto = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(ok.Value);
 
         Assert.Equal(clientCase.Id, dto.CaseId);
-        // Payment visibility is checked independently of the case access check.
-        Assert.Equal(9, interceptor.Commands.Count);
+        // A single query now returns both payment visibility and export permission.
+        Assert.True(dto.CanExportPayments);
+        Assert.Equal(8, interceptor.Commands.Count);
         var linkedContractsCommand = Assert.Single(interceptor.Commands, command =>
             command.Contains("ClientCaseContracts", StringComparison.OrdinalIgnoreCase) &&
             command.Contains("ContractInvoices", StringComparison.OrdinalIgnoreCase) &&
@@ -2398,6 +2399,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(2, dto.Payments.Count);
         Assert.All(dto.Payments, payment => Assert.Equal("Касса", payment.PaymentSourceName));
 
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, canExport: false);
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts, viewScope: DataVisibilityScope.Own);
         var ownContractsResult = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);
         var ownContractsDto = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(
@@ -2405,6 +2407,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal(contract.Id, Assert.Single(ownContractsDto.Contracts).Id);
         Assert.DoesNotContain(ownContractsDto.Contracts, item => item.Id == directlyLinkedContract.Id);
         Assert.Equal(2, ownContractsDto.Payments.Count);
+        Assert.False(ownContractsDto.CanExportPayments);
 
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts, canView: false);
         var noContractsResult = await CreateController(db, owner).GetFinance(clientCase.Id, CancellationToken.None);
@@ -2771,6 +2774,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var finance = Assert.IsType<CasesV2Controller.ClientCaseFinanceDetailDto>(Assert.IsType<OkObjectResult>(
             (await controller.GetFinance(clientCase.Id, CancellationToken.None)).Result).Value);
         Assert.False(finance.HasCompletePaymentVisibility);
+        Assert.True(finance.CanExportPayments);
         Assert.Equal(10_000m, finance.Totals.IncomeTotal);
         Assert.Equal(visiblePayment.Id, Assert.Single(finance.Payments).Id);
 

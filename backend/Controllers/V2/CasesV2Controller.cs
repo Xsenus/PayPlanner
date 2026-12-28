@@ -4656,11 +4656,10 @@ public partial class CasesV2Controller : ControllerBase
         {
             return forbidden;
         }
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
-        if (paymentsVisibility is null)
-        {
-            return Forbid();
-        }
+
+        var paymentAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Payments, ct);
+        if (paymentAccess is null) return Forbid();
+        var paymentsVisibility = paymentAccess.Visibility;
         var contractsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
 
         var visibility = await ResolveCasesVisibilityAsync(ct);
@@ -4737,6 +4736,7 @@ public partial class CasesV2Controller : ControllerBase
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
             HasCompletePaymentVisibility = paymentsVisibility.SeesAll,
+            CanExportPayments = paymentAccess.Permission?.CanExport == true,
             Totals = BuildFinanceTotals(clientCase, paymentBalances, finance.IncomeReduction),
             Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
             Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
@@ -16445,6 +16445,7 @@ public partial class CasesV2Controller : ControllerBase
         public string CaseTitle { get; set; } = string.Empty;
         public string OwnerName { get; set; } = string.Empty;
         public bool HasCompletePaymentVisibility { get; set; } = true;
+        public bool CanExportPayments { get; set; }
         public ClientCaseFinanceTotalsDto Totals { get; set; } = new();
         public ClientCaseFinanceCalendarDto Calendar { get; set; } = new();
         public IReadOnlyList<ClientCaseFinanceInvoiceDto> Invoices { get; set; } = [];

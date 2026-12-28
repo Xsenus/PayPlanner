@@ -1500,6 +1500,7 @@ export interface ClientCaseAccessRequestResolution {
 export interface ClientCaseFinanceDetail {
   caseId: number;
   hasCompletePaymentVisibility?: boolean;
+  canExportPayments?: boolean;
   caseTitle: string;
   ownerName: string;
   totals: ClientCaseFinanceTotals;
