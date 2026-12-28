@@ -71,6 +71,47 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         => Fixture.CreateFromTemplateAsync(postgresTemplate, sqliteTemplate, postgres, independentSqliteConnections, interceptors);
 
     [Fact]
+    public async Task UrlTokensDoNotCreateMentionsOnSendReplayOrEdit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var author = await fixture.AddUserAsync("link-author@example.test", "Автор");
+        var colleague = await fixture.AddUserAsync("link-member@example.test", "Коллега");
+        var outsider = await fixture.AddUserAsync("link-outsider@example.test", "Посторонний");
+        var created = await fixture.Controller(author).CreateChannel(new CreateInternalChatChannelRequest
+        { Name = "Ссылки и упоминания", MemberUserIds = [colleague.Id] }, CancellationToken.None);
+        var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<CreatedAtActionResult>(created.Result).Value);
+        var member = await fixture.Db.InternalChatMembers.SingleAsync(item => item.ThreadId == thread.Id && item.UserId == colleague.Id);
+        member.NotificationMode = InternalChatNotificationModes.Mentions;
+        await fixture.Db.SaveChangesAsync();
+        var notifications = DispatchProxy.Create<INotificationService, NotificationProxy>();
+        var events = ((NotificationProxy)(object)notifications).Events;
+        var controller = fixture.Controller(author, notifications: notifications);
+        var request = new SendInternalChatMessageRequest
+        { Text = $"Ссылка https://example.test/path?user=@[{colleague.Id}]", ClientRequestId = Guid.NewGuid() };
+        var sent = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(
+            (await controller.SendMessage(thread.Id, request, CancellationToken.None)).Result).Value);
+        Assert.Empty(sent.MentionUserIds);
+        var replay = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(
+            (await controller.SendMessage(thread.Id, request, CancellationToken.None)).Result).Value);
+        Assert.Equal(sent.Id, replay.Id);
+        Assert.Empty(replay.MentionUserIds);
+        Assert.Empty(events);
+
+        var explicitRequest = new SendInternalChatMessageRequest { Text = request.Text, MentionUserIds = [colleague.Id] };
+        var direct = Assert.IsType<InternalChatMessageDto>(Assert.IsType<CreatedAtActionResult>(
+            (await controller.SendMessage(thread.Id, explicitRequest, CancellationToken.None)).Result).Value);
+        Assert.Equal(colleague.Id, Assert.Single(direct.MentionUserIds));
+        Assert.Equal(colleague.Id, Assert.Single(events).RecipientUserId);
+
+        var edit = new EditInternalChatMessageRequest { Text = $"http://example.test/@[{outsider.Id}]\nОтветьте @[{colleague.Id}]" };
+        var edited = Assert.IsType<InternalChatMessageDto>(Assert.IsType<OkObjectResult>(
+            (await controller.EditMessage(sent.Id, edit, CancellationToken.None)).Result).Value);
+        Assert.Equal(colleague.Id, Assert.Single(edited.MentionUserIds));
+        Assert.IsType<BadRequestObjectResult>((await controller.EditMessage(sent.Id,
+            new EditInternalChatMessageRequest { Text = $"Ответьте @[{outsider.Id}]" }, CancellationToken.None)).Result);
+    }
+
+    [Fact]
     public async Task FailedNotificationRemainsPendingAndCanBeRetriedOnce()
     {
         await using var fixture = await Fixture.CreateAsync();
