@@ -37,25 +37,56 @@ export function formatDocumentKind(value?: string | null) {
 }
 
 export function getPaymentCalendarDate(payment: ClientCaseFinancePayment) {
-  return payment.plannedDate || payment.date || payment.paidDate || '';
+  // Match ResolveFinancePaymentCalendarDate when .NET serializes default(DateTime).
+  const planned = payment.plannedDate;
+  return typeof planned === 'string' && planned && !planned.startsWith('0001-01-01')
+    ? planned
+    : payment.date || payment.paidDate || '';
 }
 
 export function calendarDay(payment: ClientCaseFinancePayment) {
   return toDateInputValue(getPaymentCalendarDate(payment));
 }
 
-export const emptyPaymentFilter = { search: '', from: '', to: '' };
+export const emptyPaymentFilter = { search: '', from: '', to: '', kind: '', order: 'default' };
 export const paymentExportLimit = 5000;
+
+export const paymentOrders = {
+  default: 'По умолчанию',
+  dateAsc: 'Сначала ранние',
+  dateDesc: 'Сначала поздние',
+  amountDesc: 'Сначала крупные суммы',
+  amountAsc: 'Сначала малые суммы',
+  balanceDesc: 'Сначала большой остаток',
+};
+
+// Keep the API order for ties. Never mutate the list used for the calendar or reset.
+export function sortCasePayments(rows: ClientCaseFinancePayment[], order: string) {
+  switch (order) {
+    case 'dateAsc':
+    case 'dateDesc': {
+      const direction = order === 'dateAsc' ? 1 : -1;
+      return rows.map(payment => ({ payment, day: calendarDay(payment) }))
+        .sort((a, b) => a.day && b.day ? direction * a.day.localeCompare(b.day) : Number(!a.day) - Number(!b.day))
+        .map(row => row.payment);
+    }
+    case 'amountDesc': return [...rows].sort((a, b) => b.amount - a.amount);
+    case 'amountAsc': return [...rows].sort((a, b) => a.amount - b.amount);
+    case 'balanceDesc': return [...rows].sort((a, b) => b.outstandingAmount - a.outstandingAmount);
+    default: return rows;
+  }
+}
 
 function normalizeSearch(value: string) {
   return value.trim().toLowerCase().replaceAll('ё', 'е').replace(/\s+/gu, ' ');
 }
 
-export function selectCasePayments(payments: ClientCaseFinancePayment[], filter: typeof emptyPaymentFilter) {
-  const { from, to } = filter;
+export function selectCasePayments(payments: ClientCaseFinancePayment[], filter: Omit<typeof emptyPaymentFilter, 'order'>) {
+  const { from, to, kind } = filter;
   const query = normalizeSearch(filter.search);
-  if (!query && !from && !to) return payments;
+  if (!query && !from && !to && !kind) return payments;
   return payments.filter(payment => {
+    if (kind && payment.type !== kind) return false;
     if (from || to) {
       const day = calendarDay(payment);
       if (!day || (from && day < from) || (to && day > to)) return false;

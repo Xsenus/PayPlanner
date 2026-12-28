@@ -31,7 +31,7 @@ import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   calendarDay, casePaymentsCsv, emptyPaymentFilter, formatDocumentKind, formatFinanceStatus, formatFinanceType,
-  getPaymentCalendarDate, paymentExportLimit, selectCasePayments,
+  getPaymentCalendarDate, paymentExportLimit, paymentOrders, selectCasePayments, sortCasePayments,
 } from './caseFinancePayments';
 import {
   Archive,
@@ -7700,7 +7700,7 @@ function PaymentFilters({ detail, onRecheck, filter, onChange, payments, invalid
         onRecheck({ status: 'error' });
         return;
       }
-      const fresh = selectCasePayments(current.payments, filter);
+      const fresh = sortCasePayments(selectCasePayments(current.payments, filter), filter.order);
       if (current.canExportPayments !== true || detail.hasCompletePaymentVisibility !== current.hasCompletePaymentVisibility
         || fresh.length !== payments.length || JSON.stringify(fresh) !== JSON.stringify(payments)) {
         onRecheck({ status: 'ready', detail: current });
@@ -7727,7 +7727,7 @@ function PaymentFilters({ detail, onRecheck, filter, onChange, payments, invalid
       <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1fr)_10rem_10rem_auto]">
         <label className="min-w-0 text-sm font-medium text-slate-700 sm:col-span-2 xl:col-span-1">
           Поиск по платежам
-          <input ref={search} type="search" value={filter.search} placeholder="Описание, счёт, документ или источник"
+          <input ref={search} type="search" value={filter.search} placeholder="Описание, счёт или документ"
             className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
             onChange={event => change({ ...filter, search: event.target.value })} />
         </label>
@@ -7755,12 +7755,29 @@ function PaymentFilters({ detail, onRecheck, filter, onChange, payments, invalid
           )}
         </div>
       </div>
-      <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm text-slate-600">
-        <p>Период учитывает плановую дату. Если её нет, берётся дата платежа. Итоги дела выше показаны за всё время.</p>
-        {!invalidPeriod && <p role="status" className="font-medium text-slate-800">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div role="group" aria-label="Тип платежа" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+          {['', 'Income', 'Expense'].map(kind => (
+            <button type="button" key={kind} aria-pressed={filter.kind === kind}
+              onClick={() => { if (kind !== filter.kind) change({ ...filter, kind }); }}
+              className="min-h-8 rounded-md px-2 text-sm font-medium text-slate-700 hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">
+              {kind === 'Income' ? 'Доходы' : kind === 'Expense' ? 'Расходы' : 'Все'}
+            </button>
+          ))}
+        </div>
+        <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+          Порядок платежей
+          <SystemSelect aria-label="Порядок платежей" value={filter.order}
+            className="min-h-10 w-full sm:w-60"
+            onChange={event => change({ ...filter, order: event.target.value })}>
+            {Object.entries(paymentOrders).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </SystemSelect>
+        </label>
+        {!invalidPeriod && <p role="status" className="text-sm font-medium text-slate-800 sm:ml-auto">
           {payments.length ? `Найдено: ${payments.length} из ${detail.payments.length}` : 'По этим условиям платежей нет.'}
         </p>}
       </div>
+      <p className="text-sm text-slate-600">Период и порядок по дате учитывают плановую дату. Если её нет, берётся дата платежа. Итоги дела выше показаны за всё время.</p>
       {invalidPeriod && <p role="alert" className="text-sm text-rose-700">Дата начала должна быть не позже даты окончания.</p>}
       {canExport && tooMany && <p className="text-sm text-slate-700">Для CSV выберите до {paymentExportLimit} платежей. Уточните период или поиск.</p>}
       {notice && <p role="alert" className="text-sm text-amber-900">{notice}</p>}
@@ -7772,12 +7789,15 @@ function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
   const [filter, setFilter] = useState(emptyPaymentFilter);
   const restricted = detail.hasCompletePaymentVisibility === false;
   const invalidPeriod = !!filter.to && filter.from > filter.to;
-  const payments = useMemo(() => selectCasePayments(detail.payments, filter), [detail.payments, filter]);
+  const { search, from, to, kind, order } = filter;
+  const payments = useMemo(() => selectCasePayments(detail.payments, { search, from, to, kind }),
+    [detail.payments, search, from, to, kind]);
   const filtered = payments !== detail.payments;
-  const pageKey = JSON.stringify(filter);
+  const pageKey = JSON.stringify([search, from, to, kind]);
   const calendarSummary = filtered ? null : detail.calendar;
-  const calendarPayments = useMemo(() => [...payments].sort((left, right) =>
-    calendarDay(left).localeCompare(calendarDay(right))), [payments]);
+  const calendarPayments = useMemo(() => sortCasePayments(payments, 'dateAsc'), [payments]);
+  const sortedPayments = useMemo(() => order === 'dateAsc' ? calendarPayments : sortCasePayments(payments, order),
+    [payments, order, calendarPayments]);
   const paymentCalendarGroups = useMemo(() => groupPaymentCalendar(calendarPayments), [calendarPayments]);
   const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
   const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
@@ -7792,13 +7812,13 @@ function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
     <>
       {detail.payments.length > 0 && (
         <PaymentFilters detail={detail} onRecheck={onRecheck} filter={filter} onChange={setFilter}
-          payments={payments} invalidPeriod={invalidPeriod} />
+          payments={sortedPayments} invalidPeriod={invalidPeriod} />
       )}
       {!invalidPeriod && (!filtered || payments.length > 0) && <div className="grid gap-3 xl:grid-cols-2">
         <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 [overflow-wrap:anywhere]">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
           {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <FinanceList key={pageKey} items={payments} pageSize={12} label="Страницы платежей и начислений" className="mt-3 space-y-2">
+          <FinanceList key={pageKey + order} items={sortedPayments} pageSize={12} label="Страницы платежей и начислений" className="mt-3 space-y-2">
             {(payment) => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -7810,7 +7830,8 @@ function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
                 </div>
                 <div className="mt-2 text-xs text-slate-500">
                   {toRuDate(payment.date)} · {formatMoney(payment.amount)}
-                  {payment.plannedDate && toRuDate(payment.plannedDate) !== toRuDate(payment.date) ? ` · план ${toRuDate(payment.plannedDate)}` : ''}
+                  {toRuDate(getPaymentCalendarDate(payment)) !== toRuDate(payment.date) ? ` · план ${toRuDate(getPaymentCalendarDate(payment))}` : ''}
+                  {payment.outstandingAmount > 0 ? ` · остаток ${formatMoney(payment.outstandingAmount)}` : ''}
                   {payment.invoiceNumber && payment.description ? ` · счет №${payment.invoiceNumber}` : ''}
                   {payment.paymentSourceName ? ` · ${payment.paymentSourceName}` : ''}
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
