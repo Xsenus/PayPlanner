@@ -52,6 +52,7 @@ describe('TaskJournal calendar load: changing duration', () => {
     click();
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
       plannedDurationMinutes: 75, dueAt: at(0),
+      calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
     })));
     expect(toastMock.error).not.toHaveBeenCalled();
   });

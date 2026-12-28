@@ -147,13 +147,13 @@ export const internalChatApi = {
   },
   resumeSend: (threadId: number, clientRequestId: string, signal?: AbortSignal) =>
     chatRequest<InternalChatSendState>(`/threads/${threadId}/sends/${encodeURIComponent(clientRequestId)}/resume`, { method: 'POST', signal }),
-  getThreads: () => chatRequest<InternalChatThread[]>('/threads'),
-  getPeople: () => chatRequest<InternalChatPerson[]>('/people'),
+  getThreads: (signal?: AbortSignal) => chatRequest<InternalChatThread[]>('/threads', { cache: 'no-store', signal }),
+  getPeople: (signal?: AbortSignal) => chatRequest<InternalChatPerson[]>('/people', { cache: 'no-store', signal }),
   createChannel: (name: string, memberUserIds: number[]) => chatRequest<InternalChatThread>('/channels', {
     method: 'POST', body: JSON.stringify({ name, memberUserIds }),
   }),
   openDirect: (userId: number) => chatRequest<InternalChatThread>(`/direct/${userId}`, { method: 'POST' }),
-  openTask: (taskId: number) => chatRequest<InternalChatThread>(`/tasks/${taskId}`, { method: 'POST' }),
+  openTask: (taskId: number, signal?: AbortSignal) => chatRequest<InternalChatThread>(`/tasks/${taskId}`, { method: 'POST', signal }),
   updateMembers: (threadId: number, memberUserIds: number[]) => chatRequest<void>(`/threads/${threadId}/members`, {
     method: 'PUT', body: JSON.stringify({ memberUserIds }),
   }),

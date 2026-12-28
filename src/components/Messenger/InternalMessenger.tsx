@@ -113,15 +113,51 @@ function chatDraftKey(userId: number, threadId: number) {
   return `${CHAT_DRAFT_PREFIX}.${userId}.${threadId}`;
 }
 
-function readChatDraft(userId: number, threadId: number) {
-  try { return sessionStorage.getItem(chatDraftKey(userId, threadId))?.slice(0, 8000) ?? ''; }
-  catch { return null; }
+const chatMessageLimit = 8000;
+type ChatDraft = { text: string; replyToId: number | null };
+
+type ChatPosition = { id: number; offset: number; revision: number };
+
+function readChatPosition(key: string): ChatPosition | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+    if (value && Number.isSafeInteger(value.id) && value.id > 0 &&
+        Number.isSafeInteger(value.revision) && value.revision >= 0 && Number.isFinite(value.offset)) return value;
+  } catch { /* A blocked or invalid storage entry must not prevent opening the chat. */ }
+  return null;
 }
 
-function saveChatDraft(userId: number, threadId: number, value: string) {
+function saveChatPosition(key: string, position: ChatPosition | null) {
   try {
-    if (value) sessionStorage.setItem(chatDraftKey(userId, threadId), value);
-    else sessionStorage.removeItem(chatDraftKey(userId, threadId));
+    if (position) sessionStorage.setItem(key, JSON.stringify(position));
+    else sessionStorage.removeItem(key);
+  } catch { /* Reading history also works without session storage. */ }
+}
+
+function readChatDraft(userId: number, threadId: number): ChatDraft | null {
+  try {
+    const key = chatDraftKey(userId, threadId);
+    const text = sessionStorage.getItem(key)?.slice(0, chatMessageLimit) ?? '';
+    const target = text && Number(sessionStorage.getItem(`${key}.reply`));
+    if (target && Number.isSafeInteger(target) && target > 0) return { text, replyToId: target };
+    // Older drafts recorded their reply only when sending was attempted.
+    const pending = readPendingChatSend(userId, threadId);
+    return { text, replyToId: pending?.text === text && !pending.draftChanged ? pending.replyToId : null };
+  } catch { return null; }
+}
+
+function saveChatDraft(userId: number, threadId: number, text: string, replyToId: number | null) {
+  try {
+    const key = chatDraftKey(userId, threadId);
+    // Preserve the existing plain-text draft format. Store only the target
+    // identifier so a hidden message's author or contents cannot be restored.
+    const replyKey = `${key}.reply`;
+    const previousReply = sessionStorage.getItem(replyKey);
+    const nextReply = text && replyToId ? String(replyToId) : null;
+    if (previousReply !== null && previousReply !== nextReply) sessionStorage.removeItem(replyKey);
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+    if (nextReply !== null && previousReply !== nextReply) sessionStorage.setItem(replyKey, nextReply);
     return true;
   } catch { return false; }
 }
@@ -274,13 +310,13 @@ interface ConversationProps {
   onOpenTask?: (taskId: number) => void;
 }
 
-type MessagePageRequest = [
-  beforeId?: number,
-  appendEarlier?: boolean,
-  afterId?: number,
-  replaceWithUnread?: boolean,
-  forceBottom?: boolean,
-];
+type MessagePageRequest = {
+  beforeId?: number;
+  afterId?: number;
+  replaceWithUnread?: boolean;
+  forceBottom?: boolean;
+  refresh?: boolean;
+};
 
 function ChatConversation({ thread, people, currentUserId, compact = false, onBack, onThreadChanged, onMembershipChanged, onOpenTask }: ConversationProps) {
   const { user, isAdmin } = useAuth();
@@ -300,17 +336,14 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [visibleLastMessage, setVisibleLastMessage] = useState<{ userId: number; threadId: number; messageId: number } | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
   const [initialDraft] = useState(() => readChatDraft(currentUserId, thread.id));
-  const [text, setText] = useState(initialDraft ?? '');
+  const [text, setText] = useState(initialDraft?.text ?? '');
   const [draftReadFailed, setDraftReadFailed] = useState(initialDraft === null);
-  const [draftConflict, setDraftConflict] = useState<string | null>(null);
+  const [draftConflict, setDraftConflict] = useState<ChatDraft | null>(null);
   const [draftSaveFailed, setDraftSaveFailed] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<InternalChatMessage | null>(null);
-  const [restoredReplyId, setRestoredReplyId] = useState(() => {
-    const pending = readPendingChatSend(currentUserId, thread.id);
-    return initialDraft !== null && pending?.text === initialDraft ? pending.replyToId : null;
-  });
+  const [draftReplyId, setDraftReplyId] = useState(initialDraft?.replyToId ?? null);
   const [editing, setEditing] = useState<InternalChatMessage | null>(null);
   const editingRef = useRef<InternalChatMessage | null>(null);
   const [actionsFor, setActionsFor] = useState<number | null>(null);
@@ -321,6 +354,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [mentionedMe, setMentionedMe] = useState(false);
+  const filter = useMemo(() => ({ appliedSearch, authorUserId, dateFrom, dateTo, mentionedMe }),
+    [appliedSearch, authorUserId, dateFrom, dateTo, mentionedMe]);
+  const activeFilter = useRef(filter);
+  const visibleMessages = useRef(messages);
   const [taskSource, setTaskSource] = useState<InternalChatMessage | null>(null);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskDescription, setTaskDescription] = useState('');
@@ -335,7 +372,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
-  const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread'; height: number; top: number; unreadId?: number } | null>(null);
+  const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread'; height: number; top: number; unreadId?: number; offset?: number } | null>(null);
   const hasLoadedMessagesRef = useRef(false);
   const lastReadMessageIdRef = useRef(thread.lastReadMessageId ?? 0);
   const readMarkerRequest = useRef<{ controller: AbortController; messageId: number; newerMessageVisible: boolean } | null>(null);
@@ -358,6 +395,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [historyReloadSerial, setHistoryReloadSerial] = useState(0);
   const historyBusyRef = useRef(false);
   const historySyncRef = useRef(false);
+  const positionKey = `payplanner.chatPosition.v1.${currentUserId}.${thread.id}`;
   const historyRevisionRef = useRef<number | null>(null);
   const [initialSendKey, setInitialSendKey] = useState(() => readPendingChatSend(currentUserId, thread.id)?.id ?? null);
   const [sendStatusRevision, setSendStatusRevision] = useState(0);
@@ -372,6 +410,30 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const memberSummary = otherMemberNames.length > 3
     ? `${otherMemberNames.slice(0, 3).join(', ')} и ещё ${otherMemberNames.length - 3}`
     : otherMemberNames.join(', ');
+
+  // Snapshot the first visible row once, before React removes the old chat.
+  // Do not retain messages or use positions from filtered history.
+  useLayoutEffect(() => {
+    const container = messagesContainerRef.current;
+    return () => {
+      const revision = historyRevisionRef.current;
+      const query = activeFilter.current;
+      if (!container || !hasLoadedMessagesRef.current || historyAccessDeniedRef.current || revision === null ||
+          query.appliedSearch || query.authorUserId || query.dateFrom || query.dateTo || query.mentionedMe) return;
+      if (container.scrollHeight - container.scrollTop - container.clientHeight <= 96) {
+        saveChatPosition(positionKey, null);
+        return;
+      }
+      const viewport = container.getBoundingClientRect();
+      for (const row of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
+        const bounds = row.getBoundingClientRect();
+        if (bounds.bottom > viewport.top && bounds.top < viewport.bottom) {
+          saveChatPosition(positionKey, { id: Number(row.dataset.messageId), offset: viewport.top - bounds.top, revision });
+          return;
+        }
+      }
+    };
+  }, [positionKey]);
 
   useLayoutEffect(() => {
     editScopeRef.current = user?.id === currentUserId && currentUserId > 0
@@ -390,9 +452,9 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   useEffect(() => { editingRef.current = editing; }, [editing]);
 
-  useEffect(() => {
-    if (!editing && !draftReadFailed) setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text));
-  }, [currentUserId, draftReadFailed, editing, text, thread.id]);
+  useLayoutEffect(() => {
+    if (!editing && !draftReadFailed) setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text, draftReplyId));
+  }, [currentUserId, draftReadFailed, draftReplyId, editing, text, thread.id]);
 
   useEffect(() => {
     if (!profilePerson) return;
@@ -405,13 +467,14 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
+    visibleMessages.current = messages;
     const intent = scrollIntentRef.current;
     if (!container || !intent) return;
     if (intent.mode === 'bottom') container.scrollTop = container.scrollHeight;
     else if (intent.mode === 'unread' && intent.unreadId) {
       const target = Array.from(container.querySelectorAll<HTMLElement>('[data-message-id]'))
         .find((element) => Number(element.dataset.messageId) === intent.unreadId);
-      if (target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      if (target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top + (intent.offset ?? 0);
     } else if (intent.mode === 'prepend') container.scrollTop = intent.top + container.scrollHeight - intent.height;
     else container.scrollTop = intent.top;
     scrollIntentRef.current = null;
@@ -438,19 +501,21 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   }, [currentUserId, loading, messages, thread.id]);
 
   const resetHistoryView = useCallback(() => {
+    saveChatPosition(positionKey, null);
     cancelReadMarker();
     loadRequestId.current += 1;
     messagePageRequest.current?.abort();
     setMessagePageError(null);
     editRevisionRef.current += 1;
-    setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null); setMessages([]);
+    setReplyTo(null); setActionsFor(null); setMessages([]);
     hasLoadedMessagesRef.current = false;
     initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
     setHasNewer(false); setUnreadOutsidePage(false);
     setHistoryReloadSerial(value => value + 1);
-  }, [cancelReadMarker, currentUserId, thread.id]);
+  }, [cancelReadMarker, positionKey]);
 
   const hideUnavailableHistory = useCallback(() => {
+    saveChatPosition(positionKey, null);
     cancelReadMarker();
     historyAccessDeniedRef.current = true;
     setHistoryAccessDenied(true);
@@ -472,7 +537,6 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     setHistoryBusy(false);
     setActionsFor(null);
     setReplyTo(null);
-    setRestoredReplyId(null);
     setProfilePerson(null);
     setTaskSource(null);
     setMembersOpen(false);
@@ -485,11 +549,33 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     setLoadingEarlier(false);
     setLoadingNewer(false);
     setMessagePageError(null);
-  }, [cancelReadMarker]);
+  }, [cancelReadMarker, positionKey]);
+
+  // The filter controls change before the replacement page arrives. Do not
+  // scroll, paginate or acknowledge results belonging to the previous query.
+  useLayoutEffect(() => {
+    if (activeFilter.current === filter) return;
+    activeFilter.current = filter;
+    loadRequestId.current += 1;
+    messagePageRequest.current?.abort();
+    scrollIntentRef.current = null;
+    hasLoadedMessagesRef.current = false;
+    const readSinceRefresh = lastReadMessageIdRef.current > (thread.lastReadMessageId ?? 0);
+    initialUnreadCountRef.current = readSinceRefresh ? 0 : thread.unreadCount;
+    firstUnreadMessageIdRef.current = thread.firstUnreadMessageId;
+    setLoading(true);
+    setMessages([]);
+    setVisibleLastMessage(null);
+    setActionsFor(null);
+    setHasMore(false);
+    setHasNewer(false);
+    setUnreadOutsidePage(false);
+    setShowJumpToBottom(false);
+  }, [filter, thread.firstUnreadMessageId, thread.lastReadMessageId, thread.unreadCount]);
 
   const markLatestReadIfAtBottom = useCallback(() => {
     const container = messagesContainerRef.current;
-    if (historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
+    if (!hasLoadedMessagesRef.current || historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
     if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
     if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
     const latestId = messages.at(-1)?.id;
@@ -541,9 +627,20 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     };
   }, [markLatestReadIfAtBottom]);
 
-  const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
-    if (!editScopeRef.current) return;
-    const [beforeId, appendEarlier = false, afterId, replaceWithUnread = false, forceBottom = false] = pageRequest;
+  const loadMessages = useCallback(async (pageRequest: MessagePageRequest = {}) => {
+    if (!editScopeRef.current || activeFilter.current !== filter) return;
+    const { appliedSearch, authorUserId, dateFrom, dateTo, mentionedMe } = filter;
+    const isFiltered = Boolean(appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe);
+    const { beforeId, forceBottom, refresh } = pageRequest;
+    const appendEarlier = beforeId !== undefined;
+    const unreadId = firstUnreadMessageIdRef.current;
+    const openAtUnread = !hasLoadedMessagesRef.current && !isFiltered && !forceBottom
+      && unreadId && unreadId > lastReadMessageIdRef.current;
+    const resume = !hasLoadedMessagesRef.current && !isFiltered && !forceBottom && !openAtUnread
+      && initialUnreadCountRef.current === 0 && !appendEarlier && pageRequest.afterId === undefined
+      ? readChatPosition(positionKey) : null;
+    const afterId = openAtUnread ? unreadId - 1 : resume ? resume.id - 1 : pageRequest.afterId;
+    const replaceWithUnread = openAtUnread || Boolean(resume) || pageRequest.replaceWithUnread;
     const requestId = ++loadRequestId.current;
     messagePageRequest.current?.abort();
     const controller = new AbortController();
@@ -571,6 +668,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       const cutoff = page.historyHiddenThroughMessageId ?? null;
       const validRevision = Number.isSafeInteger(revision) && (revision ?? -1) >= 0
         && (cutoff === null || Number.isSafeInteger(cutoff) && cutoff >= 0);
+      if (resume && (!validRevision || resume.revision !== revision || page.items[0]?.id !== resume.id)) {
+        resetHistoryView();
+        return;
+      }
       if (validRevision && revision !== undefined && historyRevisionRef.current !== null
           && revision < historyRevisionRef.current) {
         resetHistoryView();
@@ -583,7 +684,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       }
       if (historyChanged) {
         editRevisionRef.current += 1;
-        setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null);
+        setReplyTo(null); setActionsFor(null);
         if (appendEarlier || afterId !== undefined) {
           setMessages([]); hasLoadedMessagesRef.current = false;
           initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
@@ -591,7 +692,20 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
           return;
         }
       }
-      const isFiltered = Boolean(appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe);
+      // The server returns only its latest page on a live event. Keep the
+      // preceding rows under the same visibility revision while reading them.
+      const nearBottom = container !== null && container.scrollHeight - container.scrollTop - container.clientHeight < 96;
+      const previous = visibleMessages.current;
+      const pageStart = page.items[0]?.id;
+      const extendWindow = refresh && !historyChanged && !isFiltered && !replaceWithUnread && page.hasMore
+        && previous.length > 0 && pageStart !== undefined && previous[0].id < pageStart;
+      if (extendWindow && previous[previous.length - 1].id < pageStart) {
+        // No overlap means there may be unread messages between the pages.
+        // Only explicit forward pagination can bridge this gap.
+        setHasNewer(true);
+        return;
+      }
+      const keepEarlier = extendWindow && !nearBottom;
       const openingUnread = !appendEarlier && afterId === undefined && !hasLoadedMessagesRef.current && !isFiltered && initialUnreadCountRef.current > 0;
       const loadedUnreadCount = openingUnread
         ? page.items.filter((message) => message.id > lastReadMessageIdRef.current && message.authorUserId !== currentUserId && !message.deletedAt).length
@@ -605,22 +719,22 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       else if (forceBottom) setUnreadOutsidePage(false);
       else if (!appendEarlier && afterId === undefined && isFiltered) setUnreadOutsidePage(false);
       if (container) {
-        const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 96;
         scrollIntentRef.current = {
           mode: firstUnread || afterId !== undefined && page.items.length > 0 ? 'unread'
             : forceBottom || !appendEarlier && afterId === undefined && (!hasLoadedMessagesRef.current || nearBottom) ? 'bottom'
             : appendEarlier ? 'prepend' : 'preserve',
           height: container.scrollHeight,
           top: container.scrollTop,
+          offset: resume?.offset,
           unreadId: firstUnread?.id ?? (afterId !== undefined ? page.items[0]?.id : undefined),
         };
       }
       setLoading(false);
-      setMessages((current) => !historyChanged && (appendEarlier || afterId !== undefined && !replaceWithUnread)
+      setMessages((current) => !historyChanged && (keepEarlier || appendEarlier || afterId !== undefined && !replaceWithUnread)
         ? mergeChatMessages(current, page.items)
         : page.items);
       hasLoadedMessagesRef.current = true;
-      if (historyChanged || afterId === undefined || replaceWithUnread) setHasMore(page.hasMore);
+      if (!keepEarlier && (historyChanged || afterId === undefined || replaceWithUnread)) setHasMore(page.hasMore);
       if (historyChanged) setHasNewer(false);
       else if (afterId !== undefined) setHasNewer(Boolean(page.hasNewer));
       else if (!appendEarlier && (isFiltered || forceBottom)) setHasNewer(false);
@@ -637,16 +751,14 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         setLoadingNewer(false);
       }
     }
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hideUnavailableHistory, mentionedMe, resetHistoryView, thread.id]);
+  }, [currentUserId, filter, hideUnavailableHistory, positionKey, resetHistoryView, thread.id]);
 
   useEffect(() => {
     setMemberUserIds(threadMemberIdsKey.split('|')[0].split(',').filter(Boolean).map(Number));
   }, [threadMemberIdsKey]);
 
   useEffect(() => {
-    if (!hasLoadedMessagesRef.current && firstUnreadMessageIdRef.current) {
-      void loadMessages(undefined, false, firstUnreadMessageIdRef.current - 1, true);
-    } else void loadMessages();
+    void loadMessages();
   }, [historyReloadSerial, loadMessages]);
 
   // The publication is broadcast before /resume returns. Both notifications
@@ -667,7 +779,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       try {
         do {
           refresh.repeat = false;
-          const result = loadMessages();
+          const result = loadMessages({ refresh: true });
           refresh.requestId = loadRequestId.current;
           await result;
         } while (refresh.repeat && scope === editScopeRef.current && refresh.requestId === loadRequestId.current);
@@ -774,7 +886,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   const jumpToBottom = async () => {
     if (hasNewer || unreadOutsidePage) {
-      await loadMessages(undefined, false, undefined, false, true);
+      await loadMessages({ forceBottom: true });
       return;
     }
     const container = messagesContainerRef.current;
@@ -805,47 +917,64 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     savePendingChatSend(currentUserId, thread.id, changed);
   };
 
+  const resolveDraft = (saved?: ChatDraft) => {
+    if (saved) {
+      setReplyTo(null);
+      setDraftReplyId(saved.replyToId);
+      setText(saved.text);
+    }
+    setDraftConflict(null);
+    setDraftReadFailed(false);
+  };
+
   const retryDraftRead = () => {
     const saved = readChatDraft(currentUserId, thread.id);
     if (saved === null) return;
-    if (saved && text && saved !== text) {
+    if (saved.text && text && (saved.text !== text || saved.replyToId !== draftReplyId)) {
       setDraftConflict(saved);
       return;
     }
-    const pending = readPendingChatSend(currentUserId, thread.id);
-    setRestoredReplyId(pending?.text === (text || saved) ? pending.replyToId : null);
-    setText(text || saved);
-    setDraftConflict(null);
-    setDraftReadFailed(false);
+    resolveDraft(saved.text ? saved : undefined);
+  };
+
+  const cancelReplyOrEdit = () => {
+    if (editing) {
+      editRevisionRef.current += 1;
+      setEditing(null);
+      setText(draftBeforeEditRef.current);
+    } else {
+      markPendingDraftChanged();
+      setReplyTo(null);
+      setDraftReplyId(null);
+    }
+  };
+
+  const changeText = (next: string) => {
+    if (next.length > chatMessageLimit) {
+      toast.error('Сообщение не может быть длиннее 8000 символов.');
+      return false;
+    }
+    if (editing) editRevisionRef.current += 1;
+    else markPendingDraftChanged();
+    setText(next);
+    return true;
   };
 
   const insertMarkup = (left: string, right = left) => {
     const element = textareaRef.current;
     if (!element) return;
-    if (editing) editRevisionRef.current += 1;
-    else markPendingDraftChanged();
     const start = element.selectionStart;
     const end = element.selectionEnd;
-    setText((value) => {
-      const next = `${value.slice(0, start)}${left}${value.slice(start, end)}${right}${value.slice(end)}`;
-      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next);
-      return next;
-    });
+    if (!changeText(`${text.slice(0, start)}${left}${text.slice(start, end)}${right}${text.slice(end)}`)) return;
     window.setTimeout(() => element.focus(), 0);
   };
 
   const insertListMarker = (marker: string) => {
     const element = textareaRef.current;
     if (!element) return;
-    if (editing) editRevisionRef.current += 1;
-    else markPendingDraftChanged();
     const cursor = element.selectionStart;
     const lineStart = cursor > 0 ? text.lastIndexOf('\n', cursor - 1) + 1 : 0;
-    setText((value) => {
-      const next = `${value.slice(0, lineStart)}${marker}${value.slice(lineStart)}`;
-      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next);
-      return next;
-    });
+    if (!changeText(`${text.slice(0, lineStart)}${marker}${text.slice(lineStart)}`)) return;
     window.setTimeout(() => {
       element.focus();
       element.setSelectionRange(cursor + marker.length, cursor + marker.length);
@@ -853,10 +982,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const insertMention = (person: InternalChatPerson) => {
-    if (editing) editRevisionRef.current += 1;
-    else markPendingDraftChanged();
-    setText((value) => `${value}${value && !value.endsWith(' ') ? ' ' : ''}@[${person.id}] `);
-    textareaRef.current?.focus();
+    if (changeText(`${text}${text && !text.endsWith(' ') ? ' ' : ''}@[${person.id}] `)) textareaRef.current?.focus();
   };
 
   const submit = async () => {
@@ -894,7 +1020,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     const request = new AbortController();
     let clientRequestId: string | null = null;
     try {
-      const replyToId = replyTo?.id ?? restoredReplyId;
+      const replyToId = draftReplyId;
       const pending = pendingSendRef.current?.threadId === thread.id
         ? pendingSendRef.current : readPendingChatSend(currentUserId, thread.id);
       const sameAttempt = pending?.text === text && pending.replyToId === replyToId
@@ -946,16 +1072,18 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         scrollIntentRef.current = { mode: 'bottom', height: 0, top: 0 };
         setMessages((current) => mergeChatMessages(current, [created]));
       }
-      if (!draftChanged && !editingRef.current) setText((current) => current === text ? '' : current);
+      if (!draftChanged && !editingRef.current) {
+        setText((current) => current === text ? '' : current);
+        setReplyTo(null);
+        setDraftReplyId(null);
+      }
       setFiles((current) => current.length === files.length && current.every((file, index) => file === files[index]) ? [] : current);
-      setReplyTo((current) => (current?.id ?? null) === replyToId ? null : current);
-      setRestoredReplyId((current) => current === replyToId ? null : current);
       onThreadChanged?.();
     } catch (error) {
       if (editScopeRef.current !== scope) return;
       toast.error(errorMessage(error));
       // Text sends may be visible in history without a managed receipt.
-      if (request.signal.aborted && !files.length) void loadMessages();
+      if (request.signal.aborted && !files.length) void refreshLatestMessages();
       if (clientRequestId && readPendingChatSend(currentUserId, thread.id)?.id === clientRequestId) {
         setInitialSendKey(clientRequestId);
         setSendStatusRevision((current) => current + 1);
@@ -985,12 +1113,14 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     const pending = readPendingChatSend(currentUserId, thread.id);
     if (pending?.id.toLowerCase() === key.toLowerCase()) {
       const changedInMemory = pendingSendRef.current?.id.toLowerCase() === key.toLowerCase() && pendingSendRef.current.draftChanged;
-      if (!editing && !pending.draftChanged && !changedInMemory) setText((current) => current === pending.text ? '' : current);
+      if (!editing && !pending.draftChanged && !changedInMemory) {
+        setText((current) => current === pending.text ? '' : current);
+        setReplyTo((current) => current?.id === pending.replyToId ? null : current);
+        setDraftReplyId((current) => current === pending.replyToId ? null : current);
+      }
       setFiles((current) => current.length === pending.files.length && current.every((file, index) =>
         file.name === pending.files[index].name && file.size === pending.files[index].size
         && file.lastModified === pending.files[index].lastModified) ? [] : current);
-      setReplyTo((current) => (current?.id ?? null) === pending.replyToId ? null : current);
-      setRestoredReplyId((current) => current === pending.replyToId ? null : current);
       savePendingChatSend(currentUserId, thread.id, null);
     }
     if (pendingSendRef.current?.id.toLowerCase() === key.toLowerCase()) pendingSendRef.current = null;
@@ -1112,13 +1242,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       {messagePageError ? (
         <div role="alert" className="shrink-0 bg-amber-50 px-3 py-2 text-xs text-amber-900">
           {messagePageError.text}{' '}
-          <button type="button" onClick={() => void loadMessages(...messagePageError.page)} className="font-semibold underline">Повторить загрузку сообщений</button>
+          <button type="button" onClick={() => void loadMessages(messagePageError.page)} className="font-semibold underline">Повторить загрузку сообщений</button>
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
       <div ref={messagesContainerRef} onScroll={handleMessagesScroll} aria-label="Сообщения чата" className={`h-full min-h-0 overflow-y-auto bg-slate-50/60 p-3 ${compact ? 'max-h-[420px]' : ''}`}>
-        {unreadOutsidePage ? <button type="button" onClick={() => void loadMessages(undefined, false, lastReadMessageIdRef.current, true)} className="mx-auto mb-3 block rounded-full border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700">К первому непрочитанному</button> : null}
-        {hasMore ? <button type="button" disabled={loadingEarlier} onClick={() => void loadMessages(messages[0]?.id, true)} className="mx-auto mb-3 block rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600">{loadingEarlier ? 'Загрузка...' : 'Показать более ранние'}</button> : null}
+        {unreadOutsidePage ? <button type="button" onClick={() => void loadMessages({ afterId: lastReadMessageIdRef.current, replaceWithUnread: true })} className="mx-auto mb-3 block rounded-full border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700">К первому непрочитанному</button> : null}
+        {hasMore ? <button type="button" disabled={loadingEarlier} onClick={() => void loadMessages({ beforeId: messages[0]?.id })} className="mx-auto mb-3 block rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600">{loadingEarlier ? 'Загрузка...' : 'Показать более ранние'}</button> : null}
         {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 && !messagePageError ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
           <div key={group.day}>
             <div className="sticky top-0 z-10 mx-auto my-3 w-fit rounded-full bg-white/95 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200">{formatDay(group.items[0].createdAt)}</div>
@@ -1146,7 +1276,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
                       <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine && !deleted ? 'text-blue-100' : 'text-slate-400'}`} title={mine && message.readByUserIds?.length ? `Прочитали: ${message.readByUserIds.map((id) => peopleById.get(id)?.name || `Участник #${id}`).join(', ')}` : undefined}>{message.editedAt ? 'изменено · ' : ''}{formatMessageTime(message.createdAt)}{mine && (message.readByUserIds?.length ?? 0) > 0 ? ` · прочитано: ${message.readByUserIds.length}` : ''}</div>
                       {!deleted ? <button type="button" onClick={() => setActionsFor(actionsFor === message.id ? null : message.id)} className={`absolute -top-2 ${mine ? '-left-8' : '-right-8'} rounded-full bg-white p-1.5 text-slate-500 shadow ring-1 ring-slate-200`} aria-label="Действия"><MoreHorizontal className="h-4 w-4" /></button> : null}
                       {actionsFor === message.id ? <div className={`absolute top-7 z-20 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-xl ${mine ? 'right-0 sm:right-full sm:mr-2' : 'left-0 sm:left-full sm:ml-2'}`}>
-                        <button type="button" onClick={() => { setReplyTo(message); setRestoredReplyId(null); setActionsFor(null); textareaRef.current?.focus(); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Reply className="h-3.5 w-3.5" />Ответить</button>
+                        <button type="button" onClick={() => { markPendingDraftChanged(); setReplyTo(message); setDraftReplyId(message.id); setActionsFor(null); textareaRef.current?.focus(); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Reply className="h-3.5 w-3.5" />Ответить</button>
                         <div className="flex gap-1 border-y border-slate-100 px-2 py-2">{REACTIONS.map((emoji) => <button key={emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, emoji).then(refreshMessage)} className="rounded p-1 hover:bg-slate-100">{emoji}</button>)}</div>
                         <button type="button" onClick={() => void internalChatApi.setPinned(message.id, !message.isPinned).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Pin className="h-3.5 w-3.5" />{message.isPinned ? 'Открепить' : 'Закрепить'}</button>
                         {mine && message.kind === 'user' ? <button type="button" onClick={() => { setActionsFor(null); void internalChatApi.setNoReplyReminder(message.id, !message.noReplyReminderEnabled).then((updated) => setMessages((current) => current.map((item) => item.id === updated.id ? updated : item))).catch((error) => toast.error(errorMessage(error))); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50" title="Первое напоминание через 24 часа, затем раз в сутки до ответа"><BellRing className="h-3.5 w-3.5" />{message.noReplyReminderEnabled ? 'Отключить напоминание' : 'Напомнить, если нет ответа'}</button> : null}
@@ -1160,13 +1290,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
             </div>
           </div>
         ))}
-        {hasNewer ? <button type="button" disabled={loadingNewer} onClick={() => void loadMessages(undefined, false, messages.at(-1)?.id)} className="mx-auto mt-3 block rounded-full border border-blue-200 bg-white px-4 py-1.5 text-xs font-semibold text-blue-700">{loadingNewer ? 'Загрузка...' : 'Показать более новые'}</button> : null}
+        {hasNewer ? <button type="button" disabled={loadingNewer} onClick={() => void loadMessages({ afterId: messages.at(-1)?.id })} className="mx-auto mt-3 block rounded-full border border-blue-200 bg-white px-4 py-1.5 text-xs font-semibold text-blue-700">{loadingNewer ? 'Загрузка...' : 'Показать более новые'}</button> : null}
       </div>
       {showJumpToBottom || hasNewer ? <button type="button" onClick={() => void jumpToBottom()} className="absolute bottom-3 right-5 rounded-full border border-slate-200 bg-white p-2 text-blue-700 shadow-md" aria-label="К последним сообщениям" title="К последним сообщениям"><ArrowDown className="h-4 w-4" /></button> : null}
       </div>
 
       <footer className="border-t border-slate-200 bg-white p-3">
-        {replyTo || restoredReplyId || editing ? <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600"><Reply className="h-3.5 w-3.5" /><span className="min-w-0 flex-1 truncate">{editing ? 'Редактирование сообщения' : replyTo ? `Ответ на сообщение ${replyTo.authorName} (виден всем участникам чата): ${replyTo.text}` : `Ответ на сообщение №${restoredReplyId} · сохранённый черновик`}</span><button type="button" onClick={() => { setReplyTo(null); setRestoredReplyId(null); if (editing) { editRevisionRef.current += 1; setEditing(null); setText(draftBeforeEditRef.current); } }} aria-label="Отменить ответ или редактирование"><X className="h-4 w-4" /></button></div> : null}
+        {replyTo || draftReplyId || editing ? <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600"><Reply className="h-3.5 w-3.5" /><span className="min-w-0 flex-1 truncate">{editing ? 'Редактирование сообщения' : replyTo ? `Ответ на сообщение ${replyTo.authorName} (виден всем участникам чата): ${replyTo.text}` : `Ответ на сообщение №${draftReplyId} · сохранённый черновик`}</span><button type="button" onClick={cancelReplyOrEdit} aria-label="Отменить ответ или редактирование"><X className="h-4 w-4" /></button></div> : null}
         {files.length ? <div className="mb-2 flex flex-wrap gap-1.5">{files.map((file, index) => <span key={`${file.name}-${index}`} className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-700"><Paperclip className="h-3 w-3" />{file.name}<button type="button" onClick={() => setFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X className="h-3 w-3" /></button></span>)}</div> : null}
         <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-slate-500">
           <div className="w-full"><PendingChatSends threadId={thread.id} actorId={currentUserId} initialKey={initialSendKey}
@@ -1181,19 +1311,26 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         <div className="flex items-end gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2 focus-within:border-blue-300 focus-within:ring-2 focus-within:ring-blue-100">
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(event) => setFiles(Array.from(event.target.files ?? []).slice(0, 10))} />
           <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg p-2 text-slate-500 hover:bg-white" title="Прикрепить файлы"><Paperclip className="h-4 w-4" /></button>
-          <textarea ref={textareaRef} value={text} onChange={(event) => { if (editing) editRevisionRef.current += 1; else markPendingDraftChanged(); setText(event.target.value); if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, event.target.value); }} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composingRef.current) { event.preventDefault(); void submit(); } }} rows={3} maxLength={8000} placeholder="Напишите сообщение…" className="max-h-48 min-h-20 min-w-0 flex-1 resize-y overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm outline-none" />
+          <textarea ref={textareaRef} value={text} onChange={(event) => changeText(event.target.value)} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composingRef.current) { event.preventDefault(); void submit(); } }} rows={3} maxLength={chatMessageLimit} placeholder="Напишите сообщение…" className="max-h-48 min-h-20 min-w-0 flex-1 resize-y overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm outline-none" />
           <button type="button" onClick={() => void submit()} disabled={sending || (!text.trim() && files.length === 0)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white disabled:bg-slate-300" aria-label="Отправить">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</button>
         </div>
         {!editing && draftReadFailed
           ? <div role="alert" className="mt-1 text-xs text-amber-800">Не удалось прочитать сохранённый черновик. Текущий текст пока не сохраняется, чтобы не перезаписать прежний.{' '}
             {draftConflict !== null
-              ? <div>Найден другой черновик:<pre className="my-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-amber-50 p-2 font-sans">{draftConflict}</pre><div className="flex flex-wrap gap-x-3 gap-y-1"><button type="button" onClick={() => { const pending = readPendingChatSend(currentUserId, thread.id); setRestoredReplyId(pending?.text === draftConflict ? pending.replyToId : null); setText(draftConflict); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить текущий текст сохранённым</button><button type="button" onClick={() => { setRestoredReplyId(null); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить сохранённый текущим</button></div></div>
+              ? <div>Найден другой черновик:
+                {draftConflict.replyToId ? <div>Ответ на сообщение №{draftConflict.replyToId}</div> : null}
+                <pre className="my-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-amber-50 p-2 font-sans">{draftConflict.text}</pre>
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  <button type="button" onClick={() => resolveDraft(draftConflict)} className="font-semibold underline">Заменить текущий текст сохранённым</button>
+                  <button type="button" onClick={() => resolveDraft()} className="font-semibold underline">Заменить сохранённый текущим</button>
+                </div>
+              </div>
               : <button type="button" onClick={retryDraftRead} className="font-semibold underline">Повторить чтение</button>}</div>
           : !editing && draftSaveFailed
           ? <p role="alert" className="mt-1 text-xs text-amber-800">{text
             ? 'Не удалось сохранить черновик в этой вкладке. При переходе или перезагрузке текст может потеряться.'
             : 'Не удалось очистить сохранённый черновик. Предыдущий текст может снова появиться при открытии чата.'}{' '}
-            <button type="button" onClick={() => setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text))} className="font-semibold underline">{text ? 'Повторить сохранение' : 'Повторить очистку'}</button></p>
+            <button type="button" onClick={() => setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text, draftReplyId))} className="font-semibold underline">{text ? 'Повторить сохранение' : 'Повторить очистку'}</button></p>
           : text && !editing ? <p className="mt-1 text-[11px] text-slate-500">Черновик сохранён в этой вкладке до её закрытия.</p> : null}
       </footer>
 
@@ -1217,17 +1354,97 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   );
 }
 
-export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?: (taskId: number) => void; initialThreadId?: number }) {
-  const { user } = useAuth();
-  const toast = useToast();
+// No target allows the default conversation. An invalid or inaccessible link
+// must leave the list open instead of reading another conversation.
+function requestedThreadId(initialThreadId?: number): number | undefined {
+  if (initialThreadId !== undefined) return initialThreadId;
+  const values = new URLSearchParams(window.location.search).getAll('thread');
+  if (!values.length) return undefined;
+  if (values.length !== 1 || !/^[1-9]\d*$/.test(values[0])) return 0;
+  const id = Number(values[0]);
+  return Number.isSafeInteger(id) ? id : 0;
+}
+
+function useChatDirectory(initialThreadId?: number, taskId?: number) {
   const [threads, setThreads] = useState<InternalChatThread[]>([]);
   const [people, setPeople] = useState<InternalChatPerson[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(() => {
-    if (initialThreadId) return initialThreadId;
-    const value = new URLSearchParams(window.location.search).get('thread');
-    return value ? Number(value) || null : null;
-  });
+  // undefined is the initial selection, null is an explicit return to the list.
+  const [activeId, setActiveId] = useState<number | null | undefined>(initialThreadId);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const currentRequest = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
+
+  const load = useCallback(async () => {
+    if (!mounted.current) return;
+    currentRequest.current?.abort();
+    const controller = new AbortController();
+    currentRequest.current = controller;
+    try {
+      const [nextThreads, nextPeople] = await awaitAbortableRequest(controller, signal => Promise.all([
+        taskId === undefined ? internalChatApi.getThreads(signal)
+          : internalChatApi.openTask(taskId, signal).then(thread => [thread]),
+        internalChatApi.getPeople(signal),
+      ]), chatHistoryReadTimeoutMs, 'Сервер долго не отвечает.');
+      if (currentRequest.current !== controller) return;
+      if (taskId !== undefined && (nextThreads[0].kind !== 'task' || nextThreads[0].taskJournalItemId !== taskId)) {
+        throw new Error('Не удалось подтвердить чат задачи.');
+      }
+      setThreads(nextThreads);
+      setPeople(nextPeople);
+      setError(null);
+      setActiveId(current => current === undefined ? nextThreads[0]?.id
+        : nextThreads.some(thread => thread.id === current) ? current : null);
+    } catch (reason) {
+      if (currentRequest.current !== controller) return;
+      controller.abort();
+      if (taskId !== undefined || isHistoryAccessDenied(reason)) {
+        setThreads([]);
+        setPeople([]);
+      }
+      setError(errorMessage(reason));
+    } finally {
+      if (currentRequest.current === controller) {
+        currentRequest.current = null;
+        setLoading(false);
+      }
+    }
+  }, [taskId]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      currentRequest.current?.abort();
+      currentRequest.current = null;
+    };
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  return { threads, people, activeId, setActiveId, loading, error, load };
+}
+
+function DirectoryError({ error, retry }: { error: string; retry: () => void }) {
+  return <div role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+    {error}{' '}<button type="button" className="font-semibold underline" onClick={retry}>Повторить загрузку чатов</button>
+  </div>;
+}
+
+interface MessengerProps {
+  onOpenTask?: (taskId: number) => void;
+  initialThreadId?: number;
+}
+
+export function InternalMessenger({ onOpenTask, initialThreadId }: MessengerProps) {
+  const { user } = useAuth();
+  if (!user) return null;
+  const requestedId = requestedThreadId(initialThreadId);
+  return <MessengerSession key={`${user.id}:${requestedId}`} currentUserId={user.id}
+    initialThreadId={requestedId} onOpenTask={onOpenTask} />;
+}
+
+function MessengerSession({ currentUserId, onOpenTask, initialThreadId }: MessengerProps & { currentUserId: number }) {
+  const toast = useToast();
+  const { threads, people, activeId, setActiveId, loading, error, load } = useChatDirectory(initialThreadId);
   const [createOpen, setCreateOpen] = useState(false);
   const [createKind, setCreateKind] = useState<'channel' | 'direct'>('channel');
   const [channelName, setChannelName] = useState('');
@@ -1240,18 +1457,6 @@ export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?
   const [resizing, setResizing] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [nextThreads, nextPeople] = await Promise.all([internalChatApi.getThreads(), internalChatApi.getPeople()]);
-      setThreads(nextThreads);
-      setPeople(nextPeople);
-      setActiveId((current) => current && nextThreads.some((thread) => thread.id === current)
-        ? current : initialThreadId ? null : nextThreads[0]?.id ?? null);
-    } catch (error) { toast.error(errorMessage(error)); }
-    finally { setLoading(false); }
-  }, [initialThreadId, toast]);
-
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     const refreshUnread = (event: Event) => {
       if ((event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason === 'chat-register-read') void load();
@@ -1301,37 +1506,40 @@ export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?
     finally { setCreating(false); }
   };
 
-  if (!user) return null;
   return (
     <div ref={containerRef} className="flex h-[calc(100vh-5.5rem)] min-h-[520px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm" style={{ '--messenger-sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
       <aside className={`${active ? 'hidden lg:flex' : 'flex'} w-full shrink-0 flex-col border-r border-slate-200 lg:w-[var(--messenger-sidebar-width)]`}>
         <div className="flex items-center justify-between border-b border-slate-200 p-3"><div><h1 className="font-semibold text-slate-900">Мессенджер</h1><p className="text-xs text-slate-500">Задачи, команды и личные диалоги</p></div><button type="button" onClick={() => setCreateOpen(true)} className="rounded-lg bg-blue-600 p-2 text-white" aria-label="Новый чат"><Plus className="h-4 w-4" /></button></div>
         <div className="p-3"><div className="flex items-center gap-2 rounded-lg border border-slate-200 px-2"><Search className="h-4 w-4 text-slate-400" /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Найти чат" className="h-9 min-w-0 flex-1 border-0 text-sm outline-none" /></div></div>
+        {error ? <DirectoryError error={error} retry={load} />
+          : !loading && !active && initialThreadId !== undefined && !threads.some(item => item.id === initialThreadId)
+            ? <p role="status" className="px-3 pb-2 text-xs text-slate-600">Чат по ссылке недоступен. Выберите другой чат.</p>
+            : null}
         <nav className="flex gap-1 overflow-x-auto border-b border-slate-100 px-2 pb-2" aria-label="Разделы чатов">{scopes.map((item) => { const unread = threads.filter((thread) => item.key === 'archive' ? thread.isArchived : !thread.isArchived && (item.key === 'all' || thread.kind === item.key)).reduce((total, thread) => total + thread.unreadCount, 0); return <button key={item.key} type="button" onClick={() => setScope(item.key)} className={`relative shrink-0 rounded-lg px-2 py-1 text-xs ${scope === item.key ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}>{item.label}{unread > 0 ? <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-rose-500" aria-label={`${unread} непрочитанных`} /> : null}</button>; })}</nav>
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">{loading ? <div className="p-3 text-sm text-slate-500">Загрузка…</div> : filtered.length === 0 ? <div className="p-3 text-sm text-slate-500">Чатов здесь пока нет.</div> : filtered.map((thread) => { const Icon = threadIcon(thread.kind); return <div key={thread.id} className={`relative mb-1 flex items-center rounded-xl ${activeId === thread.id ? 'bg-blue-50' : 'hover:bg-slate-50'}`}><button type="button" onClick={() => setActiveId(thread.id)} className="flex min-w-0 flex-1 items-center gap-2 p-2 text-left"><span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${thread.kind === 'task' ? 'bg-emerald-100 text-emerald-700' : thread.kind === 'direct' ? 'bg-violet-100 text-violet-700' : 'bg-blue-100 text-blue-700'}`}><Icon className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-slate-800">{thread.name}</span><span className="block truncate text-xs text-slate-500">{thread.lastMessagePreview || 'Нет сообщений'}</span></span>{thread.unreadCount > 0 ? <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">{thread.unreadCount}</span> : null}</button><button type="button" onClick={() => setThreadActionsFor(threadActionsFor === thread.id ? null : thread.id)} className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-white" aria-label={`Действия с чатом ${thread.name}`}><MoreHorizontal className="h-4 w-4" /></button>{threadActionsFor === thread.id ? <div className="absolute right-1 top-10 z-30 w-40 rounded-lg border border-slate-200 bg-white p-1 text-xs shadow-lg">{thread.isArchived ? <button type="button" onClick={() => void changePersonalState(thread.id, 'visible')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><Archive className="h-3.5 w-3.5" />Вернуть из архива</button> : <><button type="button" onClick={() => void changePersonalState(thread.id, 'hidden')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><EyeOff className="h-3.5 w-3.5" />Скрыть у себя</button><button type="button" onClick={() => void changePersonalState(thread.id, 'archived')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><Archive className="h-3.5 w-3.5" />В архив</button></>}</div> : null}</div>; })}</div>
       </aside>
       <div role="separator" aria-label="Изменить ширину списка чатов" aria-orientation="vertical" tabIndex={0} className={`hidden w-1.5 shrink-0 cursor-col-resize bg-slate-100 hover:bg-blue-300 lg:block ${resizing ? 'bg-blue-300' : ''}`} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setResizing(true); }} onPointerMove={(event) => { if (resizing && containerRef.current) setSidebarWidth(Math.min(560, Math.max(240, event.clientX - containerRef.current.getBoundingClientRect().left))); }} onPointerUp={(event) => { setResizing(false); event.currentTarget.releasePointerCapture(event.pointerId); }} onKeyDown={(event) => { if (event.key === 'ArrowLeft') setSidebarWidth((current) => Math.max(240, current - 20)); if (event.key === 'ArrowRight') setSidebarWidth((current) => Math.min(560, current + 20)); }} />
-      {active ? <ChatConversation key={`${user.id}:${active.id}`} thread={active} people={people} currentUserId={user.id} onBack={() => setActiveId(null)} onThreadChanged={load} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
-      {createOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-lg rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Новый чат</h2><button type="button" onClick={() => setCreateOpen(false)}><X className="h-5 w-5" /></button></div><div className="mt-4 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setCreateKind('channel'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'channel' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200'}`}><Users className="mx-auto mb-1 h-5 w-5" />Командный канал</button><button type="button" onClick={() => { setCreateKind('direct'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'direct' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200'}`}><UserRound className="mx-auto mb-1 h-5 w-5" />Личный диалог</button></div>{createKind === 'channel' ? <input value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Название канала" maxLength={200} className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /> : null}<div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.filter((person) => person.id !== user.id).map((person) => { const selected = selectedPeople.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type={createKind === 'direct' ? 'radio' : 'checkbox'} checked={selected} onChange={() => setSelectedPeople((current) => createKind === 'direct' ? [person.id] : selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" onClick={() => void create()} disabled={creating || selectedPeople.length === 0 || (createKind === 'channel' && !channelName.trim())} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{creating ? 'Создаём...' : 'Открыть чат'}</button></div></div> : null}
+      {active ? <ChatConversation key={active.id} thread={active} people={people} currentUserId={currentUserId} onBack={() => setActiveId(null)} onThreadChanged={load} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
+      {createOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-lg rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Новый чат</h2><button type="button" onClick={() => setCreateOpen(false)}><X className="h-5 w-5" /></button></div><div className="mt-4 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setCreateKind('channel'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'channel' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200'}`}><Users className="mx-auto mb-1 h-5 w-5" />Командный канал</button><button type="button" onClick={() => { setCreateKind('direct'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'direct' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200'}`}><UserRound className="mx-auto mb-1 h-5 w-5" />Личный диалог</button></div>{createKind === 'channel' ? <input value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Название канала" maxLength={200} className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /> : null}<div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.filter((person) => person.id !== currentUserId).map((person) => { const selected = selectedPeople.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type={createKind === 'direct' ? 'radio' : 'checkbox'} checked={selected} onChange={() => setSelectedPeople((current) => createKind === 'direct' ? [person.id] : selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" onClick={() => void create()} disabled={creating || selectedPeople.length === 0 || (createKind === 'channel' && !channelName.trim())} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{creating ? 'Создаём...' : 'Открыть чат'}</button></div></div> : null}
     </div>
   );
 }
 
-export function TaskChatPanel({ taskId, onOpenTask }: { taskId: number; onOpenTask?: (taskId: number) => void }) {
+interface TaskChatPanelProps {
+  taskId: number;
+  onOpenTask?: (taskId: number) => void;
+}
+
+export function TaskChatPanel({ taskId, onOpenTask }: TaskChatPanelProps) {
   const { user } = useAuth();
-  const toast = useToast();
-  const [thread, setThread] = useState<InternalChatThread | null>(null);
-  const [people, setPeople] = useState<InternalChatPerson[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([internalChatApi.openTask(taskId), internalChatApi.getPeople()])
-      .then(([nextThread, nextPeople]) => { if (!cancelled) { setThread(nextThread); setPeople(nextPeople); } })
-      .catch((reason) => { const message = errorMessage(reason); if (!cancelled) setError(message); toast.error(message); });
-    return () => { cancelled = true; };
-  }, [taskId, toast]);
   if (!user) return null;
-  if (error) return <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>;
+  return <TaskChatSession key={`${user.id}:${taskId}`} currentUserId={user.id} taskId={taskId} onOpenTask={onOpenTask} />;
+}
+
+function TaskChatSession({ currentUserId, taskId, onOpenTask }: TaskChatPanelProps & { currentUserId: number }) {
+  const { threads: [thread], people, error, load } = useChatDirectory(undefined, taskId);
+  if (error) return <DirectoryError error={error} retry={load} />;
   if (!thread) return <div className="flex items-center justify-center p-5 text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Открываем чат задачи</div>;
-  return <ChatConversation key={`${user.id}:${thread.id}`} thread={thread} people={people} currentUserId={user.id} compact onOpenTask={onOpenTask} onMembershipChanged={() => { void internalChatApi.openTask(taskId).then(setThread).catch((reason) => toast.error(errorMessage(reason))); }} />;
+  return <ChatConversation key={thread.id} thread={thread} people={people} currentUserId={currentUserId}
+    compact onOpenTask={onOpenTask} onMembershipChanged={load} />;
 }

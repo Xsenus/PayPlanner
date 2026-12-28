@@ -942,6 +942,126 @@ public class ContactsControllerTests
     }
 
     [Fact]
+    public async Task GetAll_MergeCandidates_UsesVisibleActiveProfilesAndKeepsAllMatchingValuesWithoutTracking()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateClientUserAsync(db, "merge-read", true, true, true, true, true,
+            legalEntityViewScope: DataVisibilityScope.Own);
+        var other = await CreateClientUserAsync(db, "merge-other", true, true, true, true, true);
+        var client = await CreateClientAsync(db, user.Id, "Клиент", "79001002030");
+        client.Notes = """__PP_CLIENT_PROFILE_V2__:{"phones":["79001002031"],"emails":["work@example.test"],"contactNotes":"private"}""";
+        client.Email = "personal@example.test";
+        var legal = await CreateLegalEntityAsync(db, user.Id, "Организация");
+        legal.Inn = "9900000120";
+        legal.ContactEmailsJson = """["office@example.test","mail@example.test"]""";
+        legal.Notes = "private";
+        var quick = await CreateExternalContactAsync(db, user.Id, "Быстрая карточка");
+        quick.LinkedClientId = client.Id;
+        quick.Inn = "990000012304";
+        quick.Notes = "private";
+        var organization = await CreateExternalContactAsync(db, user.Id, "Быстрая организация");
+        organization.ContactType = "Organization";
+        organization.Inn = legal.Inn;
+        organization.LinkedLegalEntityId = legal.Id;
+        organization.PhonesJson = """["79001002032","79001002033"]""";
+
+        var hiddenClient = await CreateClientAsync(db, other.Id, "Чужой клиент");
+        var hiddenLegal = await CreateLegalEntityAsync(db, other.Id, "Чужая организация");
+        var alias = await CreateExternalContactAsync(db, user.Id, "Видимая карточка");
+        alias.LinkedClientId = hiddenClient.Id;
+        var aliasLegal = await CreateExternalContactAsync(db, user.Id, "Видимая организация");
+        aliasLegal.ContactType = "Organization";
+        aliasLegal.LinkedLegalEntityId = hiddenLegal.Id;
+        await CreateExternalContactAsync(db, other.Id, "Чужая карточка");
+        var inactiveClient = await CreateClientAsync(db, user.Id, "Неактивный клиент");
+        inactiveClient.IsActive = false;
+        var inactiveQuick = await CreateExternalContactAsync(db, user.Id, "Неактивная карточка");
+        inactiveQuick.IsActive = false;
+        var deleted = await CreateClientAsync(db, user.Id, "Удалённый клиент");
+        db.Clients.Remove(deleted);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var action = await CreateController(db, user.Id).GetAll("all", null, null,
+            includeLinkedProfiles: true, mergeCandidates: true);
+
+        var items = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(6, items.Count);
+        Assert.All(items, item =>
+        {
+            Assert.True(item.IsActive);
+            Assert.Null(item.Notes);
+            Assert.Null(item.ResponsibleUserId);
+            Assert.Null(item.ResponsibleUserName);
+            Assert.Null(item.AuditCreatedByUserName);
+        });
+        var full = Assert.Single(items, item => item.SourceType == "client");
+        Assert.Equal(client.Id, full.SourceId);
+        Assert.Contains("79001002030", full.Phones);
+        Assert.Contains("79001002031", full.Phones);
+        Assert.Contains("work@example.test", full.Emails);
+        Assert.Contains("personal@example.test", full.Emails);
+        var company = Assert.Single(items, item => item.SourceType == "legal");
+        Assert.Equal(legal.Id, company.SourceId);
+        Assert.Equal(legal.Inn, company.Inn);
+        Assert.Equal(2, company.Emails.Count);
+        var linked = Assert.Single(items, item => item.FullName == quick.FullName);
+        Assert.Null(linked.Inn);
+        Assert.Equal(client.Id, linked.LinkedClientId);
+        Assert.True(linked.HasFullProfile);
+        var linkedCompany = Assert.Single(items, item => item.FullName == organization.FullName);
+        Assert.Equal(legal.Id, linkedCompany.LinkedLegalEntityId);
+        Assert.Equal(legal.Inn, linkedCompany.Inn);
+        Assert.Contains("79001002033", linkedCompany.Phones);
+        Assert.Null(Assert.Single(items, item => item.FullName == alias.FullName).LinkedClientId);
+        Assert.Null(Assert.Single(items, item => item.FullName == aliasLegal.FullName).LinkedLegalEntityId);
+        Assert.Empty(db.ChangeTracker.Entries<Client>());
+        Assert.Empty(db.ChangeTracker.Entries<LegalEntity>());
+        Assert.Empty(db.ChangeTracker.Entries<ExternalContact>());
+    }
+
+    [Fact]
+    public async Task GetAll_MergeCandidates_RespectsSeparateSectionsAndRejectsMissingAccess()
+    {
+        await using var db = await CreateContextAsync();
+        var legalOnly = await CreateClientUserAsync(db, "merge-legal-only", false, false, false, false, false,
+            legalEntityViewScope: DataVisibilityScope.All);
+        var clientOnly = await CreateClientUserAsync(db, "merge-client-only", true, true, true, true, true, DataVisibilityScope.All);
+        var denied = await CreateClientUserAsync(db, "merge-denied", false, false, false, false, false);
+        await CreateClientAsync(db, clientOnly.Id);
+        await CreateLegalEntityAsync(db, legalOnly.Id, "Организация");
+        await CreateExternalContactAsync(db, clientOnly.Id);
+
+        var legal = await CreateController(db, legalOnly.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        var legalItems = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(legal.Result).Value);
+        Assert.Equal("legal", Assert.Single(legalItems).SourceType);
+        var clients = await CreateController(db, clientOnly.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        var clientItems = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(clients.Result).Value);
+        Assert.Equal(2, clientItems.Count);
+        Assert.DoesNotContain(clientItems, item => item.SourceType == "legal");
+        var blocked = await CreateController(db, denied.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<ForbidResult>(blocked.Result);
+        var anonymous = await CreateController(db, 0).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<UnauthorizedResult>(anonymous.Result);
+    }
+
+    [Fact]
+    public async Task GetAll_MergeCandidates_RejectsIncompleteScansInsteadOfIgnoringFilters()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateClientUserAsync(db, "merge-filters", true, true, true, true, true);
+        var controller = CreateController(db, user.Id);
+        var partial = await controller.GetAll("all", null, null, includeLinkedProfiles: true, pageSize: 50, mergeCandidates: true);
+        var search = await controller.GetAll("all", "test", null, includeLinkedProfiles: true, mergeCandidates: true);
+        var noProfiles = await controller.GetAll("all", null, null, mergeCandidates: true);
+        var scope = await controller.GetAll("external", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<BadRequestObjectResult>(partial.Result);
+        Assert.IsType<BadRequestObjectResult>(search.Result);
+        Assert.IsType<BadRequestObjectResult>(noProfiles.Result);
+        Assert.IsType<BadRequestObjectResult>(scope.Result);
+    }
+
+    [Fact]
     public async Task GetAll_SearchesAllSourcesBeforeMaterialization_AndHidesPromotedDuplicates()
     {
         await using var db = await CreateContextAsync();

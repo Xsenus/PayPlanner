@@ -4170,27 +4170,34 @@ public class TasksController : ControllerBase
                 ? "CRM добавила согласующего по правилу закрытия задач."
                 : "Отдельный согласующий не выбран: постановщик автоматически добавлен как согласующий.");
         }
-        _db.TaskJournalItems.Add(entity);
         TaskStatusNotificationOutbox? statusNotification = null;
-        if (IsApprovalActiveStatus(entity.Status))
-        {
-            statusNotification = new TaskStatusNotificationOutbox
-            {
-                TaskJournalItem = entity,
-                EventKey = $"task:new:status:{Guid.NewGuid():N}",
-                EventType = "approval",
-                ApprovalParticipant = GetPendingTaskApprover(entity),
-                StatusTransitionToken = entity.StatusTransitionToken,
-                ActorUserId = access.UserId,
-                ActorName = access.DisplayName,
-                CreatedAt = createdAt,
-            };
-            _db.TaskStatusNotificationOutboxes.Add(statusNotification);
-        }
+        bool? calendarConflict = null;
         await using (var createTransaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null
             ? await _db.Database.BeginTransactionAsync(ct)
             : null)
         {
+            if (request.CalendarChange is { } change && ActiveTaskStatuses.Contains(nextStatus))
+            {
+                var check = await CheckCalendarSlotAsync(change, access, 0, normalizedDueAt, entity.PlannedDurationMinutes, participants, ct);
+                if (check.Error is not null) return check.Error;
+                calendarConflict = check.Conflict;
+            }
+            _db.TaskJournalItems.Add(entity);
+            if (IsApprovalActiveStatus(entity.Status))
+            {
+                statusNotification = new TaskStatusNotificationOutbox
+                {
+                    TaskJournalItem = entity,
+                    EventKey = $"task:new:status:{Guid.NewGuid():N}",
+                    EventType = "approval",
+                    ApprovalParticipant = GetPendingTaskApprover(entity),
+                    StatusTransitionToken = entity.StatusTransitionToken,
+                    ActorUserId = access.UserId,
+                    ActorName = access.DisplayName,
+                    CreatedAt = createdAt,
+                };
+                _db.TaskStatusNotificationOutboxes.Add(statusNotification);
+            }
             await _db.SaveChangesAsync(ct);
             await SyncContractorPaymentAsync(entity, await ResolveContractorPaymentResultBaseDateAsync(null, nextStatus, entity.CreatedAt, ct), ct);
             await _db.SaveChangesAsync(ct);
@@ -4212,7 +4219,9 @@ public class TasksController : ControllerBase
                 _statusDispatchLogger?.LogWarning(error, "Task status notification event {EventId} remains queued.", statusNotification.Id);
             }
         }
-        return Created($"/api/tasks/{entity.Id}", Map(entity, binding, completionApprovalRequired: requiresApproval));
+        var created = Map(entity, binding, completionApprovalRequired: requiresApproval);
+        created.CalendarConflict = calendarConflict;
+        return Created($"/api/tasks/{entity.Id}", created);
     }
 
     [HttpPut("{id:int}/billing-classification")]
@@ -4677,6 +4686,15 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
+        if (request.CalendarChange is { } calendar)
+        {
+            if (calendar.ConflictPolicy is not ("warn" or "block") || !request.ExpectedDueAt.HasValue ||
+                !TryReadTaskVersion(calendar.ExpectedUpdatedAt, out var expectedVersion))
+                return BadRequest(new { message = "Проверьте настройки переноса и обновите календарь." });
+            if (expectedVersion != entity.UpdatedAt || NormalizeUtcInstant(request.ExpectedDueAt.Value) != entity.DueAt)
+                return Conflict(new { message = "Задача уже изменена. Обновите календарь и повторите действие.", code = "staleCalendarTask" });
+        }
+
         var validation = ValidateRequest(request);
         if (validation is not null)
         {
@@ -4841,6 +4859,19 @@ public class TasksController : ControllerBase
         if (revisionDueAtValidation is not null)
         {
             return BadRequest(new { message = revisionDueAtValidation });
+        }
+
+        bool? calendarConflict = null;
+        if (request.CalendarChange is { } change && ActiveTaskStatuses.Contains(nextStatus))
+        {
+            var duration = NormalizeTaskDuration(request.PlannedDurationMinutes);
+            if (requestDueAt != entity.DueAt || duration > NormalizeTaskDuration(entity.PlannedDurationMinutes)
+                || !originalExecutorIds.SetEquals(requestedExecutorIds))
+            {
+                var check = await CheckCalendarSlotAsync(change, access, id, requestDueAt, duration, participants, ct);
+                if (check.Error is not null) return check.Error;
+                calendarConflict = check.Conflict;
+            }
         }
 
         participants = await AdmitNewObserversAsync(participants, binding, nextAuthorUserId,
@@ -5015,8 +5046,10 @@ public class TasksController : ControllerBase
             }
         }
         await DispatchDeadlineReviewersAsync(pendingDeadlineRequests, ct);
-        return Ok(Map(entity, binding, completionApprovalRequired:
-            IsCompletionApprovalRequired(settings, CompletionAssigneeIds(entity))));
+        var result = Map(entity, binding, completionApprovalRequired:
+            IsCompletionApprovalRequired(settings, CompletionAssigneeIds(entity)));
+        result.CalendarConflict = calendarConflict;
+        return Ok(result);
     }
 
     [HttpPatch("{id:int}/status")]
@@ -6819,6 +6852,26 @@ public class TasksController : ControllerBase
                 lastId = file.Id;
             }
         }
+    }
+
+    private async Task<(ActionResult? Error, bool Conflict)> CheckCalendarSlotAsync(TaskCalendarChange change,
+        TaskAccess access, int taskId, DateTime dueAt, int duration, TaskParticipantsResolution participants, CancellationToken ct)
+    {
+        var scheduleAccess = change.CalendarView ? await GetTaskAccessAsync(ct, RolePermissionCatalog.Calendar) : access;
+        if (scheduleAccess is null || (!scheduleAccess.IsAdmin && scheduleAccess.Permission?.CanView != true))
+            return (Forbid(), false);
+        if (change.ConflictPolicy is not ("warn" or "block"))
+            return (BadRequest(new { message = "Укажите режим проверки занятости." }), false);
+        if (dueAt.Ticks < TimeSpan.FromHours(8).Ticks || dueAt > DateTime.MaxValue.AddMinutes(-duration))
+            return (BadRequest(new { message = "Укажите допустимую дату задачи." }), false);
+
+        var executors = participants.Items.Where(p => p.Role == "assignee")
+            .Select(p => (p.UserId, p.DisplayName)).Append((participants.PrimaryAssigneeUserId, participants.PrimaryAssigneeName));
+        var conflict = await TaskCalendarAvailability.CheckAsync(_db, BuildVisibleTaskBaseQuery(scheduleAccess),
+            taskId, dueAt, duration, executors, ct);
+        if (conflict && change.ConflictPolicy == "block")
+            return (Conflict(new { message = "Исполнитель уже занят в это время. Обновите календарь и выберите другое время.", code = "calendarConflict" }), true);
+        return (null, conflict);
     }
 
     private async Task NotifyTaskScheduleConflictIfNeededAsync(TaskJournalItem entity, TaskAccess access, CancellationToken ct)
@@ -9322,12 +9375,7 @@ public class TasksController : ControllerBase
             ?? fallback;
     }
 
-    private static int NormalizeTaskDuration(int? value)
-    {
-        var minutes = value.GetValueOrDefault(60);
-        minutes = Math.Clamp(minutes, 15, 8 * 60);
-        return (int)Math.Round(minutes / 15m, MidpointRounding.AwayFromZero) * 15;
-    }
+    private static int NormalizeTaskDuration(int? value) => TaskCalendarAvailability.NormalizeDuration(value);
 
     private static int NormalizeTemplateDueOffsetMinutes(int? value)
     {

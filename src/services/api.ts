@@ -5468,6 +5468,7 @@ export class ApiService {
       includeInactive?: boolean;
       syncOnly?: boolean;
       includeLinkedProfiles?: boolean;
+      mergeCandidates?: boolean;
     },
     options?: { signal?: AbortSignal },
   ) {
@@ -7881,6 +7882,15 @@ export class ApiService {
       method: 'PUT',
       body: JSON.stringify({ rules }),
     });
+  }
+
+  async getSalesRequestJournal(params: { kind?: string; from?: string; to?: string; page: number; pageSize: number }) {
+    return this.request<{
+      total: number;
+      page: number;
+      pageSize: number;
+      items: Array<SalesRequestDetail['events'][number] & { salesRequestId: number }>;
+    }>(`/requests/journal${buildQuery(params)}`);
   }
 
   async getSalesRequestReport(from: string, to: string) {

@@ -61,3 +61,61 @@ it('announces exactly the opened stage and closes it without changing settings',
   expect(onChanged).not.toHaveBeenCalled();
   expect(mocks.error).not.toHaveBeenCalled();
 });
+
+it('filters the overview by type without hiding universal rules or changing the saved stages', async () => {
+  const user = userEvent.setup();
+  const stages: SalesRequestStatusItem[] = [statuses[0], { ...statuses[1], rules: [
+    { ...statuses[1].rules[0], requestType: 'Fixed' },
+  ] }];
+  render(<SalesRequestFunnelSettings statuses={stages} assignees={[]} onChanged={vi.fn()} />);
+  await user.click(screen.getByRole('button', { name: 'Общий список правил' }));
+  const table = screen.getByRole('table', { name: 'Сохранённые правила воронки' });
+  expect(table.textContent).toContain('Второе учебное правило');
+  await user.selectOptions(screen.getByLabelText('Правила для типа заявки'), 'New');
+  expect(table.textContent).toContain('Первое учебное правило');
+  expect(table.textContent).not.toContain('Второе учебное правило');
+  await user.selectOptions(screen.getByLabelText('Правила для типа заявки'), 'Fixed');
+  expect(table.textContent).toContain('Второе учебное правило');
+});
+
+it('copies only to a draft, resets the named assignee and preserves rule conditions on save', async () => {
+  const user = userEvent.setup();
+  const stages: SalesRequestStatusItem[] = [statuses[0], { ...statuses[1], rules: [
+    { ...statuses[1].rules[0], requestType: 'Fixed', amountGreaterThan: 100, source: 'Site', assigneeUserId: 23 },
+  ] }];
+  const changed = vi.fn();
+  mocks.replaceRules.mockClear();
+  render(<SalesRequestFunnelSettings statuses={stages} assignees={[]} onChanged={changed} />);
+  await user.click(screen.getByRole('button', { name: /^Первый этап/ }));
+  await user.selectOptions(screen.getByLabelText('Шаблон правил из этапа'), '22');
+  await user.click(screen.getByRole('button', { name: 'Добавить из шаблона' }));
+  expect(mocks.replaceRules).not.toHaveBeenCalled();
+  expect(screen.getAllByLabelText('Текст задачи правила')).toHaveLength(2);
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Сохранить правила' });
+  const minutes = screen.getAllByLabelText('Срок в минутах')[1];
+  await user.clear(minutes);
+  await user.type(minutes, '0');
+  expect(save.disabled).toBe(true);
+  await user.clear(minutes);
+  await user.type(minutes, '60');
+  await user.click(save);
+  expect(mocks.replaceRules).toHaveBeenCalledExactlyOnceWith(11, [
+    expect.objectContaining({ title: 'Первое учебное правило' }),
+    { title: 'Второе учебное правило', dueInMinutes: 60, amountGreaterThan: 100, source: 'Site', requestType: 'Fixed', assigneeUserId: null },
+  ]);
+  expect(changed).toHaveBeenCalledOnce();
+});
+
+it('excludes indirect cycles and final stages from automatic transitions', async () => {
+  const user = userEvent.setup();
+  const stages: SalesRequestStatusItem[] = [
+    statuses[0], { ...statuses[1], autoAdvanceToStatusId: 11 },
+    { ...statuses[0], id: 33, title: 'Третий этап', autoAdvanceToStatusId: 22 },
+    { ...statuses[0], id: 44, title: 'Финал', finalKind: 'Success' },
+    { ...statuses[0], id: 55, title: 'Разрешено' },
+  ];
+  render(<SalesRequestFunnelSettings statuses={stages} assignees={[]} onChanged={vi.fn()} />);
+  await user.click(screen.getByRole('button', { name: /^Первый этап/ }));
+  const select = screen.getByLabelText<HTMLSelectElement>('Автопереход');
+  expect(Array.from(select.options, item => item.value)).toEqual(['', '55']);
+});

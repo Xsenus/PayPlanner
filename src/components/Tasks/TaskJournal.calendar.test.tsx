@@ -881,6 +881,62 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     });
 
+    it.each(['calendar', 'timeline'] as const)('moves by keyboard or touch with the same guard in %s', async view => {
+      setupWeek('block', view);
+      const dueAt = instant('2026-06-04T23:45');
+      await renderJournal([createTask({ title: 'Подписать акт', dueAt })], { initialView: view });
+      await waitForSlot('23:45', view);
+      fireEvent.click(await screen.findByRole('button', { name: 'Перенести задачу «Подписать акт»' }));
+      const dialog = within(screen.getByRole('dialog', { name: 'Перенос задачи' }));
+      expect(dialog.getByLabelText('Новый срок')).toHaveProperty('value', '2026-06-04T23:45');
+      expect(dialog.getByRole('button', { name: 'Перенести' })).toHaveProperty('disabled', true);
+      fireEvent.click(dialog.getByRole('button', { name: 'На 15 минут позже' }));
+      expect(dialog.getByLabelText('Новый срок')).toHaveProperty('value', '2026-06-05T00:00');
+      fireEvent.click(dialog.getByRole('button', { name: 'Перенести' }));
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+        expectedDueAt: dueAt, dueAt: instant('2026-06-05T00:00'),
+        calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
+      })));
+      expect(screen.queryByRole('dialog', { name: 'Перенос задачи' })).toBeNull();
+    });
+
+    it('keeps the chosen time for correction when busy and closes on Escape', async () => {
+      setupWeek('block');
+      await renderJournal([
+        createTask({ title: 'Отчёт', dueAt: instant('2026-06-04T09:00') }),
+        createTask({ id: 102, title: 'Встреча', dueAt: instant('2026-06-05T09:00') }),
+      ], { initialView: 'calendar' });
+      await waitForSlot('09:00');
+      fireEvent.click(await screen.findByRole('button', { name: 'Перенести задачу «Отчёт»' }));
+      const dialog = screen.getByRole('dialog', { name: 'Перенос задачи' });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'На день позже' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Перенести' }));
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Встреча'), 'Календарь задач'));
+      expect(within(dialog).getByLabelText('Новый срок')).toHaveProperty('value', '2026-06-05T09:00');
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      expect(screen.queryByRole('dialog', { name: 'Перенос задачи' })).toBeNull();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+
+    it('warns about a concurrent move found only by the server and preserves payment settings', async () => {
+      setupWeek('warn');
+      const updatedAt = '2026-06-03T08:00:00.1234560Z';
+      const payment = {
+        contractorPaymentEnabled: true, contractorPaymentAmount: 700,
+        contractorPaymentDueDate: '2026-06-10', contractorPaymentOnResult: false, contractorPaymentResultDelayDays: 0,
+      };
+      await renderJournal([createTask({ ...payment, dueAt: instant('2026-06-04T00:15'), updatedAt })], { initialView: 'calendar' });
+      await waitForSlot('00:15');
+      apiMock.updateTaskJournalItem.mockResolvedValueOnce(createTask({ calendarConflict: true }));
+      drop('2026-06-01');
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(
+        'Задача перенесена, но у исполнителя есть пересечение по времени.', 'Календарь задач',
+      ));
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+        ...payment, calendarChange: { calendarView: true, conflictPolicy: 'warn', expectedUpdatedAt: updatedAt },
+      }));
+    });
+
     it('keeps the original deadline if the update fails after the availability check', async () => {
       setupWeek('block');
       const dueAt = instant('2026-06-04T00:15');
@@ -891,6 +947,7 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.any(String), 'Календарь задач'));
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
         expectedDueAt: dueAt, dueAt: instant('2026-06-01T00:15'),
+        calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
       }));
       expect(within(screen.getByTestId('task-calendar-day-2026-06-04')).getByTestId('task-calendar-task-101')).toBeTruthy();
       expect(toastMock.success).not.toHaveBeenCalled();

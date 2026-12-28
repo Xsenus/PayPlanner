@@ -61,7 +61,8 @@ public partial class ContactsController : ControllerBase
         [FromQuery] bool includeLinkedProfiles = false,
         CancellationToken ct = default,
         [FromQuery] int? page = null,
-        [FromQuery] int? pageSize = null)
+        [FromQuery] int? pageSize = null,
+        [FromQuery] bool mergeCandidates = false)
     {
         if (User.Identity?.IsAuthenticated != true || User.GetUserId() is not > 0)
         {
@@ -81,6 +82,18 @@ public partial class ContactsController : ControllerBase
 
         var normalizedScope = NormalizeScope(scope);
         var paged = page.HasValue || pageSize.HasValue;
+        if (mergeCandidates)
+        {
+            // Matching and the frequency limit apply to the entire visible directory.
+            // Do not silently ignore a caller's narrower filters or return a partial scan.
+            if (!string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase) || !includeLinkedProfiles ||
+                !string.IsNullOrWhiteSpace(search) || includeInactive || legalEntityId.HasValue || syncOnly.HasValue || paged)
+            {
+                return BadRequest(new { message = "Для поиска дублей нужен весь доступный список активных контактов со связанными карточками." });
+            }
+            return Ok(await ReadMergeCandidatesAsync(access, legalAccess, ct));
+        }
+
         if (paged && normalizedScope != "external")
         {
             return BadRequest(new { message = "Постраничный выбор доступен для внешних контактов." });

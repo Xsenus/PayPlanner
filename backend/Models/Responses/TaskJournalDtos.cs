@@ -31,6 +31,8 @@ public class TaskJournalItemDto
     public string AssigneeName { get; set; } = string.Empty;
     public int? AuthorUserId { get; set; }
     public string AuthorName { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CalendarConflict { get; set; }
     public string DueAt { get; set; } = string.Empty;
     public string? ApprovalDueAt { get; set; }
     public bool? CompletionApprovalRequired { get; set; }

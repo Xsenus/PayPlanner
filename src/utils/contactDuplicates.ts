@@ -12,6 +12,14 @@ export type ContactDuplicateGroup = {
   suggestion: ContactDuplicatePair;
 };
 
+export const allContactDuplicateCriteria = { phone: true, email: true, inn: true };
+
+export function contactDuplicatePairKey(a: ContactDirectoryItemDto, b: ContactDirectoryItemDto): string {
+  const first = `${a.sourceType}:${a.sourceId}`;
+  const second = `${b.sourceType}:${b.sourceId}`;
+  return first < second ? `${first}|${second}` : `${second}|${first}`;
+}
+
 export function normalizeContactPhone(value: string): string | null {
   let digits = value.replace(/\D/g, '');
   if (digits.length === 11 && digits[0] === '8') digits = `7${digits.slice(1)}`;
@@ -55,7 +63,11 @@ function comparePairs(a: ContactDuplicatePair, b: ContactDuplicatePair) {
     || compareContacts(a.primary, b.primary) || compareContacts(a.duplicate, b.duplicate);
 }
 
-export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]): ContactDuplicateGroup[] {
+export function findContactDuplicateGroups(
+  contacts: ContactDirectoryItemDto[],
+  criteria = allContactDuplicateCriteria,
+  excludedPairs?: ReadonlySet<string>,
+): ContactDuplicateGroup[] {
   const activeByKey = new Map(contacts.filter(contact => contact.isActive && !contact.auditIsDeleted)
     .map(contact => [`${contact.sourceType}:${contact.sourceId}`, contact]));
   const active = [...activeByKey.values()].filter(contact => !(contact.sourceType === 'external' && (
@@ -77,13 +89,13 @@ export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]):
     const phones = contact.phones.length > 0 ? contact.phones : contact.phone ? [contact.phone] : [];
     const emails = contact.emails.length > 0 ? contact.emails : contact.email ? [contact.email] : [];
     const keys = new Set<string>();
-    const inn = kind === 'organization' && organizationInn(contact.inn);
+    const inn = criteria.inn && kind === 'organization' && organizationInn(contact.inn);
     if (inn) keys.add(`organization:inn:${inn}`);
-    phones.forEach((phone) => {
+    if (criteria.phone) phones.forEach((phone) => {
       const normalized = normalizeContactPhone(phone);
       if (normalized) keys.add(`${kind}:телефон ${normalized}`);
     });
-    emails.forEach((email) => {
+    if (criteria.email) emails.forEach((email) => {
       const normalized = normalizeContactEmail(email);
       if (normalized) keys.add(`${kind}:email ${normalized}`);
     });
@@ -100,10 +112,21 @@ export function findContactDuplicateGroups(contacts: ContactDirectoryItemDto[]):
   for (const [token, indexes] of tokens) {
     if (indexes.length < 2 || indexes.length > 20) continue;
     const reason = token.startsWith('organization:inn:') ? 'ИНН' : token.slice(token.indexOf(':') + 1);
-    const first = indexes[0];
     for (const index of indexes) {
-      if (index !== first) parent[find(index)] = find(first);
-      evidence[index].push({ indexes, reason });
+      // A family phone may still be evidence for other pairs. Remove only
+      // the dismissed edges, before computing components and ranking pairs.
+      if (excludedPairs?.size) {
+        const neighbours = indexes.filter(other => other !== index
+          && !excludedPairs.has(contactDuplicatePairKey(active[index], active[other])));
+        if (!neighbours.length) continue;
+        for (const other of neighbours) {
+          if (other < index) parent[find(index)] = find(other);
+        }
+        evidence[index].push({ indexes: neighbours, reason });
+      } else {
+        if (index !== indexes[0]) parent[find(index)] = find(indexes[0]);
+        evidence[index].push({ indexes, reason });
+      }
     }
   }
 

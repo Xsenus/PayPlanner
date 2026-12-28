@@ -11,6 +11,19 @@ vi.mock('./api', async (importOriginal) => ({
 }));
 vi.mock('./apiTransport', () => ({ apiFetch: fetchMock }));
 
+it('cancels directory and task chat requests with their session', async () => {
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValue({ ok: true, status: 200, json: async () => [] });
+  const { signal } = new AbortController();
+  await internalChatApi.getThreads(signal);
+  await internalChatApi.getPeople(signal);
+  await internalChatApi.openTask(101, signal);
+  for (const route of ['threads', 'people']) {
+    expect(fetchMock).toHaveBeenCalledWith(`/api/internal-chat/${route}`, expect.objectContaining({ cache: 'no-store', signal }));
+  }
+  expect(fetchMock).toHaveBeenCalledWith('/api/internal-chat/tasks/101', expect.objectContaining({ method: 'POST', signal }));
+});
+
 it('passes the history page cursor, search and abort signal to the chat request', async () => {
   fetchMock.mockReset();
   const page = { items: [], hasMore: false };

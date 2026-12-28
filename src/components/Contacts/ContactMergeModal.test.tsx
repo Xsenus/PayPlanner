@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiService, type ContactDirectoryItemDto } from '../../services/api';
 import { ContactMergeModal } from './ContactMergeModal';
@@ -26,6 +26,103 @@ describe('contact merge dialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     confirm.mockResolvedValue(true);
+  });
+
+  it('recomputes only enabled match reasons locally and requires at least one criterion', async () => {
+    const common = { contactType: 'Organization' as const, inn: '9900000120', emails: ['office@example.org'] };
+    vi.mocked(apiService.getContacts).mockResolvedValue([
+      { ...contact(1, 'legal'), ...common }, { ...contact(2, 'external'), ...common },
+    ]);
+    render(<ContactMergeModal onMerged={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByRole('button', { name: /2 записи · ИНН, телефон 79198106343, email office@example.org/ });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Телефон' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'ИНН организаций' }));
+    const suggestion = screen.getByRole('button', { name: /2 записи · email office@example.org/ });
+    expect(suggestion.textContent).not.toMatch(/телефон|ИНН|9900000120/);
+    expect(screen.getByRole('checkbox', { name: 'Email' })).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Телефон' }));
+    expect(screen.getByRole('checkbox', { name: 'Email' })).toHaveProperty('disabled', false);
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('dismisses a false positive only for this scan and revokes its selected preview', async () => {
+    const a = { ...contact(1, 'client'), fullName: 'Альфа' };
+    const b = { ...contact(2, 'client'), fullName: 'Бета', phone: null, phones: [], emails: ['bridge@example.org'] };
+    const bridge = { ...contact(3, 'external'), fullName: 'Вега', emails: b.emails };
+    vi.mocked(apiService.getContacts).mockResolvedValue([a, b, bridge]);
+    vi.mocked(apiService.previewContactMerge).mockResolvedValue({
+      canMerge: true, conflicts: [], affectedLinks: 2, primaryName: a.fullName, duplicateName: bridge.fullName,
+      phones: a.phones, emails: [],
+    });
+    render(<ContactMergeModal onMerged={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /3 записи · телефон/ }));
+    await screen.findByText(/Будет перенесено связей: 2/);
+    fireEvent.click(screen.getByRole('button', { name: /Скрыть пару Альфа и Вега/ }));
+    expect(screen.queryByText(/Будет перенесено связей/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: /2 записи · email bridge@example.org/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Скрыть пару Бета и Вега/ }));
+    expect(screen.getByRole('heading', { name: 'Возможные совпадения: 0' })).toBeTruthy();
+    expect(screen.queryByText(/Совпадений не найдено/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуть скрытые пары (2)' }));
+    expect(screen.getByRole('button', { name: /3 записи · телефон/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Скрыть пару Альфа и Вега/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить поиск' }));
+    expect(await screen.findByRole('button', { name: /3 записи · телефон/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Вернуть скрытые пары/ })).toBeNull();
+    expect(apiService.getContacts).toHaveBeenCalledTimes(2);
+    expect(apiService.previewContactMerge).toHaveBeenCalledTimes(1);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('bounds the rendered suggestions, opens the last group and returns to page one on criterion change', async () => {
+    const contacts = Array.from({ length: 102 }, (_, i) => ({
+      ...contact(i + 1, 'client'), phone: null, phones: [], fullName: `Контакт ${String(i + 1).padStart(3, '0')}`,
+      emails: [`pair-${Math.floor(i / 2)}@example.org`],
+    }));
+    vi.mocked(apiService.getContacts).mockResolvedValue(contacts);
+    vi.mocked(apiService.previewContactMerge).mockResolvedValue({
+      canMerge: true, conflicts: [], affectedLinks: 2, primaryName: 'Контакт 101', duplicateName: 'Контакт 102',
+      phones: [], emails: contacts[100].emails,
+    });
+    render(<ContactMergeModal onMerged={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByRole('heading', { name: 'Возможные совпадения: 51' });
+    expect(screen.getAllByRole('button', { name: /2 записи · email/ })).toHaveLength(10);
+    const next = screen.getByRole('button', { name: 'Следующие группы' });
+    for (let i = 0; i < 5; i++) fireEvent.click(next);
+    expect(next).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name: /2 записи · email pair-50@example.org/ }));
+    await screen.findByText(/Будет перенесено связей: 2/);
+    expect(screen.getByRole('combobox', { name: 'Основная карточка' })).toHaveProperty('value', 'client:101');
+    expect(screen.getByRole('combobox', { name: 'Дубль в архив' })).toHaveProperty('value', 'client:102');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Телефон' }));
+    expect(screen.getByRole('button', { name: 'Предыдущие группы' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: /2 записи · email pair-0@example.org/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('finds manual options past the first 50 by secondary email, formatted phone and record id', async () => {
+    const contacts = Array.from({ length: 51 }, (_, i) => contact(i + 1, 'external'));
+    contacts[50].phones.push('+7 900 123-45-67');
+    contacts[50].emails.push('office@example.org', 'OTHER@example.org');
+    vi.mocked(apiService.getContacts).mockResolvedValue(contacts);
+    render(<ContactMergeModal onMerged={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByRole('heading', { name: 'Возможные совпадения: 0' });
+    const primary = within(screen.getByRole('combobox', { name: 'Основная карточка' }));
+    expect(primary.queryByRole('option', { name: /#51/ })).toBeNull();
+    const search = screen.getAllByRole('searchbox')[0];
+    for (const value of ['other@', '8 (900) 123 45 67', '#51']) {
+      fireEvent.change(search, { target: { value } });
+      expect(primary.getAllByRole('option')).toHaveLength(2);
+      expect(primary.getByRole('option', { name: /#51/ })).toBeTruthy();
+    }
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
   });
 
   it('shows the company match reason without exposing its identifier or starting a merge', async () => {
