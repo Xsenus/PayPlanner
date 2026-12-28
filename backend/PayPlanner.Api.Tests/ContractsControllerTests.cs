@@ -1470,6 +1470,7 @@ public class ContractsControllerTests
             {
                 AutoGenerateWhenEmpty = true,
                 AllowManualNumberEdit = true,
+                RequireSignedServiceActsOnTermination = false,
             },
             CancellationToken.None);
 

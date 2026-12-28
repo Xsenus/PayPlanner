@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defaultRestrictedRolePermissions, defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import { AppSettings } from './AppSettings';
@@ -65,6 +65,10 @@ vi.mock('./BankDirectorySettings', () => ({
 
 vi.mock('./CaseDocumentTemplateSettings', () => ({
   CaseDocumentTemplateSettings: () => <div>Редактор шаблонов дел</div>,
+}));
+
+vi.mock('./ContractDocumentTemplateSettings', () => ({
+  ContractDocumentTemplateSettings: () => null,
 }));
 
 vi.mock('./ProceduralDeadlineCalendarSettings', () => ({
@@ -191,6 +195,92 @@ describe('AppSettings', () => {
     } finally {
       load.mockRestore();
     }
+  });
+
+  describe('contract rules', () => {
+    const numbering = { autoGenerateWhenEmpty: false, allowManualNumberEdit: true };
+    const signature = { name: /Требовать подпись клиента на актах оказанных услуг при расторжении/ };
+    const save = () => screen.getByRole('button', { name: 'Сохранить правила договоров' });
+    const open = () => {
+      const view = render(<AppSettings initialSection="general" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Договоры' }));
+      return view;
+    };
+
+    beforeEach(() => {
+      vi.spyOn(apiService, 'getContractNumberingSettings').mockResolvedValue({
+        startNumber: 1, allocationStrategy: 'max-plus-one', template: '{N}',
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      confirmSettings.mockReset();
+    });
+
+    it('defaults only the missing signature rule to enabled and preserves numbering when an administrator turns it off', async () => {
+      vi.spyOn(apiService, 'getContractRulesSettings').mockResolvedValue(numbering);
+      const write = vi.spyOn(apiService, 'updateContractRulesSettings').mockImplementation(async input => input);
+      open();
+      const toggle = await screen.findByRole('checkbox', signature);
+      expect(toggle).toHaveProperty('checked', true);
+      expect(screen.getByRole('checkbox', { name: /Автоматически заполнять номер/ })).toHaveProperty('checked', false);
+      fireEvent.click(toggle);
+      confirmSettings.mockResolvedValueOnce(false);
+      fireEvent.click(save());
+      await waitFor(() => expect(save()).toHaveProperty('disabled', false));
+      expect(write).not.toHaveBeenCalled();
+      confirmSettings.mockResolvedValueOnce(true);
+      fireEvent.click(save());
+      expect(await screen.findByText('Правила договоров сохранены')).toBeTruthy();
+      expect(write).toHaveBeenCalledExactlyOnceWith({ ...numbering, requireSignedServiceActsOnTermination: false });
+      expect(toggle).toHaveProperty('checked', false);
+    });
+
+    it('retries failed reads without offering defaults and preserves an explicitly disabled rule while editing numbering', async () => {
+      const existing = { ...numbering, requireSignedServiceActsOnTermination: false };
+      const load = vi.spyOn(apiService, 'getContractRulesSettings').mockRejectedValueOnce(new Error('Нет связи')).mockResolvedValue(existing);
+      const write = vi.spyOn(apiService, 'updateContractRulesSettings').mockImplementation(async input => input);
+      open();
+      expect(await screen.findByText('Нет связи')).toBeTruthy();
+      expect(screen.queryByRole('checkbox', signature)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Сохранить правила договоров' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку правил договоров' }));
+      expect(await screen.findByRole('checkbox', signature)).toHaveProperty('checked', false);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(write).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('checkbox', { name: /Автоматически заполнять номер/ }));
+      confirmSettings.mockResolvedValueOnce(true);
+      fireEvent.click(save());
+      await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith({ ...existing, autoGenerateWhenEmpty: true }));
+    });
+
+    it('does not claim a disabled signature requirement was saved if the server omitted it', async () => {
+      vi.spyOn(apiService, 'getContractRulesSettings').mockResolvedValue(numbering);
+      vi.spyOn(apiService, 'updateContractRulesSettings').mockResolvedValue(numbering);
+      open();
+      fireEvent.click(await screen.findByRole('checkbox', signature));
+      confirmSettings.mockResolvedValueOnce(true);
+      fireEvent.click(save());
+      expect(await screen.findByText(/Сервер не подтвердил все изменения/)).toBeTruthy();
+      expect(screen.getByRole('checkbox', signature)).toHaveProperty('checked', true);
+      expect(screen.queryByText('Правила договоров сохранены')).toBeNull();
+    });
+
+    it('discards a pending confirmation when the administrator role is lost', async () => {
+      let approve!: (value: boolean) => void;
+      confirmSettings.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve; }));
+      vi.spyOn(apiService, 'getContractRulesSettings').mockResolvedValue(numbering);
+      const write = vi.spyOn(apiService, 'updateContractRulesSettings');
+      const view = open();
+      fireEvent.click(await screen.findByRole('checkbox', signature));
+      fireEvent.click(save());
+      authMockState.isAdmin = false;
+      view.rerender(<AppSettings initialSection="general" />);
+      await act(async () => { approve(true); });
+      expect(screen.queryByRole('checkbox', signature)).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+    });
   });
 
   it('retries an unavailable rule read without writing the default payment options', async () => {

@@ -2819,6 +2819,7 @@ export interface ContractNumberingSettingsDto {
 export interface ContractRulesSettingsDto {
   autoGenerateWhenEmpty: boolean;
   allowManualNumberEdit: boolean;
+  requireSignedServiceActsOnTermination?: boolean;
 }
 
 export interface NextContractNumberDto extends ContractNumberingSettingsDto {
@@ -8492,6 +8493,60 @@ export class ApiService {
     return this.request<ClientCaseSummary>(`/v2/cases/${caseId}/summary`);
   }
 
+  private financeRegistryParams(query: CaseFinanceRegistryQuery, paged: boolean) {
+    const params = new URLSearchParams();
+    if (paged) {
+      params.set('page', String(query.page));
+      params.set('pageSize', String(query.pageSize));
+      if (query.differenceCompanyId != null) params.set('differenceCompanyId', String(query.differenceCompanyId));
+      if (query.differenceDirection) params.set('differenceDirection', query.differenceDirection);
+      if (query.differencePage != null) params.set('differencePage', String(query.differencePage));
+      if (query.differencePageSize != null) params.set('differencePageSize', String(query.differencePageSize));
+    }
+    if (query.companyId != null) params.set('companyId', String(query.companyId));
+    if (query.search?.trim()) params.set('search', query.search.trim());
+    if (query.from) params.set('from', query.from);
+    if (query.to) params.set('to', query.to);
+    if (query.kind) params.set('kind', query.kind);
+    if (query.sort) params.set('sort', query.sort);
+    return params.size ? `?${params}` : '';
+  }
+
+  async getCaseFinanceRegistry(caseId: number, query: CaseFinanceRegistryQuery, options?: { signal?: AbortSignal }) {
+    options?.signal?.throwIfAborted();
+    return this.request<CaseFinanceRegistryPage>(`/v2/cases/${caseId}/finance/registry${this.financeRegistryParams(query, true)}`, {
+      signal: options?.signal, cache: 'no-store',
+    });
+  }
+
+  async exportCaseFinanceRegistry(caseId: number, query: CaseFinanceRegistryQuery, options?: { signal?: AbortSignal }) {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const session = captureAuthSessionIdentity();
+    const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const url = `${API_BASE_URL}/v2/cases/${caseId}/finance/registry/export.xlsx${this.financeRegistryParams(query, false)}`;
+    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(url, {
+      method: 'GET', signal, cache: 'no-store', headers: { Accept: mime },
+    });
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!response.ok) {
+      if (response.status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
+      throw new ApiHttpFailure(response.status, 'Не удалось выгрузить реестр финансовых документов.');
+    }
+    if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== mime) {
+      throw new Error('Вместо книги Excel получен неожиданный ответ.');
+    }
+    const blob = await response.blob();
+    const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+    signal?.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 3 || signature[3] !== 4) {
+      throw new Error('Полученный файл реестра повреждён.');
+    }
+    return blob;
+  }
+
   async getCaseFinance(caseId: number, options?: { signal?: AbortSignal }) {
     options?.signal?.throwIfAborted();
     return this.request<ClientCaseFinanceDetail>(`/v2/cases/${caseId}/finance`, { signal: options?.signal, cache: 'no-store' });
@@ -11503,6 +11558,8 @@ import type {
   ClientCaseDocumentTemplateToken,
   RenderedCaseDocumentTemplate,
   ClientCaseFinanceDetail,
+  CaseFinanceRegistryPage,
+  CaseFinanceRegistryQuery,
   CourtRecoveryOverview,
   ClientCaseRelatedParty,
   ClientCaseSummary,

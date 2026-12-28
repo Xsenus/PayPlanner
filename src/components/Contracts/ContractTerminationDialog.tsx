@@ -82,6 +82,7 @@ export function ContractTerminationDialog({
   const { confirm } = useDialog();
   const headingId = useId();
   const finishHelpId = useId();
+  const finishHelp = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const financialTermsRef = useRef<HTMLTextAreaElement>(null);
   const submission = useRef<AbortController | null>(null);
@@ -185,6 +186,7 @@ export function ContractTerminationDialog({
     ? installmentSettlementText(summary) : undefined;
   const needsInstallmentReview = hasOpenInstallments && !hasSuspendedInstallments && !installmentDebtConfirmed;
   const finishSteps = [
+    currentReadiness?.message,
     !validDraft && `Укажите ${missingFields.join(', ')}.`,
     !savedDateMatches && 'Нажмите «Сохранить черновик» с выбранной датой и продолжите расторжение.',
     !confirmation && 'Выберите письменное подтверждение клиента или запросите его.',
@@ -394,23 +396,46 @@ export function ContractTerminationDialog({
   return createPortal(
     <div className="fixed inset-0 z-[2300] grid place-items-center bg-slate-950/50 p-3">
       <div ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={headingId}
-        onKeyDown={trapFocus} className="max-h-full w-full max-w-2xl overflow-auto rounded-xl bg-white p-4 shadow-xl">
+        onKeyDown={trapFocus} className="max-h-full w-full min-w-0 max-w-5xl overflow-auto rounded-xl bg-white p-3 shadow-xl lg:p-4">
         <h2 id={headingId} className="text-lg font-semibold">Расторжение договора № {number}</h2>
         <form onSubmit={finish} className="mt-3 space-y-3">
+          {summary && !draftChanged ? (
+            <div ref={finishHelp} id={finishHelpId} tabIndex={-1} className="flex scroll-mt-4 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg text-sm focus-visible:ring-2 focus-visible:ring-blue-500">
+              {finishSteps.length > 0 && (
+                <div className="w-full rounded-lg bg-amber-50 px-3 py-2 text-amber-900" role="status">
+                  <strong>Что осталось для расторжения</strong>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                    {finishSteps.map(step => <li key={step}>{step}</li>)}
+                  </ul>
+                </div>
+              )}
+              {readinessKey && !currentReadiness?.message && <p role="status" className={reconciliationVersionId ? 'text-emerald-700' : 'text-slate-700'}>
+                {signatureExceptionId ? 'Руководитель разрешил закрытие по переписке.'
+                  : reconciliationVersionId ? 'Подписанный акт соответствует текущему расчёту.'
+                    : 'Проверяем акт сверки…'}
+              </p>}
+              {readinessKey && currentReadiness ? (
+                <button type="button" className="font-medium text-blue-700 underline"
+                  disabled={busy !== null} onClick={refreshReadiness}>Проверить акт заново</button>
+              ) : null}
+            </div>
+          ) : null}
           <fieldset disabled={busy !== null || !loaded} className="min-w-0 space-y-3">
             {baseDraft && !draftChanged ? <p className="text-sm text-slate-600">Продолжение сохранённого черновика.</p> : null}
             <label className="grid gap-1 text-sm">Дата расторжения
               <input type="date" required value={draft.date}
                 onChange={event => setDraft({ ...draft, date: event.target.value })} className={inputClass} />
             </label>
-            <label className="grid gap-1 text-sm">Условия расторжения
-              <textarea required maxLength={2000} rows={2} value={draft.terms}
-                onChange={event => setDraft({ ...draft, terms: event.target.value })} className={inputClass} />
-            </label>
-            <label className="grid gap-1 text-sm">{requiresReason ? 'Причина расторжения' : 'Причина расторжения (необязательно)'}
-              <textarea required={requiresReason} maxLength={1000} rows={2} value={draft.reason}
-                onChange={event => setDraft({ ...draft, reason: event.target.value })} className={inputClass} />
-            </label>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="grid gap-1 text-sm">Условия расторжения
+                <textarea required maxLength={2000} rows={2} value={draft.terms}
+                  onChange={event => setDraft({ ...draft, terms: event.target.value })} className={inputClass} />
+              </label>
+              <label className="grid gap-1 text-sm">{requiresReason ? 'Причина расторжения' : 'Причина расторжения (необязательно)'}
+                <textarea required={requiresReason} maxLength={1000} rows={2} value={draft.reason}
+                  onChange={event => setDraft({ ...draft, reason: event.target.value })} className={inputClass} />
+              </label>
+            </div>
             {summary ? (
               <p className={`rounded-lg p-3 text-sm ${summary.hasUnpaidInvoices ? 'bg-amber-50 text-amber-900' : 'bg-slate-50 text-slate-700'}`}>
                 {!summary.hasUnpaidInvoices ? 'По договору нет счетов с неоплаченным остатком.'
@@ -562,27 +587,6 @@ export function ContractTerminationDialog({
             </div>
           ) : null}
           {submitError ? <p role="alert" className="text-sm text-red-700">{submitError}</p> : null}
-          {summary && !draftChanged ? (
-            <div id={finishHelpId} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              {finishSteps.length > 0 && (
-                <div className="w-full rounded-lg bg-amber-50 px-3 py-2 text-amber-900" role="status">
-                  <strong>Что осталось для расторжения</strong>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-5">
-                    {finishSteps.map(step => <li key={step}>{step}</li>)}
-                  </ul>
-                </div>
-              )}
-              {readinessKey && <p role="status" className={reconciliationVersionId ? 'text-emerald-700' : 'text-slate-700'}>
-                {signatureExceptionId ? 'Руководитель разрешил закрытие по переписке.'
-                  : reconciliationVersionId ? 'Подписанный акт соответствует текущему расчёту.'
-                    : currentReadiness?.message ?? 'Проверяем акт сверки…'}
-              </p>}
-              {readinessKey && currentReadiness ? (
-                <button type="button" className="font-medium text-blue-700 underline"
-                  disabled={busy !== null} onClick={refreshReadiness}>Проверить акт заново</button>
-              ) : null}
-            </div>
-          ) : null}
           <div className="flex flex-wrap justify-end gap-2">
             {onDownloadPackage && baseDraft ? (
               <button type="button" disabled={busy !== null || workPending || !packageReady} onClick={() => void downloadPackage()}
@@ -597,6 +601,10 @@ export function ContractTerminationDialog({
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>
+            {summary && !draftChanged && finishSteps.length > 0 && (
+              <button type="button" className="rounded-lg px-3 py-2 text-sm font-medium text-blue-700 underline"
+                aria-controls={finishHelpId} onClick={() => finishHelp.current?.focus()}>Что осталось сделать</button>
+            )}
             <button type="submit" aria-describedby={summary && !draftChanged ? finishHelpId : undefined}
               disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation || finishBlocked}
               className="rounded-lg bg-orange-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">

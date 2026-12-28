@@ -147,7 +147,8 @@ public partial class ContractsController
                 && delivery.Version.ProcessId == draft.Id && delivery.AttemptId == approval.SentAttemptId));
 
     private async Task<ActionResult<CurrentTerminationAct>> ResolveTerminationSignatureExceptionActAsync(
-        Contract contract, ContractTerminationProcess draft, DateOnly date, Guid approvalId, CancellationToken ct)
+        Contract contract, ContractTerminationProcess draft, DateOnly date, Guid approvalId, CancellationToken ct,
+        FinancialSourceLease? actLease = null)
     {
         if (draft.TerminationDate is not DateTime savedDate || DateOnly.FromDateTime(savedDate) != date
             || await HasOpenTerminationActObjectionsAsync(draft.Id, ct))
@@ -157,7 +158,7 @@ public partial class ContractsController
             .Join(_db.ContractTerminationReconciliationVersions.AsNoTracking(), item => item.VersionId, version => version.Id,
                 (item, version) => new { version.Id, version.ContentSha256, version.PeriodTo }).SingleOrDefaultAsync(ct);
         if (approval is null || approval.PeriodTo != date) return Conflict(new { message = SignatureExceptionUnavailable });
-        var calculation = await CalculateTerminationReconciliationAsync(contract, date, ct);
+        var calculation = await CalculateTerminationReconciliationAsync(contract, date, ct, actLease);
         if (calculation.Result is { } error) return error;
         var source = calculation.Value!;
         if (approval.ContentSha256 != HashReconciliationPreview(source))

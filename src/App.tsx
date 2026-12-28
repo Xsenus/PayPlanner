@@ -1609,12 +1609,18 @@ function AppContent() {
             caseId={selectedCaseId}
             navigation={caseNavigation?.caseId === selectedCaseId ? caseNavigation.view : undefined}
             onNavigationApplied={consumeCaseNavigation}
-            caseAccessKey={JSON.stringify([permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit, permissions.yandexDisk, permissions.payments])}
+            caseAccessKey={JSON.stringify([
+              permissionsLoaded, permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit,
+              permissions.yandexDisk, permissions.payments, permissions.contracts, permissions.accounts, permissions.acts,
+              [...new Set(user.companyIds ?? user.companies?.map(company => company.id))].sort((a, b) => a - b),
+            ])}
             caseRefreshKey={taskAccessRevision}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail' }) : undefined}
             canEdit={permissions.cases.canEdit}
             canDelete={permissions.cases.canDelete}
-            canViewFinance={permissions.payments.canView}
+            canViewFinance={permissionsLoaded && permissions.payments.canView === true}
+            canExportPayments={permissionsLoaded && permissions.cases.canView === true && permissions.cases.canExport === true
+              && permissions.payments.canView === true && permissions.payments.canExport === true}
             canViewTasks={permissions.tasks.canView}
             taskAccessKey={JSON.stringify([user?.id, user?.role?.id, user?.departmentId, user?.department, permissions.tasks.canView, permissions.tasks.viewScope, permissions.requests.canView, permissions.requests.viewScope])}
             canCreateTasks={permissions.tasks.canView && permissions.tasks.canCreate}

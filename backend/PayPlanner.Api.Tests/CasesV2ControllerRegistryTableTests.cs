@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -675,14 +674,12 @@ public partial class CasesV2ControllerTests
     [Fact]
     public async Task RegistryExcelMovesOverflowRowsToANewWorksheet()
     {
-        var method = typeof(CasesV2Controller).GetMethod("WriteRegistryExcelAsync", BindingFlags.Static | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        var write = method.CreateDelegate<Func<IAsyncEnumerable<ClientCase>, DataVisibilityAccess?, DateTime,
-            TimeZoneInfo, Stream, CancellationToken, bool, bool, Task>>();
         var path = Path.Combine(Path.GetTempPath(), $"pp_case_registry_test_{Guid.NewGuid():N}.xls");
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
             bufferSize: 8192, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
-        await write(Cases(), null, new DateTime(2026, 12, 2), TimeZoneInfo.Utc, output, CancellationToken.None, false, true);
+        await CasesV2Controller.WriteRegistryExcelAsync(Cases(), CasesV2Controller.RegistryFinanceAccess.None,
+            new DateTime(2026, 12, 2), TimeZoneInfo.Utc, output, CancellationToken.None,
+            includeContracts: false, showGeneratedAt: true);
         output.Position = 0;
 
         using var xml = XmlReader.Create(output);

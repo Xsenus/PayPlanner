@@ -130,6 +130,7 @@ public partial class CasesV2Controller
 
     private sealed record RelatedCourtPlan(CourtRelationship State, string Number, string Url, string Uid);
     private sealed record RelatedCourtAccepted(CourtSyncPrepared Prepared, ClientCaseCourtInstanceDto Instance);
+    private sealed record RelatedCourtFailure(ClientCase NotificationCase, string Summary, string Reason);
 
     // Confirmation and subsequent checks share the same identity checks. Never
     // use the regular binding fallback that persists a link after a read error.
@@ -169,6 +170,7 @@ public partial class CasesV2Controller
 
         var expectedEvents = await ReadCourtEventRevisionsAsync(id, ct, instance);
         SudrfCourtCaseData? data;
+        var readFailed = false;
         try
         {
             var cards = await provider.FindHigherCourtAsync(plan.Url, plan.Uid, instance, ct);
@@ -176,6 +178,7 @@ public partial class CasesV2Controller
         }
         catch (SudrfCourtSyncException)
         {
+            readFailed = true;
             data = null;
         }
         ct.ThrowIfCancellationRequested();
@@ -190,13 +193,40 @@ public partial class CasesV2Controller
             if (!relationship.Primary.SameBinding(plan.State.Primary)
                 || relationship.Previous != plan.State.Previous || relationship.Target != plan.State.Target
                 || !await HaveCurrentCourtEventsAsync(id, expectedEvents, ct, instance)) return CourtLinkChanged();
+
+            async Task<IActionResult> SourceFailureAsync(string reason)
+            {
+                if (!scheduled || bind is not null || relationship.Target is not { } target)
+                    return Conflict(new { message = reason });
+
+                // The notification key includes the summary. Keep it stable across retries and distinct per instance.
+                var summary = $"Проверка судебного источника по инстанции «{label}» не выполнена. {reason}";
+                AppendCaseEvent(current, $"{summary} Инициатор: {actor}.");
+                await _db.SaveChangesAsync(ct);
+                // Render the linked court in the existing template without overwriting the primary binding or its health.
+                var notificationCase = new ClientCase
+                {
+                    Id = current.Id,
+                    Title = current.Title,
+                    CaseNumber = current.CaseNumber,
+                    Stage = current.Stage,
+                    CaseType = current.CaseType,
+                    CourtName = target.CourtName,
+                    CourtCaseNumber = target.CaseNumber,
+                    JudgeName = target.JudgeName,
+                };
+                return Ok(new RelatedCourtFailure(notificationCase, summary, reason));
+            }
+
+            if (readFailed && scheduled && bind is null)
+                return await SourceFailureAsync("Не удалось прочитать карточку суда. Повторите проверку в разделе «Суд».");
             if (data is null || data.SourceUrl != plan.Url || !SameNormalizedCourtSyncText(plan.Number, data.CaseNumber)
                 || !MatchesLowerCourt(data, plan.State.Previous)
                 || bind is not null && (bind.CourtName != data.CourtName || (bind.JudgeName ?? "") != data.JudgeName))
-                return Conflict(new { message = "Суд не подтвердил УИД, инстанцию или реквизиты карточки. Повторите поиск и проверьте данные." });
+                return await SourceFailureAsync("Суд не подтвердил УИД, инстанцию или реквизиты карточки. Повторите поиск и проверьте данные.");
 
             if (await NeedsHearingReviewAsync(expectedEvents, data, now, ct, instanceOnly: true))
-                return Conflict(new { message = ReviewHearingMessage });
+                return await SourceFailureAsync(ReviewHearingMessage);
             if (bind is not null && plan.State.Previous is { Id: 0 })
                 await EnsureCourtInstanceAsync(current, "first", User.GetUserId(), actor, ct);
             var row = await LoadCourtBindingInstanceAsync(id, instance, ct);
@@ -220,6 +250,13 @@ public partial class CasesV2Controller
             await LoadCourtBindingComplaintsAsync(row, ct);
             return Ok(new RelatedCourtAccepted(prepared, MapCourtInstance(row)));
         }, ct, relatedInstance: true);
+        // Only a committed source failure warrants a notification. A stale binding or lease conflict does not.
+        if (accepted is OkObjectResult { Value: RelatedCourtFailure failure })
+        {
+            await NotifyCourtSyncFailedForCaseAsync(failure.NotificationCase, provider.Label, failure.Summary,
+                User.GetUserId(), actor, ct);
+            return Conflict(new { message = failure.Reason });
+        }
         if (accepted is not OkObjectResult { Value: RelatedCourtAccepted applied }) return (ActionResult)accepted;
         var result = await applied.Prepared.CompleteAsync();
         var clientCase = applied.Prepared.Case;

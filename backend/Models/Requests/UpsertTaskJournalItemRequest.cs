@@ -70,6 +70,11 @@ public class BulkUpdateTaskJournalItemsRequest
 {
     public List<int> Ids { get; set; } = [];
     public int? AssigneeUserId { get; set; }
+    public int? AuthorUserId { get; set; }
+    public int? ClientId { get; set; }
+    public int? LegalEntityId { get; set; }
+    public int? ClientCaseId { get; set; }
+    public string? ClientBillingClassification { get; set; }
     public string? Priority { get; set; }
     public string? Status { get; set; }
     public DateTime? DueAt { get; set; }
@@ -80,6 +85,10 @@ public class BulkUpdateTaskJournalItemsRequest
     public bool IncludeCompleted { get; set; }
     public bool AllowContractClassification { get; set; }
     public Dictionary<int, string?>? ExpectedUpdatedAtById { get; set; }
+
+    internal bool HasClientBinding => ClientId.HasValue || LegalEntityId.HasValue
+        || ClientCaseId.HasValue || ClientBillingClassification is not null;
+    internal bool HasAuthorOrBindingChange => AuthorUserId.HasValue || HasClientBinding;
 }
 
 public class BulkDeleteTaskJournalItemsRequest

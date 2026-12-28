@@ -1498,6 +1498,90 @@ export interface ClientCaseAccessRequestResolution {
   isHiddenFromExecutor: boolean;
 }
 
+export type CaseFinanceRegistryKind = 'invoice' | 'payment' | 'accrual' | 'contract' | 'act' | 'operation' | 'powerOfAttorney';
+
+export interface CaseFinanceRegistryQuery {
+  page: number;
+  pageSize: number;
+  search?: string;
+  from?: string;
+  to?: string;
+  /** Zero selects documents without a confirmed seller. Omit for all visible companies. */
+  companyId?: number;
+  kind?: CaseFinanceRegistryKind;
+  sort?: 'dateDesc' | 'dateAsc' | 'amountDesc' | 'amountAsc';
+  differenceCompanyId?: number;
+  differenceDirection?: 'Income' | 'Expense';
+  differencePage?: number;
+  differencePageSize?: number;
+}
+
+export interface CaseFinanceRegistryCompany {
+  companyId: number;
+  companyName: string;
+}
+
+export interface CaseFinanceReconciliation {
+  accrued: number;
+  paid: number;
+  outstanding: number;
+  actual: number;
+  difference: number;
+  discrepancyCount?: number;
+}
+
+export interface CaseFinanceCompanyTotals extends CaseFinanceRegistryCompany {
+  income: CaseFinanceReconciliation;
+  expense: CaseFinanceReconciliation;
+}
+
+export interface CaseFinanceRegistryRow extends CaseFinanceRegistryCompany {
+  key: string;
+  kind: CaseFinanceRegistryKind;
+  documentId: number | null;
+  date: string | null;
+  number: string | null;
+  title: string;
+  status: string | null;
+  direction: 'Income' | 'Expense' | null;
+  amount: number | null;
+  currency: string;
+  paid: number | null;
+  outstanding: number | null;
+}
+
+export interface CaseFinanceDiscrepancy extends CaseFinanceRegistryCompany {
+  key: string;
+  direction: 'Income' | 'Expense';
+  label: string;
+  paid: number;
+  actual: number;
+  difference: number;
+  items: CaseFinanceRegistryRow[];
+}
+
+export interface CaseFinanceDiscrepancyPage {
+  companyId: number;
+  direction: 'Income' | 'Expense';
+  page: number;
+  pageSize: number;
+  total: number;
+  items: CaseFinanceDiscrepancy[];
+}
+
+export interface CaseFinanceRegistryPage {
+  caseId: number;
+  page: number;
+  pageSize: number;
+  total: number;
+  limited: boolean;
+  canExport?: boolean;
+  discrepancies?: CaseFinanceDiscrepancyPage;
+  companies: CaseFinanceRegistryCompany[];
+  totals: CaseFinanceCompanyTotals[];
+  items: CaseFinanceRegistryRow[];
+}
+
 export interface ClientCaseFinanceDetail {
   caseId: number;
   hasCompletePaymentVisibility?: boolean;

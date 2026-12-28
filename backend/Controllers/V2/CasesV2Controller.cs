@@ -338,7 +338,7 @@ public partial class CasesV2Controller : ControllerBase
             return forbidden;
         }
 
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        var paymentsVisibility = (await ResolveCaseMoneyAccessAsync(ct))?.Visibility;
         var canViewFinance = paymentsVisibility is not null;
         if (canViewFinance && GetRegistryPaymentRangeError(refinements) is { } paymentRangeError)
         {
@@ -1377,7 +1377,7 @@ public partial class CasesV2Controller : ControllerBase
             return new(Forbid());
         }
 
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        var paymentsVisibility = (await ResolveCaseMoneyAccessAsync(ct))?.Visibility;
         var canViewFinance = paymentsVisibility is not null;
         if (canViewFinance && GetRegistryPaymentRangeError(refinements) is { } paymentRangeError)
         {
@@ -3291,10 +3291,18 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        var access = await ResolveCaseMoneyAccessAsync(ct);
+        var paymentsVisibility = access?.Visibility;
         var storedCourtBindings = StoredCourtSourceBindings(id);
-        var detail = await _db.ClientCases
-            .WithCaseIncludes(includePayments: paymentsVisibility?.SeesAll == true)
+        var cases = _db.ClientCases.WithCaseIncludes();
+        if (access is not null)
+        {
+            var authorized = CaseFinanceAccruals.ScopeCompanies(_db,
+                _db.Payments.AsNoTracking().ApplyPaymentVisibility(access.Visibility), access.AllowedCompanyIds)
+                .Where(payment => payment.ClientCaseId == id).Select(payment => payment.Id);
+            cases = cases.Include(item => item.Payments.Where(payment => authorized.Contains(payment.Id)));
+        }
+        var detail = await cases
             .ApplyClientCaseVisibility(visibility)
             .AsNoTracking()
             .Where(item => item.Id == id)
@@ -3313,13 +3321,6 @@ public partial class CasesV2Controller : ControllerBase
             entity.HasStoredCourtInstanceBinding = detail.HasStoredCourtInstanceBinding;
             if (paymentsVisibility is not null)
             {
-                if (!paymentsVisibility.SeesAll)
-                {
-                    entity.Payments = await _db.Payments.AsNoTracking()
-                        .ApplyPaymentVisibility(paymentsVisibility)
-                        .Where(payment => payment.ClientCaseId == id)
-                        .ToListAsync(ct);
-                }
                 await ApplyFinanceSummaryAsync([entity], ct, paymentsVisibility);
             }
             else
@@ -4583,7 +4584,7 @@ public partial class CasesV2Controller : ControllerBase
             return Unauthorized();
         }
 
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
+        var paymentsVisibility = (await ResolveCaseMoneyAccessAsync(ct))?.Visibility;
         var canViewFinance = paymentsVisibility is not null;
         var clientCase = await _db.ClientCases
             .ApplyClientCaseVisibility(visibility)
@@ -4650,84 +4651,17 @@ public partial class CasesV2Controller : ControllerBase
     /// на стороне БД одной командой без повторной загрузки одинаковых записей.
     /// </summary>
     [HttpGet("{id:int}/finance")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ClientCaseFinanceDetailDto>> GetFinance(int id, CancellationToken ct)
     {
-        if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
-        {
-            return forbidden;
-        }
-
-        var paymentAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Payments, ct);
-        if (paymentAccess is null) return Forbid();
-        var paymentsVisibility = paymentAccess.Visibility;
-        var contractsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
-
-        var visibility = await ResolveCasesVisibilityAsync(ct);
-        if (visibility is null)
-        {
-            return Unauthorized();
-        }
-
-        var clientCase = await _db.ClientCases
-            .ApplyClientCaseVisibility(visibility)
-            .AsNoTracking()
-            .Where(item => item.Id == id)
-            .Select(item => new ClientCase
-            {
-                Id = item.Id,
-                Title = item.Title,
-                FeeAmount = item.FeeAmount,
-                Client = item.Client == null
-                    ? null
-                    : new Client { Id = item.Client.Id, Name = item.Client.Name },
-                LegalEntity = item.LegalEntity == null
-                    ? null
-                    : new LegalEntity
-                    {
-                        Id = item.LegalEntity.Id,
-                        ShortName = item.LegalEntity.ShortName,
-                        FullName = item.LegalEntity.FullName,
-                    },
-            })
-            .FirstOrDefaultAsync(ct);
-        if (clientCase is null)
-        {
-            return NotFound();
-        }
-
-        var paymentQuery = _db.Payments
-            .AsNoTracking()
-            .ApplyPaymentVisibility(paymentsVisibility)
-            .Include(payment => payment.InvoiceClientCases)
-            .Include(payment => payment.PaymentSource)
-            .Where(payment =>
-                (payment.ClientCaseId.HasValue && payment.ClientCaseId.Value == id) ||
-                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id));
-        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
-
-        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
-        var finance = accruals.Project(accruals.SelectCandidates(payments));
-        var paymentBalances = finance.Payments.OrderByDescending(payment => ResolveFinancePaymentSortDate(payment.Source))
+        var source = await ReadCaseFinanceAsync(id, ct);
+        if (source.Result is not null) return source.Result;
+        var data = source.Value!;
+        var clientCase = data.Case;
+        var linkedContracts = data.Contracts;
+        var paymentBalances = data.Balances.OrderByDescending(payment => ResolveFinancePaymentSortDate(payment.Source))
             .ThenByDescending(payment => payment.Source.Id)
             .ToList();
-        var visiblePayments = paymentBalances.Select(payment => payment.Source).ToList();
-
-        var paymentIds = visiblePayments
-            .Select(payment => payment.Id)
-            .Distinct()
-            .ToArray();
-        var invoicePaymentIds = visiblePayments
-            .Where(payment => payment.DocumentKind == DocumentKind.Invoice)
-            .Select(payment => payment.Id)
-            .Distinct()
-            .ToArray();
-        var linkedInvoicePaymentIds = paymentIds
-            .Concat(invoicePaymentIds)
-            .Distinct()
-            .ToArray();
-
-        var linkedContracts = await LoadFinanceContractsAsync(
-            id, visiblePayments, linkedInvoicePaymentIds, paymentIds, contractsVisibility, ct);
         var statusClock = await ResolveCaseStatusClockAsync(ct);
 
         return Ok(new ClientCaseFinanceDetailDto
@@ -4735,9 +4669,10 @@ public partial class CasesV2Controller : ControllerBase
             CaseId = clientCase.Id,
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
-            HasCompletePaymentVisibility = paymentsVisibility.SeesAll,
-            CanExportPayments = paymentAccess.Permission?.CanExport == true,
-            Totals = BuildFinanceTotals(clientCase, paymentBalances, finance.IncomeReduction),
+            HasCompletePaymentVisibility = data.CompletePaymentVisibility,
+            CanExportPayments = data.Access.Visibility.IsAdmin
+                || (data.Access.Section.Permission?.CanExport == true && (await ResolveCasesAccessAsync(ct))?.Permission?.CanExport == true),
+            Totals = BuildFinanceTotals(clientCase, paymentBalances, data.IncomeReduction),
             Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
             Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
             Payments = paymentBalances.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
@@ -4748,6 +4683,24 @@ public partial class CasesV2Controller : ControllerBase
                 .ToList(),
         });
     }
+
+    /// <summary>
+    /// Возвращает страницу финансовых документов дела и сверку по компаниям с учётом всех фильтров.
+    /// </summary>
+    [HttpGet("{id:int}/finance/registry")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<FinanceRegistryPage>> GetFinanceRegistry(
+        int id, [FromQuery] FinanceRegistryQuery query, CancellationToken ct = default)
+        => ReadFinanceRegistryAsync(id, query, ct);
+
+    /// <summary>
+    /// Выгружает все строки выбранного реестра, сверку и расхождения по компаниям.
+    /// </summary>
+    [HttpGet("{id:int}/finance/registry/export.xlsx")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<IActionResult> ExportFinanceRegistryExcel(
+        int id, [FromQuery] FinanceRegistryQuery query, CancellationToken ct = default)
+        => WriteFinanceRegistryAsync(id, query, ct);
 
     [HttpGet("{id:int}/documents")]
     public async Task<ActionResult<IReadOnlyList<ClientCaseDocumentDto>>> GetDocuments(int id, CancellationToken ct)
@@ -11756,8 +11709,9 @@ public partial class CasesV2Controller : ControllerBase
         CancellationToken ct,
         DataVisibilityAccess? paymentsVisibility = null, IQueryable<int>? registryCaseIds = null)
     {
-        paymentsVisibility ??= await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
-        if (paymentsVisibility is null)
+        var access = await ResolveCaseMoneyAccessAsync(ct);
+        paymentsVisibility ??= access?.Visibility;
+        if (access is null || paymentsVisibility is null)
         {
             HideCaseFinanceData(cases);
             return;
@@ -11765,7 +11719,7 @@ public partial class CasesV2Controller : ControllerBase
 
         foreach (var clientCase in cases)
         {
-            clientCase.HasCompletePaymentVisibility = paymentsVisibility.SeesAll;
+            clientCase.HasCompletePaymentVisibility = HasCompleteCasePaymentVisibility(access);
         }
 
         var caseIds = cases
@@ -11780,8 +11734,8 @@ public partial class CasesV2Controller : ControllerBase
 
         var caseById = cases.ToDictionary(item => item.Id);
         var caseIdSet = caseIds.ToHashSet();
-        var allowedPayments = CaseFinanceAccruals.IncludeCaseAccrualSources(_db,
-            _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility));
+        var scoped = CaseFinanceAccruals.ScopeSummaryPayments(_db, paymentsVisibility, access.AllowedCompanyIds);
+        var allowedPayments = CaseFinanceAccruals.IncludeCaseAccrualSources(_db, scoped);
         var batchPayments = allowedPayments.Where(payment =>
             (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value))
             || payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));
@@ -11813,7 +11767,8 @@ public partial class CasesV2Controller : ControllerBase
         var classificationPayments = registryCaseIds is null ? payments
             : await CompleteRegistryPaymentGroupsAsync(allowedPayments, payments, caseIdSet, registryCaseIds, ct);
         var batchPaymentIds = paymentIds.ToHashSet();
-        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct,
+            allowedCompanyIds: access.AllowedCompanyIds);
         foreach (var group in accruals.GroupByCase(classificationPayments, caseIdSet))
         {
             var clientCase = caseById[group.Key];
@@ -13155,48 +13110,6 @@ public partial class CasesV2Controller : ControllerBase
             IsHiddenFromExecutor = clientCase.IsHiddenFromExecutor,
         };
 
-    private async Task<Dictionary<int, Contract>> LoadFinanceContractsAsync(
-        int clientCaseId,
-        IReadOnlyCollection<Payment> visiblePayments,
-        IReadOnlyCollection<int> invoicePaymentIds,
-        IReadOnlyCollection<int> paymentIds,
-        DataVisibilityAccess? contractsVisibility,
-        CancellationToken ct)
-    {
-        if (contractsVisibility is null)
-        {
-            return new Dictionary<int, Contract>();
-        }
-
-        var directContractIds = visiblePayments
-            .Where(payment => payment.ContractId.HasValue)
-            .Select(payment => payment.ContractId!.Value)
-            .Distinct()
-            .ToArray();
-
-        var linkedContractIds = _db.ClientCaseContracts
-            .AsNoTracking()
-            .Where(link => link.ClientCaseId == clientCaseId)
-            .Select(link => link.ContractId)
-            .Concat(_db.ContractInvoices
-                .AsNoTracking()
-                .Where(link => invoicePaymentIds.Contains(link.InvoiceId))
-                .Select(link => link.ContractId))
-            .Concat(_db.ContractPayments
-                .AsNoTracking()
-                .Where(link => paymentIds.Contains(link.PaymentId))
-                .Select(link => link.ContractId));
-
-        // Проверка доступа к договору выполняется до материализации; связь с видимым
-        // платежом сама по себе не открывает скрытый договор.
-        var linkedContracts = await _db.Contracts
-            .AsNoTracking()
-            .ApplyContractVisibility(contractsVisibility)
-            .Where(contract => directContractIds.Contains(contract.Id) || linkedContractIds.Contains(contract.Id))
-            .ToListAsync(ct);
-        return linkedContracts.ToDictionary(contract => contract.Id);
-    }
-
     private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<CaseFinancePayment> payments,
         decimal incomeReduction)
     {
@@ -13297,11 +13210,12 @@ public partial class CasesV2Controller : ControllerBase
 
     private static string BuildFinanceInvoiceKey(Payment payment)
     {
+        if (payment.InvoiceId is > 0) return $"invoice:{payment.InvoiceId}";
         var number = NormalizeFinanceInvoiceNumber(payment.LegacyAccountNumber ?? payment.Account);
         var date = payment.LegacyAccountDate ?? payment.AccountDate ?? payment.Date;
         if (!string.IsNullOrWhiteSpace(number))
         {
-            return $"{payment.Type}:{number}:{date:yyyy-MM-dd}";
+            return $"{payment.SellerCompanyId}:{payment.Type}:{number}:{date:yyyy-MM-dd}";
         }
 
         return $"payment:{payment.Id}";

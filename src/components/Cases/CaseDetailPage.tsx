@@ -1,3 +1,11 @@
+import { confirmedPaymentSelection, paymentExportLimit } from './caseFinancePayments';
+import { buildCaseFinanceCsv } from '../../utils/caseFinanceCsv';
+import {
+  type CaseFinanceFilters, filterCaseFinance, financePaymentDescription, formatDocumentKind, formatFinanceStatus,
+  formatFinanceType, getPaymentCalendarDate, paymentOrders, sortCasePayments,
+} from '../../utils/caseFinanceFilters';
+import { downloadCsv } from '../../utils/csv';
+import { sumLineAmounts } from '../../utils/lineItemMoney';
 import { normalizeCourtSearch, parseJudicialUid } from '../../utils/courtSearch';
 import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
@@ -28,11 +36,7 @@ import { ExecutiveWritDocumentUpload } from './ExecutiveWritDocumentUpload';
 import { CaseDocumentUploadStatusPanel } from './CaseDocumentUploadStatusPanel';
 import { CaseYandexFolderPanel } from './CaseYandexFolderPanel';
 import { MessengerDocumentDeliveryModal } from './MessengerDocumentDeliveryModal';
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import {
-  calendarDay, casePaymentsCsv, emptyPaymentFilter, formatDocumentKind, formatFinanceStatus, formatFinanceType,
-  getPaymentCalendarDate, paymentExportLimit, paymentOrders, selectCasePayments, sortCasePayments,
-} from './caseFinancePayments';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive,
   ArrowDown,
@@ -40,8 +44,6 @@ import {
   Briefcase,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Clock3,
   ClipboardPlus,
   Copy,
@@ -145,6 +147,7 @@ interface CaseDetailPageProps {
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
+  canExportPayments?: boolean;
   canViewTasks?: boolean;
   taskAccessKey?: string;
   caseAccessKey?: string;
@@ -776,8 +779,9 @@ type CaseFinanceRead =
   | { status: 'ready'; detail: ClientCaseFinanceDetail }
   | { status: 'denied' | 'error' };
 
-function isFinanceDenied(error: unknown) {
-  return [401, 403, 404].some(status => error instanceof ApiHttpFailure ? error.status === status : isHttpErrorStatus(error, status));
+function isFinanceAccessDenied(error: unknown) {
+  return [401, 403, 404].some(status => error instanceof ApiHttpFailure
+    ? error.status === status : isHttpErrorStatus(error, status));
 }
 
 function isCaseFinanceDetail(detail: ClientCaseFinanceDetail, caseId: number) {
@@ -845,10 +849,6 @@ function isCurrentFinanceCalendar({ payments, calendar }: ClientCaseFinanceDetai
     && calendar.overdueCount === counts.overdue && calendar.cancelledCount === counts.cancelled;
 }
 
-function getPaymentCalendarMonthKey(payment: CaseFinancePayment) {
-  return calendarDay(payment).slice(0, 7) || 'unknown';
-}
-
 function getPaymentCalendarMonthLabel(key: string) {
   if (key === 'unknown') {
     return 'Без даты';
@@ -859,13 +859,17 @@ function getPaymentCalendarMonthLabel(key: string) {
   return new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' }).format(date);
 }
 
+function sumCalendarMoney(payments: CaseFinancePayment[], field: 'amount' | 'paidAmount' | 'outstandingAmount') {
+  return sumLineAmounts(payments.map(payment => payment[field]), true);
+}
+
 function groupPaymentCalendar(payments: CaseFinancePayment[]) {
   const groups = new Map<string, CaseFinancePayment[]>();
 
   payments.forEach((payment) => {
-    const key = getPaymentCalendarMonthKey(payment);
-    const items = groups.get(key);
-    if (items) items.push(payment);
+    const key = getPaymentCalendarDate(payment).slice(0, 7) || 'unknown';
+    const group = groups.get(key);
+    if (group) group.push(payment);
     else groups.set(key, [payment]);
   });
 
@@ -873,9 +877,9 @@ function groupPaymentCalendar(payments: CaseFinancePayment[]) {
     key,
     label: getPaymentCalendarMonthLabel(key),
     items,
-    total: items.reduce((sum, payment) => sum + payment.amount, 0),
-    paid: items.reduce((sum, payment) => sum + payment.paidAmount, 0),
-    outstanding: items.reduce((sum, payment) => sum + payment.outstandingAmount, 0),
+    total: sumCalendarMoney(items, 'amount'),
+    paid: sumCalendarMoney(items, 'paidAmount'),
+    outstanding: sumCalendarMoney(items, 'outstandingAmount'),
     overdueCount: items.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length,
   }));
 }
@@ -1688,7 +1692,7 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const markedViewedCaseIdRef = viewed.current.marker;
   const accessScope = JSON.stringify([props.caseId, props.caseAccessKey, props.taskAccessKey,
     user?.id, user?.role?.id, user?.departmentId, user?.department,
-    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
+    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canExportPayments ?? false, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
     props.canBindYandexDiskFolder ?? false, session, explicitAccessRevision]);
@@ -1737,6 +1741,7 @@ function CaseDetailScreen({
   canEdit = true,
   canDelete = true,
   canViewFinance = true,
+  canExportPayments = false,
   canViewTasks = true,
   taskAccessKey = 'default',
   canCreateTasks = true,
@@ -1896,6 +1901,11 @@ function CaseDetailScreen({
   // A previous tab's response must disappear before the next read effect runs.
   const financeRead = financeResult && financeResult.request === financeRequest ? financeResult.value : null;
   const financeDetail = financeRead?.status === 'ready' ? financeRead.detail : null;
+  const denyRegistryAccess = useCallback(() => {
+    if (!financeRequest || !captureScreen()) return;
+    onFinanceAccess(false);
+    setFinanceResult({ request: financeRequest, value: { status: 'denied' } });
+  }, [captureScreen, financeRequest, onFinanceAccess]);
   const [documentReloadToken, setDocumentReloadToken] = useState(0);
   const [courtSyncLogRevision, setCourtSyncLogRevision] = useState(0);
   const [creatingTask, setCreatingTask] = useState(false);
@@ -2876,7 +2886,7 @@ function CaseDetailScreen({
       })
       .catch((err) => {
         if (!isReadCurrent()) return;
-        const denied = isFinanceDenied(err);
+        const denied = isFinanceAccessDenied(err);
         if (denied) onFinanceAccess(false);
         setFinanceResult({ request: financeRequest, value: { status: denied ? 'denied' : 'error' } });
       });
@@ -5739,8 +5749,11 @@ function CaseDetailScreen({
             <FinancePanel
               caseItem={caseItem}
               read={financeRead}
+              capture={captureScreen}
+              onAccessDenied={denyRegistryAccess}
+              canExportPayments={canUseFinance && canExportPayments}
               onRecheck={value => {
-                if (!financeRequest) return;
+                if (!financeRequest || !captureScreen()) return;
                 if (value.status === 'denied') onFinanceAccess(false);
                 setFinanceResult({ request: financeRequest, value });
               }}
@@ -7474,29 +7487,41 @@ function WorkOrderTextInput({
   );
 }
 
+type FinanceExportAccess = {
+  canExportPayments: boolean;
+  capture: CaseOperationParent['capture'];
+  onRecheck: (value: CaseFinanceRead) => void;
+};
+
+const CaseFinanceRegistry = lazy(() => import('./CaseFinanceRegistry').then(module => ({ default: module.CaseFinanceRegistry })));
+
 function FinancePanel({
   caseItem,
   read,
+  capture,
+  onAccessDenied,
+  canExportPayments,
   onRecheck,
   onRetry,
   onOpenFinance,
   onCreateInvoice,
   onCreatePayment,
-}: {
+}: FinanceExportAccess & {
   caseItem: ClientCase;
   read: CaseFinanceRead | null;
-  onRecheck: (value: CaseFinanceRead) => void;
+  onAccessDenied: () => void;
   onRetry: () => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
 }) {
+  const [registry, setRegistry] = useState(false);
   return (
     <section aria-label="Финансы дела" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Финансы дела</h2>
-          <div className="mt-1 text-sm text-slate-500">Счета, платежи и договоры по этому делу.</div>
+          <div className="mt-1 text-sm text-slate-500">Сводка, документы и сверка платежей по компаниям.</div>
         </div>
         {read && read.status !== 'denied' ? <div className="flex flex-wrap items-center gap-2">
           {onCreateInvoice ? (
@@ -7530,7 +7555,30 @@ function FinancePanel({
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
         </div>
       ) : read.status === 'ready' ? (
-        <FinanceDetails key={caseItem.id} detail={read.detail} onRecheck={onRecheck} />
+        <>
+          <div className="inline-flex max-w-full rounded-xl border border-slate-200 bg-white p-1 text-sm font-semibold"
+            role="group" aria-label="Вид финансов дела">
+            <button type="button" aria-pressed={!registry} onClick={() => {
+              if (!registry) return;
+              setRegistry(false);
+              onRetry();
+            }} className="rounded-lg px-3 py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+              Сводка и календарь
+            </button>
+            <button type="button" aria-pressed={registry} onClick={() => setRegistry(true)}
+              className="rounded-lg px-3 py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+              Реестр и сверка
+            </button>
+          </div>
+          {registry ? (
+            <Suspense fallback={<LoadingBlock label="Загрузка реестра…" />}>
+              <CaseFinanceRegistry caseId={caseItem.id} capture={capture} onAccessDenied={onAccessDenied} />
+            </Suspense>
+          ) : (
+            <FinanceDetails detail={read.detail} canExportPayments={canExportPayments && read.detail.canExportPayments === true}
+              capture={capture} onRecheck={onRecheck} />
+          )}
+        </>
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (
@@ -7547,49 +7595,115 @@ function FinancePanel({
   );
 }
 
-function FinanceList<T>({ items, pageSize, label, className, children }: {
+const FINANCE_PAGE_SIZES = [12, 24, 48];
+const CALENDAR_MONTH_PAGE_SIZES = [8, 12, 24];
+
+function FinancePages<T>({ items, filters, label, unit, sizes = FINANCE_PAGE_SIZES, children }: {
   items: T[];
-  pageSize: number;
+  filters: CaseFinanceFilters;
   label: string;
-  className: string;
+  unit: string;
+  sizes?: number[];
   children: (item: T) => ReactNode;
 }) {
-  const [page, setPage] = useState(0);
-  const lastPage = Math.max(0, Math.ceil(items.length / pageSize) - 1);
-  const current = Math.min(page, lastPage);
-  const start = current * pageSize;
+  const [pageSize, setPageSize] = useState(sizes[0]);
+  // All lists restart together on a new selection, keeping their individual page sizes.
+  const [position, setPosition] = useState({ filters, page: 1 });
+  const setPage = (page: number) => setPosition({ filters, page });
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const currentPage = position.filters === filters ? Math.min(position.page, totalPages) : 1;
+  const start = (currentPage - 1) * pageSize;
   const end = Math.min(start + pageSize, items.length);
-  const buttonClass = 'inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 aria-disabled:cursor-default aria-disabled:opacity-50';
 
   return (
-    <>
-      {lastPage > 0 && (
-        <nav aria-label={label} className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <span role="status" aria-atomic="true" className="text-sm tabular-nums text-slate-600">
-            {start + 1 === end ? end : `${start + 1}–${end}`} из {items.length}
+    <div className="mt-3 space-y-2 [overflow-wrap:anywhere]">
+      {items.length > sizes[0] && (
+        <nav aria-label={label}>
+          <TablePagination
+            page={currentPage}
+            totalPages={totalPages}
+            totalItems={items.length}
+            pageSize={pageSize}
+            pageSizeOptions={sizes}
+            onPageChange={setPage}
+            onPageSizeChange={size => { setPageSize(size); setPage(1); }}
+            recordsLabel={`${unit} всего`}
+            pageSizeLabel={`${unit} на странице`}
+            className="!flex-col !items-stretch !gap-2 rounded-lg !border-0 !p-2 [&>div]:flex-wrap [&>div]:justify-between"
+          />
+          <span className="block px-2 text-xs text-slate-600" role="status">
+            <span className="sr-only">{label}, </span>
+            <span>{end === start + 1 ? end : `${start + 1}–${end}`} из {items.length}</span>
           </span>
-          <div className="flex items-center gap-2">
-            <button type="button" className={buttonClass} aria-disabled={current === 0}
-              onClick={() => setPage(Math.max(0, current - 1))}>
-              <ChevronLeft aria-hidden="true" className="h-4 w-4" /> Назад
-            </button>
-            <button type="button" className={buttonClass} aria-disabled={current === lastPage}
-              onClick={() => setPage(Math.min(lastPage, current + 1))}>
-              Вперёд <ChevronRight aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
         </nav>
       )}
-      <div className={className}>{items.slice(start, end).map(children)}</div>
-    </>
+      {items.slice(start, start + pageSize).map(children)}
+    </div>
   );
 }
 
-type FinanceDetailProps = { detail: ClientCaseFinanceDetail; onRecheck: (value: CaseFinanceRead) => void };
-
-function FinanceDetails({ detail, onRecheck }: FinanceDetailProps) {
-  const { totals, invoices, contracts } = detail;
+function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: FinanceExportAccess & { detail: ClientCaseFinanceDetail }) {
+  const { totals } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [filters, setFilters] = useState<CaseFinanceFilters>({ search: '', from: '', to: '' });
+  const [order, setOrder] = useState('default');
+  const selection = useMemo(() => filterCaseFinance(detail, filters), [detail, filters]);
+  const { active, invalid, contracts, invoices } = selection;
+  const payments = useMemo(() => sortCasePayments(selection.payments, order), [selection.payments, order]);
+  const pending = useRef<AbortController | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [notice, setNotice] = useState('');
+  const tooManyPayments = payments.length > paymentExportLimit;
+  const exportEnabled = canExportPayments && payments.length > 0 && !tooManyPayments && !invalid && !exporting;
+
+  useLayoutEffect(() => () => pending.current?.abort(), [detail, canExportPayments]);
+
+  const changeFilters = (next: CaseFinanceFilters, nextOrder = order) => {
+    setOrder(nextOrder);
+    pending.current?.abort();
+    pending.current = null;
+    setExporting(false);
+    setNotice('');
+    setFilters(next);
+  };
+
+  const exportPayments = async () => {
+    if (!exportEnabled || pending.current) return;
+    const owner = capture();
+    if (!owner) return;
+    const controller = new AbortController();
+    const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
+    pending.current = controller;
+    setExporting(true);
+    setNotice('');
+    try {
+      const current = await apiService.getCaseFinance(detail.caseId, { signal: controller.signal });
+      if (!isCurrent()) return;
+      if (!isCaseFinanceDetail(current, detail.caseId)) {
+        onRecheck({ status: 'error' });
+        return;
+      }
+      const fresh = confirmedPaymentSelection(detail, current, payments, filters, order);
+      if (!fresh) {
+        onRecheck({ status: 'ready', detail: current });
+        setNotice(current.canExportPayments === true
+          ? 'Список обновился. Проверьте платежи и повторите выгрузку.'
+          : 'Выгрузка больше недоступна. Файл не создан.');
+        return;
+      }
+      downloadCsv(`case-${detail.caseId}-payments.csv`, buildCaseFinanceCsv(fresh));
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (isFinanceAccessDenied(error)) onRecheck({ status: 'denied' });
+      else setNotice('Не удалось скачать платежи. Попробуйте ещё раз.');
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setExporting(false);
+      }
+    }
+  };
 
   return (
     <>
@@ -7599,23 +7713,120 @@ function FinanceDetails({ detail, onRecheck }: FinanceDetailProps) {
         </div>
       ) : null}
 
+      <h3 className="text-sm font-semibold text-slate-800">Итоги по всему делу</h3>
       <div role="group" aria-label="Итоги по делу за всё время" className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <SummaryCard label="Гонорар" value={formatMoney(totals.feeAmount)} />
-        <SummaryCard label="Счета" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
+        <SummaryCard label="Доходы" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
         <SummaryCard label="Оплачено" value={formatMoney(totals.incomePaid)} tone="emerald" />
         <SummaryCard label="Долг" value={formatMoney(totals.outstandingBalance)} tone={totals.outstandingBalance > 0 ? 'rose' : 'emerald'} />
         <SummaryCard label="Расходы" value={`${formatMoney(totals.expenseTotal)} · ${totals.expenseCount} шт.`} />
-        <SummaryCard label="Расходы оплачено" value={formatMoney(totals.expensePaid)} />
-        <SummaryCard label="Расходы долг" value={formatMoney(totals.expenseOutstanding)} tone={totals.expenseOutstanding > 0 ? 'amber' : 'emerald'} />
+        <SummaryCard label="Оплачено расходов" value={formatMoney(totals.expensePaid)} />
+        <SummaryCard label="Остаток расходов" value={formatMoney(totals.expenseOutstanding)} tone={totals.expenseOutstanding > 0 ? 'amber' : 'emerald'} />
         <SummaryCard label="Маржа" value={formatMoney(totals.paidMargin)} tone={totals.paidMargin >= 0 ? 'emerald' : 'rose'} />
       </div>
 
+      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="grid grid-cols-2 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_10rem_10rem]">
+          <label className="col-span-2 min-w-0 text-xs font-medium text-slate-600 lg:col-span-1">
+            Поиск по финансам
+            <input ref={searchInput} type="search" value={filters.search} placeholder="Номер, название, назначение или статус"
+              onChange={event => changeFilters({ ...filters, search: event.target.value })}
+              className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-200 px-3 text-sm" />
+          </label>
+          <label className="min-w-0 text-xs font-medium text-slate-600">Период с
+            <SystemDateInput type="date" aria-label={`Период с, ${toRuDate(filters.from) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.from} className="mt-1 w-full"
+              onChange={event => changeFilters({ ...filters, from: event.target.value })} />
+          </label>
+          <label className="min-w-0 text-xs font-medium text-slate-600">Период по
+            <SystemDateInput type="date" aria-label={`Период по, ${toRuDate(filters.to) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.to} className="mt-1 w-full"
+              onChange={event => changeFilters({ ...filters, to: event.target.value })} />
+          </label>
+        </div>
+        {detail.payments.length > 0 && <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <div role="group" aria-label="Тип платежа" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+            {(['', 'Income', 'Expense'] as const).map(kind => (
+              <button type="button" key={kind} aria-pressed={(filters.kind ?? '') === kind}
+                onClick={() => { if (kind !== (filters.kind ?? '')) changeFilters({ ...filters, kind }); }}
+                className="min-h-8 rounded-md px-2 text-sm font-medium text-slate-700 hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">
+                {kind === 'Income' ? 'Доходы' : kind === 'Expense' ? 'Расходы' : 'Все'}
+              </button>
+            ))}
+          </div>
+          <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+            Порядок платежей
+            <SystemSelect aria-label="Порядок платежей" value={order}
+              className="min-h-10 w-full sm:w-60"
+              onChange={event => changeFilters(filters, event.target.value)}>
+              {Object.entries(paymentOrders).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </SystemSelect>
+          </label>
+        </div>}
+        <p className="text-xs text-slate-500">
+          Период включает обе даты. Для договоров и счетов учитывается дата документа, для платежей и календаря — плановая дата или дата документа, если плановой нет.
+          Тип платежа влияет на список платежей, календарь и CSV. Итоги по всему делу не меняются.
+        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {invalid ? (
+            <p role="alert" className="text-sm text-rose-700">Дата начала периода позже даты окончания.</p>
+          ) : (
+            <p role="status" className="text-sm font-medium text-slate-700">
+              Договоров {contracts.length} · Счетов {invoices.length} · Платежей {payments.length}
+              <span className="block text-xs text-slate-600">Найдено: {payments.length} из {detail.payments.length}</span>
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={!active && !filters.search && order === 'default'}
+              onClick={() => { changeFilters({ search: '', from: '', to: '' }, 'default'); searchInput.current?.focus(); }}
+              className="rounded-lg px-2 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:text-slate-400">
+              Сбросить фильтры
+            </button>
+            {canExportPayments && (
+              <button type="button" disabled={!exportEnabled} aria-busy={exporting} onClick={exportPayments}
+                className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+                <Download aria-hidden="true" className="h-4 w-4" /> {exporting ? 'Проверяем платежи…' : 'Платежи в CSV'}
+              </button>
+            )}
+          </div>
+        </div>
+        {notice && <p role="alert" className="text-sm text-rose-700">{notice}</p>}
+        {canExportPayments && tooManyPayments && (
+          <p className="text-sm text-amber-800">Для выгрузки выберите не более 5 000 платежей. Уточните поиск или период.</p>
+        )}
+      </div>
+      {!invalid && <FinanceResults detail={detail} selection={selection} filters={filters} order={order} sortedPayments={payments} />}
+    </>
+  );
+}
+
+function FinanceResults({ detail, selection, filters, order, sortedPayments }: {
+  order: string;
+  sortedPayments: CaseFinancePayment[];
+  detail: ClientCaseFinanceDetail;
+  selection: ReturnType<typeof filterCaseFinance>;
+  filters: CaseFinanceFilters;
+}) {
+  const { contracts, invoices, payments, active } = selection;
+  const restricted = detail.hasCompletePaymentVisibility === false;
+  const calendarSummary = active ? null : detail.calendar;
+  const paymentPage = useMemo(() => ({ ...filters, order }), [filters, order]);
+  const calendarPayments = useMemo(() => sortCasePayments(payments, 'dateAsc'), [payments]);
+  const paymentCalendarGroups = useMemo(() => groupPaymentCalendar(calendarPayments), [calendarPayments]);
+  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? sumCalendarMoney(payments, 'amount');
+  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? sumCalendarMoney(payments, 'paidAmount');
+  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? sumCalendarMoney(payments, 'outstandingAmount');
+  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? sumCalendarMoney(
+    payments.filter(payment => getPaymentCalendarState(payment) === 'overdue'), 'outstandingAmount');
+  const nextPayment = calendarPayments.find(payment => getPaymentCalendarState(payment) === 'planned' && getPaymentCalendarDate(payment));
+  const paymentCalendarNextDate = calendarSummary?.nextPaymentDate ?? (nextPayment && getPaymentCalendarDate(nextPayment));
+
+  return (
+    <>
       <div className="grid gap-3 xl:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
-          {contracts.length === 0 ? <FinanceEmpty label="Доступные вам договоры по делу не найдены." /> : null}
-          <div className="mt-3 space-y-2">
-            {contracts.map((contract) => (
+          {contracts.length === 0 ? <FinanceEmpty label={active && detail.contracts.length ? 'Нет договоров по выбранным условиям.' : 'Доступные вам договоры по делу не найдены.'} /> : null}
+          <FinancePages filters={filters} items={contracts} label="Страницы договоров" unit="Договоров">
+            {contract => (
               <a key={contract.id} href={`/contracts/${contract.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -7626,15 +7837,15 @@ function FinanceDetails({ detail, onRecheck }: FinanceDetailProps) {
                 </div>
                 <div className="mt-2 text-xs text-slate-500">{toRuDate(contract.date)} · {formatMoney(contract.amount)}</div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
-          {invoices.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {invoices.map((invoice) => (
+          {invoices.length === 0 ? <FinanceEmpty label={active && detail.invoices.length ? 'Нет счетов по выбранным условиям.' : restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
+          <FinancePages filters={filters} items={invoices} label="Страницы счетов" unit="Счетов">
+            {invoice => (
               <a key={`${invoice.id}-${invoice.number}`} href={`/invoices/${invoice.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -7649,222 +7860,58 @@ function FinanceDetails({ detail, onRecheck }: FinanceDetailProps) {
                   <span>Остаток: <b>{formatMoney(invoice.outstandingAmount)}</b></span>
                 </div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinancePages>
         </section>
       </div>
 
-      <FinancePayments detail={detail} onRecheck={onRecheck} />
-    </>
-  );
-}
-
-function PaymentFilters({ detail, onRecheck, filter, onChange, payments, invalidPeriod }: FinanceDetailProps & {
-  filter: typeof emptyPaymentFilter;
-  onChange: (value: typeof emptyPaymentFilter) => void;
-  payments: CaseFinancePayment[];
-  invalidPeriod: boolean;
-}) {
-  const search = useRef<HTMLInputElement>(null);
-  const request = useRef<AbortController | null>(null);
-  const { capture } = useDocumentDeliveryOwner(`case-finance-csv-${detail.caseId}`);
-  const [exporting, setExporting] = useState(false);
-  const [notice, setNotice] = useState('');
-  const tooMany = payments.length > paymentExportLimit;
-  const canExport = detail.canExportPayments === true;
-  const disabled = exporting || !payments.length || invalidPeriod || tooMany;
-  const button = 'min-h-10 rounded-lg border px-3 py-2 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
-
-  useLayoutEffect(() => () => request.current?.abort(), [detail]);
-
-  function change(next: typeof emptyPaymentFilter) {
-    request.current?.abort();
-    request.current = null;
-    setExporting(false);
-    setNotice('');
-    onChange(next);
-  }
-
-  async function exportCsv() {
-    if (!canExport || disabled || request.current) return;
-    const owner = capture();
-    if (!owner) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setExporting(true);
-    setNotice('');
-    try {
-      const current = await apiService.getCaseFinance(detail.caseId, { signal: controller.signal });
-      if (controller.signal.aborted || !owner.isCurrent()) return;
-      if (!isCaseFinanceDetail(current, detail.caseId)) {
-        onRecheck({ status: 'error' });
-        return;
-      }
-      const fresh = sortCasePayments(selectCasePayments(current.payments, filter), filter.order);
-      if (current.canExportPayments !== true || detail.hasCompletePaymentVisibility !== current.hasCompletePaymentVisibility
-        || fresh.length !== payments.length || JSON.stringify(fresh) !== JSON.stringify(payments)) {
-        onRecheck({ status: 'ready', detail: current });
-        setNotice(current.canExportPayments === true
-          ? 'Список обновился. Проверьте платежи и повторите выгрузку.'
-          : 'Выгрузка больше недоступна. Файл не создан.');
-        return;
-      }
-      downloadBlob(new Blob([casePaymentsCsv(fresh)], { type: 'text/csv;charset=utf-8' }), `case-${detail.caseId}-payments.csv`);
-    } catch (error) {
-      if (controller.signal.aborted || !owner.isCurrent()) return;
-      if (isFinanceDenied(error)) onRecheck({ status: 'denied' });
-      else setNotice('Не удалось выгрузить платежи. Попробуйте ещё раз.');
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setExporting(false);
-      }
-    }
-  }
-
-  return (
-    <section aria-label="Фильтры платежей" className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
-      <div className="grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1fr)_10rem_10rem_auto]">
-        <label className="min-w-0 text-sm font-medium text-slate-700 sm:col-span-2 xl:col-span-1">
-          Поиск по платежам
-          <input ref={search} type="search" value={filter.search} placeholder="Описание, счёт или документ"
-            className="mt-1 block min-h-10 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal text-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-            onChange={event => change({ ...filter, search: event.target.value })} />
-        </label>
-        {(['from', 'to'] as const).map(field => {
-          const label = field === 'from' ? 'Период с' : 'Период по';
-          return (
-            <div key={field} className="min-w-0 space-y-1 text-sm font-medium text-slate-700">
-              <span className="block">{label}</span>
-              <SystemDateInput aria-label={`${label}, ${toRuDate(filter[field]) || 'Любая дата'}`} type="date" value={filter[field]} emptyLabel="Любая дата"
-                displayClassName="!text-slate-600"
-                onChange={event => change({ ...filter, [field]: event.target.value })} />
-            </div>
-          );
-        })}
-        <div className="flex flex-wrap gap-2 sm:col-span-2 xl:col-span-1">
-          <button type="button" className={`${button} border-slate-300 text-slate-700 hover:bg-slate-50`}
-            onClick={() => { change(emptyPaymentFilter); search.current?.focus(); }}>
-            Сбросить
-          </button>
-          {canExport && (
-            <button type="button" aria-disabled={disabled} onClick={() => void exportCsv()}
-              className={`${button} border-blue-200 text-blue-700 hover:bg-blue-50 aria-disabled:cursor-not-allowed aria-disabled:border-slate-200 aria-disabled:text-slate-500`}>
-              {exporting ? 'Проверяем…' : 'Скачать CSV'}
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <div role="group" aria-label="Тип платежа" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
-          {['', 'Income', 'Expense'].map(kind => (
-            <button type="button" key={kind} aria-pressed={filter.kind === kind}
-              onClick={() => { if (kind !== filter.kind) change({ ...filter, kind }); }}
-              className="min-h-8 rounded-md px-2 text-sm font-medium text-slate-700 hover:bg-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 aria-pressed:bg-white aria-pressed:text-blue-700 aria-pressed:shadow-sm">
-              {kind === 'Income' ? 'Доходы' : kind === 'Expense' ? 'Расходы' : 'Все'}
-            </button>
-          ))}
-        </div>
-        <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
-          Порядок платежей
-          <SystemSelect aria-label="Порядок платежей" value={filter.order}
-            className="min-h-10 w-full sm:w-60"
-            onChange={event => change({ ...filter, order: event.target.value })}>
-            {Object.entries(paymentOrders).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-          </SystemSelect>
-        </label>
-        {!invalidPeriod && <p role="status" className="text-sm font-medium text-slate-800 sm:ml-auto">
-          {payments.length ? `Найдено: ${payments.length} из ${detail.payments.length}` : 'По этим условиям платежей нет.'}
-        </p>}
-      </div>
-      <p className="text-sm text-slate-600">Период и порядок по дате учитывают плановую дату. Если её нет, берётся дата платежа. Итоги дела выше показаны за всё время.</p>
-      {invalidPeriod && <p role="alert" className="text-sm text-rose-700">Дата начала должна быть не позже даты окончания.</p>}
-      {canExport && tooMany && <p className="text-sm text-slate-700">Для CSV выберите до {paymentExportLimit} платежей. Уточните период или поиск.</p>}
-      {notice && <p role="alert" className="text-sm text-amber-900">{notice}</p>}
-    </section>
-  );
-}
-
-function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
-  const [filter, setFilter] = useState(emptyPaymentFilter);
-  const restricted = detail.hasCompletePaymentVisibility === false;
-  const invalidPeriod = !!filter.to && filter.from > filter.to;
-  const { search, from, to, kind, order } = filter;
-  const payments = useMemo(() => selectCasePayments(detail.payments, { search, from, to, kind }),
-    [detail.payments, search, from, to, kind]);
-  const filtered = payments !== detail.payments;
-  const pageKey = JSON.stringify([search, from, to, kind]);
-  const calendarSummary = filtered ? null : detail.calendar;
-  const calendarPayments = useMemo(() => sortCasePayments(payments, 'dateAsc'), [payments]);
-  const sortedPayments = useMemo(() => order === 'dateAsc' ? calendarPayments : sortCasePayments(payments, order),
-    [payments, order, calendarPayments]);
-  const paymentCalendarGroups = useMemo(() => groupPaymentCalendar(calendarPayments), [calendarPayments]);
-  const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
-  const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
-  const paymentCalendarOutstandingTotal = calendarSummary?.outstandingTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const paymentCalendarOverdueTotal = calendarSummary?.overdueTotal ?? calendarPayments
-    .filter((payment) => getPaymentCalendarState(payment) === 'overdue')
-    .reduce((sum, payment) => sum + payment.outstandingAmount, 0);
-  const nextPayment = calendarPayments.find(payment => getPaymentCalendarState(payment) === 'planned');
-  const paymentCalendarNextDate = calendarSummary ? calendarSummary.nextPaymentDate : nextPayment && getPaymentCalendarDate(nextPayment);
-
-  return (
-    <>
-      {detail.payments.length > 0 && (
-        <PaymentFilters detail={detail} onRecheck={onRecheck} filter={filter} onChange={setFilter}
-          payments={sortedPayments} invalidPeriod={invalidPeriod} />
-      )}
-      {!invalidPeriod && (!filtered || payments.length > 0) && <div className="grid gap-3 xl:grid-cols-2">
-        <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 [overflow-wrap:anywhere]">
+      <div className="grid gap-3 xl:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
-          {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <FinanceList key={pageKey + order} items={sortedPayments} pageSize={12} label="Страницы платежей и начислений" className="mt-3 space-y-2">
-            {(payment) => (
+          {payments.length === 0 ? <FinanceEmpty label={active && detail.payments.length ? 'Нет платежей по выбранным условиям.' : restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
+          <FinancePages filters={paymentPage} items={sortedPayments} label="Страницы платежей" unit="Платежей">
+            {payment => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-auto basis-40">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
                     <div className="font-semibold text-slate-900">{formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}</div>
-                    <div className="mt-1 text-sm text-slate-600">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
+                    <div className="mt-1 text-sm text-slate-600">{financePaymentDescription(payment)}</div>
                   </div>
                   <FinanceBadge label={formatFinanceStatus(payment.status)} />
                 </div>
                 <div className="mt-2 text-xs text-slate-500">
-                  {toRuDate(payment.date)} · {formatMoney(payment.amount)}
-                  {toRuDate(getPaymentCalendarDate(payment)) !== toRuDate(payment.date) ? ` · план ${toRuDate(getPaymentCalendarDate(payment))}` : ''}
-                  {payment.outstandingAmount > 0 ? ` · остаток ${formatMoney(payment.outstandingAmount)}` : ''}
-                  {payment.invoiceNumber && payment.description ? ` · счет №${payment.invoiceNumber}` : ''}
+                  {toRuDate(payment.date)} · {formatMoney(payment.amount)} · Остаток {formatMoney(payment.outstandingAmount)}
+                  {getPaymentCalendarDate(payment) !== toDateInputValue(payment.date) ? ` · план на ${toRuDate(getPaymentCalendarDate(payment))}` : ''}
                   {payment.paymentSourceName ? ` · ${payment.paymentSourceName}` : ''}
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
                 </div>
               </a>
             )}
-          </FinanceList>
+          </FinancePages>
         </section>
 
-        <section className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 [overflow-wrap:anywhere]">
+        <section className="rounded-xl border border-slate-200 bg-white p-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Календарь оплат</h3>
-              <div className="mt-1 text-sm text-slate-600">{filtered ? 'Итоги по всем найденным платежам.' : 'Плановые и фактические оплаты по делу, сгруппированные по месяцам.'}</div>
+              <div className="mt-1 text-sm text-slate-500">{active ? 'Суммы по найденным платежам со всех страниц.' : 'Плановые и фактические оплаты по делу, сгруппированные по месяцам.'}</div>
             </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-              {formatRussianCount(calendarPayments.length, ['платёж', 'платежа', 'платежей'])}
-            </span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{formatRussianCount(calendarPayments.length, ['платёж', 'платежа', 'платежей'])}</span>
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-3">
             <FinanceMiniStat label="План оплат" value={formatMoney(paymentCalendarPlanTotal)} />
             <FinanceMiniStat label="Оплачено" value={formatMoney(paymentCalendarPaidTotal)} tone="emerald" />
             <FinanceMiniStat label="Остаток" value={formatMoney(paymentCalendarOutstandingTotal)} tone={paymentCalendarOutstandingTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          <div className="mt-3 grid gap-2 sm:grid-cols-4">
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-2">
             <FinanceMiniStat label="Следующая дата" value={toRuDate(paymentCalendarNextDate) || '—'} />
             <FinanceMiniStat label="Плановые" value={`${calendarSummary?.plannedCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'planned').length}`} tone="cyan" />
             <FinanceMiniStat label="Просроченные" value={`${calendarSummary?.overdueCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length}`} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
-          <FinanceList key={pageKey} items={paymentCalendarGroups} pageSize={8} label="Страницы календаря оплат" className="mt-3 space-y-3">
-            {(group) => (
+          {calendarPayments.length === 0 ? <FinanceEmpty label={active && detail.payments.length ? 'Нет дат по выбранным условиям.' : restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
+          <FinancePages filters={filters} items={paymentCalendarGroups} label="Страницы календаря оплат" unit="Месяцев" sizes={CALENDAR_MONTH_PAGE_SIZES}>
+            {group => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2">
                   <div className="font-semibold text-slate-800">{group.label}</div>
@@ -7884,7 +7931,7 @@ function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
                         {payment.paidDate ? <div className="mt-1 text-xs text-slate-500">Факт: {toRuDate(payment.paidDate)}</div> : null}
                       </div>
                       <div className="min-w-0">
-                        <div className="font-medium text-slate-700">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
+                        <div className="font-medium text-slate-700">{financePaymentDescription(payment)}</div>
                         <div className="mt-1 text-xs text-slate-500">
                           {formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}
                           {payment.invoiceNumber ? ` · счет №${payment.invoiceNumber}` : ''}
@@ -7902,9 +7949,9 @@ function FinancePayments({ detail, onRecheck }: FinanceDetailProps) {
                 })}
               </div>
             )}
-          </FinanceList>
+          </FinancePages>
         </section>
-      </div>}
+      </div>
     </>
   );
 }
@@ -7920,7 +7967,7 @@ function FinanceMiniStat({ label, value, tone = 'slate' }: { label: string; valu
 
   return (
     <div className={`rounded-lg px-3 py-2 ${toneClass}`}>
-      <div className="text-xs font-semibold uppercase tracking-[0.12em]">{label}</div>
+      <div className="text-xs font-semibold uppercase tracking-[0.12em] opacity-70">{label}</div>
       <div className="mt-1 font-semibold">{value}</div>
     </div>
   );

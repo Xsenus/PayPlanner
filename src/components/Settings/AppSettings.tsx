@@ -2,11 +2,12 @@ import { InvoiceMenuCounterSettings } from './InvoiceMenuCounterSettings';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { Bell, CalendarDays, ClipboardList, Cloud, Database, Flag, History, KeyRound, Palette, Save, Scale, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react';
+import { Bell, CalendarDays, ClipboardList, Cloud, Database, Flag, History, KeyRound, Palette, RotateCcw, Save, Scale, ShieldCheck, SlidersHorizontal, Users } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { apiService } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
@@ -189,6 +190,32 @@ type AppSettingsProps = {
   onOpenCase?: (caseId: number, clientId?: number | null) => void;
 };
 
+const CONTRACT_RULES = [
+  {
+    key: 'autoGenerateWhenEmpty',
+    title: 'Автоматически заполнять номер, если поле пустое',
+    description: 'Подойдёт, если договор обычно создаётся без ручного ввода номера.',
+  },
+  {
+    key: 'allowManualNumberEdit',
+    title: 'Разрешить ручное изменение номера договора',
+    description: 'Если опция выключена, система будет удерживать номер по правилам и не даст изменить его вручную.',
+  },
+  {
+    key: 'requireSignedServiceActsOnTermination',
+    title: 'Требовать подпись клиента на актах оказанных услуг при расторжении',
+    description: 'При новых расторжениях проверка касается всех действующих на эту дату актов, если они есть. Для корректировок учитывается принятая версия. Требования к акту сверки не меняются.',
+  },
+] as const;
+
+function readContractRules(value: ContractRulesSettingsDto): Required<ContractRulesSettingsDto> {
+  if (typeof value?.autoGenerateWhenEmpty !== 'boolean' || typeof value.allowManualNumberEdit !== 'boolean'
+    || (value.requireSignedServiceActsOnTermination !== undefined && typeof value.requireSignedServiceActsOnTermination !== 'boolean')) {
+    throw new Error('Не удалось проверить правила договоров. Повторите загрузку.');
+  }
+  return { ...value, requireSignedServiceActsOnTermination: value.requireSignedServiceActsOnTermination ?? true };
+}
+
 export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {}) {
   const { user, isAdmin } = useAuth();
   const permissions = useRolePermissions(user?.role?.id);
@@ -237,12 +264,8 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   });
   const [contractNumberingLoading, setContractNumberingLoading] = useState(false);
   const [contractNumberingMessage, setContractNumberingMessage] = useState<string | null>(null);
-  const [contractRules, setContractRules] = useState<ContractRulesSettingsDto>({
-    autoGenerateWhenEmpty: true,
-    allowManualNumberEdit: true,
-  });
-  const [contractRulesLoading, setContractRulesLoading] = useState(false);
-  const [contractRulesMessage, setContractRulesMessage] = useState<string | null>(null);
+  const [contractRules, setContractRules] = useState<Required<ContractRulesSettingsDto> | null>(null);
+  const [contractRulesMessage, setContractRulesMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [invoiceMigrationLoading, setInvoiceMigrationLoading] = useState(false);
   const [invoiceMigrationError, setInvoiceMigrationError] = useState<string | null>(null);
   const [invoiceMigrationResult, setInvoiceMigrationResult] = useState<InvoiceLegacyMigrationSummaryDto | null>(null);
@@ -754,42 +777,58 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     }
   };
 
-  const loadContractRules = async () => {
-    setContractRulesLoading(true);
+  const canEditContractRules = isAdminRole && activeSection === 'general';
+  const { capture: captureContractRules, begin: beginContractRulesSave, busy: contractRulesSaving } =
+    useDocumentDeliveryOwner(canEditContractRules ? 'contract-rules' : 'contract-rules:hidden');
+  const loadContractRules = useCallback(async () => {
+    if (!canEditContractRules) return;
+    const owner = captureContractRules();
+    if (!owner) return;
+    setContractRules(null);
     setContractRulesMessage(null);
     try {
-      const response = await apiService.getContractRulesSettings();
-      setContractRules(response);
+      const rules = readContractRules(await apiService.getContractRulesSettings());
+      if (owner.isCurrent()) setContractRules(rules);
     } catch (e) {
-      setContractRulesMessage(e instanceof Error ? e.message : 'Не удалось загрузить правила договоров');
-    } finally {
-      setContractRulesLoading(false);
+      if (owner.isCurrent()) {
+        setContractRulesMessage({ text: extractDisplayErrorMessage(e, 'Не удалось загрузить правила договоров'), error: true });
+      }
     }
-  };
+  }, [canEditContractRules, captureContractRules]);
+
+  useEffect(() => { void loadContractRules(); }, [loadContractRules]);
 
   const saveContractRules = async () => {
-    const approved = await confirm({
-      title: 'Подтверждение действия',
-      description: 'Сохранить правила генерации номера договора',
-      confirmLabel: 'Сохранить',
-      cancelLabel: 'Отмена',
-    });
-    if (!approved) return;
-
-    setContractRulesLoading(true);
-    setContractRulesMessage(null);
+    if (!canEditContractRules || !contractRules) return;
+    const operation = beginContractRulesSave('save');
+    if (!operation) return;
     try {
-      const response = await apiService.updateContractRulesSettings(contractRules);
+      const approved = await confirm({
+        title: 'Сохранить правила договоров для всех сотрудников?',
+        description: contractRules.requireSignedServiceActsOnTermination
+          ? 'При новых расторжениях потребуется подпись клиента на действующих актах оказанных услуг, если они есть.'
+          : 'При новых расторжениях CRM не будет требовать подпись клиента на актах оказанных услуг.',
+        confirmLabel: 'Сохранить',
+        cancelLabel: 'Отмена',
+      });
+      if (!approved || !operation.isCurrent()) return;
+      setContractRulesMessage(null);
+      const response = readContractRules(await apiService.updateContractRulesSettings(contractRules));
+      if (!operation.isCurrent()) return;
       setContractRules(response);
+      if (CONTRACT_RULES.some(({ key }) => response[key] !== contractRules[key])) {
+        throw new Error('Сервер не подтвердил все изменения. Проверьте загруженные правила договоров.');
+      }
       const message = 'Правила договоров сохранены';
-      setContractRulesMessage(message);
+      setContractRulesMessage({ text: message, error: false });
       toast.success(message, 'Настройки');
     } catch (e) {
+      if (!operation.isCurrent()) return;
       const message = getErrorMessage(e, 'Не удалось сохранить правила договоров');
-      setContractRulesMessage(message);
+      setContractRulesMessage({ text: message, error: true });
       toast.error(message, 'Настройки');
     } finally {
-      setContractRulesLoading(false);
+      operation.finish();
     }
   };
 
@@ -860,7 +899,6 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
       void loadInvoiceNumbering();
       void loadInvoiceRules();
       void loadContractNumbering();
-      void loadContractRules();
     }
   }, [activeSection]);
 
@@ -1371,7 +1409,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                   </div>
                 )}
 
-                {activeFinancialRulesSubsection === 'contracts' && (
+                {activeFinancialRulesSubsection === 'contracts' && isAdminRole && (
                   <div className="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm">
                     <div className="mb-6">
                       <h4 className="text-xl font-semibold text-gray-900">Договоры</h4>
@@ -1465,62 +1503,53 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                           <div>
                             <h5 className="text-base font-semibold text-gray-900">Правила договоров</h5>
                             <p className="mt-1 text-sm text-gray-600">
-                              Здесь настраивается автогенерация номера и возможность ручного редактирования.
+                              Правила нумерации и расторжения действуют для всех сотрудников.
                             </p>
                           </div>
 
-                          <label className="flex items-start gap-3 rounded-xl border border-gray-200 px-4 py-3 text-sm text-gray-700">
-                            <SystemCheckbox
-                              type="checkbox"
-                              checked={contractRules.autoGenerateWhenEmpty}
-                              onChange={(e) =>
-                                setContractRules((prev) => ({
-                                  ...prev,
-                                  autoGenerateWhenEmpty: e.target.checked,
-                                }))
-                              }
-                              className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                            />
-                            <span>
-                              <span className="block font-medium text-gray-900">Автоматически заполнять номер, если поле пустое</span>
-                              <span className="mt-1 block text-gray-500">Подойдёт, если договор обычно создаётся без ручного ввода номера.</span>
-                            </span>
-                          </label>
-
-                          <label className="flex items-start gap-3 rounded-xl border border-gray-200 px-4 py-3 text-sm text-gray-700">
-                            <SystemCheckbox
-                              type="checkbox"
-                              checked={contractRules.allowManualNumberEdit}
-                              onChange={(e) =>
-                                setContractRules((prev) => ({
-                                  ...prev,
-                                  allowManualNumberEdit: e.target.checked,
-                                }))
-                              }
-                              className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                            />
-                            <span>
-                              <span className="block font-medium text-gray-900">Разрешить ручное изменение номера договора</span>
-                              <span className="mt-1 block text-gray-500">Если опция выключена, система будет удерживать номер по правилам и не даст изменить его вручную.</span>
-                            </span>
-                          </label>
+                          {contractRules ? CONTRACT_RULES.map(({ key, title, description }) => (
+                            <label key={key} className="flex items-start gap-3 rounded-xl border border-gray-200 px-4 py-3 text-sm text-gray-700">
+                              <SystemCheckbox
+                                type="checkbox"
+                                checked={contractRules[key]}
+                                disabled={contractRulesSaving}
+                                aria-label={title}
+                                aria-describedby={`contract-rule-${key}`}
+                                onChange={(event) => {
+                                  setContractRules({ ...contractRules, [key]: event.target.checked });
+                                  setContractRulesMessage(null);
+                                }}
+                                className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                              />
+                              <span>
+                                <span className="block font-medium text-gray-900">{title}</span>
+                                <span id={`contract-rule-${key}`} className="mt-1 block text-gray-500">{description}</span>
+                              </span>
+                            </label>
+                          )) : !contractRulesMessage && <p role="status" className="text-sm text-gray-600">Загрузка правил договоров…</p>}
                         </div>
 
-                        <div className="mt-auto flex min-h-10 items-end justify-between gap-3 pt-6">
+                        <div className="mt-auto flex min-h-10 flex-wrap items-end justify-between gap-3 pt-6">
                           {contractRulesMessage ? (
-                            <span className="text-sm text-gray-600">{contractRulesMessage}</span>
+                            <span role={contractRulesMessage.error ? 'alert' : 'status'}
+                              className={contractRulesMessage.error ? 'text-sm text-red-700' : 'text-sm text-gray-600'}>
+                              {contractRulesMessage.text}
+                            </span>
                           ) : (
                             <span />
                           )}
-                          <button
-                            type="button"
-                            onClick={saveContractRules}
-                            disabled={contractRulesLoading}
-                            className="ml-auto inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            <Save className="h-4 w-4" />
-                            <span>{contractRulesLoading ? 'Сохранение…' : 'Сохранить'}</span>
-                          </button>
+                          {(contractRules || contractRulesMessage) && (
+                            <button
+                              type="button"
+                              aria-label={contractRules ? 'Сохранить правила договоров' : 'Повторить загрузку правил договоров'}
+                              onClick={contractRules ? saveContractRules : loadContractRules}
+                              disabled={contractRulesSaving}
+                              className="ml-auto inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {contractRules ? <Save className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
+                              <span>{contractRulesSaving ? 'Сохранение…' : contractRules ? 'Сохранить' : 'Повторить загрузку'}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>

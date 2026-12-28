@@ -282,6 +282,19 @@ public sealed class ContractTerminationDebtTests(PostgreSqlModelTemplate templat
 
         termination.DraftVersion = second.DraftVersion;
         termination.ExpectedVersion = Value(await controller.GetTerminationCheck(contract.Id, default)).Version;
+        // A sent act still covers the work and keeps the exact same reconciliation amount,
+        // but no longer satisfies the signature rule even after a successful readiness check.
+        var serviceAct = db.Acts.Where(item => item.InvoiceId == head.Id);
+        await serviceAct.ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, ActStatus.Transferred)
+            .SetProperty(item => item.WorkflowStatus, ActWorkflowStatus.OnSigning));
+        var unsigned = Assert.IsType<ConflictObjectResult>((await controller.Terminate(contract.Id, termination, default)).Result);
+        Assert.Contains("подпись клиента", unsigned.Value!.ToString());
+        var noLongerReady = Assert.IsType<ConflictObjectResult>((await controller.GetTerminationReconciliationReadiness(
+            contract.Id, draft.Id, second.DraftVersion.Value, day, default)).Result);
+        Assert.Equal(unsigned.Value.ToString(), noLongerReady.Value!.ToString());
+        Assert.Null((await db.ContractTerminationProcesses.AsNoTracking().SingleAsync()).CompletedAtUtc);
+        await serviceAct.ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, ActStatus.Signed)
+            .SetProperty(item => item.WorkflowStatus, ActWorkflowStatus.Signed));
         Assert.Equal(ContractStatus.Terminated, Value(await controller.Terminate(contract.Id, termination, default)).Status);
         var retained = await db.Payments.AsNoTracking().SingleAsync(item => item.Id == pending.Id);
         Assert.Equal(PaymentStatus.Pending, retained.Status);

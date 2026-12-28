@@ -18,6 +18,9 @@ const reopenUnreadRegister = vi.hoisted(() => vi.fn<() => boolean>());
 
 const permissionsState = vi.hoisted(() => ({
   paymentsCanView: true,
+  paymentsCanExport: true,
+  actsCanView: true,
+  contractsViewScope: 'all' as 'all' | 'own',
   casesCanView: true,
   casesCanExport: true,
   clientsCanView: true,
@@ -30,11 +33,13 @@ const permissionsState = vi.hoisted(() => ({
   accountsCanView: true,
   legalEntitiesCanView: true,
   loaded: true,
+  refreshing: false,
 }));
 
 const authState = vi.hoisted(() => ({
   loading: false,
   userId: 1,
+  companyIds: [1, 2],
 }));
 
 vi.mock('./contexts/AuthContext', () => ({
@@ -42,6 +47,7 @@ vi.mock('./contexts/AuthContext', () => ({
   useAuth: () => ({
     user: authState.loading ? null : {
       id: authState.userId,
+      companyIds: authState.companyIds,
       email: 'admin@example.test',
       fullName: 'Admin',
       role: { id: 1, name: 'admin' },
@@ -92,9 +98,9 @@ vi.mock('./hooks/useRolePermissions', () => {
         cases: { ...currentSection, canView: permissionsState.loaded && permissionsState.casesCanView, canExport: permissionsState.loaded && permissionsState.casesCanExport },
         requests: currentSection,
         accounts: { ...currentSection, canView: permissionsState.loaded && permissionsState.accountsCanView, canCreate: permissionsState.loaded && permissionsState.accountsCanCreate },
-        acts: currentSection,
-        payments: { ...currentSection, canView: permissionsState.loaded && permissionsState.paymentsCanView },
-        contracts: currentSection,
+        acts: { ...currentSection, canView: permissionsState.loaded && permissionsState.actsCanView },
+        payments: { ...currentSection, canView: permissionsState.loaded && permissionsState.paymentsCanView, canExport: permissionsState.loaded && permissionsState.paymentsCanExport },
+        contracts: { ...currentSection, viewScope: permissionsState.contractsViewScope },
         dictionaries: currentSection,
         roles: currentSection,
         audit: { ...currentSection, canView: permissionsState.loaded && permissionsState.auditCanView },
@@ -103,7 +109,7 @@ vi.mock('./hooks/useRolePermissions', () => {
         s3Storage: currentSection,
       };
     },
-    useRolePermissionsLoaded: () => permissionsState.loaded,
+    useRolePermissionsLoaded: () => permissionsState.loaded && !permissionsState.refreshing,
   };
 });
 
@@ -209,6 +215,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied,
     caseAccessKey,
     caseRefreshKey,
+    canExportPayments,
     canSendToYandexDisk,
     onOpenFinance,
     onBack,
@@ -219,6 +226,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied?: (navigation: CaseDetailNavigation) => void;
     caseAccessKey?: string;
     caseRefreshKey?: number;
+    canExportPayments?: boolean;
     canSendToYandexDisk?: boolean;
     onOpenFinance?: (caseItem: { id: number; clientId: number | null; legalEntityId: number | null }) => void;
     onBack?: () => void;
@@ -230,6 +238,7 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
       <span>case {caseId}</span>
       <span data-testid="case-access-key">{caseAccessKey}</span>
       <span data-testid="case-refresh-key">{caseRefreshKey}</span>
+      <span data-testid="case-payment-export">{String(canExportPayments)}</span>
       <span data-testid="case-disk-admission">{canSendToYandexDisk ? 'allowed' : 'denied'}</span>
       <span data-testid="case-navigation">{navigation ? JSON.stringify({ activeTab: navigation.tab,
         ...(navigation.courtOverview ? { courtOverview: true } : {}) }) : ''}</span>
@@ -349,6 +358,9 @@ describe('App calendar client navigation', () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     permissionsState.paymentsCanView = true;
+    permissionsState.paymentsCanExport = true;
+    permissionsState.actsCanView = true;
+    permissionsState.contractsViewScope = 'all';
     permissionsState.casesCanView = true;
     permissionsState.casesCanExport = true;
     permissionsState.clientsCanView = true;
@@ -361,8 +373,10 @@ describe('App calendar client navigation', () => {
     permissionsState.accountsCanView = true;
     permissionsState.legalEntitiesCanView = true;
     permissionsState.loaded = true;
+    permissionsState.refreshing = false;
     authState.loading = false;
     authState.userId = 1;
+    authState.companyIds = [1, 2];
   });
 
   it('opens the task journal when a saved link to the task calendar is inaccessible', async () => {
@@ -929,6 +943,47 @@ describe('App calendar client navigation', () => {
   });
 
 
+  it.each(['casesCanExport', 'paymentsCanView', 'paymentsCanExport'] as const)(
+    'revokes case payment export when %s is lost, even for an administrator', async (permission) => {
+      window.history.replaceState({}, '', '/cases/164');
+      const view = render(<App />);
+      expect((await screen.findByTestId('case-payment-export')).textContent).toBe('true');
+      const previous = screen.getByTestId('case-access-key').textContent;
+      permissionsState[permission] = false;
+      view.rerender(<App />);
+      expect(screen.getByTestId('case-payment-export').textContent).toBe('false');
+      expect(screen.getByTestId('case-access-key').textContent).not.toBe(previous);
+    },
+  );
+
+  it('denies case payment export until current role grants are loaded, even with cached grants', async () => {
+    window.history.replaceState({}, '', '/cases/164');
+    const view = render(<App />);
+    const previous = (await screen.findByTestId('case-access-key')).textContent;
+    permissionsState.refreshing = true;
+    view.rerender(<App />);
+    expect(screen.getByTestId('case-payment-export').textContent).toBe('false');
+    expect(screen.getByTestId('case-access-key').textContent).not.toBe(previous);
+    permissionsState.refreshing = false;
+    view.rerender(<App />);
+    expect(screen.getByTestId('case-payment-export').textContent).toBe('true');
+    permissionsState.casesCanView = false;
+    view.rerender(<App />);
+    expect(screen.queryByTestId('case-payment-export')).toBeNull();
+  });
+
+  it('invalidates case data when company access changes but keeps the same scope on reorder', async () => {
+    window.history.replaceState({}, '', '/cases/164');
+    const view = render(<App />);
+    const previous = (await screen.findByTestId('case-access-key')).textContent;
+    authState.companyIds = [2, 1];
+    view.rerender(<App />);
+    expect(screen.getByTestId('case-access-key').textContent).toBe(previous);
+    authState.companyIds = [2];
+    view.rerender(<App />);
+    expect(screen.getByTestId('case-access-key').textContent).not.toBe(previous);
+  });
+
   it('case reconnect: requests a fresh case without changing the semantic access identity', async () => {
     window.history.replaceState({}, '', '/cases/164');
     render(<App />);
@@ -939,7 +994,7 @@ describe('App calendar client navigation', () => {
     expect(screen.getByTestId('case-access-key').textContent).toBe(previous);
   });
 
-  it.each(['clients', 'legalEntities', 'audit', 'yandexDisk'] as const)('case source admission baseline: %s changes invalidate the active case context', async section => {
+  it.each(['clients', 'legalEntities', 'audit', 'yandexDisk', 'contracts', 'accounts', 'acts'] as const)('case source admission baseline: %s changes invalidate the active case context', async section => {
     window.history.replaceState({}, '', '/cases/164');
     const view = render(<App />);
     const previous = (await screen.findByTestId('case-access-key')).textContent;
@@ -947,6 +1002,9 @@ describe('App calendar client navigation', () => {
     if (section === 'legalEntities') permissionsState.legalEntitiesCanView = false;
     if (section === 'audit') permissionsState.auditCanView = false;
     if (section === 'yandexDisk') permissionsState.yandexViewScope = 'own';
+    if (section === 'contracts') permissionsState.contractsViewScope = 'own';
+    if (section === 'accounts') permissionsState.accountsCanView = false;
+    if (section === 'acts') permissionsState.actsCanView = false;
     view.rerender(<App />);
     expect(screen.getByTestId('case-access-key').textContent).not.toBe(previous);
   });

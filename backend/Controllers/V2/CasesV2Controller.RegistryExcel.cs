@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Text;
 using PayPlanner.Api.Models;
-using PayPlanner.Api.Services;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -10,11 +9,11 @@ public partial class CasesV2Controller
     // Leave room for the report summary and column headings within the .xls worksheet limit.
     private const int RegistryExcelWorksheetRows = 65_000;
 
-    private static async Task WriteRegistryExcelAsync(IAsyncEnumerable<ClientCase> cases,
-        DataVisibilityAccess? paymentsVisibility, DateTime generatedAtLocal, TimeZoneInfo timeZone,
+    internal static async Task WriteRegistryExcelAsync(IAsyncEnumerable<ClientCase> cases,
+        RegistryFinanceAccess finance, DateTime generatedAtLocal, TimeZoneInfo timeZone,
         Stream output, CancellationToken ct, bool includeContracts, bool showGeneratedAt)
     {
-        var canViewFinance = paymentsVisibility is not null;
+        var canViewFinance = finance != RegistryFinanceAccess.None;
         var totals = new RegistryReportTotals();
         var markup = new StringBuilder();
         await using var body = CreateRegistryExportTempFile("rows");
@@ -27,7 +26,7 @@ public partial class CasesV2Controller
                     AppendRegistryExcelWorksheetEnd(markup);
                     var sheetNumber = totals.Count / RegistryExcelWorksheetRows + 1;
                     AppendRegistryExcelWorksheetStart(markup, $"Реестр дел {sheetNumber.ToString(CultureInfo.InvariantCulture)}");
-                    AppendExcelRow(markup, BuildRegistryTableColumns(canViewFinance, paymentsVisibility is { SeesAll: false }, includeContracts));
+                    AppendExcelRow(markup, BuildRegistryTableColumns(canViewFinance, finance == RegistryFinanceAccess.Partial, includeContracts));
                 }
 
                 AppendExcelRow(markup, BuildRegistryTableRow(item, timeZone, canViewFinance, includeContracts));
@@ -39,7 +38,7 @@ public partial class CasesV2Controller
         }
 
         // The original workbook places totals before the data. Build that section after reading every row.
-        var hasPartialFinance = totals.Count > 0 && paymentsVisibility is { SeesAll: false };
+        var hasPartialFinance = totals.Count > 0 && finance == RegistryFinanceAccess.Partial;
         markup
             .AppendLine("""<?xml version="1.0" encoding="utf-8"?>""")
             .AppendLine("""<?mso-application progid="Excel.Sheet"?>""")

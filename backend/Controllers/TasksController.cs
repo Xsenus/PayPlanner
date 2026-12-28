@@ -4689,18 +4689,8 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = binding.Error });
         }
 
-        if (entity.BillingInvoiceId.HasValue
-            && (binding.ClientId != entity.ClientId
-                || binding.LegalEntityId != entity.LegalEntityId
-                || binding.ClientCaseId != entity.ClientCaseId))
-        {
-            return BadRequest(new { message = "Задача уже включена в счёт. Сначала исправьте счёт, затем меняйте контрагента или дело задачи." });
-        }
-
-        if ((entity.BillingContractId.HasValue || !string.IsNullOrEmpty(entity.BillingModeSnapshot))
-            && (binding.ClientId != entity.ClientId || binding.LegalEntityId != entity.LegalEntityId
-                || binding.ClientCaseId != entity.ClientCaseId))
-            return BadRequest(new { message = "Задача сохраняет договорной учёт. Изменение клиента или дела требует отдельной проверки договорной связи." });
+        if (ValidateTaskBindingChange(entity, binding) is { } bindingError)
+            return BadRequest(new { message = bindingError });
 
         TaskBillingDecision? newBindingBilling = null;
         if (!entity.ClientId.HasValue && !entity.LegalEntityId.HasValue
@@ -4735,13 +4725,7 @@ public class TasksController : ControllerBase
                 return Forbid();
             }
 
-            var nextAuthor = await _db.Users
-                .AsNoTracking()
-                .FirstOrDefaultAsync(user =>
-                    user.Id == request.AuthorUserId!.Value
-                    && user.IsActive
-                    && user.IsApproved,
-                    ct);
+            var nextAuthor = await FindTaskAuthorAsync(request.AuthorUserId!.Value, ct);
             if (nextAuthor is null)
             {
                 return BadRequest(new { message = "Выбранный постановщик не найден или неактивен." });
@@ -4884,17 +4868,7 @@ public class TasksController : ControllerBase
             : ResolveApprovalDueAt(nextStatus, request.ApprovalDueAt, settings.ApprovalDueDays, updatedAt);
 
         var sameCaseTags = entity.ClientCaseId == binding.ClientCaseId ? entity.TagsJson : null;
-        entity.ClientId = binding.ClientId;
-        entity.LegalEntityId = binding.LegalEntityId;
-        entity.ClientCaseId = binding.ClientCaseId;
-        if (newBindingBilling is not null)
-        {
-            entity.ClientBillingClassification = newBindingBilling.Classification;
-            entity.BillingContractId = newBindingBilling.ContractId;
-            entity.BillingModeSnapshot = newBindingBilling.BillingMode;
-            entity.BillingDecisionAt = updatedAt;
-        }
-        entity.ObjectName = BuildObjectName(binding.OwnerName, binding.ClientCaseTitle);
+        ApplyTaskClientBinding(entity, binding, newBindingBilling, updatedAt);
         entity.Title = request.Title.Trim();
         entity.Description = NormalizeOptional(request.Description);
         entity.AssigneeUserId = participants.PrimaryAssigneeUserId;
@@ -5414,6 +5388,71 @@ public class TasksController : ControllerBase
         return Ok(Map(entity));
     }
 
+    private static bool CanRequestBulkEdit(TaskAccess access, BulkUpdateTaskJournalItemsRequest request)
+        => access.IsAdmin || (!request.AuthorUserId.HasValue && (access.Permission?.CanEdit == true
+            || request.HasClientBinding && access.Permission?.CanEditOthers == true));
+
+    private async Task<(TaskClientBinding? Binding, TaskBillingDecision? FirstBilling, string? Error)>
+        PrepareBulkTaskBindingAsync(BulkUpdateTaskJournalItemsRequest request, List<TaskJournalItem> tasks,
+            TaskJournalSettingsDto settings, CancellationToken ct)
+    {
+        if (request.ClientId is <= 0 || request.LegalEntityId is <= 0 || request.ClientCaseId is <= 0
+            || request.ClientId.HasValue == request.LegalEntityId.HasValue)
+            return (null, null, "Укажите одного контрагента задачи: клиента или юрлицо.");
+
+        var draft = new UpsertTaskJournalItemRequest
+        {
+            ClientId = request.ClientId,
+            LegalEntityId = request.LegalEntityId,
+            ClientCaseId = request.ClientCaseId,
+            ClientBillingClassification = request.ClientBillingClassification,
+        };
+        var binding = await ResolveClientBindingAsync(draft, ct, requireVisibleTarget: true);
+        if (binding.Error is not null) return (null, null, binding.Error);
+        if (BuildObjectName(binding.OwnerName, binding.ClientCaseTitle).Length > 300)
+            return (null, null, "Название клиента и дела превышает 300 символов.");
+
+        var changed = tasks.Where(task => ChangesTaskBinding(task, binding)).ToList();
+        foreach (var task in changed)
+        {
+            if (ValidateTaskBindingChange(task, binding) is { } error) return (null, null, error);
+            if (task.ContractorPaymentId.HasValue || task.ContractorPaymentEnabled || task.ContractorPaymentOnResult
+                || task.ContractorPaymentAmount.GetValueOrDefault() != 0 || task.ContractorPaymentDueDate.HasValue
+                || task.ContractorPaymentResultDelayDays.GetValueOrDefault() != 0)
+                return (null, null, DescribeTaskBillingProtection("contractorPaymentProtected", null));
+            if (!binding.ClientCaseId.HasValue && task.ClientBillingClassification == TaskClientBillingClassification.Billable)
+                return (null, null, "Для клиентской платной задачи обязательно выберите дело.");
+        }
+
+        TaskBillingDecision? firstBilling = null;
+        var firstBinding = changed.Any(task => !task.ClientId.HasValue && !task.LegalEntityId.HasValue);
+        if (firstBinding || request.ClientBillingClassification is not null)
+        {
+            if (!TaskClientBillingClassification.IsDecision(request.ClientBillingClassification))
+                return (null, null, "При привязке клиента укажите, оплачивается ли задача.");
+            firstBilling = await ResolveTaskBillingDecisionAsync(draft, binding, ct);
+            if (firstBilling.Error is not null) return (null, null, firstBilling.Error);
+            if (firstBinding && firstBilling.Classification == TaskClientBillingClassification.Billable
+                && settings.RequireContractOnTaskCreation && binding.ClientCaseId.HasValue
+                && await CurrentTaskContracts(binding.ClientId, binding.LegalEntityId)
+                    .AnyAsync(contract => contract.Status == ContractStatus.Concluded, ct))
+                return (null, null, "Для привязки задачи к делу откройте карточку и выберите действующий договор.");
+        }
+
+        // Legacy payouts can refer to tasks only through payment notes, even after archival.
+        if (changed.Count > 0)
+        {
+            var ids = changed.Select(task => task.Id).ToHashSet();
+            var notes = _db.Payments.IgnoreQueryFilters().AsNoTracking()
+                .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
+                .Select(payment => payment.SystemNotes);
+            await foreach (var note in notes.AsAsyncEnumerable().WithCancellation(ct))
+                if (ReadContractorPaymentTaskIds(note).Any(ids.Contains))
+                    return (null, null, DescribeTaskBillingProtection("contractorPaymentProtected", null));
+        }
+        return (binding, firstBilling, null);
+    }
+
     [HttpPost("bulk")]
     public async Task<ActionResult<object>> BulkUpdateTasks([FromBody] BulkUpdateTaskJournalItemsRequest request, CancellationToken ct)
     {
@@ -5423,15 +5462,21 @@ public class TasksController : ControllerBase
             return Unauthorized();
         }
 
-        if (request.BillingClassification is not null || request.IncludeCompleted || request.ExpectedUpdatedAtById is not null)
+        var atomic = request.HasAuthorOrBindingChange;
+        if (request.BillingClassification is not null || request.IncludeCompleted
+            || !atomic && request.ExpectedUpdatedAtById is not null
+            || atomic && request.AllowContractClassification)
         {
             return await BulkUpdateTaskBillingAsync(request, access, ct);
         }
 
-        if (!access.IsAdmin && access.Permission?.CanEdit != true)
+        if (!CanRequestBulkEdit(access, request))
         {
             return Forbid();
         }
+
+        if (atomic && (request.Ids is not { Count: > 0 and <= 500 } || request.Ids.Any(id => id <= 0)))
+            return BadRequest(new { message = "Выберите от 1 до 500 задач." });
 
         var ids = request.Ids
             .Where(id => id > 0)
@@ -5447,7 +5492,7 @@ public class TasksController : ControllerBase
         var hasPriorityChange = !string.IsNullOrWhiteSpace(request.Priority);
         var hasStatusChange = !string.IsNullOrWhiteSpace(request.Status);
         var hasDueAtChange = request.DueAt.HasValue;
-        if (!hasAssigneeChange && !hasPriorityChange && !hasStatusChange && !hasDueAtChange)
+        if (!atomic && !hasAssigneeChange && !hasPriorityChange && !hasStatusChange && !hasDueAtChange)
         {
             return BadRequest(new { message = "Укажите хотя бы одно массовое изменение." });
         }
@@ -5494,7 +5539,7 @@ public class TasksController : ControllerBase
         var settings = await GetTaskJournalSettingsAsync(ct);
         // Keep the request count even when PostgreSQL narrows the lock set to visible tasks.
         var requested = ids.Count;
-        await using var updateTransaction = hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
+        await using var updateTransaction = atomic || hasAssigneeChange || (settings.RestrictExecutorDeadlineChanges && hasDueAtChange) || cancellation.Reason is not null
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
             : null;
         if (updateTransaction is not null)
@@ -5503,16 +5548,50 @@ public class TasksController : ControllerBase
             {
                 ids = await BuildVisibleTaskBaseQuery(access).Where(task => ids.Contains(task.Id))
                     .Select(task => task.Id).ToListAsync(ct);
+                // Chat publication locks threads before tasks. Follow the same order while changing ownership.
+                if (atomic && ids.Count > 0)
+                    await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"InternalChatThreads\" WHERE \"TaskJournalItemId\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);
                 if (ids.Count > 0)
                     await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids.ToArray()}) ORDER BY \"Id\" FOR UPDATE").ToListAsync(ct);
             }
             access = await GetTaskAccessAsync(ct);
-            if (access is null || (!access.IsAdmin && access.Permission?.CanEdit != true)) return Forbid();
+            if (access is null || !CanRequestBulkEdit(access, request)) return Forbid();
             settings = await GetTaskJournalSettingsAsync(ct);
         }
         var entities = await BuildVisibleTasksQuery(access)
             .Where(task => ids.Contains(task.Id))
             .ToListAsync(ct);
+
+        User? author = null;
+        TaskClientBinding? binding = null;
+        TaskBillingDecision? firstBilling = null;
+        if (atomic)
+        {
+            if (entities.Count != requested || entities.Any(task => !CanFullyModifyTask(task, access,
+                    access.Permission?.CanEdit == true, access.Permission?.CanEditOthers == true, settings)))
+                return Forbid();
+            if (request.ExpectedUpdatedAtById is not { } versions || versions.Count != requested)
+                return BadRequest(new { message = "Обновите выбранные задачи перед массовым изменением." });
+            foreach (var task in entities)
+            {
+                if (!versions.TryGetValue(task.Id, out var token) || !TryReadTaskVersion(token, out var expected))
+                    return BadRequest(new { message = "Некорректная версия выбранной задачи. Обновите список." });
+                if (expected?.Ticks != task.UpdatedAt?.Ticks)
+                    return Conflict(new { message = "Одна из задач изменилась. Обновите список и повторите операцию." });
+            }
+            if (request.AuthorUserId is int authorId)
+            {
+                author = await FindTaskAuthorAsync(authorId, ct);
+                if (author is null) return BadRequest(new { message = "Выбранный постановщик не найден или неактивен." });
+            }
+            if (request.HasClientBinding)
+            {
+                var prepared = await PrepareBulkTaskBindingAsync(request, entities, settings, ct);
+                if (prepared.Error is not null) return BadRequest(new { message = prepared.Error });
+                binding = prepared.Binding;
+                firstBilling = prepared.FirstBilling;
+            }
+        }
 
         var updated = 0;
         var deadlineSkipped = 0;
@@ -5524,18 +5603,22 @@ public class TasksController : ControllerBase
         if (IsApprovalActiveStatus(nextStatus) || (hasAssigneeChange && nextStatus is null))
             await LoadCompletionReviewersAsync(entities.Where(task => IsApprovalActiveStatus(nextStatus ?? task.Status))
                 .SelectMany(task => task.Participants.Where(step => step.Role == "approver")
-                    .Select(step => step.UserId).Append(task.AuthorUserId))
+                    .Select(step => step.UserId).Append(author?.Id ?? task.AuthorUserId))
                 .Append(settings.CompletionApprovalReviewerUserId).Append(settings.CompletionApprovalBackupUserId), approvalReviewers, ct);
         var notifications = new List<(TaskJournalItem Task, IReadOnlyList<string> ChangeLabels, bool BecameCancelled, bool AssigneeChanged, int? PreviousAssigneeUserId, string? PreviousAssigneeName, TaskStatusNotificationOutbox? StatusNotification)>();
+        var formerAuthors = new Dictionary<int, int?>();
+        var plans = new List<(TaskJournalItem Task, bool ChangingExecutor, TaskDeadlinePolicy.MovePermission Move,
+            string? NextResult, CompletionApprovalRoute? Route)>();
+        var requestDueAt = request.DueAt.HasValue ? NormalizeUtcInstant(request.DueAt.Value) : (DateTime?)null;
+        var requestedResult = NormalizeOptional(request.Result);
         var now = DateTime.UtcNow;
         foreach (var entity in entities)
         {
-            var requestDueAt = request.DueAt.HasValue ? NormalizeUtcInstant(request.DueAt.Value) : (DateTime?)null;
             var requiresFullEdit = hasAssigneeChange
                 || hasPriorityChange
                 || requestDueAt.HasValue && requestDueAt.Value != entity.DueAt
                 || (hasStatusChange && !IsCompletionStatus(nextStatus));
-            if (requiresFullEdit
+            if (!atomic && requiresFullEdit
                 && !CanFullyModifyTask(
                     entity,
                     access,
@@ -5558,14 +5641,15 @@ public class TasksController : ControllerBase
             }
 
             var expectedDueAt = request.ExpectedDueAtById?.GetValueOrDefault(entity.Id);
-            var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, entity.AuthorUserId,
+            var nextAuthorId = author?.Id ?? entity.AuthorUserId;
+            var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, nextAuthorId,
                 assignee is null ? IsTaskExecutor(entity, access.UserId) : assignee.Id == access.UserId);
-            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt.Value, expectedDueAt, move, nextStatus) is not null)
+            if (requestDueAt.HasValue && CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt.Value, expectedDueAt, move, nextStatus) is { } rejection)
             {
+                if (atomic) return rejection;
                 deadlineSkipped++;
                 continue;
             }
-            var requestedResult = NormalizeOptional(request.Result);
             var nextResult = nextStatus is null ? null : NormalizeCompletionResult(nextStatus, requestedResult ?? entity.Result);
             CompletionApprovalRoute? completionRoute = null;
             if (requiresApproval)
@@ -5580,7 +5664,8 @@ public class TasksController : ControllerBase
 
                 if (nextStatus is not null && ShouldRestartApprovalQueue(entity.Status, nextStatus))
                 {
-                    completionRoute = await ResolveExistingApprovalRouteAsync(entity, executorIds, access, settings, approvalReviewers, ct, changingExecutor);
+                    completionRoute = await ResolveExistingApprovalRouteAsync(entity, executorIds, access, settings, approvalReviewers, ct,
+                        changingExecutor, nextAuthorId);
                     if (completionRoute is null || completionRoute.Error is not null) continue;
                 }
             }
@@ -5600,19 +5685,49 @@ public class TasksController : ControllerBase
                     continue;
             }
 
+            plans.Add((entity, changingExecutor, move, nextResult, completionRoute));
+        }
+
+        // Validate the entire selection before changing tracked tasks, participants or history.
+        if (atomic && plans.Count != requested)
+            return BadRequest(new { message = "Не у всех выбранных задач можно изменить статус или участников. Проверьте результат и согласование." });
+        foreach (var (entity, changingExecutor, move, nextResult, completionRoute) in plans)
+        {
             var changes = new List<string>();
             var approvalRequested = false;
             var previousAssigneeUserId = entity.AssigneeUserId;
             var previousAssigneeName = entity.AssigneeName;
             var assigneeChanged = false;
 
+            if (author is not null && entity.AuthorUserId != author.Id)
+            {
+                formerAuthors[entity.Id] = entity.AuthorUserId;
+                var nextName = BuildUserDisplayName(author.FullName, author.Email);
+                changes.Add($"Постановщик: {FormatChangeValue(entity.AuthorName)} -> {FormatChangeValue(nextName)}");
+                entity.AuthorUserId = author.Id;
+                entity.AuthorName = nextName;
+            }
+            if (binding is not null && ChangesTaskBinding(entity, binding))
+            {
+                var previousObjectName = entity.ObjectName;
+                var decision = !entity.ClientId.HasValue && !entity.LegalEntityId.HasValue ? firstBilling : null;
+                if (entity.ClientCaseId != binding.ClientCaseId)
+                    entity.TagsJson = SerializeTaskTags(DeserializeList(entity.TagsJson));
+                ApplyTaskClientBinding(entity, binding, decision, now);
+                changes.Add($"Клиент/дело: {FormatChangeValue(previousObjectName)} -> {FormatChangeValue(entity.ObjectName)}");
+                if (decision is not null)
+                    changes.Add(decision.Classification == TaskClientBillingClassification.Billable
+                        ? "Оплата клиента: платная задача" : "Оплата клиента: неоплачиваемая задача");
+            }
+
             if (assignee is not null && ReplacePrimaryAssignee(entity, assignee, now))
             {
                 assigneeChanged = true;
-                if (changingExecutor && !IsApprovalActiveStatus(entity.Status) && entity.Status is not ("approved" or "done"))
-                    ClearApprovalDecisions(OrderedApprovalSteps(entity), now);
                 changes.Add($"Исполнитель: {FormatChangeValue(previousAssigneeName)} -> {FormatChangeValue(entity.AssigneeName)}");
             }
+            if ((formerAuthors.ContainsKey(entity.Id) || assigneeChanged && changingExecutor)
+                && !IsApprovalActiveStatus(entity.Status) && entity.Status is not ("approved" or "done"))
+                ClearApprovalDecisions(OrderedApprovalSteps(entity), now);
 
             if (nextPriority is not null && !string.Equals(entity.Priority, nextPriority, StringComparison.OrdinalIgnoreCase))
             {
@@ -5694,7 +5809,7 @@ public class TasksController : ControllerBase
                     EventKey = $"task:{entity.Id}:status:{Guid.NewGuid():N}",
                     EventType = approvalRequested ? "approval"
                         : becameDone && entity.AuthorUserId.HasValue && entity.AuthorUserId != access.UserId
-                            && !assigneeChanged && IsPureTaskCompletionChange(changes, null)
+                            && !assigneeChanged && !formerAuthors.ContainsKey(entity.Id) && IsPureTaskCompletionChange(changes, null)
                             ? TaskCompletionNotificationPolicy.CoalescedEventType : TaskCompletionNotificationPolicy.OrdinaryEventType,
                     ApprovalParticipant = approvalRequested ? GetPendingTaskApprover(entity) : null,
                     StatusTransitionToken = entity.StatusTransitionToken,
@@ -5712,20 +5827,29 @@ public class TasksController : ControllerBase
             await SupersedeDeadlineRequestsAsync(otherAuthorMoves, access, now, ct);
         await _db.SaveChangesAsync(ct);
         var pendingDeadlineRequests = await ReroutePendingDeadlinesAsync(
-            notifications.Where(item => item.AssigneeChanged).Select(item => item.Task).ToList(),
+            notifications.Where(item => item.AssigneeChanged && !formerAuthors.ContainsKey(item.Task.Id)).Select(item => item.Task).ToList(),
             deadlinePolicy, authorChanged: false, now, ct);
+        if (formerAuthors.Count > 0)
+            pendingDeadlineRequests.AddRange(await ReroutePendingDeadlinesAsync(
+                entities.Where(task => formerAuthors.ContainsKey(task.Id)).ToList(), deadlinePolicy, authorChanged: true, now, ct));
+
+        async Task SynchronizeChatsAsync()
+        {
+            await TaskChatMembership.SynchronizeExistingAsync(_db, notifications.Select(item => item.Task).ToList(), ct);
+            await AppendTaskChatSystemMessagesAsync(
+                notifications.Select(item => (item.Task.Id, item.ChangeLabels)).ToList(), access, ct);
+        }
+        if (atomic) await SynchronizeChatsAsync();
         if (updateTransaction is not null)
         {
             await updateTransaction.CommitAsync(ct);
             await updateTransaction.DisposeAsync();
         }
-        await TaskChatMembership.SynchronizeExistingAsync(_db, notifications.Select(item => item.Task).ToList(), ct);
-        await AppendTaskChatSystemMessagesAsync(
-            notifications.Select(item => (item.Task.Id, item.ChangeLabels)).ToList(),
-            access,
-            ct);
+        if (!atomic) await SynchronizeChatsAsync();
         foreach (var notification in notifications)
         {
+            IReadOnlyCollection<int>? formerAuthorRecipientIds = formerAuthors.GetValueOrDefault(notification.Task.Id) is int oldAuthor
+                ? [oldAuthor] : null;
             if (notification.BecameCancelled)
             {
                 await _notificationService.NotifyTaskCancelledAsync(
@@ -5745,7 +5869,8 @@ public class TasksController : ControllerBase
                     access.DisplayName,
                     access.UserId,
                     null,
-                    ct);
+                    ct,
+                    formerAuthorRecipientIds);
             }
             else
             {
@@ -5754,7 +5879,7 @@ public class TasksController : ControllerBase
                         access.DisplayName, access.UserId, notification.StatusNotification.EventKey, ct);
                 else
                     await _notificationService.NotifyTaskChangedAsync(notification.Task, notification.ChangeLabels,
-                        access.DisplayName, access.UserId, null, ct);
+                        access.DisplayName, access.UserId, null, ct, formerAuthorRecipientIds);
             }
 
             if (notification.StatusNotification is not null && _notificationService is IDurableTaskStatusNotificationService durableNotifications)
@@ -5806,7 +5931,7 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
-        if (!TaskClientBillingClassification.IsDecision(request.BillingClassification)
+        if (request.HasAuthorOrBindingChange || !TaskClientBillingClassification.IsDecision(request.BillingClassification)
             || request.AssigneeUserId.HasValue || request.Priority is not null || request.Status is not null
             || request.DueAt.HasValue || request.Result is not null)
         {
@@ -8276,9 +8401,41 @@ public class TasksController : ControllerBase
             : (fallback.Id, string.IsNullOrWhiteSpace(fallback.FullName) ? fallback.Email : fallback.FullName);
     }
 
+    private Task<User?> FindTaskAuthorAsync(int id, CancellationToken ct)
+        => _db.Users.AsNoTracking().FirstOrDefaultAsync(user => user.Id == id && user.IsActive && user.IsApproved, ct);
+
+    private static bool ChangesTaskBinding(TaskJournalItem task, TaskClientBinding binding)
+        => task.ClientId != binding.ClientId || task.LegalEntityId != binding.LegalEntityId
+            || task.ClientCaseId != binding.ClientCaseId;
+
+    private static string? ValidateTaskBindingChange(TaskJournalItem task, TaskClientBinding binding)
+    {
+        if (!ChangesTaskBinding(task, binding)) return null;
+        if (task.BillingInvoiceId.HasValue)
+            return "Задача уже включена в счёт. Сначала исправьте счёт, затем меняйте контрагента или дело задачи.";
+        if (task.BillingContractId.HasValue || !string.IsNullOrEmpty(task.BillingModeSnapshot))
+            return "Задача сохраняет договорной учёт. Изменение клиента или дела требует отдельной проверки договорной связи.";
+        return null;
+    }
+
+    private static void ApplyTaskClientBinding(TaskJournalItem task, TaskClientBinding binding,
+        TaskBillingDecision? newBindingBilling, DateTime updatedAt)
+    {
+        task.ClientId = binding.ClientId;
+        task.LegalEntityId = binding.LegalEntityId;
+        task.ClientCaseId = binding.ClientCaseId;
+        task.ObjectName = BuildObjectName(binding.OwnerName, binding.ClientCaseTitle);
+        if (newBindingBilling is null) return;
+        task.ClientBillingClassification = newBindingBilling.Classification;
+        task.BillingContractId = newBindingBilling.ContractId;
+        task.BillingModeSnapshot = newBindingBilling.BillingMode;
+        task.BillingDecisionAt = updatedAt;
+    }
+
     private async Task<TaskClientBinding> ResolveClientBindingAsync(
         UpsertTaskJournalItemRequest request,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool requireVisibleTarget = false)
     {
         var hasClient = request.ClientId is > 0;
         var hasLegalEntity = request.LegalEntityId is > 0;
@@ -8292,10 +8449,16 @@ public class TasksController : ControllerBase
             return TaskClientBinding.Invalid("Укажите одного контрагента задачи: клиента или юрлицо.");
         }
 
+        var cases = _db.ClientCases.AsNoTracking();
+        if (requireVisibleTarget && request.ClientCaseId.HasValue)
+            cases = cases.ApplyClientCaseVisibility(await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Cases, ct));
+
         if (hasClient)
         {
-            var client = await _db.Clients
-                .AsNoTracking()
+            var clients = _db.Clients.AsNoTracking();
+            if (requireVisibleTarget)
+                clients = clients.ApplyClientVisibility(await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Clients, ct));
+            var client = await clients
                 .Where(item => item.Id == request.ClientId!.Value)
                 .Select(item => new { item.Id, item.Name })
                 .FirstOrDefaultAsync(ct);
@@ -8309,8 +8472,7 @@ public class TasksController : ControllerBase
                 return TaskClientBinding.Valid(client.Id, client.Name, null, string.Empty, null, null);
             }
 
-            var clientCase = await _db.ClientCases
-                .AsNoTracking()
+            var clientCase = await cases
                 .Where(item => item.Id == request.ClientCaseId.Value)
                 .Select(item => new { item.Id, item.ClientId, item.LegalEntityId, item.Title })
                 .FirstOrDefaultAsync(ct);
@@ -8327,8 +8489,10 @@ public class TasksController : ControllerBase
             return TaskClientBinding.Valid(client.Id, client.Name, null, string.Empty, clientCase.Id, clientCase.Title);
         }
 
-        var legalEntity = await _db.LegalEntities
-            .AsNoTracking()
+        var legalEntities = _db.LegalEntities.AsNoTracking();
+        if (requireVisibleTarget)
+            legalEntities = legalEntities.ApplyLegalEntityVisibility(await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.LegalEntities, ct));
+        var legalEntity = await legalEntities
             .Where(item => item.Id == request.LegalEntityId!.Value)
             .Select(item => new { item.Id, item.ShortName, item.FullName })
             .FirstOrDefaultAsync(ct);
@@ -8343,8 +8507,7 @@ public class TasksController : ControllerBase
             return TaskClientBinding.Valid(null, string.Empty, legalEntity.Id, legalEntityName, null, null);
         }
 
-        var legalEntityCase = await _db.ClientCases
-            .AsNoTracking()
+        var legalEntityCase = await cases
             .Where(item => item.Id == request.ClientCaseId.Value)
             .Select(item => new { item.Id, item.ClientId, item.LegalEntityId, item.Title })
             .FirstOrDefaultAsync(ct);
@@ -10716,11 +10879,13 @@ public class TasksController : ControllerBase
 
     private Task<CompletionApprovalRoute?> ResolveExistingApprovalRouteAsync(
         TaskJournalItem task, IEnumerable<int> assigneeIds, TaskAccess access, TaskJournalSettingsDto settings,
-        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct, bool changingExecutor = false)
+        Dictionary<int, TaskParticipantDraft?> reviewers, CancellationToken ct, bool changingExecutor = false,
+        int? nextAuthorId = null)
     {
         var steps = OrderedApprovalSteps(task);
-        return ResolveCompletionApprovalRouteAsync(task.AuthorUserId, assigneeIds, access, settings, reviewers,
-            steps.Select(step => step.UserId), changingExecutor ? [] : CompletedRevisionSteps(steps), ct);
+        var authorId = nextAuthorId ?? task.AuthorUserId;
+        return ResolveCompletionApprovalRouteAsync(authorId, assigneeIds, access, settings, reviewers,
+            steps.Select(step => step.UserId), changingExecutor || authorId != task.AuthorUserId ? [] : CompletedRevisionSteps(steps), ct);
     }
 
     private async Task<CompletionApprovalRoute?> ResolveCompletionApprovalRouteAsync(

@@ -99,6 +99,7 @@ if current_baseline or corrections:
         'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d':'f0a3d6702192e1478245a6f2c4409d10a35bb571f1a9ce3a2e9620f01c729f18',
         '2fe009004d292d253496d43e5c26f4a1fcf4e51e':'c0893a1aac63a5bd787b1105d4939017184a5a6992506f6042623cea85f2551c',
         'bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c':'7d7105c42f7c41490ea95dce081647005cb661acf2d68f7571dbcf3ca151ff76',
+        'f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3':'a4c3118850e78e0c2255564970dc2269c75cb244c598d07cbbe50ed7e2609e7c',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -169,6 +170,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5','Wrong 996 rollback archive')
     if old=='2fe009004d292d253496d43e5c26f4a1fcf4e51e':
         need(check['rollbackSha256']=='aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df','Wrong 1000 rollback archive')
+    if old=='f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3':
+        need(check['rollbackSha256']=='9228290a4311bf8d7fa1b27ad4697d77c8b94904f08d21ba4f549c45e41984e1','Wrong 1002 rollback archive')
     if old=='bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c':
         need(check['rollbackSha256']=='4b95ff2fa330387a0aa641eac44cbce82804ea21333354b3769b928f79f9dc2a','Wrong 1001 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
@@ -668,7 +671,7 @@ if [[ "$PHASE" == backup ]]; then
   if [[ -f "$HERE/deploy-security-center-review.json" ]]; then
     cp -a "$HERE/deploy-security-center-review.json" "$HERE/deploy-security-center-delta.json" "$BACKUP/"
   fi
-  if [[ "$CORRECTIONS" == 1 || "$OLD" == 2fe009004d292d253496d43e5c26f4a1fcf4e51e || "$OLD" == bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c ]]; then
+  if [[ "$CORRECTIONS" == 1 || "$OLD" == 2fe009004d292d253496d43e5c26f4a1fcf4e51e || "$OLD" == bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c || "$OLD" == f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3 ]]; then
     cp -a "$HERE/deploy-corrections-review.json" "$HERE/deploy-corrections-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs

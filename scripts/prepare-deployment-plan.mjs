@@ -50,6 +50,7 @@ export const release995InstalledRevision = '1bf2edb90dce31347de9197b9aac94444fb4
 export const release996InstalledRevision = 'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d';
 export const release1000InstalledRevision = '2fe009004d292d253496d43e5c26f4a1fcf4e51e';
 export const release1001InstalledRevision = 'bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c';
+export const release1002InstalledRevision = 'f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3';
 export const correctionMigrations = [
   '20261226111501_AddPaymentContractCorrectionsPostgreSql',
   '20261226133001_AddInvoiceServiceChangesPostgreSql',
@@ -99,6 +100,7 @@ const andreyInstalledBaselines = new Map([
   [release996InstalledRevision, { file: 'deployment-baseline-1.14.996-installed.json', sha256: 'e344a822b2dfdefe05f1bb7bc2433896d70e4adef2c376156f178807c0fbf313' }],
   [release1000InstalledRevision, { file: 'deployment-baseline-1.14.1000-installed.json', sha256: '46266b72b96b354cc917c7192b8c8eaf9eb81f005dc938e9760b1aabb33c95ac' }],
   [release1001InstalledRevision, { file: 'deployment-baseline-1.14.1001-installed.json', sha256: '9d9c16ca5943cd1b42d8c56a3a834e6ce330958ef2b2e818b3329abfdc200262' }],
+  [release1002InstalledRevision, { file: 'deployment-baseline-1.14.1002-installed.json', sha256: '7b904ba0e0b5cd96d8ae90c225118ffbaac1cb1f877cc5079f23e8f1de29c646' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -179,10 +181,13 @@ export function validateReviewedBaseline(baseline, root) {
   if (reviewedInstalled && !caseWorkflow && !corrections) {
     assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
-    if ([release1000InstalledRevision, release1001InstalledRevision].includes(baseline.previousRevision)) {
+    if ([release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision].includes(baseline.previousRevision)) {
       assert.equal(baseline.expectedBaselineMigrationRows.length, 277);
       assert.deepEqual(baseline.expectedBaselineMigrationRows.slice(-3).map(row => row.MigrationId), correctionMigrations.split('+'));
-      assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), [baseline.previousRevision === release1001InstalledRevision ? '1.14.1002' : '1.14.1001']);
+      const versions = baseline.previousRevision === release1002InstalledRevision
+        ? ['1.14.1007', '1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003']
+        : [baseline.previousRevision === release1001InstalledRevision ? '1.14.1002' : '1.14.1001'];
+      assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), versions);
     }
     return;
   }
@@ -344,6 +349,10 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   }
   if (baselineRevision === release1001InstalledRevision) {
     assert.equal(stopped.sha256, '4b95ff2fa330387a0aa641eac44cbce82804ea21333354b3769b928f79f9dc2a', 'Wrong 1.14.1001 rollback archive');
+  }
+  if (baselineRevision === release1002InstalledRevision) {
+    assert.equal(stopped.sha256, '9228290a4311bf8d7fa1b27ad4697d77c8b94904f08d21ba4f549c45e41984e1',
+      'Wrong 1.14.1002 rollback archive');
   }
   if (baselineRevision === release1000InstalledRevision) {
     assert.equal(stopped.sha256, 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df',

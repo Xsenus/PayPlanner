@@ -1,6 +1,5 @@
 using System.Text;
 using PayPlanner.Api.Models;
-using PayPlanner.Api.Services;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -11,10 +10,10 @@ public partial class CasesV2Controller
     private const string RegistryPrintHtmlEnd = "</body></html>";
 
     private static async Task WriteRegistryPrintHtmlAsync(IAsyncEnumerable<ClientCase> cases,
-        DataVisibilityAccess? paymentsVisibility, DateTime generatedAtLocal, TimeZoneInfo timeZone,
+        RegistryFinanceAccess finance, DateTime generatedAtLocal, TimeZoneInfo timeZone,
         Stream output, CancellationToken ct, bool showGeneratedAt, bool splitTables = false, IReadOnlyList<RegistryPrintColumn>? columns = null)
     {
-        var canViewFinance = paymentsVisibility is not null;
+        var canViewFinance = finance != RegistryFinanceAccess.None;
         var includeFinanceSummary = canViewFinance && (columns is null || columns.Any(column => column.Total is not null));
         var configuredTableStart = columns is null ? null : BuildConfiguredPrintTableStart(columns);
         var totals = new RegistryReportTotals();
@@ -25,7 +24,7 @@ public partial class CasesV2Controller
             {
                 if (splitTables && totals.Count > 0 && totals.Count % RegistryPdfTableRows == 0)
                 {
-                    var table = configuredTableStart ?? BuildRegistryPrintTableStart(canViewFinance, paymentsVisibility is { SeesAll: false });
+                    var table = configuredTableStart ?? BuildRegistryPrintTableStart(canViewFinance, finance == RegistryFinanceAccess.Partial);
                     await rows.WriteLineAsync(RegistryPrintTableEnd.AsMemory(), ct);
                     await rows.WriteLineAsync(table.AsMemory(), ct);
                 }
@@ -36,7 +35,7 @@ public partial class CasesV2Controller
             await rows.FlushAsync(ct);
         }
 
-        var hasPartialFinance = includeFinanceSummary && totals.Count > 0 && paymentsVisibility is { SeesAll: false };
+        var hasPartialFinance = includeFinanceSummary && totals.Count > 0 && finance == RegistryFinanceAccess.Partial;
         await using var document = new StreamWriter(output, new UTF8Encoding(false), bufferSize: 8192, leaveOpen: true);
         var header = BuildRegistryPrintHeader(totals, generatedAtLocal, includeFinanceSummary, hasPartialFinance, splitTables, columns, showGeneratedAt);
         await document.WriteLineAsync(header.AsMemory(), ct);
