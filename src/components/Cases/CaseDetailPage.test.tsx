@@ -173,6 +173,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseTimeline: vi.fn(),
     getCaseFinance: vi.fn(),
     getCaseFinanceRegistry: vi.fn(),
+    exportCaseFinanceRegistry: vi.fn(),
     getCourtRecoveries: vi.fn(),
     setCourtRecoveryPayment: vi.fn(),
     removeCourtRecoveryPayment: vi.fn(),
@@ -4687,16 +4688,21 @@ describe('CaseDetailPage', () => {
       window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
     });
 
+    const openRegistry = async () => {
+      fireEvent.click(panel().getByRole('button', { name: 'Реестр и сверка' }));
+      // React.lazy starts a separate module request on the first click.
+      await act(async () => { await vi.dynamicImportSettled(); });
+    };
+
     it('loads the registry only when requested, refreshes the summary on return and discards both views on denial', async () => {
       const registry = vi.mocked(apiService.getCaseFinanceRegistry).mockReset();
       registry.mockResolvedValueOnce({
         caseId: 15, page: 1, pageSize: 20, total: 0, items: [], companies: [], totals: [], limited: false,
       }).mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
       render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments onCreatePayment={vi.fn()} />);
-      const toggle = () => panel().getByRole('button', { name: 'Реестр и сверка' });
       await screen.findByText('Счет №8');
       expect(registry).not.toHaveBeenCalled();
-      fireEvent.click(toggle());
+      await openRegistry();
       await screen.findByRole('region', { name: 'Записи реестра' });
       expect(registry).toHaveBeenCalledTimes(1);
       expect(registry.mock.calls[0][0]).toBe(15);
@@ -4706,11 +4712,33 @@ describe('CaseDetailPage', () => {
       await screen.findByText('Счет №8');
       expect(read).toHaveBeenCalledTimes(2);
       expect(registry.mock.calls[0][2]?.signal?.aborted).toBe(true);
-      fireEvent.click(toggle());
+      await openRegistry();
       await screen.findByText(/Финансы этого дела недоступны/u);
       expectUnconfirmed();
       expect(panel().queryAllByRole('button')).toHaveLength(0);
       expect(panel().queryByText(/private reason/u)).toBeNull();
+    });
+
+    it('discards the open registry, summary and finance actions if Excel access is revoked before the download', async () => {
+      const company = { companyId: 7, companyName: 'Компания из реестра' };
+      vi.mocked(apiService.getCaseFinanceRegistry).mockReset().mockResolvedValueOnce({
+        caseId: 15, page: 1, pageSize: 20, total: 1, companies: [company], totals: [], limited: false, canExport: true,
+        items: [{ ...company, key: 'contract:8', kind: 'contract', documentId: 8, date: '2026-03-05', number: '008',
+          title: 'Договор из реестра', status: null, direction: null, amount: 8900, currency: 'RUB', paid: null, outstanding: null }],
+      });
+      const exportFile = vi.mocked(apiService.exportCaseFinanceRegistry).mockReset()
+        .mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments onCreatePayment={vi.fn()} />);
+      await screen.findByText('Счет №8');
+      await openRegistry();
+      await screen.findByText('Договор из реестра');
+      fireEvent.click(panel().getByRole('button', { name: 'Реестр в Excel' }));
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expect(exportFile).toHaveBeenCalledTimes(1);
+      expect(exportFile.mock.calls[0][0]).toBe(15);
+      expectUnconfirmed();
+      expect(panel().queryAllByRole('button')).toHaveLength(0);
+      expect(panel().queryByText(/Договор из реестра|Компания из реестра|private reason/u)).toBeNull();
     });
 
     it('filters before paging and exports every matching payment with the same calendar totals', async () => {

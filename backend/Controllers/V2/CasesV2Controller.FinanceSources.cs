@@ -117,7 +117,11 @@ public partial class CasesV2Controller
             if (!string.IsNullOrWhiteSpace(fact.LinkedInvoiceNumber)) title += $" по счёту №{fact.LinkedInvoiceNumber}";
             rows.Add(new FinanceRegistryRow($"operation:{fact.Id}", "operation", null, fact.CompanyId ?? 0,
                 FinanceDay(fact.Date), fact.PaymentOrderNumber, title, fact.IsAdvancePayment ? "Аванс" : "Проведено",
-                fact.Direction, fact.Amount, Currency: currency));
+                fact.Direction, fact.Amount, Currency: currency)
+            {
+                LinkedInvoiceId = fact.LinkedInvoiceId,
+                RelatedPaymentId = fact.RelatedPaymentId,
+            });
         }
         return limited;
     }

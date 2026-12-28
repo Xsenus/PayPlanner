@@ -168,6 +168,10 @@ public partial class CasesV2Controller
         public string? From { get; init; }
         public string? To { get; init; }
         public string Sort { get; init; } = "dateDesc";
+        public int? DifferenceCompanyId { get; init; }
+        public string? DifferenceDirection { get; init; }
+        public int DifferencePage { get; init; } = 1;
+        public int DifferencePageSize { get; init; } = 10;
     }
 
     public sealed record FinanceRegistryRow(
@@ -185,30 +189,117 @@ public partial class CasesV2Controller
         string Currency = "RUB")
     {
         public string CompanyName { get; init; } = "";
+        // Group by database relations only. Never return an unseen invoice ID to the browser or workbook.
+        [JsonIgnore] internal int? LinkedInvoiceId { get; init; }
+        [JsonIgnore] internal int? RelatedPaymentId { get; init; }
     }
 
     public sealed record FinanceRegistryCompany(int CompanyId, string CompanyName);
     public sealed record FinanceReconciliation(decimal Accrued, decimal Paid, decimal Outstanding, decimal Actual)
     {
         public decimal Difference => Paid - Actual;
+        public int DiscrepancyCount { get; init; }
     }
     public sealed record FinanceCompanyTotals(int CompanyId, string CompanyName,
         FinanceReconciliation Income, FinanceReconciliation Expense);
+    public sealed record FinanceRegistryDiscrepancy(string Key, int CompanyId, string CompanyName, string Direction,
+        string Label, decimal Paid, decimal Actual, IReadOnlyList<FinanceRegistryRow> Items)
+    {
+        public decimal Difference => Paid - Actual;
+    }
+    public sealed record FinanceDiscrepancyPage(int CompanyId, string Direction, int Page, int PageSize, int Total,
+        IReadOnlyList<FinanceRegistryDiscrepancy> Items);
     public sealed record FinanceRegistryPage(int CaseId, int Page, int PageSize, int Total, bool Limited,
         IReadOnlyList<FinanceRegistryCompany> Companies, IReadOnlyList<FinanceCompanyTotals> Totals,
-        IReadOnlyList<FinanceRegistryRow> Items);
+        IReadOnlyList<FinanceRegistryRow> Items)
+    {
+        public bool CanExport { get; init; }
+        public FinanceDiscrepancyPage? Discrepancies { get; init; }
+    }
+
+    private sealed record FinanceRegistrySelection(FinanceRegistryPage Registry,
+        IReadOnlyList<FinanceRegistryDiscrepancy> Differences);
 
     private async Task<ActionResult<FinanceRegistryPage>> ReadFinanceRegistryAsync(
         int id, FinanceRegistryQuery query, CancellationToken ct)
     {
+        var result = await SelectFinanceRegistryAsync(id, query, ct);
+        if (result.Result is not null) return result.Result;
+        var selection = result.Value!;
+        FinanceDiscrepancyPage? details = null;
+        if (query.DifferenceCompanyId is int company && query.DifferenceDirection is string direction)
+        {
+            var matches = selection.Differences
+                .Where(group => group.CompanyId == company && group.Direction == direction).ToArray();
+            var groups = matches.Skip((query.DifferencePage - 1) * query.DifferencePageSize)
+                .Take(query.DifferencePageSize).ToArray();
+            details = new(company, direction, query.DifferencePage, query.DifferencePageSize, matches.Length, groups);
+        }
+
+        return Ok(selection.Registry with
+        {
+            Items = selection.Registry.Items.Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToArray(),
+            Discrepancies = details,
+        });
+    }
+
+    private async Task<IActionResult> WriteFinanceRegistryAsync(int id, FinanceRegistryQuery query, CancellationToken ct)
+    {
+        var result = await SelectFinanceRegistryAsync(id, query, ct);
+        if (result.Result is not null) return result.Result;
+        var selection = result.Value!;
+        if (!selection.Registry.CanExport) return Forbid();
+
+        // Release the database snapshot before producing the file. The result disposes
+        // the private delete-on-close stream after successful response transmission.
+        var stream = CreateRegistryExportTempFile("xlsx");
+        try
+        {
+            WriteFinanceWorkbook(stream, id, query, selection.Registry, selection.Differences, ct);
+            await stream.FlushAsync(ct);
+            stream.Position = 0;
+            return File(stream, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                $"case-{id}-finance-registry.xlsx");
+        }
+        catch (InvalidDataException)
+        {
+            await stream.DisposeAsync();
+            return BadRequest("Превышен лимит Excel по числу строк или длине текста. Уточните период или фильтры.");
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task<ActionResult<FinanceRegistrySelection>> SelectFinanceRegistryAsync(
+        int id, FinanceRegistryQuery query, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.CompanyId < 0
             || query.Search?.Length > 100 || (long)(query.Page - 1) * query.PageSize > int.MaxValue
             || query.Kind is not (null or "invoice" or "accrual" or "payment" or "operation" or "contract" or "act" or "powerOfAttorney")
             || query.Sort is not ("dateAsc" or "dateDesc" or "amountAsc" or "amountDesc"))
             return BadRequest("Проверьте параметры реестра.");
+        if (query.DifferenceCompanyId < 0 || query.DifferenceCompanyId.HasValue != (query.DifferenceDirection is not null)
+            || query.DifferenceDirection is not (null or nameof(PaymentType.Income) or nameof(PaymentType.Expense))
+            || query.CompanyId.HasValue && query.DifferenceCompanyId.HasValue && query.CompanyId != query.DifferenceCompanyId
+            || query.DifferencePage < 1 || query.DifferencePageSize is < 1 or > 50
+            || (long)(query.DifferencePage - 1) * query.DifferencePageSize > int.MaxValue)
+            return BadRequest("Проверьте параметры детализации расхождений.");
         if (!TryFinanceDay(query.From, out var from) || !TryFinanceDay(query.To, out var to) || from > to)
             return BadRequest("Проверьте период реестра.");
 
+        Task<ActionResult<FinanceRegistrySelection>> Read() => LoadFinanceRegistryAsync(id, query, from, to, ct);
+        return _db.Database.CurrentTransaction is null && _db.Database.IsRelational()
+            ? await ReadRegistrySnapshotAsync(Read, ct)
+            : await Read();
+    }
+
+    private async Task<ActionResult<FinanceRegistrySelection>> LoadFinanceRegistryAsync(
+        int id, FinanceRegistryQuery query, DateOnly? from, DateOnly? to, CancellationToken ct)
+    {
         var source = await ReadCaseFinanceAsync(id, ct);
         if (source.Result is not null) return source.Result;
         var data = source.Value!;
@@ -236,12 +327,6 @@ public partial class CasesV2Controller
             .Select(row => row with { CompanyName = companyNames[row.CompanyId] })
             .Where(row => search.Length == 0 || MatchesRegistrySearch(row, search)).ToList();
 
-        // Documentary rows without balances (e.g. a power of attorney) do not
-        // establish that an unknown amount or a foreign currency is zero rubles.
-        var totals = selected.Where(row => row.Currency == "RUB" && (row.Paid.HasValue || row.Kind == "operation"))
-            .GroupBy(row => row.CompanyId).OrderBy(group => group.Key == 0).ThenBy(group => group.Key)
-            .Select(group => new FinanceCompanyTotals(group.Key, companyNames[group.Key],
-                Reconcile(group, nameof(PaymentType.Income)), Reconcile(group, nameof(PaymentType.Expense)))).ToArray();
         var sorted = query.Sort switch
         {
             "dateAsc" => selected.OrderBy(row => !row.Date.HasValue).ThenBy(row => row.Date),
@@ -249,9 +334,56 @@ public partial class CasesV2Controller
             "amountDesc" => selected.OrderByDescending(row => row.Amount),
             _ => selected.OrderByDescending(row => row.Date),
         };
-        var page = sorted.ThenBy(row => row.Key, StringComparer.Ordinal)
-            .Skip((query.Page - 1) * query.PageSize).Take(query.PageSize).ToArray();
-        return Ok(new FinanceRegistryPage(id, query.Page, query.PageSize, selected.Count, limited, companies, totals, page));
+        var items = sorted.ThenBy(row => row.Key, StringComparer.Ordinal).ToArray();
+        var differences = new List<FinanceRegistryDiscrepancy>();
+        var totals = new List<FinanceCompanyTotals>();
+        foreach (var group in items.Where(row => row.Currency == "RUB" && (row.Paid.HasValue || row.Kind == "operation"))
+            .GroupBy(row => row.CompanyId).OrderBy(group => group.Key == 0).ThenBy(group => group.Key))
+        {
+            ct.ThrowIfCancellationRequested();
+            totals.Add(new(group.Key, companyNames[group.Key],
+                Reconcile(group, nameof(PaymentType.Income), differences),
+                Reconcile(group, nameof(PaymentType.Expense), differences)));
+        }
+
+        var registry = new FinanceRegistryPage(id, query.Page, query.PageSize, items.Length, limited, companies, totals, items)
+        {
+            CanExport = await CanExportFinanceRegistryAsync(data.Access, items, ct),
+        };
+        return new FinanceRegistrySelection(registry, differences);
+    }
+
+    private async Task<bool> CanExportFinanceRegistryAsync(BankStatementImportAccessContext access,
+        IReadOnlyList<FinanceRegistryRow> items, CancellationToken ct)
+    {
+        if (access.Visibility.IsAdmin) return true;
+        if (access.Section.Permission?.CanExport != true || (await ResolveCasesAccessAsync(ct))?.Permission?.CanExport != true)
+            return false;
+
+        // Never silently drop non-exportable rows: that would change the totals.
+        // Check all sections represented across the selection, including later pages.
+        var sections = new HashSet<string>();
+        foreach (var item in items)
+        {
+            switch (item.Kind)
+            {
+                case "invoice":
+                case "operation" when item.LinkedInvoiceId.HasValue:
+                    sections.Add(RolePermissionCatalog.Accounts);
+                    break;
+                case "contract": sections.Add(RolePermissionCatalog.Contracts); break;
+                case "act": sections.Add(RolePermissionCatalog.Acts); break;
+                case "powerOfAttorney": sections.Add(RolePermissionCatalog.Clients); break;
+            }
+        }
+        if (sections.Count == 0) return true;
+        var required = sections.ToArray();
+        var grants = await _db.Users.AsNoTracking().Where(user => user.Id == access.Visibility.UserId
+                && user.IsActive && user.IsApproved && user.Role != null)
+            .SelectMany(user => user.Role!.Permissions)
+            .Where(grant => required.Contains(grant.Section) && grant.CanView && grant.CanExport)
+            .Select(grant => grant.Section).Distinct().CountAsync(ct);
+        return grants == required.Length;
     }
 
     private static bool AddRegistryDocuments(List<FinanceRegistryRow> rows, CaseFinanceSnapshot data,
@@ -305,27 +437,52 @@ public partial class CasesV2Controller
                 };
             rows.Add(new($"{kind}:{payment.Id}", kind, payment.Id, payment.SellerCompanyId ?? 0,
                 FinanceDay(date), number, RegistryTitle(payment.Description, label), status, payment.Type.ToString(),
-                balance?.Amount ?? payment.Amount, balance?.PaidAmount, balance?.OutstandingAmount));
+                balance?.Amount ?? payment.Amount, balance?.PaidAmount, balance?.OutstandingAmount)
+            {
+                LinkedInvoiceId = payment.InvoiceId,
+                RelatedPaymentId = payment.Id,
+            });
         }
         return limited;
     }
 
-    private static FinanceReconciliation Reconcile(IEnumerable<FinanceRegistryRow> rows, string direction)
+    private static FinanceReconciliation Reconcile(IEnumerable<FinanceRegistryRow> rows, string direction,
+        List<FinanceRegistryDiscrepancy> differences)
     {
-        decimal accrued = 0, paid = 0, outstanding = 0, actual = 0;
-        foreach (var row in rows)
+        var side = rows.Where(row => row.Direction == direction).ToArray();
+        // An invoice can have multiple instalments and multiple receipts. Aggregate
+        // each side once. Never pair two entries by number, date or matching amount.
+        var groups = side.GroupBy(row => (row.LinkedInvoiceId, PaymentId: row.LinkedInvoiceId.HasValue ? null : row.RelatedPaymentId));
+        var mismatches = new List<FinanceRegistryDiscrepancy>();
+        decimal paid = 0, actual = 0;
+        foreach (var group in groups)
         {
-            if (row.Direction != direction) continue;
-            if (row.Amount is not decimal amount) continue;
-            if (row.Kind == "operation") actual += amount;
-            else if (row.Paid is decimal settled && row.Outstanding is decimal remaining)
+            var settled = group.Sum(row => row.Paid ?? 0);
+            var booked = group.Where(row => row.Kind == "operation").Sum(row => row.Amount ?? 0);
+            paid += settled;
+            actual += booked;
+            if (settled == booked) continue;
+            var document = group.FirstOrDefault(row => row.Kind != "operation") ?? group.First();
+            var label = document.Kind switch
             {
-                accrued += amount;
-                paid += settled;
-                outstanding += remaining;
-            }
+                "invoice" => "Счёт",
+                "accrual" => "Начисление",
+                "operation" => "Операция",
+                _ => "Платёж",
+            };
+            if (!string.IsNullOrWhiteSpace(document.Number)) label += $" №{document.Number}";
+            else if (document.DocumentId.HasValue) label += $" #{document.DocumentId}";
+            else label = document.Title;
+            mismatches.Add(new(document.Key, document.CompanyId, document.CompanyName, direction,
+                label, settled, booked, group.ToArray()));
         }
-        return new(accrued, paid, outstanding, actual);
+        differences.AddRange(mismatches.OrderByDescending(item => Math.Abs(item.Difference))
+            .ThenBy(item => item.Key, StringComparer.Ordinal));
+        return new(side.Where(row => row.Paid.HasValue).Sum(row => row.Amount ?? 0), paid,
+            side.Sum(row => row.Outstanding ?? 0), actual)
+        {
+            DiscrepancyCount = mismatches.Count,
+        };
     }
 
     private static DateOnly? FinanceDay(DateTime date) => date == default ? null : DateOnly.FromDateTime(date);

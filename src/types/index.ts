@@ -1509,6 +1509,10 @@ export interface CaseFinanceRegistryQuery {
   companyId?: number;
   kind?: CaseFinanceRegistryKind;
   sort?: 'dateDesc' | 'dateAsc' | 'amountDesc' | 'amountAsc';
+  differenceCompanyId?: number;
+  differenceDirection?: 'Income' | 'Expense';
+  differencePage?: number;
+  differencePageSize?: number;
 }
 
 export interface CaseFinanceRegistryCompany {
@@ -1522,6 +1526,7 @@ export interface CaseFinanceReconciliation {
   outstanding: number;
   actual: number;
   difference: number;
+  discrepancyCount?: number;
 }
 
 export interface CaseFinanceCompanyTotals extends CaseFinanceRegistryCompany {
@@ -1544,12 +1549,33 @@ export interface CaseFinanceRegistryRow extends CaseFinanceRegistryCompany {
   outstanding: number | null;
 }
 
+export interface CaseFinanceDiscrepancy extends CaseFinanceRegistryCompany {
+  key: string;
+  direction: 'Income' | 'Expense';
+  label: string;
+  paid: number;
+  actual: number;
+  difference: number;
+  items: CaseFinanceRegistryRow[];
+}
+
+export interface CaseFinanceDiscrepancyPage {
+  companyId: number;
+  direction: 'Income' | 'Expense';
+  page: number;
+  pageSize: number;
+  total: number;
+  items: CaseFinanceDiscrepancy[];
+}
+
 export interface CaseFinanceRegistryPage {
   caseId: number;
   page: number;
   pageSize: number;
   total: number;
   limited: boolean;
+  canExport?: boolean;
+  discrepancies?: CaseFinanceDiscrepancyPage;
   companies: CaseFinanceRegistryCompany[];
   totals: CaseFinanceCompanyTotals[];
   items: CaseFinanceRegistryRow[];

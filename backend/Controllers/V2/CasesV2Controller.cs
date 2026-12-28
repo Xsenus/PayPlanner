@@ -4690,6 +4690,15 @@ public partial class CasesV2Controller : ControllerBase
         int id, [FromQuery] FinanceRegistryQuery query, CancellationToken ct = default)
         => ReadFinanceRegistryAsync(id, query, ct);
 
+    /// <summary>
+    /// Выгружает все строки выбранного реестра, сверку и расхождения по компаниям.
+    /// </summary>
+    [HttpGet("{id:int}/finance/registry/export.xlsx")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<IActionResult> ExportFinanceRegistryExcel(
+        int id, [FromQuery] FinanceRegistryQuery query, CancellationToken ct = default)
+        => WriteFinanceRegistryAsync(id, query, ct);
+
     [HttpGet("{id:int}/documents")]
     public async Task<ActionResult<IReadOnlyList<ClientCaseDocumentDto>>> GetDocuments(int id, CancellationToken ct)
     {

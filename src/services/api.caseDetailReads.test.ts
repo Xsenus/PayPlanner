@@ -41,6 +41,62 @@ describe('court link transport', () => {
 });
 
 describe('case detail read transport', () => {
+  const registryQuery = {
+    page: 5, pageSize: 10, companyId: 0, search: ' Счёт №1 &page=2 ', from: '2026-03-05', to: '2026-03-08',
+    kind: 'payment', sort: 'amountDesc', differenceCompanyId: 0, differenceDirection: 'Expense', differencePage: 2, differencePageSize: 10,
+  } as const;
+  const xlsx = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+  it('uses the same filters for the registry and Excel without limiting the workbook to open pages or one discrepancy', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(
+      new Response(new Uint8Array([0x50, 0x4b, 3, 4, 0]), { headers: { 'content-type': xlsx } }));
+    vi.stubGlobal('fetch', fetch);
+    const { signal } = new AbortController();
+    await apiService.getCaseFinanceRegistry(15, registryQuery, { signal });
+    const blob = await apiService.exportCaseFinanceRegistry(15, registryQuery, { signal });
+    expect(blob.size).toBe(5);
+    expect(blob.type).toBe(xlsx);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [page, file] = fetch.mock.calls.map(([url, init]) => {
+      expect(init).toMatchObject({ signal, cache: 'no-store' });
+      return new URL(String(url), 'https://example.test');
+    });
+    expect(Object.fromEntries(page.searchParams)).toMatchObject({
+      page: '5', pageSize: '10', differenceCompanyId: '0', differenceDirection: 'Expense', differencePage: '2', differencePageSize: '10',
+    });
+    expect(file.pathname).toBe('/api/v2/cases/15/finance/registry/export.xlsx');
+    expect(Object.fromEntries(file.searchParams)).toEqual({
+      companyId: '0', search: 'Счёт №1 &page=2', from: '2026-03-05', to: '2026-03-08', kind: 'payment', sort: 'amountDesc',
+    });
+    expect(new Headers(fetch.mock.calls[1][1]?.headers).get('accept')).toBe(xlsx);
+  });
+
+  it.each([403, 404, 503])('preserves HTTP %s when finance export is refused', async status => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status })));
+    await expect(apiService.exportCaseFinanceRegistry(15, registryQuery)).rejects.toMatchObject({ status });
+  });
+
+  it('rejects cancelled, foreign-session and non-workbook responses before delivering financial data', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(new Response('html', { headers: { 'content-type': xlsx } }))
+      .mockImplementationOnce(async () => {
+        session.replace('actor');
+        return new Response(new Uint8Array([0x50, 0x4b, 3, 4]), { headers: { 'content-type': xlsx } });
+      });
+    vi.stubGlobal('fetch', fetch);
+    const download = () => apiService.exportCaseFinanceRegistry(15, registryQuery);
+    await expect(apiService.exportCaseFinanceRegistry(15, registryQuery, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(download()).rejects.toThrow('Вместо книги Excel');
+    await expect(download()).rejects.toThrow('повреждён');
+    await expect(download()).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('escapes finance registry search without changing the selected company or dates', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
     vi.stubGlobal('fetch', fetch);
