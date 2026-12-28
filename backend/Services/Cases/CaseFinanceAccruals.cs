@@ -3,6 +3,7 @@ using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Responses;
+using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services.Cases;
@@ -17,6 +18,36 @@ internal sealed record CaseFinancePayment(Payment Source, decimal Amount, decima
 internal sealed class CaseFinanceAccruals(
     IReadOnlyDictionary<int, PostedInvoiceAccrualReversal> reversals, ILookup<int, Payment> invoicePayments)
 {
+    public static IQueryable<Payment> ScopeCompanies(PaymentContext db, IQueryable<Payment> query, int[] allowedCompanyIds)
+    {
+        // A legacy payment without a seller may still belong to an invoice whose
+        // header names a company. The missing child seller must not widen access.
+        var headers = db.Payments.AsNoTracking().Where(p => p.DocumentKind == DocumentKind.Invoice);
+        var allowed = BankStatementImportAccess.ScopePaymentCompanies(db, headers, allowedCompanyIds);
+        return BankStatementImportAccess.ScopePaymentCompanies(db, query, allowedCompanyIds)
+            .Where(p => p.InvoiceId == null || !headers.Any(header => header.InvoiceId == p.InvoiceId
+                && !allowed.Any(visible => visible.Id == header.Id)));
+    }
+
+    public static IQueryable<Payment> ScopeSummaryPayments(PaymentContext db, DataVisibilityAccess visibility, int[] allowedCompanyIds)
+    {
+        var visible = db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility);
+        var scoped = ScopeCompanies(db, visible, allowedCompanyIds);
+        if (visibility.SeesAll) return scoped.ApplyUnambiguousInvoiceLinks();
+
+        // A hidden payment for another client must not remove the viewer's own
+        // invoice from the case total. Count only the standalone header here.
+        // Never join a conflicting schedule, seller, branch or second header.
+        var consistent = db.Payments.AsNoTracking().ApplyUnambiguousInvoiceLinks();
+        return scoped.Where(payment => payment.InvoiceId == null || consistent.Any(row => row.Id == payment.Id)
+            || (payment.DocumentKind == DocumentKind.Invoice && payment.Invoice != null
+                && !payment.Invoice.Payments.Any(other => other.Id != payment.Id
+                    && (other.DocumentKind == DocumentKind.Invoice
+                        || (other.SellerCompanyId.HasValue && other.SellerCompanyId != payment.SellerCompanyId)
+                        || (other.SellerBranchId.HasValue && other.SellerBranchId != payment.SellerBranchId)
+                        || visible.Any(row => row.Id == other.Id)))));
+    }
+
     public static IQueryable<Payment> IncludeCaseAccrualSources(PaymentContext db, IQueryable<Payment> query)
     {
         var reversedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(db);
@@ -25,7 +56,8 @@ internal sealed class CaseFinanceAccruals(
     }
 
     public static async Task<CaseFinanceAccruals> ReadAsync(PaymentContext db, IReadOnlyCollection<Payment> payments,
-        DataVisibilityAccess visibility, CancellationToken ct, DataVisibilityAccess? additionalVisibility = null)
+        DataVisibilityAccess visibility, CancellationToken ct, DataVisibilityAccess? additionalVisibility = null,
+        int[]? allowedCompanyIds = null)
     {
         var reversals = await PostedInvoiceAccrualReversal.ReadByInvoiceAsync(db,
             payments.Where(payment => payment.InvoiceId.HasValue).Select(payment => payment.InvoiceId!.Value), ct);
@@ -34,6 +66,8 @@ internal sealed class CaseFinanceAccruals(
 
         var invoiceIds = reversals.Keys.ToArray();
         var paymentQuery = db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility).ApplyUnambiguousInvoiceLinks();
+        if (allowedCompanyIds is not null)
+            paymentQuery = ScopeCompanies(db, paymentQuery, allowedCompanyIds);
         if (additionalVisibility is not null)
             paymentQuery = paymentQuery.ApplyPaymentVisibility(additionalVisibility);
         var authorizedPayments = await paymentQuery
@@ -97,7 +131,10 @@ internal sealed class CaseFinanceAccruals(
             else if (payment.Status != PaymentStatus.Cancelled)
                 ordinary.Add(payment);
         }
-        return InvoiceManagedPaymentRules.FilterVisiblePayments(ordinary).Concat(posted).ToArray();
+        // A canonical invoice and its instalments share an ID even if an old
+        // instalment has no seller. Only legacy numbers need a seller scope.
+        return ordinary.GroupBy(payment => payment.InvoiceId is > 0 ? null : payment.SellerCompanyId)
+            .SelectMany(group => InvoiceManagedPaymentRules.FilterVisiblePayments(group)).Concat(posted).ToArray();
     }
 
     public (IReadOnlyList<CaseFinancePayment> Payments, decimal IncomeReduction) Project(IEnumerable<Payment> candidates)

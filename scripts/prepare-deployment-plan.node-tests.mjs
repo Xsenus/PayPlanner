@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
 import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
-  release1000InstalledRevision, release1001InstalledRevision,
+  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -49,6 +49,15 @@ test('manual transfer never activates implicitly or accepts a substituted invent
   }
   assert.throws(() => checkInstalled(current, { ...history, archiveReferences: [history.archiveReferences[0], current.stoppedArchive] }),
     /Rollback archive must be independent/);
+
+  const installed1002 = { ...operator, expectedPreviousRevision: release1002InstalledRevision,
+    stoppedArchive: { ...operator.stoppedArchive, sha256: '9228290a4311bf8d7fa1b27ad4697d77c8b94904f08d21ba4f549c45e41984e1' } };
+  const check1002 = op => validateManualTransfer(op, history, revision, release1002InstalledRevision);
+  assert.throws(() => check1002(installed1002), /7b9dddf2/);
+  for (const sha256 of ['d'.repeat(64), '4b95ff2fa330387a0aa641eac44cbce82804ea21333354b3769b928f79f9dc2a']) {
+    assert.throws(() => check1002({ ...installed1002, stoppedArchive: { ...installed1002.stoppedArchive, sha256 } }),
+      /Wrong 1\.14\.1002 rollback archive/);
+  }
 });
 test('admits only the replayed unified migration sources and catalog', () => {
   const root = resolve('.');
@@ -863,6 +872,56 @@ test('1.14.996 to 1.14.1000 requires the three measured migrations, their source
     copyFileSync(resolve(file), join(input.root, file));
   }
   assert.equal(createPlan(input).plan.expectedMigration, correctionMigrations);
+});
+
+test('1.14.1007 keeps the 1.14.1002 schema and catalog and qualifies exactly five releases', t => {
+  const file = 'scripts/deployment-baseline-1.14.1002-installed.json';
+  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1001-installed.json')));
+  const oldCatalog = catalogStartingAt('2026-12-28-payplanner-invoice-case-and-workflows');
+  const through1006 = catalogStartingAt('2026-12-27-case-finance-workbook');
+  const current = catalogStartingAt('2026-12-28-payplanner-task-links-and-service-acts');
+  const input = fixture(t, false, false, current);
+  input.operator.expectedPreviousRevision = release1002InstalledRevision;
+  const target = join(input.root, file);
+  copyFileSync(resolve(file), target);
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, 'f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3');
+  assert.equal(plan.expectedPreviousApiSha256, '577d1e8d4ffc31e6e08d160fd8ff350a6c9f3722794589a6536bfc5596bc724c');
+  assert.equal(plan.expectedPreviousMigrationsSha256, '516c7d7005c6b7613f470ddf57532f001000815003619f04b4e7e1037941ae5b');
+  assert.equal(plan.expectedMigration, null);
+  assert.equal(sha256(oldCatalog), previous.expectedReleaseCatalogSha256);
+  assert.equal(sha256(through1006), 'e97e5e520fdc5be1fdc4d4792b92bab6a5625ab415eaca9bc2e2d3fb467600bd');
+  assert.equal(sha256(current), plan.expectedReleaseCatalogSha256);
+  assert.deepEqual(plan.expectedBaselineMigrationRows, previous.expectedBaselineMigrationRows);
+  assert.deepEqual(plan.expectedBaselineMigrations, previous.expectedBaselineMigrations);
+  assert.equal(plan.expectedBaselineMigrationIdsSha256, previous.expectedBaselineMigrationIdsSha256);
+  assert.deepEqual(plan.expectedProtectedTables, previous.expectedProtectedTables);
+  assert.deepEqual(plan.expectedAddedProtectedTables, []);
+  assert.deepEqual(plan.expectedReleaseSeeds.map(seed => seed.version),
+    ['1.14.1007', '1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003']);
+  assert.deepEqual(JSON.parse(through1006), [...plan.expectedReleaseSeeds.slice(1), ...JSON.parse(oldCatalog)]);
+  assert.deepEqual(JSON.parse(current), [...plan.expectedReleaseSeeds, ...JSON.parse(oldCatalog)]);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, plan.expectedReleaseSeeds);
+
+  const stale = fixture(t, false, false, through1006);
+  stale.operator.expectedPreviousRevision = release1002InstalledRevision;
+  copyFileSync(resolve(file), join(stale.root, file));
+  assert.throws(() => createPlan(stale), /Review all release catalog changes/);
+  const baseline = JSON.parse(readFileSync(target));
+  for (const mutate of [
+    value => { value.expectedReleaseSeeds.shift(); },
+    value => { value.expectedReleaseSeeds.reverse(); },
+    value => { value.expectedReleaseSeeds[0].items[0].text = 'Unreviewed release item'; },
+    value => { value.expectedMigration = 'unreviewed'; },
+    value => { value.expectedBaselineMigrationRows.at(-1).ProductVersion = 'unreviewed'; },
+    value => { value.expectedPreviousApiSha256 = previous.expectedPreviousApiSha256; },
+    value => { value.expectedPreviousMigrationsSha256 = previous.expectedPreviousMigrationsSha256; },
+  ]) {
+    const changed = structuredClone(baseline);
+    mutate(changed);
+    writeFileSync(target, JSON.stringify(changed));
+    assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/);
+  }
 });
 
 test('1.14.1001 preserves all three installed corrections and appends only the contractor payment release', () => {

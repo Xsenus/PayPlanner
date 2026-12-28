@@ -1,5 +1,4 @@
 using PayPlanner.Api.Models;
-using PayPlanner.Api.Services;
 
 namespace PayPlanner.Api.Controllers.V2;
 
@@ -9,7 +8,7 @@ public partial class CasesV2Controller
         Func<RegistryReportTotals, decimal>? Total = null);
 
     private static IReadOnlyList<RegistryPrintColumn>? ResolveRegistryPrintColumns(string[]? keys,
-        DataVisibilityAccess? paymentsVisibility, bool includeContracts)
+        RegistryFinanceAccess finance, bool includeContracts)
     {
         if (keys is not { Length: > 0 }) return null;
 
@@ -41,15 +40,15 @@ public partial class CasesV2Controller
                 "progress" => new RegistryPrintColumn("Прогресс", (item, _) => FormatTaskSummaryValue(item, item.TaskProgressPercent, percent: true)),
                 "activity" => new RegistryPrintColumn("Автоконтроль", (item, zone) => item.InactivityRemindersEnabled
                     ? FormatRuDateTime(item.NextInactivityControlAt, zone) : item.InactivityRemindersDisabledReason),
-                "feeAmount" when paymentsVisibility is not null => new RegistryPrintColumn("Гонорар",
+                "feeAmount" when finance != RegistryFinanceAccess.None => new RegistryPrintColumn("Гонорар",
                     (item, _) => FormatMoney(item.FeeAmount), totals => totals.Fee),
-                "incomeTotal" when paymentsVisibility is not null => new RegistryPrintColumn(
-                    paymentsVisibility.SeesAll ? "Счета" : "Счета (доступные)", (item, _) => FormatMoney(item.IncomeTotal), totals => totals.Billed),
-                "incomePaid" when paymentsVisibility is not null => new RegistryPrintColumn(
-                    paymentsVisibility.SeesAll ? "Оплачено" : "Оплачено (доступные платежи)",
+                "incomeTotal" when finance != RegistryFinanceAccess.None => new RegistryPrintColumn(
+                    finance == RegistryFinanceAccess.Complete ? "Счета" : "Счета (доступные)", (item, _) => FormatMoney(item.IncomeTotal), totals => totals.Billed),
+                "incomePaid" when finance != RegistryFinanceAccess.None => new RegistryPrintColumn(
+                    finance == RegistryFinanceAccess.Complete ? "Оплачено" : "Оплачено (доступные платежи)",
                     (item, _) => FormatMoney(item.IncomePaid), totals => totals.Paid),
-                "incomeOutstanding" when paymentsVisibility is not null => new RegistryPrintColumn(
-                    paymentsVisibility.SeesAll ? "Долг" : "Долг (расчёт по доступным платежам)",
+                "incomeOutstanding" when finance != RegistryFinanceAccess.None => new RegistryPrintColumn(
+                    finance == RegistryFinanceAccess.Complete ? "Долг" : "Долг (расчёт по доступным платежам)",
                     (item, _) => FormatMoney(item.IncomeOutstanding), totals => totals.Debt),
                 _ => null,
             };

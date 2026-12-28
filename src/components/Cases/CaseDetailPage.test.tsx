@@ -1,3 +1,4 @@
+import * as csv from '../../utils/csv';
 import * as uploadStatusPanel from './CaseDocumentUploadStatusPanel';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -171,6 +172,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     closeCaseProceduralDeadline: vi.fn(),
     getCaseTimeline: vi.fn(),
     getCaseFinance: vi.fn(),
+    getCaseFinanceRegistry: vi.fn(),
+    exportCaseFinanceRegistry: vi.fn(),
     getCourtRecoveries: vi.fn(),
     setCourtRecoveryPayment: vi.fn(),
     removeCourtRecoveryPayment: vi.fn(),
@@ -2157,6 +2160,7 @@ describe('CaseDetailPage', () => {
     vi.mocked(apiService.getCaseFinance).mockReset();
     vi.mocked(apiService.getCaseFinance).mockResolvedValue({
       caseId: 15,
+      canExportPayments: true,
       caseTitle: 'ЗЕМЦОВ - банкротство',
       ownerName: 'Земцов Виктор Александрович',
       totals: {
@@ -4683,6 +4687,336 @@ describe('CaseDetailPage', () => {
     };
     beforeEach(() => {
       window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+    });
+
+    const openRegistry = async () => {
+      fireEvent.click(panel().getByRole('button', { name: 'Реестр и сверка' }));
+      // React.lazy starts a separate module request on the first click.
+      await act(async () => { await vi.dynamicImportSettled(); });
+    };
+
+    it('loads the registry only when requested, refreshes the summary on return and discards both views on denial', async () => {
+      const registry = vi.mocked(apiService.getCaseFinanceRegistry).mockReset();
+      registry.mockResolvedValueOnce({
+        caseId: 15, page: 1, pageSize: 20, total: 0, items: [], companies: [], totals: [], limited: false,
+      }).mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments onCreatePayment={vi.fn()} />);
+      await screen.findByText('Счет №8');
+      expect(registry).not.toHaveBeenCalled();
+      await openRegistry();
+      await screen.findByRole('region', { name: 'Записи реестра' });
+      expect(registry).toHaveBeenCalledTimes(1);
+      expect(registry.mock.calls[0][0]).toBe(15);
+      expect(panel().queryByRole('button', { name: 'Платежи в CSV' })).toBeNull();
+      expect(panel().queryByText('Счет №8')).toBeNull();
+      fireEvent.click(panel().getByRole('button', { name: 'Сводка и календарь' }));
+      await screen.findByText('Счет №8');
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(registry.mock.calls[0][2]?.signal?.aborted).toBe(true);
+      await openRegistry();
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(panel().queryAllByRole('button')).toHaveLength(0);
+      expect(panel().queryByText(/private reason/u)).toBeNull();
+    });
+
+    it('discards the open registry, summary and finance actions if Excel access is revoked before the download', async () => {
+      const company = { companyId: 7, companyName: 'Компания из реестра' };
+      vi.mocked(apiService.getCaseFinanceRegistry).mockReset().mockResolvedValueOnce({
+        caseId: 15, page: 1, pageSize: 20, total: 1, companies: [company], totals: [], limited: false, canExport: true,
+        items: [{ ...company, key: 'contract:8', kind: 'contract', documentId: 8, date: '2026-03-05', number: '008',
+          title: 'Договор из реестра', status: null, direction: null, amount: 8900, currency: 'RUB', paid: null, outstanding: null }],
+      });
+      const exportFile = vi.mocked(apiService.exportCaseFinanceRegistry).mockReset()
+        .mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments onCreatePayment={vi.fn()} />);
+      await screen.findByText('Счет №8');
+      await openRegistry();
+      await screen.findByText('Договор из реестра');
+      fireEvent.click(panel().getByRole('button', { name: 'Реестр в Excel' }));
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expect(exportFile).toHaveBeenCalledTimes(1);
+      expect(exportFile.mock.calls[0][0]).toBe(15);
+      expectUnconfirmed();
+      expect(panel().queryAllByRole('button')).toHaveLength(0);
+      expect(panel().queryByText(/Договор из реестра|Компания из реестра|private reason/u)).toBeNull();
+    });
+
+    it('filters before paging and exports every matching payment with the same calendar totals', async () => {
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const detail = await read(15);
+      const payments = Array.from({ length: 15 }, (_, i) => ({
+        ...detail.payments[0], id: i + 1, description: i === 0 ? 'Первый платеж' : `Расчёт №${i + 1}`,
+        plannedDate: i === 1 ? '2026-04-30' : '2026-05-01T00:00:00+07:00',
+        amount: 100, paidAmount: 25, outstandingAmount: 75, status: i === 2 ? 'Overdue' : 'Pending', paidDate: null,
+      }));
+      read.mockClear().mockResolvedValue({
+        ...detail, payments, hasCompletePaymentVisibility: false,
+        calendar: { ...detail.calendar!, paymentCount: 15, plannedCount: 14, overdueCount: 1, paidCount: 0,
+          planTotal: 1500, paidTotal: 375, outstandingTotal: 1125, overdueTotal: 75, nextPaymentDate: '2026-04-30' },
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const pages = () => within(panel().getByRole('navigation', { name: 'Страницы платежей' }));
+      const search = await screen.findByRole('searchbox', { name: 'Поиск по финансам' });
+      const exportButton = panel().getByRole('button', { name: 'Платежи в CSV' });
+      const changeDate = (name: string, value: string) => fireEvent.change(panel().getByLabelText(name), { target: { value } });
+      fireEvent.click(pages().getByRole('button', { name: 'Вперёд' }));
+      fireEvent.change(search, { target: { value: ' РАСЧЕТ ' } });
+      expect(pages().getByRole('button', { name: 'Назад' }).hasAttribute('disabled')).toBe(true);
+      expect(panel().queryByText('Первый платеж')).toBeNull();
+      changeDate('Период с', '2026-05-01');
+      changeDate('Период по', '2026-05-01');
+      expect(panel().getByText('Договоров 0 · Счетов 0 · Платежей 13')).toBeTruthy();
+      expect(panel().getByText('Нет счетов по выбранным условиям.')).toBeTruthy();
+      expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
+      expect(panel().getByText(/115\s*000/u)).toBeTruthy();
+      expect(panel().getByText(/май 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/апрель 2026/u)).toBeNull();
+      const stat = (name: string) => panel().getByText(name).nextElementSibling?.textContent;
+      expect(stat('План оплат')).toMatch(/1\s*300/u);
+      expect(stat('Остаток')).toContain('975');
+      expect(stat('Просрочка')).toContain('75');
+      expect(stat('Следующая дата')).toBe('01.05.2026');
+      fireEvent.click(pages().getByRole('button', { name: 'Вперёд' }));
+      await act(async () => { fireEvent.click(exportButton); });
+      expect(download).toHaveBeenCalledOnce();
+      const [filename, body] = download.mock.calls[0];
+      expect(filename).toBe('case-15-payments.csv');
+      expect(body.split('\r\n').slice(1).map(row => row.split(';')[6])).toEqual(payments.slice(2).map(row => `"${row.description}"`));
+      changeDate('Период с', '2026-05-02');
+      expect(panel().getByRole('alert').textContent).toMatch(/позже/u);
+      expect(panel().queryAllByRole('link')).toHaveLength(0);
+      expect(exportButton.hasAttribute('disabled')).toBe(true);
+      await act(async () => { fireEvent.click(exportButton); });
+      expect(download).toHaveBeenCalledOnce();
+      fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
+      expect(panel().getByText('Счет №8')).toBeTruthy();
+      expect(panel().getByText('Договор №1-2026')).toBeTruthy();
+      expect(stat('План оплат')).toMatch(/1\s*500/u);
+      expect(pages().getByRole('button', { name: 'Назад' }).hasAttribute('disabled')).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2); // Initial load and the pre-download permission check.
+    });
+
+    it('disables empty downloads and rejects a cached control after a new login or revoked export right', async () => {
+      const session = documentCopyTestSession();
+      onTestFinished(() => session.restore());
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const props = { caseId: 15, onBack: vi.fn() };
+      const { rerender } = render(<CaseDetailPage {...props} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      const search = panel().getByRole('searchbox');
+      fireEvent.change(search, { target: { value: 'Банкротство' } });
+      expect(panel().getByText('Договор №1-2026')).toBeTruthy();
+      expect(panel().getByText('Нет платежей по выбранным условиям.')).toBeTruthy();
+      expect(button.hasAttribute('disabled')).toBe(true);
+      fireEvent.change(search, { target: { value: 'касса' } });
+      expect(button.hasAttribute('disabled')).toBe(false);
+      session.replace();
+      await act(async () => { fireEvent.click(button); });
+      rerender(<CaseDetailPage {...props} />);
+      await screen.findByText('Счет №8');
+      expect(panel().queryByRole('button', { name: 'Платежи в CSV' })).toBeNull();
+      await act(async () => { fireEvent.click(button); });
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('requires narrowing over 5000 rows and allows the exact limit without hiding any matching row', async () => {
+      const detail = await read(15);
+      // Put the large month on the second calendar page.
+      const payments = Array.from({ length: 5001 }, (_, index) => ({
+        ...detail.payments[0], id: index + 1, plannedDate: `2026-0${Math.min(9, index + 1)}-01`,
+        description: index === 5000 ? 'Последний' : 'Взнос',
+      }));
+      read.mockClear().mockResolvedValue({ ...detail, calendar: null, payments });
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      expect(panel().getByText(/не более 5 000 платежей/u)).toBeTruthy();
+      expect(button.hasAttribute('disabled')).toBe(true);
+      fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'взнос' } });
+      expect(panel().queryByText(/не более 5 000 платежей/u)).toBeNull();
+      await act(async () => { fireEvent.click(button); });
+      expect(download.mock.calls[0][1].split('\r\n')).toHaveLength(5001); // Header plus 5000 payments.
+      expect(download.mock.calls[0][1]).not.toContain('Последний');
+    });
+
+    it('allows retry after a failed CSV download without exposing the exception', async () => {
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementationOnce(() => {
+        throw new Error('private object URL');
+      }).mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      await act(async () => { fireEvent.click(button); });
+      expect(panel().getByRole('alert').textContent).toContain('Не удалось скачать');
+      expect(panel().queryByText(/private object URL/u)).toBeNull();
+      await act(async () => { fireEvent.click(button); });
+      expect(download).toHaveBeenCalledTimes(2);
+      expect(panel().queryByRole('alert')).toBeNull();
+    });
+
+    it('requires an explicit server grant and removes the CSV action when the grant is revoked', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const props = { caseId: 15, onBack: vi.fn(), canExportPayments: true };
+      const csvAction = () => panel().queryByRole('button', { name: 'Платежи в CSV' });
+      read.mockResolvedValueOnce({ ...detail, canExportPayments: undefined });
+      const first = render(<CaseDetailPage {...props} />);
+      await screen.findByText('Счет №8');
+      expect(csvAction()).toBeNull();
+      first.unmount();
+      render(<CaseDetailPage {...props} />);
+      await screen.findByText('Счет №8');
+      read.mockResolvedValueOnce({ ...detail, canExportPayments: false });
+      fireEvent.click(csvAction()!);
+      await screen.findByText(/Выгрузка больше недоступна/u);
+      expect(csvAction()).toBeNull();
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('refreshes changed payment rows and rechecks them before allowing a second CSV click', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      read.mockResolvedValue({ ...detail, payments: detail.payments.map(row => ({ ...row, description: 'Новый платёж' })) });
+      fireEvent.click(button);
+      await screen.findByText(/Список обновился/u);
+      expect(download).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(button); });
+      expect(download).toHaveBeenCalledOnce();
+      expect(download.mock.calls[0][1]).toContain('Новый платёж');
+    });
+
+    it('cancels a pending CSV on filter change and clears the summary on access denial', async () => {
+      const detail = await read(15);
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+      let finish!: (value: typeof detail) => void;
+      read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(button);
+      const pending = read.mock.calls.at(-1)?.[1]?.signal;
+      fireEvent.change(panel().getByRole('searchbox'), { target: { value: 'касса' } });
+      expect(pending?.aborted).toBe(true);
+      await act(async () => { finish(detail); });
+      read.mockRejectedValueOnce(new ApiHttpFailure(403, 'private reason'));
+      fireEvent.click(button);
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('sorts the entire CSV, keeps the calendar page and applies payment direction without hiding contracts', async () => {
+      const download = vi.spyOn(csv, 'downloadCsv').mockImplementation(() => {});
+      onTestFinished(() => download.mockRestore());
+      const detail = await read(15);
+      const payments = Array.from({ length: 14 }, (_, index) => {
+        const date = `2026-${String(Math.min(index + 1, 9)).padStart(2, '0')}-10`;
+        return { ...detail.payments[0], id: index + 1, description: `Позиция №${index + 1}`,
+          type: index === 0 ? 'Income' : 'Expense', amount: index + 1, paidAmount: index + 1,
+          date, plannedDate: index === 1 ? '0001-01-01T00:00:00' : date, paidDate: date };
+      });
+      read.mockClear().mockResolvedValue({ ...detail, payments, calendar: {
+        ...detail.calendar!, paymentCount: 14, paidCount: 14, planTotal: 105, paidTotal: 105,
+      } });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+      const order = await screen.findByRole('combobox', { name: /Порядок платежей/u });
+      const links = () => panel().getAllByRole('link').map(a => a.getAttribute('href')).filter(url => url?.startsWith('/payments/'));
+      for (const name of ['Страницы календаря оплат', 'Страницы платежей']) {
+        fireEvent.click(within(panel().getByRole('navigation', { name })).getByRole('button', { name: 'Вперёд' }));
+      }
+      expect(links()[0]).toBe('/payments/13');
+      fireEvent.click(order);
+      fireEvent.click(screen.getByRole('option', { name: 'Сначала крупные суммы' }));
+      expect(links()[0]).toBe('/payments/14');
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/январь 2026/u)).toBeNull();
+      fireEvent.click(panel().getByRole('button', { name: 'Расходы' }));
+      expect(panel().getByText('Договор №1-2026')).toBeTruthy();
+      expect(panel().getByText(/февраль 2026/u)).toBeTruthy();
+      expect(panel().getByText('План оплат').nextElementSibling?.textContent).toContain('104');
+      await act(async () => { fireEvent.click(panel().getByRole('button', { name: 'Платежи в CSV' })); });
+      expect(download).toHaveBeenCalledOnce();
+      const lines = download.mock.calls[0][1].split('\r\n').slice(1);
+      expect(lines.map(line => line.split(';')[6])).toEqual(payments.slice(1).reverse().map(row => `"${row.description}"`));
+      expect(lines.at(-1)?.split(';')[1]).toContain('10.02.2026');
+      fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
+      expect(links()[0]).toBe('/payments/1');
+      expect(panel().getByText('План оплат').nextElementSibling?.textContent).toContain('105');
+    });
+
+    it('pages all visible payment links independently of whole calendar months without changing totals', async () => {
+      const detail = await read(15);
+      const payments = Array.from({ length: 25 }, (_, index) => {
+        const date = `2026-${String(Math.min(index + 1, 9)).padStart(2, '0')}-10`;
+        return { ...detail.payments[0], id: index + 1, description: `Взнос №${index + 1}`, date, plannedDate: date, paidDate: date };
+      });
+      read.mockClear().mockResolvedValue({
+        ...detail, payments, hasCompletePaymentVisibility: false,
+        calendar: { ...detail.calendar!, paymentCount: 25, paidCount: 25, planTotal: 875000, paidTotal: 875000 },
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const list = within(await screen.findByRole('navigation', { name: 'Страницы платежей' }));
+      const calendar = within(panel().getByRole('navigation', { name: 'Страницы календаря оплат' }));
+      const links = () => panel().getAllByRole('link').map(link => link.getAttribute('href')).filter(url => url?.startsWith('/payments/'));
+      const seen = links();
+      expect(seen).toHaveLength(12);
+      expect(list.getByRole('button', { name: 'Назад' }).hasAttribute('disabled')).toBe(true);
+      expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+      fireEvent.click(list.getByRole('button', { name: 'Вперёд' }));
+      seen.push(...links());
+      fireEvent.click(list.getByRole('button', { name: 'Вперёд' }));
+      seen.push(...links());
+      expect(seen).toEqual(payments.map(item => `/payments/${item.id}`));
+      expect(list.getByRole('button', { name: 'Вперёд' }).hasAttribute('disabled')).toBe(true);
+      expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+      fireEvent.click(calendar.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/январь 2026/u)).toBeNull();
+      expect(panel().getByText(/План: 595\s*000/u)).toBeTruthy();
+      expect(panel().getAllByText(/875\s*000/u)).toHaveLength(2);
+      expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
+      expect(links()).toEqual(['/payments/25']);
+      fireEvent.click(list.getByRole('combobox'));
+      fireEvent.click(screen.getByRole('option', { name: '24' }));
+      expect(links()).toHaveLength(24);
+      expect(links()[0]).toBe('/payments/1');
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(read).toHaveBeenCalledOnce();
+    });
+
+    it('pages invoices and contracts separately and drops their navigation on access denial', async () => {
+      const detail = await read(15);
+      read.mockClear().mockResolvedValueOnce({
+        ...detail,
+        invoices: Array.from({ length: 13 }, (_, i) => ({ ...detail.invoices[0], id: i + 1, number: `С-${i + 1}` })),
+        contracts: Array.from({ length: 13 }, (_, i) => ({ ...detail.contracts[0], id: i + 1, number: `Д-${i + 1}` })),
+      }).mockRejectedValueOnce(new ApiHttpFailure(403, 'Доступ закрыт'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      const invoices = within(await screen.findByRole('navigation', { name: 'Страницы счетов' }));
+      const contracts = within(panel().getByRole('navigation', { name: 'Страницы договоров' }));
+      expect(panel().queryByRole('navigation', { name: 'Страницы платежей' })).toBeNull();
+      fireEvent.click(invoices.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText('Счет №С-13').closest('a')?.pathname).toBe('/invoices/13');
+      expect(panel().getByText('Договор №Д-1')).toBeTruthy();
+      fireEvent.click(contracts.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText('Договор №Д-13').closest('a')?.pathname).toBe('/contracts/13');
+      fireEvent.click(invoices.getByRole('button', { name: 'Назад' }));
+      expect(panel().getByText('Счет №С-1')).toBeTruthy();
+      const tabs = within(screen.getByRole('navigation', { name: 'Разделы дела' }));
+      fireEvent.click(tabs.getByRole('button', { name: 'Обзор' }));
+      fireEvent.click(tabs.getByRole('button', { name: 'Финансы' }));
+      await screen.findByText(/Финансы этого дела недоступны/u);
+      expectUnconfirmed();
+      expect(panel().queryByRole('navigation')).toBeNull();
     });
 
     it('waits for confirmed totals and retries only the failed finance request', async () => {

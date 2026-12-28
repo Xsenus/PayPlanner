@@ -56,12 +56,13 @@ class DatabaseProofTests(unittest.TestCase):
             proof.compare(str(plan), str(self.a_path), str(after), phase)
         return json.loads(output.getvalue())
 
-    def add_seed(self, seed=None):
+    def add_seed(self, seed=None, *, update_plan=True):
         if seed is None:
             seed = dict(releaseId='new-reviewed', version='1.14.143', releasedAt='2026-10-26T00:00:00Z',
                         title='New', summary='Available', isActive=True, source='agent',
                         items=[dict(type='fixed', text='Visible fix')])
-        self.plan['expectedReleaseSeeds'] = [seed]
+        if update_plan:
+            self.plan['expectedReleaseSeeds'] = [seed]
         release_id = 1 + max(row['Id'] for row in self.after['releaseRows'])
         first_item_id = 1 + max(row['Id'] for row in self.after['releaseItems'])
         self.after['releaseRows'].append(dict(Id=release_id, ReleaseId=seed['releaseId'], Version=seed['version'],
@@ -1309,6 +1310,15 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
             self.compare('startup')
 
+    def test_installed_workflows_preserve_financial_history_and_admit_exactly_1003_to_1007(self):
+        self.corrections_fixture()
+        self.apply_fixture()
+        for installed in ('1.14.1000', '1.14.1001'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{installed}-installed.json'))
+            self.add_seed(previous['expectedReleaseSeeds'][0])
+        self.check_installed_security_release('1.14.1002', proof.WORKFLOWS_INSTALLED_REVISION,
+                                              ['1.14.1007', '1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003'])
+
     def test_installed_corrections_preserve_nonempty_tables_and_admit_only_1001(self):
         self.corrections_fixture()
         self.apply_fixture()
@@ -1498,7 +1508,8 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         self.assertEqual(self.plan['expectedBaselineMigrationRows'], self.before['migrationRows'])
         self.assertEqual(self.plan['previousRevision'], revision)
         self.assertEqual(self.plan['expectedMigration'], None)
-        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], [] if version is None else [version])
+        expected_versions = version if isinstance(version, list) else ([] if version is None else [version])
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], expected_versions)
         invalid_seeds = [] if version is not None else proof.read_json(
             Path(__file__).with_name('deployment-baseline-1.14.981-installed.json'))['expectedReleaseSeeds']
         for invalid in [dict(self.plan, expectedMigration=proof.SECURITY_CENTER_MIGRATION),
@@ -1506,7 +1517,7 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                         dict(self.plan, expectedReleaseSeeds=invalid_seeds)]:
             with self.assertRaises(AssertionError):
                 proof.validate_candidate_plan(invalid)
-        corrections = revision == proof.CORRECTIONS_INSTALLED_REVISION
+        corrections = revision in proof.CORRECTIONS_PROFILE
         schema = [self.before['schemaColumns'], self.before['schemaObjects']]
         pin = 'CORRECTIONS_INSTALLED_SCHEMA_SHA256' if corrections else 'SECURITY_INSTALLED_SCHEMA_SHA256'
         self.enterContext(patch.object(proof, pin, self.sha(schema)))
@@ -1532,10 +1543,12 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, 'Release catalog changed'):
                         self.compare('startup')
         else:
-            self.add_seed(self.plan['expectedReleaseSeeds'][0])
-            self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
-            self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 1)
-            with patch.dict(self.after['releaseRows'][-2], Title='Changed prior release'):
+            previous_row = self.after['releaseRows'][-1]
+            for seed in self.plan['expectedReleaseSeeds']:
+                self.add_seed(seed, update_plan=False)
+                self.after['releaseRows'][-1].update(CreatedAt='2026-10-26T00:01:30Z', UpdatedAt='2026-10-26T00:01:30Z')
+            self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], len(expected_versions))
+            with patch.dict(previous_row, Title='Changed prior release'):
                 with self.assertRaisesRegex(AssertionError, 'Previously published/manual release row changed'):
                     self.compare('startup')
         with patch.dict(self.after['fingerprints'][0], hash='invalid'):
