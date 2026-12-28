@@ -14,7 +14,7 @@ import { ContractTerminationRequestPanel } from './ContractTerminationRequestPan
 import { ContractTerminationReconciliationPanel } from './ContractTerminationReconciliationPanel';
 import { ContractTerminationWorkPanel } from './ContractTerminationWorkPanel';
 import { todayYMD, toDateInputValue, toRuDate } from '../../utils/dateUtils';
-import { hasOpenTerminationInstallments } from '../../utils/contracts';
+import { hasOpenTerminationInstallments, installmentSettlementText } from '../../utils/contracts';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 
@@ -83,6 +83,7 @@ export function ContractTerminationDialog({
   const headingId = useId();
   const finishHelpId = useId();
   const container = useRef<HTMLDivElement>(null);
+  const financialTermsRef = useRef<HTMLTextAreaElement>(null);
   const submission = useRef<AbortController | null>(null);
   const initialRead = useRef(false);
   const [loaded, setLoaded] = useState(false);
@@ -90,8 +91,9 @@ export function ContractTerminationDialog({
   const [baseDraft, setBaseDraft] = useState<SavedContractTerminationDraft>();
   const [summary, setSummary] = useState<ContractTerminationCheck | null>(null);
   const [confirmation, setConfirmation] = useState<ContractTerminationConfirmation | null>(null);
-  const [installmentDecisions, setInstallmentDecisions] = useState<ContractTerminationInstallmentDecision[]>([]);
-  const [installmentDecisionsEdited, setInstallmentDecisionsEdited] = useState(false);
+  const [editedDecisions, setEditedDecisions] = useState<ContractTerminationInstallmentDecision[]>();
+  const installmentDecisions = editedDecisions ?? initialInstallmentDecisions(summary?.draft);
+  const installmentDecisionsEdited = editedDecisions !== undefined;
   const [clearConfirmation, setClearConfirmation] = useState(false);
   const [choosingConfirmation, setChoosingConfirmation] = useState(false);
   const [askingConfirmation, setAskingConfirmation] = useState(false);
@@ -99,15 +101,16 @@ export function ContractTerminationDialog({
   const [submitError, setSubmitError] = useState('');
   const [reviewChanged, setReviewChanged] = useState(false);
   const [checkAttempt, setCheckAttempt] = useState(0);
+  const [reviewedAttempt, setReviewedAttempt] = useState(-1);
   const [busy, setBusy] = useState<'save' | 'finish' | 'request' | 'suspension' | 'reversal' | 'package' | null>(null);
   const [workOpen, setWorkOpen] = useState(false);
   const [overpaymentChoice, setOverpaymentChoice] = useState<'refund' | 'balance' | 'offset' | 'split'>('refund');
   const [workPending, setWorkPending] = useState(false);
   const [postedReversal, setPostedReversal] = useState('');
   const [readinessAttempt, setReadinessAttempt] = useState(0);
-  const [readiness, setReadiness] = useState<{ key: string; versionId?: string; signatureExceptionId?: string; message?: string }>();
+  const [readiness, setReadiness] = useState<{ key: string; versionId?: string; signatureExceptionId?: string; installmentDebtConfirmed?: boolean; message?: string }>();
   const close = () => { if (!submission.current && owner.isCurrent()) onClose(Boolean(summary?.draft ?? baseDraft)); };
-  const trapFocus = useModalFocusTrap(container, true, close);
+  const trapFocus = useModalFocusTrap(container, true, close, container);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -119,11 +122,11 @@ export function ContractTerminationDialog({
         setDraft(initialFields(result.draft));
         setBaseDraft(result.draft ?? undefined);
         setConfirmation(result.draft?.confirmation ?? null);
-        setInstallmentDecisions(initialInstallmentDecisions(result.draft));
-        setInstallmentDecisionsEdited(false);
+        setEditedDecisions(undefined);
         setLoaded(true);
       }
       setSummary(result);
+      setReviewedAttempt(checkAttempt);
     }).catch(error => {
       if (isCurrent()) setCheckError(canViewInvoices
         ? extractDisplayErrorMessage(error, 'Не удалось загрузить условия расторжения.') : 'Не удалось загрузить условия расторжения.');
@@ -144,8 +147,9 @@ export function ContractTerminationDialog({
   const savedDraftId = baseDraft?.id;
   const savedDraftVersion = baseDraft?.version;
   const workDisputed = baseDraft?.step === 'WorkDispute';
-  const readinessKey = savedDateMatches && !draftChanged && !workDisputed
-    ? JSON.stringify([savedDraftId, savedDraftVersion, draft.date, readinessAttempt]) : '';
+  const invoicesCurrent = summary !== null && reviewedAttempt === checkAttempt;
+  const readinessKey = invoicesCurrent && savedDateMatches && !draftChanged && !workDisputed
+    ? JSON.stringify([savedDraftId, savedDraftVersion, draft.date, checkAttempt, readinessAttempt]) : '';
   const currentReadiness = readiness?.key === readinessKey ? readiness : undefined;
   const reconciliationVersionId = currentReadiness?.versionId;
   const signatureExceptionId = currentReadiness?.signatureExceptionId;
@@ -158,7 +162,8 @@ export function ContractTerminationDialog({
       .then(result => {
         if (!isCurrent()) return;
         setReadiness(result?.versionId ? { key: readinessKey, versionId: result.versionId,
-          signatureExceptionId: result.signatureExceptionId ?? undefined }
+          signatureExceptionId: result.signatureExceptionId ?? undefined,
+          installmentDebtConfirmed: result.installmentDebtConfirmed === true }
           : { key: readinessKey, message: 'CRM не подтвердила готовность акта сверки.' });
       }).catch(error => {
         if (!isCurrent()) return;
@@ -173,15 +178,21 @@ export function ContractTerminationDialog({
   const refreshReadiness = () => setReadinessAttempt(attempt => attempt + 1);
   const delivery = summary?.draft?.confirmationRequest;
   const hasOpenInstallments = summary?.invoices?.some(hasOpenTerminationInstallments) ?? false;
-  const hasSuspendedInstallments = summary?.invoices?.some(invoice => invoice.installmentSuspension?.canResume) ?? false;
+  const hasSuspendedInstallments = summary?.invoices?.some(invoice => invoice.installmentSuspension != null) ?? false;
+  const installmentDebtConfirmed = hasOpenInstallments && !hasSuspendedInstallments && !installmentDecisionsEdited
+    && currentReadiness?.installmentDebtConfirmed === true;
+  const suggestedTerms = installmentDebtConfirmed && canViewInvoices && summary && !draft.financialTerms.trim()
+    ? installmentSettlementText(summary) : undefined;
+  const needsInstallmentReview = hasOpenInstallments && !hasSuspendedInstallments && !installmentDebtConfirmed;
   const finishSteps = [
     !validDraft && `Укажите ${missingFields.join(', ')}.`,
     !savedDateMatches && 'Нажмите «Сохранить черновик» с выбранной датой и продолжите расторжение.',
     !confirmation && 'Выберите письменное подтверждение клиента или запросите его.',
     workDisputed && 'Разрешите спор по объёму работ.',
     hasSuspendedInstallments && 'Возобновите приостановленные графики рассрочки.',
-    hasOpenInstallments && 'Завершите сверку взносов в разделе «Счета».',
-    !reconciliationVersionId && !workDisputed && !readinessKey && 'Приложите подписанный акт сверки.',
+    installmentDecisionsEdited && 'Сохраните решение по взносам в черновике.',
+    needsInstallmentReview && !installmentDecisionsEdited && 'Проверьте, какие взносы останутся к оплате после расторжения.',
+    invoicesCurrent && !reconciliationVersionId && !workDisputed && !readinessKey && 'Приложите подписанный акт сверки.',
   ].filter((step): step is string => typeof step === 'string');
   const finishBlocked = finishSteps.length > 0 || !reconciliationVersionId;
   const reversalBasisSaved = Boolean(baseDraft && confirmation && !draftChanged && !choosingConfirmation && !askingConfirmation
@@ -203,15 +214,12 @@ export function ContractTerminationDialog({
     }
   };
   const editInstallmentDecision = (paymentId: number, action: ContractTerminationInstallmentDecision['action'] | '') => {
-    setInstallmentDecisions(previous => {
-      const others = previous.filter(item => item.paymentId !== paymentId);
-      return action ? [...others, { paymentId, action }] : others;
-    });
-    setInstallmentDecisionsEdited(true);
+    const others = installmentDecisions.filter(item => item.paymentId !== paymentId);
+    setEditedDecisions(action ? [...others, { paymentId, action }] : others);
   };
 
   const submit = async (action: 'save' | 'finish') => {
-    if (submission.current || workPending || !owner.isCurrent() || !summary || draftChanged || choosingConfirmation || askingConfirmation) return;
+    if (submission.current || workPending || !owner.isCurrent() || !invoicesCurrent || draftChanged || choosingConfirmation || askingConfirmation) return;
     if (action === 'finish' && (finishBlocked || !confirmation || !baseDraft || !reconciliationVersionId)) return;
     const controller = new AbortController();
     submission.current = controller;
@@ -247,6 +255,7 @@ export function ContractTerminationDialog({
       if (!await confirm({
         title: 'Оформить расторжение договора?',
         description: `Договор №${number} будет расторгнут с ${toRuDate(input.date)}. Условия сохранятся в карточке договора.`
+          + (installmentDebtConfirmed ? ' Подтверждённый долг останется к оплате по согласованным срокам.' : '')
           + (signatureExceptionId ? ' В дело добавится отметка об отсутствии подписи. Переписка уже приложена.' : ''),
         confirmLabel: 'Оформить расторжение',
         cancelLabel: 'Вернуться к условиям',
@@ -258,8 +267,7 @@ export function ContractTerminationDialog({
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiHttpFailure && error.status === 409) {
-        setInstallmentDecisions([]);
-        setInstallmentDecisionsEdited(false);
+        setEditedDecisions(undefined);
         setSummary(null);
         setReviewChanged(true);
         setCheckAttempt(value => value + 1);
@@ -294,7 +302,7 @@ export function ContractTerminationDialog({
       } : previous);
       if (response.draftVersion && baseDraft) {
         setBaseDraft({ ...baseDraft, version: response.draftVersion });
-        setInstallmentDecisions(previous => previous.filter(item => item.paymentId !== paymentId || item.action !== 'Suspend'));
+        setEditedDecisions(previous => previous?.filter(item => item.paymentId !== paymentId || item.action !== 'Suspend'));
       }
     } catch (error) {
       if (isCurrent()) setSubmitError(extractDisplayErrorMessage(error, 'Не удалось подтвердить изменение графика.'));
@@ -389,7 +397,7 @@ export function ContractTerminationDialog({
         onKeyDown={trapFocus} className="max-h-full w-full max-w-2xl overflow-auto rounded-xl bg-white p-4 shadow-xl">
         <h2 id={headingId} className="text-lg font-semibold">Расторжение договора № {number}</h2>
         <form onSubmit={finish} className="mt-3 space-y-3">
-          <fieldset disabled={busy !== null || !loaded} className="space-y-3">
+          <fieldset disabled={busy !== null || !loaded} className="min-w-0 space-y-3">
             {baseDraft && !draftChanged ? <p className="text-sm text-slate-600">Продолжение сохранённого черновика.</p> : null}
             <label className="grid gap-1 text-sm">Дата расторжения
               <input type="date" required value={draft.date}
@@ -425,8 +433,18 @@ export function ContractTerminationDialog({
             {summary?.draft?.installmentDecisionsNeedReview ? (
               <p role="status" className="text-sm text-amber-800">График изменился. Выберите действия по взносам заново.</p>
             ) : null}
-            {hasOpenInstallments ? (
-              <p className="text-sm text-slate-600">Выбор сохранится в черновике. Для оформления расторжения завершите сверку оставшихся взносов в разделе «Счета».</p>
+            {installmentDebtConfirmed ? (
+              <p role="status" className="text-sm text-emerald-800">График подтверждён. После расторжения долг останется к оплате в согласованные сроки.</p>
+            ) : needsInstallmentReview ? (
+              <p className="text-sm text-slate-600">
+                {installmentDecisionsEdited
+                  ? 'Сохраните выбор по взносам в черновике перед выверкой долга.'
+                  : 'Выбор в черновике сам по себе не меняет график.'}
+                {canReviewWork
+                  ? ' Если клиент остаётся должен, откройте расчёт фактически оказанных услуг и подтвердите решение в разделе «Выверка задолженности».'
+                  : ' Для выверки задолженности обратитесь к сотруднику с доступом к расчёту работ.'}
+                {' '}Если долга нет, проверьте оставшиеся взносы в разделе «Счета».
+              </p>
             ) : null}
             {canReviewWork ? <div className="space-y-2">
               {workDisputed && !workOpen ? <p role="status" className="text-sm text-amber-800">Расторжение приостановлено из-за спора по объёму работ.</p> : null}
@@ -439,12 +457,12 @@ export function ContractTerminationDialog({
               {workOpen && baseDraft && savedDateMatches && !draftChanged ? (
                 <ContractTerminationWorkPanel key={baseDraft.version} contractId={contractId} draftId={baseDraft.id}
                   draftVersion={baseDraft.version} settlementRevision={readinessAttempt} owner={owner} disabled={busy !== null}
+                  debtLocked={installmentDecisionsEdited || !invoicesCurrent}
                   overpaymentChoice={overpaymentChoice} onOverpaymentChoice={setOverpaymentChoice}
                   onWorkingChanged={setWorkPending}
                   onConfirmed={(version, step) => {
                     setBaseDraft(previous => previous ? { ...previous, version, step: step ?? previous.step } : previous);
-                    setSummary(previous => previous?.draft
-                      ? { ...previous, draft: { ...previous.draft, version, step: step ?? previous.draft.step } } : previous);
+                    setSummary(null);
                     setCheckAttempt(value => value + 1);
                   }} />
               ) : null}
@@ -458,9 +476,21 @@ export function ContractTerminationDialog({
             {!draftChanged && (reviewChanged || baseDraft?.needsReview)
               ? <p role="alert" className="text-sm text-amber-800">Сверьте обновлённые сведения по договору и подтвердите расторжение.</p> : null}
             <label className="grid gap-1 text-sm">{summary?.hasUnpaidInvoices ? 'Финансовые условия' : 'Финансовые условия (необязательно)'}
-              <textarea required={summary?.hasUnpaidInvoices} maxLength={2000} rows={2} value={draft.financialTerms}
+              <textarea ref={financialTermsRef} required={summary?.hasUnpaidInvoices} maxLength={2000} rows={installmentDebtConfirmed ? 4 : 2} value={draft.financialTerms}
                 onChange={event => setDraft({ ...draft, financialTerms: event.target.value })} className={inputClass} />
             </label>
+            {installmentDebtConfirmed && canViewInvoices ? (
+              <div className="space-y-1 text-sm">
+                {suggestedTerms ? <button type="button" className="font-medium text-blue-700 underline"
+                  onClick={() => {
+                    setDraft({ ...draft, financialTerms: suggestedTerms });
+                    financialTermsRef.current?.focus();
+                  }}>
+                  Вставить сумму долга и сроки из графика
+                </button> : null}
+                <p className="text-slate-600">В соглашение войдёт текст финансовых условий. Сверьте сумму долга и сроки с графиком.</p>
+              </div>
+            ) : null}
             <div className="space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
               <p className="font-medium">Письменное подтверждение клиента</p>
               {delivery ? (
@@ -524,8 +554,7 @@ export function ContractTerminationDialog({
                 setBaseDraft(summary?.draft ?? undefined);
                 setDraft(initialFields(summary?.draft));
                 setConfirmation(summary?.draft?.confirmation ?? null);
-                setInstallmentDecisions(initialInstallmentDecisions(summary?.draft));
-                setInstallmentDecisionsEdited(false);
+                setEditedDecisions(undefined);
                 setClearConfirmation(false);
                 setChoosingConfirmation(false);
                 setAskingConfirmation(false);
@@ -564,7 +593,7 @@ export function ContractTerminationDialog({
             ) : null}
             <button type="button" disabled={busy !== null} onClick={close}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">Закрыть</button>
-            <button type="button" disabled={busy !== null || workPending || !summary || draftChanged || choosingConfirmation || askingConfirmation} onClick={() => void submit('save')}
+            <button type="button" disabled={busy !== null || workPending || !invoicesCurrent || draftChanged || choosingConfirmation || askingConfirmation} onClick={() => void submit('save')}
               className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">
               {busy === 'save' ? 'Сохраняем черновик…' : 'Сохранить черновик'}
             </button>

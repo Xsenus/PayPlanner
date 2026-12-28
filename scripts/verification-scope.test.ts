@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { discoverChangedPaths, normalizeChangedPath, parseNameStatus, planVerificationScope, summarizeVerificationScope } from './verification-scope.mjs';
 
 describe('fail-closed development verification scope', () => {
@@ -189,7 +189,14 @@ describe('Git changes for the local plan', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
     const write = (path: string, content: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), content); };
     try {
-      git('init', '-q');
+      // Git can inherit a caller's worktree, index or common directory even after changing cwd.
+      for (const key of Object.keys(process.env)) {
+        if (/^GIT_/i.test(key)) vi.stubEnv(key, undefined);
+      }
+      vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, '.git', 'empty-global-config'));
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+      git('init', '-q', '--template=');
+      expect(realpathSync(git('rev-parse', '--absolute-git-dir').trim())).toBe(realpathSync(join(root, '.git')));
       write('backend/Services/Old.cs', 'baseline service');
       write('src/components/Button.tsx', 'baseline button');
       git('add', '.');
@@ -214,6 +221,7 @@ describe('Git changes for the local plan', () => {
       expect(() => discoverChangedPaths(root, 'HEAD;anything')).toThrow(/commit SHA/);
       expect(() => discoverChangedPaths(root, 'f'.repeat(40))).toThrow();
     } finally {
+      vi.unstubAllEnvs();
       // The only recursive removal is this exact newly-created test repository.
       expect(resolve(root).startsWith(resolve(tmpdir()) + '\\') || resolve(root).startsWith(resolve(tmpdir()) + '/')).toBe(true);
       rmSync(root, { recursive: true, force: true });

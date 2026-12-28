@@ -4,6 +4,8 @@ namespace PayPlanner.Api.Models.Requests;
 
 public class UpdateNamedStatusRequest
 {
+    public DateTimeOffset? ExpectedUpdatedAt { get; set; }
+
     [Required]
     [MaxLength(32)]
     public string Status { get; set; } = string.Empty;

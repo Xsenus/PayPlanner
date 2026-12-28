@@ -35,6 +35,8 @@
 | Комментарии и заметки | `TaskJournalComment.Text`, `TaskJournalComment.MetadataJson`, `StickyNote.Text` | Неструктурированный текст может содержать любые специальные категории |
 | Файлы | `ClientCaseDocument.OriginalFileName`, `ClientCaseDocument.StoragePath`, `TaskJournalFile.OriginalFileName`, `TaskJournalFile.StoragePath` и сами объекты хранилища | Шифрование метаданных БД не защищает содержимое файлов |
 | Финансы | `BankStatementImportRow.AccountName`, `BankStatementImportRow.CounterpartyName`, `BankStatementImportRow.Purpose`, `BankStatementImportRow.PaymentOrderNumber`, `Payment.Description`, `Payment.Notes`, `Payment.SystemNotes` | Назначения платежей и импортированные выписки часто содержат ФИО/номера дел |
+| Замена услуги | `InvoiceServiceChange.SourceName`, `InvoiceServiceChange.TargetName`, `InvoiceServiceChange.Reason`, `InvoiceServiceChange.DecisionComment` | Названия, причина и решение могут содержать данные клиента и дела. В карточке требуется доступ к счёту и всем затронутым актам. В событие согласования передаются идентификаторы и статус |
+| Замена договора платежа | `PaymentContractCorrection.SourceContractNumber`, `PaymentContractCorrection.TargetContractNumber`, `PaymentContractCorrection.Reason`, `PaymentContractCorrection.DecisionComment` | Номера договоров и свободный текст относятся к истории платежа. При проверке доступа учитывать оба договора, права на платёж и счёт, при печати также права экспорта |
 
 ### Производные копии, интеграции и аудит
 

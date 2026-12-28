@@ -3883,7 +3883,11 @@ describe('ClientDetail integration', () => {
     });
   });
 
-  it('opens a case expense breakdown from the client case card', async () => {
+  it.each([
+    { position: 'Survey', service: null, description: 'Survey', expected: 'Survey' },
+    { position: 'Site survey', service: 'Approved service', description: 'Original receipt', expected: 'Site survey' },
+    { position: null, service: 'Approved service', description: 'Original receipt', expected: 'Approved service' },
+  ])('opens a case expense breakdown with position $position and service $service', async ({ position, service, description, expected }) => {
     const user = userEvent.setup();
 
     useClientCasesMock.mockReturnValue({
@@ -3928,10 +3932,10 @@ describe('ClientDetail integration', () => {
         expenseClientName: 'Matter Client',
         caseId: 22,
         caseTitle: 'Дело по взысканию',
-        lineItemId: 501,
-        lineItemName: 'Survey',
-        serviceId: null,
-        serviceName: null,
+        lineItemId: position ? 501 : null,
+        lineItemName: position,
+        serviceId: service ? 502 : null,
+        serviceName: service,
         quantity: 1,
         unit: 'шт',
         price: 5_000,
@@ -3941,7 +3945,7 @@ describe('ClientDetail integration', () => {
         status: 'Pending',
         paymentOrderNumber: 'PP-44',
         paymentDocumentDate: '2026-04-22',
-        description: 'Survey',
+        description,
       },
     ]);
 
@@ -3966,7 +3970,12 @@ describe('ClientDetail integration', () => {
     expect(await screen.findByRole('dialog', { name: /Расшифровка расходов/i })).toBeTruthy();
     expect(screen.getByText('Geo Supplier')).toBeTruthy();
     expect(screen.getByText('EXP-44')).toBeTruthy();
-    expect(screen.getByText('Survey')).toBeTruthy();
+    expect(screen.getByText(expected)).toBeTruthy();
+    if (position && service) {
+      expect(screen.getByText(`Услуга — ${service}`)).toBeTruthy();
+    } else {
+      expect(screen.queryByText(/^Услуга — /)).toBeNull();
+    }
     expect(screen.getByText(/PP-44/)).toBeTruthy();
   });
 

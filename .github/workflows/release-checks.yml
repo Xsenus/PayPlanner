@@ -83,6 +83,10 @@ jobs:
             git fetch --no-tags --depth=1 origin 1ae00787b782f1faea18164f26f0f9b5c02a1396
           fi
 
+          if ! git cat-file -e 'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d^{tree}'; then
+            git fetch --no-tags --depth=1 origin aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d
+          fi
+
       - name: Test reviewed deployment plan
         run: node --test scripts/prepare-deployment-plan.node-tests.mjs
 

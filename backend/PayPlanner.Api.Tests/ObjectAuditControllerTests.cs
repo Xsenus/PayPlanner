@@ -300,6 +300,37 @@ public class ObjectAuditControllerTests
         Assert.Equal(visibleDocument.Id, item.ObjectId);
     }
 
+    [Theory]
+    [InlineData("original")]
+    [InlineData("correction")]
+    [InlineData("unrelated")]
+    public async Task RestoreAct_DoesNotReactivateCorrectionHistory(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminAsync(db);
+        var date = new DateTime(2026, 3, 5, 0, 0, 0, DateTimeKind.Utc);
+        var root = new Act { Number = "A", Date = date, Amount = 100m };
+        var correction = new Act { Number = "B", Date = date, Amount = 75m, OriginalAct = root };
+        var unrelated = new Act { Number = "C", Date = date, Amount = 25m };
+        db.Acts.AddRange(root, correction, unrelated);
+        await db.SaveChangesAsync();
+        var removed = scenario == "original" ? root : scenario == "correction" ? correction : unrelated;
+        // Simulate a historical soft deletion with the stored relationship intact.
+        // Removing a tracked graph here would first sever the optional foreign key.
+        db.Entry(removed).Property("IsDeleted").CurrentValue = true;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.False(await db.Acts.AnyAsync(a => a.Id == removed.Id));
+        Assert.Equal(root.Id, (await db.Acts.IgnoreQueryFilters().SingleAsync(a => a.Id == correction.Id)).OriginalActId);
+        var controller = CreateController(db, admin.Id, admin.FullName);
+        var result = await controller.RestoreObject("act", removed.Id, CancellationToken.None);
+        if (scenario == "unrelated") Assert.IsType<NoContentResult>(result);
+        else Assert.IsType<ConflictObjectResult>(result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(scenario == "unrelated", await db.Acts.AnyAsync(a => a.Id == removed.Id));
+        Assert.Equal(root.Id, (await db.Acts.IgnoreQueryFilters().SingleAsync(a => a.Id == correction.Id)).OriginalActId);
+    }
+
     [Fact]
     public async Task RestoreClient_RestoresCompleteProfileAggregate()
     {

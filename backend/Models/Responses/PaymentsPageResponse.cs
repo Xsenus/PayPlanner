@@ -83,6 +83,7 @@ public sealed class PaymentListItemDto
     public int? DealTypeId { get; init; }
     public int? IncomeTypeId { get; init; }
     public int? ServiceId { get; init; }
+    public ApprovedPaymentServiceDto? ServiceCorrection { get; internal set; }
     public int? PaymentSourceId { get; init; }
     public int? PaymentStatusId { get; init; }
     public int? InvoiceId { get; init; }

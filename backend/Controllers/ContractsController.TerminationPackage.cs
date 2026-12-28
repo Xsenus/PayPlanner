@@ -30,6 +30,10 @@ public partial class ContractsController
     private sealed record TerminationPackageBasis(ContractTerminationProcess Draft, TerminationClosingRecord Receipt, TerminationReadinessProof? Preview);
     private sealed record TerminationPackageFinalAct(byte[]? SentPdf, TerminationEvidence? SignedFile);
 
+    internal static bool MatchesTerminationAct(Act act, ContractTerminationReconciliationRowDto row)
+        => row.ReferencesAct && row.SourceId == act.Id && row.Number == act.Number && row.Amount == act.Amount
+            && (row.ActDocumentDate ?? row.Date) == DateOnly.FromDateTime(act.Date);
+
     [HttpGet("{id:int}/termination-package")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> DownloadTerminationPackage(int id, CancellationToken ct,
@@ -82,10 +86,11 @@ public partial class ContractsController
         var invoicePaymentIds = invoices.SelectMany(invoice => invoice.Payments.Select(payment => payment.Id)
             .Append(invoice.Representative.Id)).ToHashSet();
         var rows = reconciliation.Preview.Rows;
-        var actRows = rows.Where(row => row.Kind is "act" or "linkedAct").ToArray();
+        var actRows = rows.Where(row => row.ReferencesAct).ToArray();
         if (actRows.Length == 0 && reconciliation.Preview.Charged + reconciliation.Preview.Adjustments > 0m)
             return Conflict(new { message = "В сохранённом акте сверки нет акта оказанных услуг. Проверьте документы, которыми закрывали расчёт." });
-        if (actRows.Length > TerminationPackageActLimit || proof.SizeBytes > TerminationPackageByteLimit || confirmation.SizeBytes > TerminationPackageByteLimit
+        var actIds = TerminationPackageActIds(actRows);
+        if (actIds is null || proof.SizeBytes > TerminationPackageByteLimit || confirmation.SizeBytes > TerminationPackageByteLimit
             || proof.SizeBytes + confirmation.SizeBytes + version.Pdf.Length > TerminationPackageByteLimit)
             return Conflict(new { message = TerminationPackageTooLarge });
         TerminationPackageFinalAct? finalAct = null;
@@ -101,12 +106,10 @@ public partial class ContractsController
             remaining -= signedSize;
         }
 
-        var actIds = actRows.Select(row => row.SourceId).Distinct().ToArray();
         var actDocuments = await ActDocumentPrint.IncludeDetails(_db.Acts.AsNoTracking().ApplyActVisibility(acts.Visibility)
                 .Where(act => actIds.Contains(act.Id))).AsSplitQuery().OrderBy(act => act.Id).ToArrayAsync(ct);
         if (actDocuments.Length != actIds.Length || actDocuments.Any(act =>
-            !actRows.Any(row => row.SourceId == act.Id && row.Number == act.Number
-                && row.Amount == act.Amount && row.Date == DateOnly.FromDateTime(act.Date))
+            actRows.Any(row => row.SourceId == act.Id && !MatchesTerminationAct(act, row))
             || act.SellerCompanyId.HasValue && act.SellerCompanyId != version.CompanyId
             || act.SellerBranchId.HasValue && act.SellerBranchId != reconciliation.BranchId
             || act.ClientId.HasValue && act.ClientId != version.ClientId
@@ -317,6 +320,13 @@ public partial class ContractsController
         }
     }
 
+    internal static int[]? TerminationPackageActIds(IEnumerable<ContractTerminationReconciliationRowDto> actRows)
+    {
+        // Each PDF is rendered once. Keep all dated references for the evidence checks.
+        var ids = actRows.Select(row => row.SourceId).Distinct().Take(TerminationPackageActLimit + 1).ToArray();
+        return ids.Length > TerminationPackageActLimit ? null : ids;
+    }
+
     private static T? ReadTerminationPackageJson<T>(string? json) where T : class
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
@@ -332,7 +342,7 @@ public partial class ContractsController
     {
         var culture = CultureInfo.GetCultureInfo("ru-RU");
         var numbers = reconciliation.Where(row => row.Kind == "invoice").ToDictionary(row => row.SourceId, row => row.Number);
-        var actNumbers = reconciliation.Where(row => row.Kind is "act" or "linkedAct")
+        var actNumbers = reconciliation.Where(row => row.ReferencesAct)
             .GroupBy(row => row.SourceId).ToDictionary(group => group.Key, group => group.First().Number);
         var rows = new StringBuilder();
         foreach (var posting in postings)

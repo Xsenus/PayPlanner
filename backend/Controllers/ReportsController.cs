@@ -6210,34 +6210,13 @@ public class ReportsController : ControllerBase
                     ((!string.IsNullOrEmpty(client.Name) && item.CounterpartyName.Contains(client.Name)) ||
                         (!string.IsNullOrEmpty(client.Company) && item.CounterpartyName.Contains(client.Company)))));
         }
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))));
-        }
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))));
-        }
         if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
         {
             var targetIncomeTypeId = incomeTypeId.Value;
             query = query.Where(item => item.IncomeTypeId == targetIncomeTypeId);
         }
 
-        return ApplyMoneyOperationVisibility(query, paymentsVisibility);
+        return ApplyMoneyOperationVisibility(query, paymentsVisibility, caseId, contractId);
     }
 
     private async Task<CashFlowForecastReportDto> BuildCashFlowForecastReportAsync(
@@ -6375,20 +6354,43 @@ public class ReportsController : ControllerBase
 
     private IQueryable<MoneyOperation> ApplyMoneyOperationVisibility(
         IQueryable<MoneyOperation> query,
-        DataVisibilityAccess paymentsVisibility)
+        DataVisibilityAccess paymentsVisibility,
+        int? caseId = null,
+        int? contractId = null)
     {
         query = BankStatementImportAccess.ScopeMoneyOperations(_db, query, moneyReportAccess);
-        if (paymentsVisibility.SeesAll)
+        var filtered = caseId is > 0 || contractId is > 0;
+        if (!filtered && paymentsVisibility.SeesAll) return query;
+
+        // A visible payment on an invoice cannot establish visibility of a different
+        // payment's contract or case. Apply the same scope to each selected link.
+        var visible = _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility);
+        if (caseId.HasValue && caseId.Value > 0)
         {
-            return query;
+            var targetCaseId = caseId.Value;
+            query = query.Where(item =>
+                item.LinkedInvoiceId.HasValue &&
+                visible.Any(payment =>
+                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
+                    (payment.ClientCaseId == targetCaseId ||
+                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))));
+        }
+        if (contractId.HasValue && contractId.Value > 0)
+        {
+            var targetContractId = contractId.Value;
+            query = query.Where(item =>
+                item.LinkedInvoiceId.HasValue &&
+                visible.Any(payment =>
+                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
+                    (payment.ContractId == targetContractId ||
+                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
+                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))));
         }
 
-        var visibleInvoiceIds = _db.Payments
-            .AsNoTracking()
-            .ApplyPaymentVisibility(paymentsVisibility)
-            .Where(payment => payment.InvoiceId.HasValue)
+        // Each positive filter already requires a visible payment for that invoice.
+        if (filtered) return query;
+        var visibleInvoiceIds = visible.Where(payment => payment.InvoiceId.HasValue)
             .Select(payment => payment.InvoiceId!.Value);
-
         return query.Where(operation =>
             operation.LinkedInvoiceId.HasValue
             && visibleInvoiceIds.Contains(operation.LinkedInvoiceId.Value));
@@ -7096,34 +7098,13 @@ public class ReportsController : ControllerBase
                     ((!string.IsNullOrEmpty(client.Name) && item.CounterpartyName.Contains(client.Name)) ||
                         (!string.IsNullOrEmpty(client.Company) && item.CounterpartyName.Contains(client.Company)))));
         }
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))));
-        }
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            query = query.Where(item =>
-                item.LinkedInvoiceId.HasValue &&
-                _db.Payments.Any(payment =>
-                    payment.InvoiceId == item.LinkedInvoiceId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))));
-        }
         if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
         {
             var targetIncomeTypeId = incomeTypeId.Value;
             query = query.Where(item => item.IncomeTypeId == targetIncomeTypeId);
         }
 
-        return ApplyMoneyOperationVisibility(query, paymentsVisibility);
+        return ApplyMoneyOperationVisibility(query, paymentsVisibility, caseId, contractId);
     }
 
     private static decimal SumPlanFact(
@@ -8884,6 +8865,15 @@ public class ReportsController : ControllerBase
             ? "RUB"
             : currency.Trim().ToUpperInvariant();
 
+    private IQueryable<Payment> VisibleCashReportPayments(DataVisibilityAccess visibility)
+    {
+        var query = _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility);
+        if (moneyReportAccess is null) return query.Where(_ => false);
+        return moneyReportAccess.Visibility.IsAdmin
+            ? query
+            : BankStatementImportAccess.ScopePaymentCompanies(_db, query, moneyReportAccess.AllowedCompanyIds);
+    }
+
     private async Task<CashBookResponseDto?> BuildCashBookReportAsync(
         DateTime from,
         DateTime to,
@@ -8904,86 +8894,8 @@ public class ReportsController : ControllerBase
             postedOrders = postedOrders.Where(order => order.Account == accountName);
         }
 
-        if (!string.IsNullOrWhiteSpace(counterpartyName))
-        {
-            var counterpartyFilter = counterpartyName.Trim();
-            postedOrders = postedOrders.Where(item =>
-                (item.PayerName != null && item.PayerName.Contains(counterpartyFilter)) ||
-                (item.ReceiverName != null && item.ReceiverName.Contains(counterpartyFilter)) ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    payment.CounterpartyName != null &&
-                    payment.CounterpartyName.Contains(counterpartyFilter))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.CounterpartyName != null &&
-                    operation.CounterpartyName.Contains(counterpartyFilter))));
-        }
-
-        if (clientId.HasValue && clientId.Value > 0)
-        {
-            var targetClientId = clientId.Value;
-            postedOrders = postedOrders.Where(item =>
-                item.ClientId == targetClientId ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ClientId == targetClientId || payment.ExpenseClientId == targetClientId))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.CounterpartyName != null &&
-                    _db.Clients.Any(client =>
-                        client.Id == targetClientId &&
-                        ((!string.IsNullOrEmpty(client.Name) && operation.CounterpartyName.Contains(client.Name)) ||
-                            (!string.IsNullOrEmpty(client.Company) && operation.CounterpartyName.Contains(client.Company)))))));
-        }
-
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            postedOrders = postedOrders.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
-                        payment.InvoiceId == operation.LinkedInvoiceId.Value &&
-                        (payment.ClientCaseId == targetCaseId ||
-                            payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))))));
-        }
-
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            postedOrders = postedOrders.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
-                        payment.InvoiceId == operation.LinkedInvoiceId.Value &&
-                        (payment.ContractId == targetContractId ||
-                            _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                            _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))))));
-        }
-
-        if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
-        {
-            var targetIncomeTypeId = incomeTypeId.Value;
-            postedOrders = postedOrders.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    payment.IncomeTypeId == targetIncomeTypeId)) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.IncomeTypeId == targetIncomeTypeId)));
-        }
+        postedOrders = CashOrdersController.ApplyCashBookFilters(_db, postedOrders, VisibleCashReportPayments(paymentsVisibility),
+            counterpartyName, clientId, caseId, contractId, incomeTypeId);
 
         return await CashOrdersController.AggregateCashBookAsync(_db, postedOrders,
             ApplyMoneyOperationVisibility(_db.MoneyOperations.AsNoTracking(), paymentsVisibility),
@@ -9003,6 +8915,7 @@ public class ReportsController : ControllerBase
         DataVisibilityAccess paymentsVisibility,
         CancellationToken ct)
     {
+        var visiblePayments = VisibleCashReportPayments(paymentsVisibility);
         var query = BankStatementImportAccess.ScopeCashOrderCompanies(_db, _db.CashOrders.AsNoTracking(), moneyReportAccess)
             .ApplyCashOrderVisibility(paymentsVisibility)
             .Where(item => item.Date >= from && item.Date <= to);
@@ -9028,7 +8941,7 @@ public class ReportsController : ControllerBase
             var targetAccountName = accountName.Trim();
             query = query.Where(item =>
                 item.Account == targetAccountName ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
+                (item.PaymentId.HasValue && visiblePayments.Any(payment =>
                     payment.Id == item.PaymentId.Value &&
                     payment.Account == targetAccountName)) ||
                 (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
@@ -9036,86 +8949,8 @@ public class ReportsController : ControllerBase
                     operation.AccountName == targetAccountName)));
         }
 
-        if (!string.IsNullOrWhiteSpace(counterpartyName))
-        {
-            var counterpartyFilter = counterpartyName.Trim();
-            query = query.Where(item =>
-                (item.PayerName != null && item.PayerName.Contains(counterpartyFilter)) ||
-                (item.ReceiverName != null && item.ReceiverName.Contains(counterpartyFilter)) ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    payment.CounterpartyName != null &&
-                    payment.CounterpartyName.Contains(counterpartyFilter))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.CounterpartyName != null &&
-                    operation.CounterpartyName.Contains(counterpartyFilter))));
-        }
-
-        if (clientId.HasValue && clientId.Value > 0)
-        {
-            var targetClientId = clientId.Value;
-            query = query.Where(item =>
-                item.ClientId == targetClientId ||
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ClientId == targetClientId || payment.ExpenseClientId == targetClientId))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.CounterpartyName != null &&
-                    _db.Clients.Any(client =>
-                        client.Id == targetClientId &&
-                        ((!string.IsNullOrEmpty(client.Name) && operation.CounterpartyName.Contains(client.Name)) ||
-                            (!string.IsNullOrEmpty(client.Company) && operation.CounterpartyName.Contains(client.Company)))))));
-        }
-
-        if (caseId.HasValue && caseId.Value > 0)
-        {
-            var targetCaseId = caseId.Value;
-            query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ClientCaseId == targetCaseId ||
-                        payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
-                        payment.InvoiceId == operation.LinkedInvoiceId.Value &&
-                        (payment.ClientCaseId == targetCaseId ||
-                            payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId))))));
-        }
-
-        if (contractId.HasValue && contractId.Value > 0)
-        {
-            var targetContractId = contractId.Value;
-            query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    (payment.ContractId == targetContractId ||
-                        _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                        _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id)))) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.LinkedInvoiceId.HasValue &&
-                    _db.Payments.Any(payment =>
-                        payment.InvoiceId == operation.LinkedInvoiceId.Value &&
-                        (payment.ContractId == targetContractId ||
-                            _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||
-                            _db.ContractInvoices.Any(link => link.ContractId == targetContractId && link.InvoiceId == payment.Id))))));
-        }
-
-        if (incomeTypeId.HasValue && incomeTypeId.Value > 0)
-        {
-            var targetIncomeTypeId = incomeTypeId.Value;
-            query = query.Where(item =>
-                (item.PaymentId.HasValue && _db.Payments.Any(payment =>
-                    payment.Id == item.PaymentId.Value &&
-                    payment.IncomeTypeId == targetIncomeTypeId)) ||
-                (item.MoneyOperationId.HasValue && _db.MoneyOperations.Any(operation =>
-                    operation.Id == item.MoneyOperationId.Value &&
-                    operation.IncomeTypeId == targetIncomeTypeId)));
-        }
+        query = CashOrdersController.ApplyCashBookFilters(_db, query, visiblePayments,
+            counterpartyName, clientId, caseId, contractId, incomeTypeId);
 
         var rows = await query
             .GroupBy(item => new
@@ -9236,6 +9071,11 @@ public class ReportsController : ControllerBase
 
         if (hasRowFilters)
         {
+            // IgnoreQueryFilters below preserves import history. It must not
+            // restore archived payments when matching today's document filters.
+            var visiblePayments = _db.Payments.AsNoTracking().ApplyPaymentVisibility(moneyReportAccess?.Visibility);
+            if (_db.Model.FindEntityType(typeof(Payment))?.FindProperty("IsDeleted") is not null)
+                visiblePayments = visiblePayments.Where(payment => !EF.Property<bool>(payment, "IsDeleted"));
             var filteredRowsQuery = _db.BankStatementImportRows
                 .IgnoreQueryFilters()
                 .AsNoTracking()
@@ -9285,7 +9125,7 @@ public class ReportsController : ControllerBase
                     _db.MoneyOperations.Any(operation =>
                         operation.Id == row.MoneyOperationId.Value &&
                         operation.LinkedInvoiceId.HasValue &&
-                        _db.Payments.Any(payment =>
+                        visiblePayments.Any(payment =>
                             payment.InvoiceId == operation.LinkedInvoiceId.Value &&
                             (payment.ClientCaseId == targetCaseId ||
                                 payment.InvoiceClientCases.Any(link => link.ClientCaseId == targetCaseId)))));
@@ -9299,7 +9139,7 @@ public class ReportsController : ControllerBase
                     _db.MoneyOperations.Any(operation =>
                         operation.Id == row.MoneyOperationId.Value &&
                         operation.LinkedInvoiceId.HasValue &&
-                        _db.Payments.Any(payment =>
+                        visiblePayments.Any(payment =>
                             payment.InvoiceId == operation.LinkedInvoiceId.Value &&
                             (payment.ContractId == targetContractId ||
                                 _db.ContractPayments.Any(link => link.ContractId == targetContractId && link.PaymentId == payment.Id) ||

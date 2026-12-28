@@ -71,6 +71,7 @@ public class PaymentsV1Controller : ControllerBase
 
         var items = await q.AsNoTracking().ToListAsync(ct);
         PaymentDisplayNameService.FillCounterpartyNames(items);
+        await PaymentServiceDecisions.AttachAsync(_db, items, ct);
         return Ok(items);
     }
 
@@ -91,6 +92,7 @@ public class PaymentsV1Controller : ControllerBase
         }
 
         PaymentDisplayNameService.FillCounterpartyNames([entity]);
+        await PaymentServiceDecisions.AttachAsync(_db, [entity], ct);
         return Ok(entity);
     }
 

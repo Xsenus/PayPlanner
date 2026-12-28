@@ -60,6 +60,7 @@ const apiMock = vi.hoisted(() => ({
   createTaskJournalDeadlineChangeRequest: vi.fn(),
   getTaskJournalDeadlineChangeRequests: vi.fn(),
   approveTaskJournalDeadlineChangeRequest: vi.fn(),
+  supersedeAppliedDeadlineRequest: vi.fn(),
   rejectTaskJournalDeadlineChangeRequest: vi.fn(),
   getTaskJournalFiles: vi.fn(),
   getTaskFileUploadStates: vi.fn(),

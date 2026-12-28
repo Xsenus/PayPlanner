@@ -280,6 +280,14 @@ public class ObjectAuditController : ControllerBase
 
         var normalizedObjectType = NormalizeObjectType(objectType);
 
+        // The recycle bin cannot replay an approval or check the remaining invoice quantities.
+        if (normalizedObjectType == "act" && await _db.Acts.IgnoreQueryFilters().AsNoTracking()
+            .AnyAsync(a => a.Id == objectId && EF.Property<bool>(a, "IsDeleted")
+                && (a.OriginalActId != null || a.CorrectionActs.Any()), ct))
+        {
+            return Conflict(new { message = "Акт входит в цепочку корректировок. Перед восстановлением проверьте историю согласований и остаток услуг." });
+        }
+
         var restored = normalizedObjectType switch
         {
             "client" => await RestoreClientAsync(objectId, ct),

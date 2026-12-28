@@ -6,7 +6,7 @@ using PayPlanner.Api.Models.Responses;
 
 namespace PayPlanner.Api.Services;
 
-// Apply defaults only at creation or on an actual transition to cancelled.
+// Apply event rules only to new hearings, new final reports or a transition to cancelled.
 internal static class TaskBillingDefaults
 {
     internal const string CourtHearingKey = "tasks.courtHearingBillingClassification";
@@ -54,14 +54,6 @@ internal static class TaskBillingDefaults
         }
     }
 
-    internal static void ApplyNewCaseFinalReport(TaskJournalItem task, string? setting, DateTime now)
-    {
-        if (!task.IsCaseFinalReport || !IsUndecidedWithoutLinks(task)) return;
-        var classification = task.ClientId is > 0 || task.LegalEntityId is > 0
-            ? Read(setting) : TaskClientBillingClassification.Internal;
-        RecordDecision(task, classification, now, "итоговый отчёт по делу", CaseFinalReportKey);
-    }
-
     private static void ApplyDecision(TaskJournalItem task, string? hearing, string? cancelled, DateTime now, string hearingRule = CourtHearingKey)
     {
         var isCancelled = task.Status == "cancelled";
@@ -69,10 +61,19 @@ internal static class TaskBillingDefaults
         var control = ClientCaseDeadlineTaskSyncService.IsUnclassifiedControlReminder(task);
         var classification = control ? TaskClientBillingClassification.Internal : Read(isCancelled ? cancelled : hearing);
         var reason = control ? "контрольный срок" : isCancelled ? "отмена задачи" : "судебное заседание";
-        RecordDecision(task, classification, now, reason, control ? "control" : isCancelled ? CancelledKey : hearingRule);
+        RecordDecision(task, classification, control ? "control" : isCancelled ? CancelledKey : hearingRule, reason, now);
     }
 
-    private static void RecordDecision(TaskJournalItem task, string classification, DateTime now, string reason, string rule)
+    internal static void ApplyNewFinalReport(TaskJournalItem task, string? rule, DateTime now)
+    {
+        if (task.Id != 0 || !task.IsCaseFinalReport || !IsUndecidedWithoutLinks(task)) return;
+        var classification = task.ClientId is > 0 || task.LegalEntityId is > 0
+            ? Read(rule)
+            : TaskClientBillingClassification.Internal;
+        RecordDecision(task, classification, CaseFinalReportKey, "итоговый отчёт по делу", now);
+    }
+
+    private static void RecordDecision(TaskJournalItem task, string classification, string rule, string reason, DateTime now)
     {
         task.ClientBillingClassification = classification;
         task.BillingDecisionAt = now;

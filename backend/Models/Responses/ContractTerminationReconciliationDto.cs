@@ -1,7 +1,14 @@
 namespace PayPlanner.Api.Models.Responses;
 
 public sealed record ContractTerminationReconciliationRowDto(DateOnly Date, string Kind, int SourceId,
-    string? Number, decimal Amount, decimal Debit, decimal Credit);
+    string? Number, decimal Amount, decimal Debit, decimal Credit)
+{
+    // Older signed snapshots use Date for both purposes. Keep their exact JSON bytes.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateOnly? ActDocumentDate { get; init; }
+
+    internal bool ReferencesAct => Kind is "act" or "linkedAct" || Kind == "adjustment" && ActDocumentDate.HasValue;
+}
 
 public sealed record ContractTerminationReconciliationDto(string CompanyName, string CounterpartyName, DateOnly From, DateOnly Through,
     decimal OpeningBalance, decimal Charged, decimal Adjustments, decimal Paid, decimal ReturnedOrCredited, decimal Balance,
@@ -36,7 +43,8 @@ public sealed record ContractTerminationReconciliationVersionsDto(
 
 public sealed record ContractTerminationReconciliationSignatureDto(DateTime RecordedAtUtc);
 
-public sealed record ContractTerminationReconciliationReadinessDto(Guid VersionId, Guid? SignatureExceptionId = null);
+public sealed record ContractTerminationReconciliationReadinessDto(Guid VersionId, Guid? SignatureExceptionId = null,
+    bool InstallmentDebtConfirmed = false);
 
 public sealed record ContractTerminationReconciliationSignatureExceptionDto(
     DateTime? EligibleAfterUtc, bool CanApprove, Guid? ApprovalId = null, ContractTerminationConfirmationDto? Correspondence = null);

@@ -596,7 +596,8 @@ export function Acts({
     try {
       setStatusChangeSubmitting(true);
       setStatusChangeError(null);
-      await apiService.updateActWorkflowStatus(statusChangeAct.id, statusChangeValue, statusChangeReason.trim() || null);
+      await apiService.updateActWorkflowStatus(statusChangeAct.id, statusChangeValue, statusChangeReason.trim() || null,
+        ...(statusChangeAct.originalActId ? [statusChangeAct.updatedAt] : []));
       setStatusChangeAct(null);
       setStatusChangeReason('');
       await refresh();

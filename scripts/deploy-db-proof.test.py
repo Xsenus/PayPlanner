@@ -1248,7 +1248,7 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def apply_fixture(self):
         self.after['schemaColumns'].extend(copy.deepcopy(self.delta['columns']['added']))
         self.after['migrationRows'].extend(copy.deepcopy(self.delta['migrations']['added']))
-        self.after['controls']['migrations'].append(proof.SECURITY_CENTER_MIGRATION)
+        self.after['controls']['migrations'].extend(row['MigrationId'] for row in self.delta['migrations']['added'])
         for key in ('unifiedNewTableCounts', 'unifiedNewColumnCounts'):
             self.after[key] = dict.fromkeys(self.before[key], 0)
         for name in self.after['schemaObjects']:
@@ -1261,7 +1261,73 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                     item['definition'] = item['definition'].replace(item['name'], trigger)
                     item['name'] = trigger
                 self.after['schemaObjects'][name].append(item)
-        self.add_seed(self.plan['expectedReleaseSeeds'][0])
+        seeds = self.plan['expectedReleaseSeeds']
+        for seed in seeds:
+            self.add_seed(seed)
+        self.plan['expectedReleaseSeeds'] = seeds
+
+    def corrections_fixture(self):
+        self.qualified_fixture()
+        self.apply_fixture()
+        self.before = copy.deepcopy(self.after)
+        self.before.update(baselineSha256=None, serverVersionNum=180007, utc='2026-10-26T00:00:00Z')
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-corrections.json'))
+        ids = proof.CORRECTION_MIGRATIONS.split('+')
+        self.assertEqual(proof.validate_candidate_plan(self.plan), ids)
+        self.delta = proof.reviewed_unified_delta(proof.reviewed_unified(proof.CORRECTION_MIGRATIONS))
+        self.assertEqual(self.before['migrationRows'], self.plan['expectedBaselineMigrationRows'])
+        self.before['schemaColumns'].extend(dict(table='ActLineItem', name=k)
+                                            for k in ('Id', 'InvoiceLineItemId', 'SourceKey'))
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        self.enterContext(patch.object(proof, 'SECURITY_INSTALLED_SCHEMA_SHA256', self.sha(schema)))
+        tables = proof.correction_existing_tables()
+        self.assertIn('ActLineItem', tables)
+        self.before['unifiedProjectionColumns'] = {t: [c['name'] for c in schema[0] if c['table'] == t] for t in tables}
+        self.before['unifiedFingerprints'] = [dict(table=t, count=3, hash='c'*32) for t in tables]
+        self.before['unifiedNewColumnCounts'] = {}
+        self.before['unifiedNewTableCounts'] = dict.fromkeys(proof.CORRECTION_TABLES)
+        self.refresh_proof_pair()
+
+    def test_corrections_preserve_act_rows_and_require_the_exact_upgrade(self):
+        self.corrections_fixture()
+        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 274)
+        self.after['utc'] = '2026-10-26T00:01:00Z'
+        self.apply_fixture()
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 4)
+        for table in proof.CORRECTION_TABLES:
+            with patch.dict(self.after['unifiedNewTableCounts'], {table: 1}):
+                with self.assertRaisesRegex(AssertionError, 'Unexpected data'):
+                    self.compare('startup')
+        row = next(r for r in self.after['unifiedFingerprints'] if r['table'] == 'ActLineItem')
+        with patch.dict(row, hash='d'*32):
+            with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                self.compare('startup')
+        with patch.dict(self.plan, previousRevision=proof.SECURITY_INSTALLED_REVISION):
+            with self.assertRaisesRegex(AssertionError, 'Unexpected corrections source'):
+                self.compare('startup')
+        self.after['schemaObjects']['indexes'].pop()
+        with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
+            self.compare('startup')
+
+    def test_installed_corrections_preserve_nonempty_tables_and_admit_only_1001(self):
+        self.corrections_fixture()
+        self.apply_fixture()
+        previous_tables = set(self.after['unifiedProjectionColumns'])
+        self.assertIn('ActLineItem', previous_tables)
+        self.assertEqual(set(proof.installed_unified_tables(self.delta)), previous_tables | set(proof.CORRECTION_TABLES))
+        self.check_installed_security_release('1.14.1000', proof.CORRECTIONS_INSTALLED_REVISION, '1.14.1001')
+        with self.assertRaisesRegex(AssertionError, 'Unexpected corrections source'):
+            proof.validate_candidate_plan(dict(self.plan, expectedMigration=proof.CORRECTION_MIGRATIONS))
+        with patch.dict(self.before['schemaObjects']['relations'][-1], owner='different_role'):
+            with self.assertRaisesRegex(AssertionError, 'schema or ownership'):
+                proof.validate_installed_andrey_source(self.before, self.plan['previousRevision'])
+        for table in (*proof.CORRECTION_TABLES, 'ActLineItem'):
+            with self.subTest(incomplete_projection=table):
+                columns = self.before['unifiedProjectionColumns'][table]
+                with patch.dict(self.before['unifiedProjectionColumns'], {table: columns[:-1]}):
+                    self.refresh_proof_pair()
+                    with self.assertRaisesRegex(AssertionError, 'Complete unified row projection'):
+                        self.compare('unchanged')
 
     def test_installed_security_center_preserves_all_rows_and_admits_only_the_release(self):
         self.qualified_fixture()
@@ -1440,17 +1506,22 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                         dict(self.plan, expectedReleaseSeeds=invalid_seeds)]:
             with self.assertRaises(AssertionError):
                 proof.validate_candidate_plan(invalid)
+        corrections = revision == proof.CORRECTIONS_INSTALLED_REVISION
         schema = [self.before['schemaColumns'], self.before['schemaObjects']]
-        self.enterContext(patch.object(proof, 'SECURITY_INSTALLED_SCHEMA_SHA256', self.sha(schema)))
+        pin = 'CORRECTIONS_INSTALLED_SCHEMA_SHA256' if corrections else 'SECURITY_INSTALLED_SCHEMA_SHA256'
+        self.enterContext(patch.object(proof, pin, self.sha(schema)))
         tables = proof.installed_unified_tables(self.delta)
-        self.assertTrue(set(proof.SECURITY_CENTER_TABLES) | {'Users', 'ObjectAuditEvents'} <= set(tables))
+        protected = (*proof.SECURITY_CENTER_TABLES, 'Users', 'ObjectAuditEvents')
+        if corrections:
+            protected += (*proof.CORRECTION_TABLES, 'ActLineItem')
+        self.assertTrue(set(protected) <= set(tables))
         self.before['unifiedProjectionColumns'] = {table: [c['name'] for c in schema[0] if c['table'] == table] for table in tables}
         self.assertIn('SessionId', self.before['unifiedProjectionColumns']['ObjectAuditEvents'])
         self.before['unifiedFingerprints'] = [dict(table=table, count=3, hash='c'*32) for table in tables]
         self.before['unifiedNewColumnCounts'] = {}
         self.before['unifiedNewTableCounts'] = {}
         self.refresh_proof_pair()
-        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 274)
+        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 277 if corrections else 274)
         self.after['utc'] = '2026-10-26T00:02:00+00:00'
         if version is None:
             result = self.compare('startup')
@@ -1470,15 +1541,14 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         with patch.dict(self.after['fingerprints'][0], hash='invalid'):
             with self.assertRaisesRegex(AssertionError, 'Invalid security center protected row evidence'):
                 self.compare('startup')
-        for table in (*proof.SECURITY_CENTER_TABLES, 'Users', 'ObjectAuditEvents'):
+        for table in protected:
             row = next(item for item in self.after['unifiedFingerprints'] if item['table'] == table)
-            row['hash'] = 'd'*32
-            with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+            with self.subTest(changed_table=table), patch.dict(row, hash='d'*32):
+                with self.assertRaisesRegex(AssertionError, 'outbox changed'):
+                    self.compare('startup')
+        with patch.dict(self.after['migrationRows'][-1], ProductVersion='incorrect'):
+            with self.assertRaisesRegex(AssertionError, 'ProductVersion'):
                 self.compare('startup')
-            row['hash'] = 'c'*32
-        self.after['migrationRows'][-1]['ProductVersion'] = 'incorrect'
-        with self.assertRaisesRegex(AssertionError, 'ProductVersion'):
-            self.compare('startup')
 
     def test_security_center_upgrade_requires_exact_baseline_schema_delta_and_owners(self):
         self.qualified_fixture()

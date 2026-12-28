@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "migrationIds": [
+    "20261226111501_AddPaymentContractCorrectionsPostgreSql",
+    "20261226133001_AddInvoiceServiceChangesPostgreSql",
+    "20261227010001_AddPaymentServiceCorrectionsPostgreSql"
+  ],
+  "schemaDeltaSha256": "3f3994fab50a2d95f721e2e523438bcf7f1df97c4c10aab35501c77eb3eb0b70",
+  "schemaDeltaFileSha256": "b8c419712f289a2eab7021bf50adda5da8c1e0578bb69729ae83341e7278ec41",
+  "baselineCanonicalSha256": "ec77992f2b5a8777b78e276b8b2d3ca6f4cf4d14d5e2a05188c0e6086904a940",
+  "baselineUtf8CanonicalSha256": "dde8f5af74636e61ff35794dc44edd995521f8557fcaea4f9e711382c699454e",
+  "migrationSourceFiles": {
+    "backend/Data/PaymentContext.cs": "04f89bb43ef7f398b0d6e04c89f9e031cfa9e666243bacee6619b7deedfa65cf",
+    "backend/Models/InvoiceServiceChange.cs": "246d0d52a8c4636d4fad53d361253b2ce61475c7b6b9f0016bac59a81ceff090",
+    "backend/Models/Payment.cs": "f1435f381f62aaf4d1c4300b594892cdfe1012fc449b6d1ea6a2560d9b97145e",
+    "backend/Models/PaymentContractCorrection.cs": "9fbc9e084a4a6a8311491a7d4497b6cf81e058ce25e09895b2a9388c081f56b1",
+    "backend/Models/PaymentServiceCorrection.cs": "693b4de637d1c0b3213d22d04bcb3b82b31efad8bb8d4b4372012657fbda8e93",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261226111500_AddPaymentContractCorrections.cs": "152f369afb8feb9dc3a3b05c68ab6900fa34629e14b8ecbbd62f3725e465cebc",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261226133000_AddInvoiceServiceChanges.cs": "d1985e1250f679a4e7d23dcc2900d1237617dc7c61fce33b994160a790b327ee",
+    "backend/PayPlanner.Api.Migrations/Migrations/20261227010000_AddPaymentServiceCorrections.cs": "c3278f7481cf62a5132b19976855082950b9ed5795996007efac7fcc7fbc5751",
+    "backend/PayPlanner.Api.Migrations/Migrations/PaymentContextModelSnapshot.cs": "f48936311846791b5a55692cc4e5e0c790360557e7acaf8d23d76abe1b43f324",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261226111501_AddPaymentContractCorrectionsPostgreSql.cs": "6c8715a9d9888d4964c8febdd293c74b65224a9f5a9205a3f33ca7d3f38b4072",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261226133001_AddInvoiceServiceChangesPostgreSql.cs": "9c67b2c670e97fa01a96c72f6c8889fec1dc69f18a1311c5d3c6f0c843dfc9bf",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/20261227010001_AddPaymentServiceCorrectionsPostgreSql.cs": "f1bd55917d1afd1867e016c9f9feb438c27bb2a0be576752da26d0a84ade3d73",
+    "backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/PostgreSqlPaymentContextModelSnapshot.cs": "6f6eb5c58bacc2bb9094f3c446936244949eb86f77ee75c6f8cfb487c457dc21"
+  },
+  "qualificationRun": 52049847726,
+  "qualificationRevision": "ea08981dc70194dd2c39bf0f80b7f990371668ec",
+  "postgresVersion": "180006"
+}

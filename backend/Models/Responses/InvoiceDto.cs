@@ -98,6 +98,8 @@ public class InvoiceClientCaseDto
 
 public class InvoiceActDto
 {
+    public bool CountsTowardInvoice { get; set; } = true;
+    public int? OriginalActId { get; set; }
     public int Id { get; set; }
     public bool InvoiceLinkReadOnly { get; set; }
     public string Number { get; set; } = string.Empty;

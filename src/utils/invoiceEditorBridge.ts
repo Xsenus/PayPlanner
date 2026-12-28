@@ -44,6 +44,7 @@ export interface InvoiceEditorFormDraft {
 
 export interface InvoiceEditorLineItemDraft {
   id: string;
+  sourceLineId?: number | null;
   name: string;
   quantity: string;
   unit: string;
@@ -167,6 +168,9 @@ function normalizeInvoiceEditorDraft(raw: unknown): InvoiceEditorDraftState | nu
         .filter(isRecord)
         .map((item, index): InvoiceEditorLineItemDraft => ({
           id: readString(item.id) || `draft-line-${index}`,
+          sourceLineId: item.sourceLineId === null ? null
+            : typeof item.sourceLineId === 'number' && Number.isSafeInteger(item.sourceLineId) && item.sourceLineId > 0
+              ? item.sourceLineId : undefined,
           name: readString(item.name),
           quantity: readString(item.quantity),
           unit: readString(item.unit),

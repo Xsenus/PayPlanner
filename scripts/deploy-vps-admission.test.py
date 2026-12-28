@@ -76,7 +76,33 @@ class DeliveryAdmissionTests(unittest.TestCase):
         return result
 
     def test_actual_admission_body_accepts_a_complete_synthetic_ci_delivery(self):
-        self.assertTrue(self.admission().stdout.startswith(self.revision+'|'))
+        values = self.admission().stdout
+        self.assertTrue(values.startswith(self.revision+'|'))
+        self.check_snapshot_profile(values, '0')
+
+    def check_snapshot_profile(self, values, expected):
+        source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
+        config = source[source.index("IFS='|' read -r REV OLD"):source.index('SERVICE=payplanner.service')]
+        snapshots = source[source.index('db_proof() {'):source.index('same_db() {')]
+        harness = r'''
+DB_PROOF=fixture
+PLAN=fixture-plan
+python3() {
+  if [[ "$1" == "$DB_PROOF" ]]; then
+    printf '%s|%s\n' "$PAYPLANNER_DEPLOY_SOURCE_REVISION" "$PAYPLANNER_DEPLOY_CORRECTIONS"
+  fi
+}
+db_proof "$BACKUP/database-before.json"
+db_proof "$BACKUP/database-started.json"
+'''
+        bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
+        env = {**os.environ, 'CONFIG_VALUES': values.strip(), 'BACKUP': self.root.as_posix(),
+               'PAYPLANNER_DEPLOY_CORRECTIONS': 'untrusted'}
+        result = subprocess.run([bash, '-euc', config+snapshots+harness], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for phase in ('before', 'started'):
+            summary = self.root/f'database-{phase}.json.summary.private.json'
+            self.assertEqual(summary.read_text().strip(), self.plan['previousRevision']+'|'+expected)
 
     def test_transfer_cannot_be_inferred_from_a_receipt_or_plan_alone(self):
         self.assertTrue(self.admission().stdout.rstrip().endswith('|legacy'))
@@ -87,7 +113,7 @@ class DeliveryAdmissionTests(unittest.TestCase):
         self.history['manualTransfer'] = self.plan['historyTransfer']
         self.admission(1)
 
-    def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
+    def incremental_history_fixture(self):
         self.history_manifest['entries'].append(dict(path='new.backup', kind='file'))
         self.history['currentManifestSha256'] = self.write('history-manifest.json', self.history_manifest)
         self.plan['historyManifest']['sha256'] = self.history['currentManifestSha256']
@@ -99,6 +125,10 @@ class DeliveryAdmissionTests(unittest.TestCase):
             previousManifestSha256='c'*64, previousCoverageSha256='d'*64,
             archives=refs, archiveReferences=refs, sourceEntryCount=3, coverage=coverage,
             coverageSha256=hashlib.sha256((json.dumps(coverage, sort_keys=True, separators=(',', ':'))+'\n').encode()).hexdigest())
+        return refs
+
+    def test_incremental_admission_binds_release_prior_receipt_and_all_three_archives(self):
+        refs = self.incremental_history_fixture()
         self.admission()
         for field, value in [('status', ''), ('archiveReferences', refs[:2]), ('previousCoverageSha256', ''),
                              ('qualifiedReleaseSha', 'b'*40), ('archives', refs[::-1]),
@@ -144,6 +174,7 @@ PUBLIC="$TEST_ROOT/public"
 SHARED="$TEST_ROOT/shared"
 HISTORY="$SHARED/backups"
 OLD='synthetic-only'
+CORRECTIONS=0
 OLD_API_SHA='test-hash'
 OLD_MIGRATIONS_SHA='test-hash'
 SERVICE='test-service'
@@ -600,6 +631,89 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
             (self.root/name).write_bytes((self.scripts/name).read_bytes())
         self.check_installed_admits_reviewed_catalog('1.14.996', '1.14.997', 1, migration_count=274)
 
+    def test_corrections_require_the_exact_996_source_three_migrations_and_four_seeds(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
+        original = self.plan
+        self.assertEqual(original['previousRevision'], 'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d')
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 274)
+        migrations = original['expectedMigration'].split('+')
+        self.assertEqual(migrations, ['20261226111501_AddPaymentContractCorrectionsPostgreSql',
+                                     '20261226133001_AddInvoiceServiceChangesPostgreSql',
+                                     '20261227010001_AddPaymentServiceCorrectionsPostgreSql'])
+        self.assertEqual([seed['version'] for seed in original['expectedReleaseSeeds']],
+                         ['1.14.1000', '1.14.999', '1.14.998', '1.14.997'])
+        for change in [
+            dict(previousRevision='1bf2edb90dce31347de9197b9aac94444fb44c55'),
+            dict(previousRevision='e85d1f22d795b78ca8c3543eb3b14410c3a75747'),
+            dict(expectedMigration=None), dict(expectedMigration='+'.join(migrations[:-1])),
+            dict(expectedMigration='+'.join(reversed(migrations))), dict(expectedMigration=original['expectedMigration']+'+extra'),
+            dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1]),
+            dict(expectedReleaseSeeds=original['expectedReleaseSeeds'][:-1]),
+            dict(expectedReleaseCatalogSha256='f'*64), dict(expectedPreviousMigrationsSha256='f'*64),
+        ]:
+            with self.subTest(field=next(iter(change))):
+                self.plan = dict(original, **change)
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+
+    def test_corrections_admit_only_the_qualified_1000_package_with_all_reviewed_proofs(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
+        self.check_corrections_evidence('1', 3)
+
+    def test_installed_1000_admits_only_1001_without_reapplying_corrections(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
+        self.assertEqual(self.plan['previousRevision'], '2fe009004d292d253496d43e5c26f4a1fcf4e51e')
+        self.assertIsNone(self.plan['expectedMigration'])
+        self.assertEqual(len(self.plan['expectedBaselineMigrationRows']), 277)
+        self.assertEqual([seed['version'] for seed in self.plan['expectedReleaseSeeds']], ['1.14.1001'])
+        upgrade = json.loads((self.scripts/'deployment-baseline-corrections.json').read_text(encoding='utf-8'))
+        original = self.plan
+        for key in ('previousRevision', 'expectedMigration', 'expectedBaselineMigrationRows', 'expectedReleaseSeeds',
+                    'expectedPreviousApiSha256', 'expectedPreviousMigrationsSha256', 'expectedReleaseCatalogSha256'):
+            with self.subTest(substituted=key):
+                self.plan = {**original, key: upgrade[key]}
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.check_corrections_evidence('0', 0)
+
+    def check_corrections_evidence(self, corrections, migration_count):
+        for profile in ('security-center', 'corrections'):
+            for kind in ('review', 'delta'):
+                name = f'deploy-{profile}-{kind}.json'
+                (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        values = self.admission().stdout
+        self.assertTrue(values.startswith(self.revision+'|'+self.plan['previousRevision']+'|'))
+        self.check_snapshot_profile(values, corrections)
+        self.check_recovery_copy(migration_count, corrections=corrections)
+        for profile in ('andrey', 'case-workflow', 'security-center', 'corrections'):
+            for kind in ('review', 'delta'):
+                with self.subTest(profile=profile, kind=kind):
+                    path = self.root/f'deploy-{profile}-{kind}.json'
+                    original = path.read_bytes()
+                    path.write_text('{}')
+                    self.assertIn('Only reviewed additive migrations are permitted', self.admission(1).stderr)
+                    path.write_bytes(original)
+        self.q['backendPackageFiles']['AppReleases/releases.json'] = 'b'*64
+        self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
+
+    def test_installed_1000_manual_transfer_requires_its_own_rollback(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
+        for profile in ('security-center', 'corrections'):
+            for kind in ('review', 'delta'):
+                name = f'deploy-{profile}-{kind}.json'
+                (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        refs = self.incremental_history_fixture()
+        refs[0]['sha256'] = 'af4065316e53683467949f0767612594f84811c46fcc6ba0c6e2b9b403a20205'
+        self.history['previousRecoveryReceipt']['sha256'] = '2702b23997286c896864c652ba61750e1e4821112e06b8dc6ed021e45aaf306c'
+        transfer = dict(profile='offsite-manual-20260922-v1', manifestSha256=self.history['currentManifestSha256'])
+        self.history.update(sourceHardlinkRecords=[], manualTransfer=dict(transfer, originalManifestBase64='',
+            archiveSha256=refs[0]['sha256'], manualEntriesSha256='4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654'))
+        self.plan['historyTransfer'] = dict(transfer, previousRevision=self.plan['previousRevision'],
+            releaseSha=self.revision, rollbackSha256='05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5')
+        self.assertIn('Wrong 1000 rollback archive', self.admission(1).stderr)
+        self.plan['historyTransfer']['rollbackSha256'] = 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df'
+        # Even the reviewed rollback cannot authorize the empty synthetic source manifest.
+        self.assertIn('Unexpected original history manifest', self.admission(1).stderr)
+
     def test_installed_982_accepts_only_unchanged_schema_catalog_and_no_seeds(self):
         self.check_unchanged_release('1.14.982', '785fb75c08b60bbc8c180c2e3bc95abc6b6c3b50', '1.14.981')
 
@@ -768,23 +882,28 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
     def test_recovery_copy_keeps_an_independently_usable_reviewed_proof(self):
         self.use_current_candidate()
         self.admission()
+        self.check_recovery_copy(18)
+
+    def check_recovery_copy(self, migration_count, corrections='0'):
         backup = self.root/'recovery'
         backup.mkdir()
         source = (self.scripts/'deploy-vps.sh').read_text(encoding='utf-8')
-        commands = [line.strip() for line in source.splitlines() if line.strip().startswith('cp -a "$SELF" "$DB_PROOF"')]
-        self.assertEqual(len(commands), 1)
-        env = {**os.environ, 'HERE': self.root.as_posix(), 'SELF': (self.root/'deploy-vps.sh').as_posix(),
+        self.assertEqual(source.count('cp -a "$SELF" "$DB_PROOF"'), 1)
+        start = source.index('cp -a "$SELF" "$DB_PROOF"')
+        commands = source[start:source.index('CHECKPOINT=systemd-inputs', start)]
+        env = {**os.environ, 'CORRECTIONS': corrections, 'OLD': self.plan['previousRevision'],
+               'HERE': self.root.as_posix(), 'SELF': (self.root/'deploy-vps.sh').as_posix(),
                'DB_PROOF': (self.root/'deploy-db-proof.py').as_posix(),
                'HISTORY_PROOF': (self.root/'deploy-history-source-proof.py').as_posix(),
                'STOPPED_PROOF': (self.root/'deploy-stopped-source-proof.py').as_posix(), 'BACKUP': backup.as_posix()}
         bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else 'bash'
-        copied = subprocess.run([bash, '-c', commands[0]], env=env, capture_output=True, text=True, timeout=15)
+        copied = subprocess.run([bash, '-ec', commands], env=env, capture_output=True, text=True, timeout=15)
         self.assertEqual(copied.returncode, 0, copied.stderr)
         verify = '''import importlib.util,json,sys
 spec=importlib.util.spec_from_file_location('copied_proof',sys.argv[1]);proof=importlib.util.module_from_spec(spec);spec.loader.exec_module(proof)
-assert len(proof.validate_candidate_plan(json.load(open(sys.argv[2],encoding='utf-8'))))==18
+assert len(proof.validate_candidate_plan(json.load(open(sys.argv[2],encoding='utf-8'))))==int(sys.argv[3])
 '''
-        result = subprocess.run([sys.executable, '-B', '-', str(backup/'deploy-db-proof.py'), str(self.root/'installer-plan.json')],
+        result = subprocess.run([sys.executable, '-B', '-', str(backup/'deploy-db-proof.py'), str(self.root/'installer-plan.json'), str(migration_count)],
                                 input=verify, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 

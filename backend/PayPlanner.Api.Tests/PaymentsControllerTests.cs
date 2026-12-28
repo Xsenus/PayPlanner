@@ -433,6 +433,99 @@ public class PaymentsControllerTests
     }
 
     [Fact]
+    public async Task Get_ProtectedPayoutsKeepSavedNameAndOnlyLinkTheConfirmedAssignee()
+    {
+        await using var db = await CreateContextAsync();
+        var role = new Role { Name = "contractor-recipient" };
+        User Contractor(string email, string name) => new()
+        {
+            Email = email,
+            FullName = name,
+            IsExternalContractor = true,
+            IsApproved = true,
+            Role = role,
+        };
+        var original = Contractor("original@example.test", "Иван Петров");
+        var next = Contractor("next@example.test", "Пётр Иванов");
+        var namesake = Contractor("namesake@example.test", original.FullName);
+        db.Users.AddRange(original, next, namesake);
+        await db.SaveChangesAsync();
+
+        var day = new DateTime(2026, 7, 3);
+        Payment Payout(User assignee, params User[] responsibles)
+        {
+            var row = CreatePayment(day, 1_000m, "Выплата исполнителю");
+            row.Type = PaymentType.Expense;
+            row.Status = PaymentStatus.Completed;
+            row.CounterpartyName = original.FullName;
+            foreach (var user in responsibles)
+                row.Responsibles.Add(new PaymentResponsible { UserId = user.Id });
+            db.TaskJournalItems.Add(new TaskJournalItem
+            {
+                Title = "Подготовить документы",
+                DueAt = day,
+                AssigneeUserId = assignee.Id,
+                AssigneeName = assignee.FullName,
+                ContractorPaymentEnabled = true,
+                ContractorPaymentAmount = row.Amount,
+                ContractorPayment = row,
+            });
+            return row;
+        }
+
+        var reassigned = Payout(next, original);
+        var unchanged = Payout(original, original);
+        var partial = Payout(namesake, original);
+        partial.Status = PaymentStatus.Pending;
+        partial.PaidAmount = 100m;
+        var differentName = Payout(next, next);
+        var missing = Payout(original);
+        var ambiguous = Payout(original, next, original);
+        var noName = Payout(original, original);
+        noName.CounterpartyName = null;
+        noName.ExpenseClient = new Client { Name = original.FullName };
+        await db.SaveChangesAsync();
+        db.PaymentServiceCorrections.Add(new PaymentServiceCorrection
+        {
+            Id = Guid.NewGuid(),
+            PaymentId = reassigned.Id,
+            PaymentCreatedAt = reassigned.CreatedAt,
+            Revision = 1,
+            TargetServiceId = 1,
+            TargetName = "Согласованная услуга",
+            Status = "approved",
+            RequestedByUserId = original.Id,
+            DecisionByUserId = next.Id,
+            RequestedAt = day,
+            DecidedAt = day.AddHours(1),
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        var list = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, null));
+        var legacy = Assert.IsType<List<Payment>>(list.Value).ToDictionary(row => row.Id);
+        var response = await new PaymentsV2Controller(db).Get(null, null, null, null);
+        var page = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(response.Result).Value);
+        var current = page.Items.ToDictionary(row => row.Id);
+
+        foreach (var payment in new[] { reassigned, partial, differentName, missing, ambiguous, noName, unchanged })
+        {
+            int? expectedId = payment == unchanged ? original.Id : null;
+            Assert.Equal(expectedId, legacy[payment.Id].ContractorUserId);
+            Assert.Equal(expectedId, current[payment.Id].ContractorUserId);
+            Assert.Equal(payment.CounterpartyName, legacy[payment.Id].ContractorUserName);
+            Assert.Equal(payment.CounterpartyName, current[payment.Id].ContractorUserName);
+        }
+        var detail = Assert.IsType<OkObjectResult>(await controller.GetById(reassigned.Id, CancellationToken.None));
+        var saved = Assert.IsType<Payment>(detail.Value);
+        Assert.Null(saved.ContractorUserId);
+        Assert.Equal(original.FullName, saved.ContractorUserName);
+        Assert.Equal("Согласованная услуга", saved.ServiceCorrection?.Name);
+        Assert.Equal(saved.ServiceCorrection, current[reassigned.Id].ServiceCorrection);
+    }
+
+    [Fact]
     public async Task PaymentsV2_SelectsContractorWithUserAndFallsBackToCounterpartyName()
     {
         await using var db = await CreateContextAsync();
@@ -523,6 +616,86 @@ public class PaymentsControllerTests
                 Assert.Null(item.ContractorUserId);
                 Assert.Equal(fallbackPayment.CounterpartyName, item.ContractorUserName);
             });
+    }
+
+    [Theory]
+    [InlineData("contract")]
+    [InlineData("legacy-contract")]
+    [InlineData("invoice")]
+    [InlineData("act")]
+    public async Task PaymentsV2_LinkFiltersRequireVisibleInvoiceForIndirectMatches(string path)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreatePaymentsUserAsync(db, canExport: true, viewScope: DataVisibilityScope.Own);
+        var other = await CreatePaymentsUserAsync(db, canExport: false, viewScope: DataVisibilityScope.Own);
+        var contract = await CreateContractAsync(db, "TEST-CONT");
+        var day = new DateTime(2026, 6, 18);
+        var invoice = new Invoice { Number = "TEST-LINK", Date = day };
+        var seller = new LegalEntity { ShortName = "Synthetic", ProfileStatus = CompanyProfileStatuses.Active };
+        db.AddRange(invoice, seller);
+        await db.SaveChangesAsync();
+        var header = CreatePayment(day, 137m, "Invoice header");
+        var payment = CreatePayment(day, 137m, "VISIBLE-LINK-PAYMENT");
+        header.DocumentKind = DocumentKind.Invoice;
+        header.InvoiceId = payment.InvoiceId = invoice.Id;
+        header.SellerCompanyId = payment.SellerCompanyId = seller.Id;
+        header.Responsibles.Add(new PaymentResponsible { UserId = other.Id });
+        payment.Responsibles.Add(new PaymentResponsible { UserId = actor.Id });
+        if (path == "contract") header.ContractId = contract.Id;
+        db.AddRange(payment, header);
+        await db.SaveChangesAsync();
+        if (path == "legacy-contract")
+        {
+            db.ContractInvoices.Add(new ContractInvoice { ContractId = contract.Id, InvoiceId = header.Id });
+            await db.SaveChangesAsync();
+        }
+
+        int? actId = null;
+        if (path == "act")
+        {
+            var act = new Act
+            {
+                Number = "TEST-ACT",
+                Date = day,
+                Amount = 137m,
+                CreationMode = ActCreationMode.Manual,
+                InvoiceId = header.Id,
+                Status = ActStatus.Created,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow,
+            };
+            db.Acts.Add(act);
+            await db.SaveChangesAsync();
+            actId = act.Id;
+        }
+
+        async Task<(int Count, bool Csv, bool Excel)> Read(bool filtered)
+        {
+            db.ChangeTracker.Clear();
+            var controller = CreatePaymentsV2Controller(db, actor.Id);
+            int? contractId = filtered && (path is "contract" or "legacy-contract") ? contract.Id : null;
+            int? invoiceId = filtered && path == "invoice" ? header.Id : null;
+            var result = await controller.Get(null, null, null, null, contractId: contractId, invoiceId: invoiceId, actId: filtered ? actId : null,
+                excludeInstallmentParents: false, excludeInvoiceDocuments: true);
+            var page = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.All(page.Items, item => Assert.Equal(payment.Id, item.Id));
+            var csv = await controller.ExportCsv(null, null, null, null, contractId: contractId, invoiceId: invoiceId, actId: filtered ? actId : null,
+                excludeInstallmentParents: false, excludeInvoiceDocuments: true);
+            var excel = await controller.ExportExcel(null, null, null, null, contractId: contractId, invoiceId: invoiceId, actId: filtered ? actId : null,
+                excludeInstallmentParents: false, excludeInvoiceDocuments: true);
+            static bool IncludesPayment(IActionResult file) => Encoding.UTF8.GetString(Assert.IsType<FileContentResult>(file).FileContents)
+                .Contains("VISIBLE-LINK-PAYMENT", StringComparison.Ordinal);
+            return (page.Items.Count, IncludesPayment(csv), IncludesPayment(excel));
+        }
+
+        var access = await db.ResolveDataVisibilityAsync(CreatePaymentsV2Controller(db, actor.Id).User, RolePermissionCatalog.Payments, default);
+        Assert.Equal(payment.Id, await db.Payments.ApplyPaymentVisibility(access).Select(p => p.Id).SingleAsync());
+        Assert.Equal((1, true, true), await Read(false));
+        var restricted = await Read(true);
+        db.Add(new PaymentResponsible { PaymentId = header.Id, UserId = actor.Id });
+        await db.SaveChangesAsync();
+        Assert.Equal((1, true, true), await Read(true));
+        Assert.Equal((0, false, false), restricted);
     }
 
     [Fact]
@@ -2322,6 +2495,140 @@ public class PaymentsControllerTests
         Assert.Equal(invoice.Date, repairedPayment.AccountDate);
         Assert.Equal(DocumentKind.Payment, correctedDuplicate.DocumentKind);
         Assert.Equal(DocumentKind.Invoice, keptPrimary.DocumentKind);
+    }
+
+    [Fact]
+    public async Task RepairInvoiceLinks_PreservesPostedBindingsAndRepairsUnpaidInstallment()
+    {
+        await using var db = await CreateContextAsync();
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var owner = new Client { Name = "Клиент" };
+        var original = new ClientCase { Client = owner, Title = "Исходное дело" };
+        var current = new ClientCase { Client = owner, Title = "Дело счёта" };
+        db.AddRange(original, current);
+        var firstContract = await CreateContractAsync(db, "REPAIR-A");
+        var nextContract = await CreateContractAsync(db, "REPAIR-B");
+        var header = await db.Payments.SingleAsync(p => p.Id == ids.ParentPaymentId);
+        header.ClientId = owner.Id;
+        header.ClientCaseId = current.Id;
+        header.ContractId = nextContract.Id;
+        var receipt = await db.Payments.SingleAsync(p => p.Id == ids.InstallmentPaymentIds[0]);
+        receipt.ClientId = owner.Id;
+        receipt.ClientCaseId = original.Id;
+        receipt.ClientCaseReference = "Первоначальная привязка";
+        receipt.ContractId = firstContract.Id;
+        receipt.InvoiceClientCases.Add(new InvoiceClientCase { ClientCaseId = original.Id });
+        receipt.Account = "OLD";
+        receipt.AccountDate = receipt.Date.AddDays(-1);
+        receipt.PaidAmount = 100m;
+        var draftId = ids.InstallmentPaymentIds[1];
+        await db.SaveChangesAsync();
+        var controller = await CreateAdminRepairControllerAsync(db);
+
+        Assert.IsType<OkObjectResult>(await controller.RepairInvoiceLinks(CancellationToken.None));
+
+        var stored = await db.Payments.AsNoTracking().Include(p => p.InvoiceClientCases).SingleAsync(p => p.Id == receipt.Id);
+        Assert.Equal(receipt.InvoiceId, stored.InvoiceId);
+        Assert.Equal("OLD", stored.Account);
+        Assert.Equal(receipt.Date.AddDays(-1), stored.AccountDate);
+        Assert.Null(stored.LegacyAccountNumber);
+        Assert.Equal(firstContract.Id, stored.ContractId);
+        Assert.Equal(original.Id, stored.ClientCaseId);
+        Assert.Equal("Первоначальная привязка", stored.ClientCaseReference);
+        Assert.Equal(original.Id, Assert.Single(stored.InvoiceClientCases).ClientCaseId);
+        var repaired = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == draftId);
+        Assert.Equal(header.Account, repaired.Account);
+        Assert.Equal(nextContract.Id, repaired.ContractId);
+        Assert.Equal(current.Id, repaired.ClientCaseId);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("paid")]
+    [InlineData("paid-date")]
+    [InlineData("last-date")]
+    [InlineData("processing")]
+    [InlineData("cancelled")]
+    public async Task RepairInvoiceLinks_DoesNotFillEmptyBindingsForProtectedPayment(string fact)
+    {
+        await using var db = await CreateContextAsync();
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var current = new ClientCase { Client = new Client { Name = "Клиент" }, Title = "Дело счёта" };
+        db.Add(current);
+        var contract = await CreateContractAsync(db, "REPAIR-EMPTY");
+        var header = await db.Payments.SingleAsync(p => p.Id == ids.ParentPaymentId);
+        header.ClientId = current.ClientId;
+        header.ClientCaseId = current.Id;
+        header.ContractId = contract.Id;
+        var receipt = await db.Payments.SingleAsync(p => p.Id == ids.UnrelatedPaymentId);
+        receipt.InvoiceId = ids.InvoiceEntityId;
+        receipt.ClientId = current.ClientId;
+        switch (fact)
+        {
+            case "completed": receipt.Status = PaymentStatus.Completed; break;
+            case "paid": receipt.IsPaid = true; break;
+            case "paid-date": receipt.PaidDate = receipt.Date; break;
+            case "last-date": receipt.LastPaymentDate = receipt.Date; break;
+            case "processing": receipt.Status = PaymentStatus.Processing; break;
+            case "cancelled": receipt.Status = PaymentStatus.Cancelled; break;
+        }
+        await db.SaveChangesAsync();
+        var controller = await CreateAdminRepairControllerAsync(db);
+
+        Assert.IsType<OkObjectResult>(await controller.RepairInvoiceLinks(CancellationToken.None));
+
+        var stored = await db.Payments.AsNoTracking().Include(p => p.InvoiceClientCases).SingleAsync(p => p.Id == receipt.Id);
+        Assert.Null(stored.Account);
+        Assert.Null(stored.ContractId);
+        Assert.Null(stored.ClientCaseId);
+        Assert.Empty(stored.InvoiceClientCases);
+    }
+
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("invoice")]
+    [InlineData("approval")]
+    public async Task RepairInvoiceLinks_LeavesProtectedInvoiceDocumentsAndTheirDuplicatesAlone(string protection)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = new Client { Name = "Клиент" };
+        var invoice = new Invoice { Number = "INV-PAID", Date = new DateTime(2026, 4, 15) };
+        db.AddRange(owner, invoice);
+        await db.SaveChangesAsync();
+        Payment Document(int index)
+        {
+            var row = CreatePayment(invoice.Date, 500m, $"Счёт {index}");
+            row.ClientId = owner.Id;
+            row.CreatedAt = invoice.Date.AddHours(index);
+            row.InvoiceId = invoice.Id;
+            row.Account = invoice.Number;
+            row.AccountDate = invoice.Date;
+            row.DocumentKind = DocumentKind.Invoice;
+            return row;
+        }
+        var first = Document(1);
+        var duplicate = Document(2);
+        var orphan = Document(3);
+        orphan.InvoiceId = null;
+        var receipt = Document(4);
+        receipt.DocumentKind = DocumentKind.Payment;
+        if (protection == "payment") receipt.PaidAmount = 50m;
+        if (protection == "invoice") duplicate.Status = PaymentStatus.Completed;
+        if (protection == "approval") duplicate.InvoiceWorkflowStatus = InvoiceWorkflowStatus.OnApproval;
+        db.AddRange(first, duplicate, receipt, orphan);
+        await db.SaveChangesAsync();
+        var controller = await CreateAdminRepairControllerAsync(db);
+
+        var result = Assert.IsType<OkObjectResult>(await controller.RepairInvoiceLinks(CancellationToken.None));
+
+        var summary = JsonSerializer.SerializeToElement(result.Value);
+        Assert.Equal(4, summary.GetProperty("scanned").GetInt32());
+        Assert.Equal(0, summary.GetProperty("correctedKinds").GetInt32());
+        Assert.Equal(0, summary.GetProperty("repairedLinks").GetInt32());
+        var documents = await db.Payments.AsNoTracking().Where(p => p.DocumentKind == DocumentKind.Invoice).ToListAsync();
+        Assert.Equal(3, documents.Count);
+        Assert.Null(documents.Single(p => p.Id == orphan.Id).InvoiceId);
+        Assert.Equal(invoice.Id, documents.Single(p => p.Id == duplicate.Id).InvoiceId);
     }
 
     [Fact]
@@ -5365,6 +5672,185 @@ public class PaymentsControllerTests
         Assert.Equal(1, await db.PaymentRemainderTransfers.CountAsync());
     }
 
+    [Theory]
+    [InlineData("payment", true)]
+    [InlineData("payment", false)]
+    [InlineData("installment", true)]
+    [InlineData("installment", false)]
+    [InlineData("v2", true)]
+    [InlineData("v1", true)]
+    public async Task PostedInvoiceReceipt_EditingCommentPreservesOriginalCaseAndContract(string route, bool assigned)
+    {
+        await using var db = await CreateContextAsync();
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var owner = new Client { Name = "Same client" };
+        var first = new ClientCase { Client = owner, Title = "Original" };
+        var later = new ClientCase { Client = owner, Title = "Replacement" };
+        db.AddRange(first, later);
+        var a = await CreateContractAsync(db, "COMMENT-A");
+        var b = await CreateContractAsync(db, "COMMENT-B");
+        var invoice = await db.Payments.SingleAsync(p => p.Id == ids.ParentPaymentId);
+        invoice.ClientId = owner.Id;
+        invoice.ClientCaseId = later.Id;
+        invoice.ContractId = b.Id;
+        var id = route == "installment" ? ids.InstallmentPaymentIds[0] : ids.UnrelatedPaymentId;
+        var receipt = await db.Payments.SingleAsync(p => p.Id == id);
+        receipt.InvoiceId = invoice.InvoiceId;
+        receipt.Account = invoice.Account;
+        receipt.AccountDate = invoice.AccountDate;
+        receipt.ClientId = owner.Id;
+        receipt.ClientCaseId = assigned ? first.Id : null;
+        receipt.ContractId = assigned ? a.Id : null;
+        receipt.Status = PaymentStatus.Completed;
+        receipt.PaidAmount = receipt.Amount;
+        receipt.PaidDate = receipt.LastPaymentDate = receipt.Date;
+        receipt.IsPaid = true;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var editor = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, editor);
+        var model = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id);
+        model.Notes = "New note on the same receipt";
+        var ct = CancellationToken.None;
+        var result = route switch
+        {
+            "v1" => await new PaymentsV1Controller(db) { ControllerContext = editor.ControllerContext }.Update(id, model, ct),
+            "v2" => await new PaymentsV2Controller(db) { ControllerContext = editor.ControllerContext }.Update(id, model, ct),
+            "installment" => await editor.UpdateInvoiceManaged(id, model, ct),
+            _ => await editor.Update(id, model, ct)
+        };
+        Assert.IsType<OkObjectResult>(result);
+        db.ChangeTracker.Clear();
+        var actual = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id);
+        Assert.Equal(model.Notes, actual.Notes);
+        Assert.Equal(receipt.InvoiceId, actual.InvoiceId);
+        Assert.Equal(receipt.PaidAmount, actual.PaidAmount);
+        Assert.Equal(receipt.ClientCaseId, actual.ClientCaseId);
+        Assert.Equal(receipt.ContractId, actual.ContractId);
+        Assert.Equal(b.Id, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == invoice.Id)).ContractId);
+    }
+
+    [Theory]
+    [InlineData("installment")]
+    [InlineData("transferred")]
+    [InlineData("structured")]
+    public async Task TransferExistingPartialRemainder_PreservesReceiptAcrossInvoiceEdits(string variant)
+    {
+        await using var db = await CreateContextAsync();
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var today = DateTime.UtcNow.Date;
+        var client = new Client { Name = "Remainder owner", CreatedAt = DateTime.UtcNow };
+        var matter = new ClientCase { Client = client, Title = "Original case" };
+        var later = new ClientCase { Client = client, Title = "New invoice case" };
+        var service = new ServiceDictionaryItem { Name = "Invoice service" };
+        var seller = new LegalEntity { ShortName = "Original seller", ProfileStatus = CompanyProfileStatuses.Active };
+        var branch = new CompanyBranch { Name = "Original branch", LegalEntity = seller };
+        db.AddRange(matter, later, seller, branch, service);
+        var contract = await CreateContractAsync(db, "REM-A");
+        var other = await CreateContractAsync(db, "REM-B");
+        var invoice = await db.Payments.FindAsync(ids.ParentPaymentId);
+        var receipt = await db.Payments.FindAsync(ids.InstallmentPaymentIds[0]);
+        Assert.NotNull(invoice);
+        Assert.NotNull(receipt);
+        invoice.ClientId = receipt.ClientId = client.Id;
+        invoice.SellerCompanyId = receipt.SellerCompanyId = seller.Id;
+        invoice.ContractId = receipt.ContractId = contract.Id;
+        invoice.ClientCaseId = receipt.ClientCaseId = matter.Id;
+        invoice.ServiceId = service.Id;
+        receipt.Account = invoice.Account;
+        receipt.AccountDate = invoice.AccountDate;
+        receipt.SellerSnapshotJson = "{\"ShortName\":\"Original seller\"}";
+        receipt.SellerSnapshotPolicy = DocumentSellerSnapshotPolicy.OnCreate;
+        invoice.SellerBranchId = receipt.SellerBranchId = branch.Id;
+        receipt.Amount = 100m;
+        receipt.PaidAmount = 40m;
+        receipt.PaidDate = receipt.LastPaymentDate = receipt.Date;
+        receipt.Status = PaymentStatus.Overdue;
+        receipt.ServiceId = null;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        async Task<TransferPaymentRemainderResponse> TransferAsync(int id)
+        {
+            var result = await controller.TransferExistingPartialRemainder(id,
+                new TransferExistingPaymentRemainderRequest { RemainderDate = today.AddDays(10) }, CancellationToken.None);
+            var ok = Assert.IsType<OkObjectResult>(result);
+            db.ChangeTracker.Clear();
+            return Assert.IsType<TransferPaymentRemainderResponse>(ok.Value);
+        }
+
+        var first = await TransferAsync(receipt.Id);
+        Assert.True(first.CreatedRemainder);
+        Assert.Equal(branch.Id, first.RemainderPayment.SellerBranchId);
+        Assert.Equal(receipt.SellerSnapshotJson, first.RemainderPayment.SellerSnapshotJson);
+        Assert.Equal(receipt.SellerSnapshotPolicy, first.RemainderPayment.SellerSnapshotPolicy);
+        Assert.Null(first.Payment.ServiceId);
+        Assert.Null(first.RemainderPayment.ServiceId);
+        var replay = await TransferAsync(receipt.Id);
+        Assert.False(replay.CreatedRemainder);
+        Assert.Equal(first.RemainderPayment.Id, replay.RemainderPayment.Id);
+        Assert.Single(await db.PaymentRemainderTransfers.AsNoTracking().ToListAsync());
+
+        if (variant == "installment")
+        {
+            Assert.Equal(seller.Id, first.RemainderPayment.SellerCompanyId);
+            var result = await controller.RollbackPartialRemainderTransfer(first.RemainderPayment.Id, CancellationToken.None);
+            Assert.IsType<OkObjectResult>(result);
+            db.ChangeTracker.Clear();
+            var original = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == receipt.Id);
+            Assert.Equal(100m, original.Amount);
+            Assert.Equal(40m, original.PaidAmount);
+            Assert.Equal(contract.Id, original.ContractId);
+            Assert.Equal(matter.Id, original.ClientCaseId);
+            Assert.Null(original.ServiceId);
+            Assert.False(await db.Payments.AnyAsync(p => p.Id == first.RemainderPayment.Id));
+            return;
+        }
+
+        var updated = await db.Payments.SingleAsync(p => p.Id == invoice.Id);
+        updated.ContractId = other.Id;
+        updated.ClientCaseId = later.Id;
+        var child = await db.Payments.SingleAsync(p => p.Id == first.RemainderPayment.Id);
+        child.PaidAmount = 20m;
+        child.PaidDate = child.LastPaymentDate = today;
+        if (variant == "structured") child.SystemNotes = string.Empty;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var forged = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == child.Id);
+        forged.ContractId = other.Id;
+        forged.ClientCaseId = later.Id;
+        var rejected = await controller.TransferPartialRemainder(child.Id, new TransferPaymentRemainderRequest
+        {
+            Payment = forged,
+            RemainderDate = today.AddDays(10)
+        }, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(rejected);
+        db.ChangeTracker.Clear();
+        Assert.Single(await db.PaymentRemainderTransfers.AsNoTracking().ToListAsync());
+        var second = await TransferAsync(child.Id);
+        Assert.True(second.CreatedRemainder);
+        Assert.Equal(20m, second.Payment.PaidAmount);
+        Assert.Equal(40m, second.RemainderPayment.Amount);
+        var rows = await db.Payments.AsNoTracking()
+            .Where(p => p.Id == child.Id || p.Id == second.RemainderPayment.Id || p.Id == receipt.Id).ToListAsync();
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(100m, rows.Sum(p => p.Amount));
+        Assert.Equal(60m, rows.Sum(p => p.PaidAmount));
+        Assert.All(rows, row =>
+        {
+            Assert.Equal(contract.Id, row.ContractId);
+            Assert.Equal(matter.Id, row.ClientCaseId);
+            Assert.Equal(seller.Id, row.SellerCompanyId);
+            Assert.Null(row.ServiceId);
+        });
+        Assert.Equal(2, await db.PaymentRemainderTransfers.CountAsync());
+        Assert.Equal(other.Id, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == invoice.Id)).ContractId);
+    }
+
     [Fact]
     public async Task TransferExistingPartialRemainder_CreatesRemainderFromStoredPayment()
     {
@@ -6854,6 +7340,81 @@ public class PaymentsControllerTests
         Assert.Contains("Дата", notification.BodyPreview);
         Assert.Contains("Сумма", notification.BodyPreview);
         Assert.Contains("Источник", notification.BodyPreview);
+    }
+
+    [Theory]
+    [InlineData("ordinary", false)]
+    [InlineData("ordinary", true)]
+    [InlineData("installment", false)]
+    [InlineData("installment", true)]
+    [InlineData("v1", false)]
+    [InlineData("v1", true)]
+    [InlineData("v2", false)]
+    [InlineData("v2", true)]
+    public async Task PostedPaymentService_RequiresCorrectionEvenWhenEmpty(string route, bool assign)
+    {
+        await using var db = await CreateContextAsync();
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var service = new ServiceDictionaryItem { Name = "Invoice classification" };
+        db.Services.Add(service);
+        await db.SaveChangesAsync();
+        var invoice = await db.Payments.SingleAsync(p => p.Id == ids.ParentPaymentId);
+        invoice.ServiceId = service.Id;
+        var id = route == "installment" ? ids.InstallmentPaymentIds[0] : ids.UnrelatedPaymentId;
+        var receipt = await db.Payments.SingleAsync(p => p.Id == id);
+        receipt.Status = PaymentStatus.Completed;
+        receipt.IsPaid = true;
+        receipt.PaidAmount = receipt.Amount;
+        receipt.PaidDate = receipt.LastPaymentDate = receipt.Date;
+        receipt.ServiceId = null;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var editor = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, editor);
+        var model = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id);
+        db.PaymentServiceCorrections.Add(new PaymentServiceCorrection
+        {
+            Id = Guid.NewGuid(),
+            PaymentCreatedAt = model.CreatedAt,
+            PaymentId = id,
+            Revision = 1,
+            TargetServiceId = service.Id,
+            TargetName = service.Name,
+            SourceVersion = new string('a', 64),
+            Reason = "Synthetic correction",
+            RequestedAt = DateTime.UtcNow,
+            RequestedByUserId = 10,
+            DecisionByUserId = 11,
+            DecidedAt = DateTime.UtcNow,
+            Status = "approved"
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        model.ServiceId = assign ? service.Id : null;
+        model.Notes = "Receipt comment";
+        var ct = CancellationToken.None;
+        var action = route switch
+        {
+            "v1" => await new PaymentsV1Controller(db) { ControllerContext = editor.ControllerContext }.Update(id, model, ct),
+            "v2" => await new PaymentsV2Controller(db) { ControllerContext = editor.ControllerContext }.Update(id, model, ct),
+            "installment" => await editor.UpdateInvoiceManaged(id, model, ct),
+            _ => await editor.Update(id, model, ct)
+        };
+        if (assign) Assert.IsType<ConflictObjectResult>(action);
+        else
+        {
+            var response = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(action).Value);
+            Assert.Equal(service.Id, response.ServiceCorrection!.ServiceId);
+            Assert.Null(response.ServiceId);
+        }
+
+        db.ChangeTracker.Clear();
+        var persisted = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id);
+        Assert.Null(persisted.ServiceId);
+        Assert.Equal(assign ? receipt.Notes : model.Notes, persisted.Notes);
+        Assert.Equal(receipt.PaidAmount, persisted.PaidAmount);
+        Assert.Equal(receipt.Status, persisted.Status);
     }
 
     private static async Task AuthenticatePaymentWriterAsync(PaymentContext db, ControllerBase controller)

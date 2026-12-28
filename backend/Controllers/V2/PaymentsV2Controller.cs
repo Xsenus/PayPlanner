@@ -119,11 +119,18 @@ public class PaymentsV2Controller : ControllerBase
             sortBy,
             sortDir);
 
-        var pageRows = await query
+        var pagePayments = query
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .AsNoTracking()
-            .Select(payment => new
+            .AsNoTracking();
+        var contractorLinks = TaskContractorRecipient.Query(_db);
+        var pageRows = await (
+            from payment in pagePayments
+            join decision in PaymentServiceDecisions.LatestApproved(_db)
+                on new { payment.Id, payment.CreatedAt }
+                equals new { Id = decision.PaymentId, CreatedAt = decision.PaymentCreatedAt } into decisions
+            from correction in decisions.DefaultIfEmpty()
+            select new
             {
                 Item = new PaymentListItemDto
                 {
@@ -169,6 +176,12 @@ public class PaymentsV2Controller : ControllerBase
                     DealTypeId = payment.DealTypeId,
                     IncomeTypeId = payment.IncomeTypeId,
                     ServiceId = payment.ServiceId,
+                    ServiceCorrection = payment.DocumentKind == DocumentKind.Payment && correction != null
+                        && payment.ServiceId == correction.OriginalServiceId
+                        ? new ApprovedPaymentServiceDto(payment.Id, correction.Revision, correction.SourceServiceId,
+                            correction.SourceName, correction.TargetServiceId, correction.TargetName,
+                            DateTime.SpecifyKind(correction.DecidedAt!.Value, DateTimeKind.Utc))
+                        : null,
                     PaymentSourceId = payment.PaymentSourceId,
                     PaymentStatusId = payment.PaymentStatusId,
                     InvoiceId = payment.InvoiceId,
@@ -217,15 +230,11 @@ public class PaymentsV2Controller : ControllerBase
                             Inn = payment.ExpenseLegalEntity.Inn,
                         },
                 },
-                Contractor = _db.TaskJournalItems
-                    .Where(task => task.ContractorPaymentId == payment.Id)
-                    .OrderByDescending(task => task.AssigneeUserId.HasValue)
-                    .ThenBy(task => task.Id)
-                    .Select(task => new
-                    {
-                        UserId = task.AssigneeUserId,
-                        UserName = task.AssigneeName,
-                    })
+                StoredName = payment.CounterpartyName,
+                Contractor = contractorLinks
+                    .Where(link => link.PaymentId == payment.Id)
+                    .OrderByDescending(link => link.UserId.HasValue)
+                    .ThenBy(link => link.TaskId)
                     .FirstOrDefault(),
             })
             .ToListAsync(ct);
@@ -233,10 +242,11 @@ public class PaymentsV2Controller : ControllerBase
         FillPaymentListCounterpartyNames(items);
         foreach (var row in pageRows.Where(row => row.Contractor is not null))
         {
-            row.Item.ContractorUserId = row.Contractor!.UserId;
-            row.Item.ContractorUserName = string.IsNullOrWhiteSpace(row.Contractor.UserName)
-                ? row.Item.CounterpartyName
-                : row.Contractor.UserName.Trim();
+            var item = row.Item;
+            var preserve = item.Type == PaymentType.Expense && InvoiceManagedPaymentRules.HasProtectedActivity(
+                item.Status, item.PaidAmount, item.IsPaid, item.PaidDate, item.LastPaymentDate);
+            (item.ContractorUserId, item.ContractorUserName) = row.Contractor!.Resolve(preserve,
+                preserve ? row.StoredName : item.CounterpartyName);
         }
 
         var summary = await query
@@ -431,6 +441,7 @@ public class PaymentsV2Controller : ControllerBase
         }
 
         PaymentDisplayNameService.FillCounterpartyNames([entity]);
+        await PaymentServiceDecisions.AttachAsync(_db, [entity], ct);
         return Ok(entity);
     }
 
@@ -507,6 +518,7 @@ public class PaymentsV2Controller : ControllerBase
         var actor = User.GetDisplayName();
         var paymentTimeZone = await ResolvePaymentTimeZoneAsync(ct);
 
+        var keepOriginalService = InvoiceManagedPaymentRules.KeepsOriginalService(entity);
         var originalDueDate = entity.Date.Date;
         var originalPlannedDate = (entity.PlannedDate == default ? entity.Date : entity.PlannedDate).Date;
         var originalPaidAmount = entity.PaidAmount;
@@ -541,7 +553,7 @@ public class PaymentsV2Controller : ControllerBase
         entity.DealTypeId = model.DealTypeId;
         entity.IncomeTypeId = model.IncomeTypeId;
         entity.PaymentSourceId = model.PaymentSourceId;
-        entity.ServiceId = model.ServiceId;
+        if (!keepOriginalService) entity.ServiceId = model.ServiceId;
         entity.PaymentStatusId = model.PaymentStatusId;
         entity.InvoiceId = model.InvoiceId;
         entity.Account = string.IsNullOrWhiteSpace(model.Account) ? null : model.Account.Trim();
@@ -692,8 +704,10 @@ public class PaymentsV2Controller : ControllerBase
         string? sortBy,
         string? sortDir)
     {
-        var query = _db.Payments.AsQueryable()
-            .ApplyPaymentVisibility(visibility)
+        // A visible child does not grant access to the invoice used for matching.
+        // Retain the full visibility scope before applying filters specific to the child.
+        var visiblePayments = _db.Payments.ApplyPaymentVisibility(visibility);
+        var query = visiblePayments
             .ExcludeInstallmentParentInvoices(_db, excludeInstallmentParents)
             .ApplyPaymentFilters(from, to, clientId, caseId, search, clientRole, legalEntityId);
 
@@ -703,7 +717,7 @@ public class PaymentsV2Controller : ControllerBase
                 payment.ContractId == contractId.Value
                 || _db.ContractPayments.Any(link => link.ContractId == contractId.Value && link.PaymentId == payment.Id)
                 || _db.ContractInvoices.Any(link => link.ContractId == contractId.Value && link.InvoiceId == payment.Id)
-                || (payment.InvoiceId.HasValue && _db.Payments.Any(invoicePayment =>
+                || (payment.InvoiceId.HasValue && visiblePayments.Any(invoicePayment =>
                     invoicePayment.InvoiceId == payment.InvoiceId.Value
                     && invoicePayment.DocumentKind == DocumentKind.Invoice
                     && (invoicePayment.ContractId == contractId.Value
@@ -714,7 +728,7 @@ public class PaymentsV2Controller : ControllerBase
         {
             query = query.Where(payment =>
                 payment.Id == invoiceId.Value
-                || _db.Payments.Any(invoice =>
+                || visiblePayments.Any(invoice =>
                     invoice.Id == invoiceId.Value
                     && invoice.InvoiceId.HasValue
                     && payment.InvoiceId == invoice.InvoiceId.Value));
@@ -728,7 +742,7 @@ public class PaymentsV2Controller : ControllerBase
                     && (
                         (act.InvoiceId.HasValue
                             && (payment.Id == act.InvoiceId.Value
-                                || _db.Payments.Any(invoice =>
+                                || visiblePayments.Any(invoice =>
                                     invoice.Id == act.InvoiceId.Value
                                     && invoice.InvoiceId.HasValue
                                     && payment.InvoiceId == invoice.InvoiceId.Value)))
@@ -797,7 +811,7 @@ public class PaymentsV2Controller : ControllerBase
                 .Where(candidatePredicate));
     }
 
-    private Task<List<Payment>> LoadPaymentExportItemsAsync(
+    private async Task<List<Payment>> LoadPaymentExportItemsAsync(
         DataVisibilityAccess visibility,
         DateTime? from,
         DateTime? to,
@@ -821,7 +835,8 @@ public class PaymentsV2Controller : ControllerBase
         string? sortBy,
         string? sortDir,
         CancellationToken ct)
-        => BuildPaymentsQuery(
+    {
+        var items = await BuildPaymentsQuery(
                 visibility,
                 from,
                 to,
@@ -848,6 +863,9 @@ public class PaymentsV2Controller : ControllerBase
             .Take(MaxPaymentsExportRows)
             .AsNoTracking()
             .ToListAsync(ct);
+        await PaymentServiceDecisions.AttachAsync(_db, items, ct);
+        return items;
+    }
 
     private static byte[] BuildPaymentsCsv(IReadOnlyCollection<Payment> payments, DateTime generatedAtLocal, TimeZoneInfo timeZone)
     {
@@ -921,6 +939,7 @@ public class PaymentsV2Controller : ControllerBase
         "Платежный документ",
         "Дата платежного документа",
         "Создано",
+        "Услуга",
     ];
 
     private static string[] GetPaymentExportCells(Payment payment, TimeZoneInfo timeZone)
@@ -936,7 +955,7 @@ public class PaymentsV2Controller : ControllerBase
             GetExpenseClientName(payment),
             payment.ClientCase?.Title ?? string.Empty,
             payment.Description ?? string.Empty,
-            payment.DealType?.Name ?? payment.IncomeType?.Name ?? payment.Service?.Name ?? string.Empty,
+            payment.DealType?.Name ?? payment.IncomeType?.Name ?? payment.ServiceCorrection?.Name ?? payment.Service?.Name ?? string.Empty,
             payment.PaymentSource?.Name ?? string.Empty,
             FormatExportMoney(payment.Amount),
             FormatExportMoney(payment.PaidAmount),
@@ -946,6 +965,7 @@ public class PaymentsV2Controller : ControllerBase
             payment.PaymentOrderNumber ?? string.Empty,
             FormatExportDate(payment.PaymentDocumentDate),
             FormatExportDateTime(CalendarTimeZoneHelper.ToUserLocal(payment.CreatedAt, timeZone)),
+            payment.ServiceCorrection?.Name ?? payment.Service?.Name ?? string.Empty,
         ];
 
     private static string GetCounterpartyName(Payment payment)
@@ -979,6 +999,11 @@ public class PaymentsV2Controller : ControllerBase
     private static string CsvCell(string? value)
     {
         var normalized = (value ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+        // Quoting alone does not make a service name or other free text safe in a spreadsheet.
+        var text = normalized.AsSpan().TrimStart();
+        if (!text.IsEmpty && text[0] is '=' or '+' or '-' or '@'
+            && !decimal.TryParse(text, NumberStyles.Number, RuCulture, out _))
+            normalized = "'" + normalized;
         return $"\"{normalized.Replace("\"", "\"\"")}\"";
     }
 

@@ -108,6 +108,14 @@ public sealed class ClientCaseFinalReportPostgreSqlTests
             Assert.Equal("new", task.Status);
             Assert.Equal(assignee.Id, task.AssigneeUserId);
             Assert.Contains(ClientCaseFinalReportTaskService.TaskTag, task.TagsJson);
+            Assert.True(task.IsCaseFinalReport);
+            Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+            Assert.Equal(task.CreatedAt, task.BillingDecisionAt);
+            Assert.Null(task.BillingContractId);
+            Assert.Null(task.BillingInvoiceId);
+            Assert.Null(task.BillingModeSnapshot);
+            Assert.Equal(0, await db.TaskJournalItems.CountAsync(item =>
+                !EF.Property<bool>(item, "IsDeleted") && item.ClientBillingClassification == TaskClientBillingClassification.Legacy));
         }
         finally
         {

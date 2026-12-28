@@ -82,6 +82,8 @@ internal static class VersionedPaymentWriteBoundary
                     return controller.BadRequest(new { message = notesError });
                 if (!deleting && model is not null && PaymentAdvanceReviewService.NormalizeUpdateInput(current, model) is { } reviewError)
                     return controller.BadRequest(new { message = reviewError });
+                if (!deleting && model is not null && InvoiceManagedPaymentRules.ChangesPostedService(current, model))
+                    return controller.Conflict(new { message = InvoiceManagedPaymentRules.PostedServiceMessage });
                 if (await PaymentCreditInvariantScope.IsCancellationProtectedAsync(db, id.Value, ct)
                     || current.AdvanceReviewStatus == PaymentAdvanceReviewStatus.Refunded)
                 {
@@ -96,7 +98,9 @@ internal static class VersionedPaymentWriteBoundary
                         });
                     if (await ValidateInvoiceAsync(current.InvoiceId, false) is { } hiddenParent) return hiddenParent;
                     current.Description = model.Description ?? string.Empty; current.Notes = model.Notes ?? string.Empty;
-                    await db.SaveChangesAsync(ct); await lease.CommitAsync(ct);
+                    await db.SaveChangesAsync(ct);
+                    await PaymentServiceDecisions.AttachAsync(db, [current], ct);
+                    await lease.CommitAsync(ct);
                     return controller.Ok(current);
                 }
                 var hasBalanceHistory = await db.ClientBalanceTransactions.AsNoTracking().AnyAsync(t => t.PaymentId == id, ct);
@@ -138,6 +142,8 @@ internal static class VersionedPaymentWriteBoundary
                     createAttempt.RecordOutcome(controller, model);
                     await db.SaveChangesAsync(ct);
                 }
+                if (result is OkObjectResult { Value: Payment saved })
+                    await PaymentServiceDecisions.AttachAsync(db, [saved], ct);
                 await lease.CommitAsync(ct);
             }
 

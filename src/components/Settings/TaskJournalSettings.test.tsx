@@ -495,8 +495,8 @@ describe('TaskJournalSettings', () => {
     const internal = 'Внутренняя задача';
     const initial = {
       ...settings, contractTaskBillingMode: 'allowFutureClassification',
-      courtHearingBillingClassification: 'billable', courtAttendanceBillingClassification: 'internal',
-      caseFinalReportBillingClassification: 'internal', cancelledTaskBillingClassification: 'internal',
+      courtHearingBillingClassification: 'billable', courtAttendanceBillingClassification: 'internal', cancelledTaskBillingClassification: 'internal',
+      caseFinalReportBillingClassification: 'internal',
     } satisfies TaskJournalSettingsDto;
     const control = (label: string) => screen.getByRole('combobox', { name: name => name.startsWith(`${label}. Выбрано:`) });
     const save = () => screen.getByRole('button', { name: 'Сохранить' }) as HTMLButtonElement;
@@ -510,8 +510,9 @@ describe('TaskJournalSettings', () => {
       await waitFor(() => expect(save().disabled).toBe(false));
     };
 
-    it('changes the rules independently without changing the contract policy or existing settings', async () => {
+    it('changes the four rules independently without changing the contract policy or existing settings', async () => {
       await open(initial);
+      expect(screen.getByText(/По умолчанию при закрытии дела задача на итоговый отчёт создаётся как внутренняя/u)).toBeTruthy();
       expect(control(hearing).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
       expect(screen.getByText(/Ручной выбор имеет приоритет/u)).toBeTruthy();
@@ -521,15 +522,15 @@ describe('TaskJournalSettings', () => {
       expect(control(hearing).textContent).toContain(paid);
       choose(hearing, internal);
       expect(control(attendance).textContent).toContain(paid);
-      expect(control(cancellation).textContent).toContain(internal);
-      choose(cancellation, paid);
       expect(control(report).textContent).toContain(internal);
       choose(report, paid);
+      expect(control(cancellation).textContent).toContain(internal);
+      choose(cancellation, paid);
       fireEvent.click(save());
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
       expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        courtHearingBillingClassification: 'internal', courtAttendanceBillingClassification: 'billable',
-        caseFinalReportBillingClassification: 'billable', cancelledTaskBillingClassification: 'billable',
+        courtHearingBillingClassification: 'internal', courtAttendanceBillingClassification: 'billable', cancelledTaskBillingClassification: 'billable',
+        caseFinalReportBillingClassification: 'billable',
         contractTaskBillingMode: 'allowFutureClassification', taskCardWindowMode: 'modern', executorCompletionAllowedUserIds: [7],
       }));
       expect(control(hearing).textContent).toContain(internal);

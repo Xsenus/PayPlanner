@@ -10950,6 +10950,9 @@ function ClientDetailScreen({
                               </td>
                               <td className="px-3 py-3 text-slate-700">
                                 <div>{lineName}</div>
+                                {detail.serviceName && detail.serviceName !== lineName && (
+                                  <div className="mt-1 text-xs text-slate-600">Услуга — {detail.serviceName}</div>
+                                )}
                                 {detail.quantity || detail.price ? (
                                   <div className="mt-1 text-xs text-slate-500">
                                     {detail.quantity ?? 1} {detail.unit ?? "шт."} x{" "}

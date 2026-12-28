@@ -575,7 +575,7 @@ public partial class ActsController : ControllerBase
 
         return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            await lease.AcquireActRowsAsync([id], ct);
+            await LockWorkflowAsync(lease, id, ct);
             if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
                 return changedPermission;
             var act = await LoadActForWorkflowAsync(id, ct);
@@ -588,6 +588,7 @@ public partial class ActsController : ControllerBase
 
             var originalStatus = act.Status;
             var originalWorkflowStatus = act.WorkflowStatus;
+            if (await CheckCorrectionTransitionAsync(act, ActWorkflowStatus.OnSigning, ct) is { } denied) return denied;
             act.Status = ActStatus.Transferred;
             act.WorkflowStatus = ActWorkflowStatus.OnSigning;
             act.SentForSigningAt ??= DateTime.UtcNow;
@@ -619,6 +620,7 @@ public partial class ActsController : ControllerBase
 
         if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
 
+        if (act.OriginalActId.HasValue) return Conflict(new { message = CorrectionLocked });
         try
         {
             await _documentSeller.UpdateSelectionAsync(act, request.CompanyId, request.BranchId, ct,
@@ -637,23 +639,31 @@ public partial class ActsController : ControllerBase
             return forbidden;
         }
 
-        var act = await LoadActForWorkflowAsync(id, ct);
-        if (act is null)
+        return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            return NotFound();
-        }
+            await LockWorkflowAsync(lease, id, ct);
+            if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
+                return changedPermission;
+            var act = await LoadActForWorkflowAsync(id, ct);
+            if (act is null)
+            {
+                return NotFound();
+            }
 
-        var originalStatus = act.Status;
-        var originalWorkflowStatus = act.WorkflowStatus;
-        var now = DateTime.UtcNow;
-        act.Status = ActStatus.Signed;
-        act.WorkflowStatus = ActWorkflowStatus.Signed;
-        act.SentForSigningAt ??= now;
-        act.SignedAt ??= now;
-        act.UpdatedAt = now;
-        await _db.SaveChangesAsync(ct);
-        await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
-        return Ok(Map(act));
+            var originalStatus = act.Status;
+            if (await CheckCorrectionTransitionAsync(act, ActWorkflowStatus.Signed, ct) is { } denied) return denied;
+            var originalWorkflowStatus = act.WorkflowStatus;
+            var now = DateTime.UtcNow;
+            act.Status = ActStatus.Signed;
+            act.WorkflowStatus = ActWorkflowStatus.Signed;
+            act.SentForSigningAt ??= now;
+            act.SignedAt ??= now;
+            act.UpdatedAt = now;
+            await _db.SaveChangesAsync(ct);
+            await lease.CommitAsync(ct);
+            await NotifyActChangedAsync(act, BuildActStatusChangeLabels(originalStatus, act.Status, originalWorkflowStatus, act.WorkflowStatus), ct);
+            return Ok(Map(act));
+        }, ct);
     }
 
     [HttpPost("{id:int}/mark-not-signed")]
@@ -666,7 +676,7 @@ public partial class ActsController : ControllerBase
 
         return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            await lease.AcquireActRowsAsync([id], ct);
+            await LockWorkflowAsync(lease, id, ct);
             if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
                 return changedPermission;
             var act = await LoadActForWorkflowAsync(id, ct);
@@ -678,6 +688,7 @@ public partial class ActsController : ControllerBase
             if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
 
             var originalStatus = act.Status;
+            if (await CheckCorrectionTransitionAsync(act, ActWorkflowStatus.NotSigned, ct) is { } denied) return denied;
             var originalWorkflowStatus = act.WorkflowStatus;
             act.Status = ActStatus.Created;
             act.WorkflowStatus = ActWorkflowStatus.NotSigned;
@@ -712,7 +723,7 @@ public partial class ActsController : ControllerBase
 
         return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            await lease.AcquireActRowsAsync([id], ct);
+            await LockWorkflowAsync(lease, id, ct);
             if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
                 return changedPermission;
             var act = await LoadActForWorkflowAsync(id, ct);
@@ -739,6 +750,13 @@ public partial class ActsController : ControllerBase
             }
 
             var now = DateTime.UtcNow;
+            if (act.OriginalActId.HasValue && !statusChanged) return Ok(Map(act));
+            if (act.OriginalActId.HasValue && act.WorkflowStatus == ActWorkflowStatus.OnApproval
+                && workflowStatus is ActWorkflowStatus.Approved or ActWorkflowStatus.ApprovalRejected or ActWorkflowStatus.NeedsCorrection
+                && (!request.ExpectedUpdatedAt.HasValue || !act.UpdatedAt.HasValue
+                    || request.ExpectedUpdatedAt.Value.UtcTicks / 10 != act.UpdatedAt.Value.Ticks / 10))
+                return Conflict(new { message = "Откройте актуальную версию корректировки перед согласованием." });
+            if (await CheckCorrectionTransitionAsync(act, workflowStatus, ct) is { } denied) return denied;
             act.WorkflowStatus = workflowStatus;
             act.UpdatedAt = now;
 
@@ -815,7 +833,7 @@ public partial class ActsController : ControllerBase
 
         return await FinancialSourceLease.RunAsync<ActDto>(_db, async lease =>
         {
-            await lease.AcquireActRowsAsync([id], ct);
+            await LockWorkflowAsync(lease, id, ct);
             if (await RequireActsPermissionAsync(permission => permission.CanEdit, ct) is { } changedPermission)
                 return changedPermission;
             var act = await LoadActForWorkflowAsync(id, ct);
@@ -827,6 +845,7 @@ public partial class ActsController : ControllerBase
             if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
 
             var originalStatus = act.Status;
+            if (await CheckCorrectionTransitionAsync(act, ActWorkflowStatus.Cancelled, ct) is { } denied) return denied;
             var originalWorkflowStatus = act.WorkflowStatus;
             var now = DateTime.UtcNow;
             act.Status = ActStatus.Terminated;
@@ -863,32 +882,32 @@ public partial class ActsController : ControllerBase
             return MissingActsVisibilityResult();
         }
 
-        var original = await _db.Acts
-            .ApplyActVisibility(visibility)
-            .Include(act => act.Client)
-            .Include(act => act.LegalEntity)
-            .Include(act => act.Responsible)
-            .Include(act => act.Invoice)
-            .Include(act => act.LineItems)
-            .Include(act => act.OriginalAct)
-            .Include(act => act.CorrectionActs)
-            .FirstOrDefaultAsync(act => act.Id == id, ct);
-        if (original is null)
-        {
-            return NotFound();
-        }
+        var source = await _db.Acts.AsNoTracking().ApplyActVisibility(visibility)
+            .Where(act => act.Id == id)
+            .Select(act => new Act { Id = act.Id, InvoiceId = act.InvoiceId, ClientId = act.ClientId, LegalEntityId = act.LegalEntityId })
+            .SingleOrDefaultAsync(ct);
+        if (source == null) return NotFound();
 
+        await using var correctionTransaction = await DocumentSellerLease.BeginForCreationAsync(_db, ct);
+        await correctionTransaction.LockDocumentAsync(source, ct);
+        var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Acts, ct, requireApprovedUser: true);
+        if (access?.Permission is not { CanView: true, CanCreate: true }) return Forbid();
+
+        // The lease protects the issuing document. Re-read the contents under the
+        // lock, without taking line items or seller data from previously tracked rows.
+        var original = await _db.Acts.AsNoTracking().ApplyActVisibility(access.Visibility)
+            .Include(act => act.LineItems)
+            .SingleOrDefaultAsync(act => act.Id == id, ct);
+        if (original == null) return NotFound();
+        if (original.Status == ActStatus.Terminated) return Conflict(new { message = CorrectionLocked });
         if (original.OriginalActId.HasValue)
-        {
             return BadRequest("Корректировочный акт можно создать только от исходного акта.");
-        }
+        if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
+
+        if (!await CanCopyIssuedSellerAsync(original, ct)) return Conflict(new { message = CorrectionSellerUnavailable });
 
         var reason = Normalize(request?.Reason);
         ApplyAuditReason(reason);
-
-        await using var correctionTransaction = await DocumentSellerLease.BeginForCreationAsync(_db, ct);
-        await correctionTransaction.LockDocumentAsync(original, ct);
-        if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
         var now = DateTime.UtcNow;
         var correction = new Act
         {
@@ -896,10 +915,14 @@ public partial class ActsController : ControllerBase
             Title = $"Корректировка к акту №{original.Number}",
             Date = ActDomainService.NormalizeLocalDate(now),
             Amount = original.Amount,
-            CreationMode = ActCreationMode.Manual,
+            CreationMode = original.CreationMode == ActCreationMode.Manual ? ActCreationMode.Manual : ActCreationMode.Partial,
             InvoiceNumber = original.InvoiceNumber,
             InvoiceId = original.InvoiceId,
             OriginalActId = original.Id,
+            SellerCompanyId = original.SellerCompanyId,
+            SellerBranchId = original.SellerBranchId,
+            SellerSnapshotJson = original.SellerSnapshotJson,
+            SellerSnapshotPolicy = original.SellerSnapshotPolicy,
             CounterpartyInn = original.CounterpartyInn,
             Status = ActStatus.Created,
             WorkflowStatus = ActWorkflowStatus.Draft,
@@ -929,7 +952,6 @@ public partial class ActsController : ControllerBase
             });
         }
 
-        await _documentSeller.InitializeForCreationAsync(correction, await LoadMainCompanyAsync(ct), ct);
         _db.Acts.Add(correction);
         await _db.SaveChangesAsync(ct);
 
@@ -945,9 +967,10 @@ public partial class ActsController : ControllerBase
                 ContractId = contractId,
                 ActId = correction.Id,
             }));
-            await _db.SaveChangesAsync(ct);
         }
 
+        RecordCorrection(correction, CorrectionCreated, "Создан черновик корректировки.");
+        await _db.SaveChangesAsync(ct);
         await correctionTransaction.CommitAsync(ct);
         await _db.Entry(correction).Reference(act => act.Client).LoadAsync(ct);
         await _db.Entry(correction).Reference(act => act.LegalEntity).LoadAsync(ct);
@@ -1318,6 +1341,18 @@ public partial class ActsController : ControllerBase
             if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
             var originalStatus = act.Status;
             var originalWorkflowStatus = act.WorkflowStatus;
+            if (act.OriginalActId.HasValue)
+            {
+                if (act.Status == ActStatus.Terminated || act.WorkflowStatus is not
+                    (ActWorkflowStatus.Draft or ActWorkflowStatus.NeedsCorrection or ActWorkflowStatus.ApprovalRejected)
+                    || workflowStatus != ActWorkflowStatus.Draft || await HasDecisionAsync(id, ct)
+                    || request.InvoiceId != act.InvoiceId || request.ClientId != act.ClientId || request.LegalEntityId != act.LegalEntityId
+                    || (act.CreationMode != ActCreationMode.Manual && request.CreationMode == ActCreationMode.Manual))
+                    return Conflict(new { message = CorrectionLocked });
+            }
+            else if (await _db.Acts.IgnoreQueryFilters().AnyAsync(a => a.OriginalActId == id, ct))
+                return Conflict(new { message = CorrectionLocked });
+
             var sources = await ResolveAvailableActSourcesAsync(request, act, ct);
             if (sources.Error is not null) return sources.Error;
             var invoice = sources.Invoice;
@@ -1371,7 +1406,9 @@ public partial class ActsController : ControllerBase
             act.Comment = Normalize(request.Comment);
             act.UpdatedAt = DateTime.UtcNow;
             if (!signingInvoiceAct) SyncActLineItems(act, resolvedLineItems.LineItems);
-            SyncActContractLink(act, request.ContractId, preserveContractLinks);
+            if (request.ContractIdSpecified || !preserveContractLinks)
+                SyncActContractLink(act, request.ContractId, preserveContractLinks);
+            if (act.OriginalActId.HasValue) RecordCorrection(act, CorrectionEdited, "Изменён черновик корректировки.");
 
             await new ActAnnualNumberingService(_db).RaiseFloorAsync(act.Date, act.Number, ct);
             await _db.SaveChangesAsync(ct);
@@ -1415,6 +1452,8 @@ public partial class ActsController : ControllerBase
             await _db.Entry(act).ReloadAsync(ct);
             if (!await _db.Acts.ApplyActVisibility(visibility).AnyAsync(item => item.Id == id, ct)) return NotFound();
             if (await HasTerminationRemainderBasisAsync(id, ct)) return Conflict(new { message = LockedTerminationRemainderBasis });
+            if (act.OriginalActId.HasValue || await _db.Acts.IgnoreQueryFilters().AnyAsync(a => a.OriginalActId == id, ct))
+                return Conflict(new { message = CorrectionLocked });
             await new ActAnnualNumberingService(_db).RaiseFloorAsync(act.Date, act.Number, ct);
             if (act.LineItems.Count > 0) _db.RemoveRange(act.LineItems);
 
@@ -2016,6 +2055,11 @@ public partial class ActsController : ControllerBase
         }
 
         var creationMode = ActCreationMode.Normalize(request.CreationMode);
+        if (creationMode != ActCreationMode.Manual
+            && (sourceItems.Any(x => string.IsNullOrWhiteSpace(x.SourceKey) || x.SourceKey != x.SourceKey.Trim())
+                || sourceItems.Select(x => x.SourceKey).Distinct(StringComparer.OrdinalIgnoreCase).Count() != sourceItems.Count))
+            return (Conflict(new { message = "Не удалось однозначно определить позиции счёта. Проверьте услуги." }),
+                creationMode, 0m, new List<ActLineItemDraft>());
         if (creationMode == ActCreationMode.Manual)
         {
             var manualLineItems = ResolveManualActLineItems(request.LineItems);
@@ -2031,11 +2075,11 @@ public partial class ActsController : ControllerBase
             return (null, ActCreationMode.Manual, manualAmount, manualLineItems.LineItems);
         }
 
+        // While editing a replacement, its own family is available for reuse.
+        var effectiveIds = _db.EffectiveInvoiceActIds([invoice.Id], currentAct?.OriginalActId ?? currentAct?.Id);
         var usedQuantities = await _db.Set<ActLineItem>()
             .AsNoTracking()
-            .Where(item => item.Act.InvoiceId == invoice.Id
-                && item.Act.Status != ActStatus.Terminated
-                && (currentAct == null || item.ActId != currentAct.Id))
+            .Where(item => effectiveIds.Contains(item.ActId))
             .GroupBy(item => item.SourceKey)
             .Select(group => new
             {
@@ -2211,7 +2255,11 @@ public partial class ActsController : ControllerBase
             .Where(payment => payment.Id == invoicePaymentId)
             .Select(payment => payment.SystemNotes)
             .FirstOrDefaultAsync(ct);
-        return InvoiceLineItemStorage.ExtractFromSystemNotes(invoiceSystemNotes);
+        var legacy = InvoiceLineItemStorage.ExtractFromSystemNotes(invoiceSystemNotes);
+        // Only the physical rows queried above can supply foreign keys. Preserve
+        // the serialized source key for matching pre-existing allocations.
+        foreach (var line in legacy) line.Id = null;
+        return legacy;
     }
 
     private static void SyncActLineItems(Act act, IReadOnlyCollection<ActLineItemDraft> lineItems)

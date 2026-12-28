@@ -678,6 +678,7 @@ public partial class ClientsController : ControllerBase
             .ToListAsync(ct);
 
         var visiblePayments = InvoiceManagedPaymentRules.FilterVisiblePayments(payments);
+        await PayPlanner.Api.Services.Payments.PaymentServiceDecisions.AttachAsync(_db, visiblePayments, ct);
         var rows = new List<ClientCaseExpenseDetailDto>();
         var today = await ResolveClientStatsTodayAsync(ct);
 
@@ -842,8 +843,10 @@ public partial class ClientsController : ControllerBase
             CaseTitle = clientCase.Title,
             LineItemId = lineItem?.Id,
             LineItemName = lineItem?.Name ?? payment.Description,
-            ServiceId = lineItem?.ServiceId ?? payment.ServiceId,
-            ServiceName = lineItem?.Service?.Name ?? payment.Service?.Name,
+            ServiceId = lineItem?.ServiceId ?? payment.ServiceCorrection?.ServiceId ?? payment.ServiceId,
+            ServiceName = lineItem?.ServiceId != null
+                ? lineItem.Service?.Name
+                : payment.ServiceCorrection?.Name ?? payment.Service?.Name,
             Quantity = lineItem?.Quantity,
             Unit = lineItem?.Unit,
             Price = lineItem?.Price,

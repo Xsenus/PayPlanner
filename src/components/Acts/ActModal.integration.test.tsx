@@ -304,7 +304,7 @@ describe('ActModal integration', () => {
     expect(getActMock).not.toHaveBeenCalled();
   });
 
-  it('uses the invoice type, hides inn fields and submits only the selected invoice positions', async () => {
+  it.each([false, true])('submits only remaining positions with an approved correction %s', async (withCorrection) => {
     const invoice = {
       id: 618,
       number: 'INV-618',
@@ -319,7 +319,11 @@ describe('ActModal integration', () => {
         { id: 101, sourceKey: 'db:101', name: 'Подготовка документов', quantity: 2, unit: 'усл.', price: 5000, sortOrder: 0 },
         { id: 102, sourceKey: 'db:102', name: 'Выезд в суд', quantity: 1, unit: 'усл.', price: 8000, sortOrder: 1 },
       ],
-      acts: [],
+      acts: withCorrection ? [
+        { id: 11, status: 'Signed', countsTowardInvoice: false, lineItems: [{ sourceKey: 'db:101', quantity: 2 }] },
+        { id: 12, originalActId: 11, status: 'Created', countsTowardInvoice: true, lineItems: [{ sourceKey: 'db:101', quantity: 1 }] },
+        { id: 13, originalActId: 11, status: 'Created', countsTowardInvoice: false, lineItems: [{ sourceKey: 'db:101', quantity: 1 }] },
+      ] : [],
     } as unknown as Invoice;
     const onOpenInvoice = vi.fn();
     const onSubmit = vi.fn().mockResolvedValue(undefined);
@@ -375,7 +379,7 @@ describe('ActModal integration', () => {
     const payload = onSubmit.mock.calls[0]?.[0];
     expect(payload).toMatchObject({
       number: '',
-      amount: 10000,
+      amount: withCorrection ? 5000 : 10000,
       creationMode: 'Partial',
       invoiceId: 618,
       invoiceNumber: 'INV-618',
@@ -385,7 +389,7 @@ describe('ActModal integration', () => {
       comment: undefined,
       counterpartyInn: undefined,
     });
-    expect(payload.lineItems).toEqual([{ sourceKey: 'db:101', quantity: 2 }]);
+    expect(payload.lineItems).toEqual([{ sourceKey: 'db:101', quantity: withCorrection ? 1 : 2 }]);
   });
 
   it.each([

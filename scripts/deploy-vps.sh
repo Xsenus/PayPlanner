@@ -47,8 +47,10 @@ need(sha(pathlib.Path(p).parent/'deploy-stopped-source-proof.py')==c['stoppedPro
 rev,old=c['releaseSha'],c['previousRevision']
 need(isinstance(rev,str) and re.fullmatch('[a-f0-9]{40}',rev) and rev!=old,'Exact new 40-hex commit required')
 current_baseline=old!='e85d1f22d795b78ca8c3543eb3b14410c3a75747'
-if current_baseline:
-    # Match the reviewed deployment-baseline-current.json, including the release seeds.
+corrections=c['expectedMigration']==('20261226111501_AddPaymentContractCorrectionsPostgreSql+'
+    '20261226133001_AddInvoiceServiceChangesPostgreSql+20261227010001_AddPaymentServiceCorrectionsPostgreSql')
+if current_baseline or corrections:
+    # Match the reviewed deployment baseline, including the release seeds.
     baseline_keys=('expectedProtectedTables','minimumRemainingBytes','policy','previousRevision',
         'expectedPreviousApiSha256','expectedPreviousMigrationsSha256','expectedMigration',
         'expectedAddedProtectedTables','expectedBaselineMigrations','expectedBaselineMigrationRows',
@@ -95,6 +97,7 @@ if current_baseline:
         'fc809afec7489199ee8e3551732490f2bfe73b1e':'cf31d10e87904d425882b183b2b23e46ebc418f5f495fa87de8887501c4788a8',
         '1bf2edb90dce31347de9197b9aac94444fb44c55':'81b92fca10835a1f7c37db7b2ef6ea42ff2e90b33e64857ad237cddb0b7e694c',
         'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d':'f0a3d6702192e1478245a6f2c4409d10a35bb571f1a9ce3a2e9620f01c729f18',
+        '2fe009004d292d253496d43e5c26f4a1fcf4e51e':'c0893a1aac63a5bd787b1105d4939017184a5a6992506f6042623cea85f2551c',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -103,6 +106,8 @@ if current_baseline:
         accepted_baselines={'dd15272c5011c3febeccaefe231ec457a24df665':'5571b37c5c3a6444790407c5c06c4eda0a23568a4432f66926bd567ddac91d65'}
     if c['expectedMigration']=='20261214080905_AddSecurityCenterPostgreSql':
         accepted_baselines={'1ae00787b782f1faea18164f26f0f9b5c02a1396':'f2591daae95a67c6de5d2b5d3d9483eba80bf1e1b717fc9ab0945dee083487cb'}
+    if corrections:
+        accepted_baselines={'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d':'ec77992f2b5a8777b78e276b8b2d3ca6f4cf4d14d5e2a05188c0e6086904a940'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -161,6 +166,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='1288525592e488959a2c8abe236f2550055c67f66a6f3a6169c3f59e58efeb06','Wrong 995 rollback archive')
     if old=='aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d':
         need(check['rollbackSha256']=='05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5','Wrong 996 rollback archive')
+    if old=='2fe009004d292d253496d43e5c26f4a1fcf4e51e':
+        need(check['rollbackSha256']=='aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df','Wrong 1000 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
     if 'retainedDeltaCoverage' in h:
         need(indices=={0,2},'Unexpected extra coverage')
@@ -185,10 +192,10 @@ need(q['expectedReleaseSeeds']==c['expectedReleaseSeeds'],'Only the reviewed new
 if len(admitted_ids)==18 or current_baseline:
     need(q.get('activeReleaseJsonSha256')==c['expectedReleaseCatalogSha256'] and q['backendPackageFiles'].get('AppReleases/releases.json')==c['expectedReleaseCatalogSha256'],'Qualified candidate catalog binding differs')
 if phase=='install':pin(c['offsiteReceipt'])
-print('|'.join([rev,old,c['backupUtc'],c['archive']['sha256'],str(c['archive']['bytes']),c['expectedApiSha256'],c['expectedPreviousApiSha256'],c['expectedMigrationsSha256'],str(c['minimumRemainingBytes']),c['expectedPreviousMigrationsSha256'],profile]))
+print('|'.join([rev,old,c['backupUtc'],c['archive']['sha256'],str(c['archive']['bytes']),c['expectedApiSha256'],c['expectedPreviousApiSha256'],c['expectedMigrationsSha256'],str(c['minimumRemainingBytes']),c['expectedPreviousMigrationsSha256'],str(int(corrections)),profile]))
 PY
 )" || exit 65
-IFS='|' read -r REV OLD BACKUP_UTC ARCHIVE_SHA ARCHIVE_BYTES API_SHA OLD_API_SHA MIGRATIONS_SHA RESERVE OLD_MIGRATIONS_SHA HISTORY_PROFILE <<< "$CONFIG_VALUES"
+IFS='|' read -r REV OLD BACKUP_UTC ARCHIVE_SHA ARCHIVE_BYTES API_SHA OLD_API_SHA MIGRATIONS_SHA RESERVE OLD_MIGRATIONS_SHA CORRECTIONS HISTORY_PROFILE <<< "$CONFIG_VALUES"
 SERVICE=payplanner.service
 APP=/opt/payplanner/app
 BE=/opt/payplanner/app/backend
@@ -232,9 +239,9 @@ space_at_least() {
 file_sha() { sha256sum -- "$1" | cut -d ' ' -f 1; }
 db_proof() {
   if [[ "$1" == "$BACKUP/database-before.json" || "$1" == "$BACKUP/database-active.json" ]]; then
-    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" python3 "$DB_PROOF" "$1" > "$1.summary.private.json" || return "$?"
+    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" PAYPLANNER_DEPLOY_CORRECTIONS="$CORRECTIONS" python3 "$DB_PROOF" "$1" > "$1.summary.private.json" || return "$?"
   else
-    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" python3 "$DB_PROOF" "$1" "$BACKUP/database-before.json" > "$1.summary.private.json" || return "$?"
+    PAYPLANNER_DEPLOY_SOURCE_REVISION="$OLD" PAYPLANNER_DEPLOY_CORRECTIONS="$CORRECTIONS" python3 "$DB_PROOF" "$1" "$BACKUP/database-before.json" > "$1.summary.private.json" || return "$?"
   fi
   python3 -B - "$PLAN" "$1" "$DB_PROOF" <<'PY'
 import importlib.util,json,sys
@@ -657,6 +664,9 @@ if [[ "$PHASE" == backup ]]; then
   fi
   if [[ -f "$HERE/deploy-security-center-review.json" ]]; then
     cp -a "$HERE/deploy-security-center-review.json" "$HERE/deploy-security-center-delta.json" "$BACKUP/"
+  fi
+  if [[ "$CORRECTIONS" == 1 || "$OLD" == 2fe009004d292d253496d43e5c26f4a1fcf4e51e ]]; then
+    cp -a "$HERE/deploy-corrections-review.json" "$HERE/deploy-corrections-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

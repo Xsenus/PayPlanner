@@ -28,6 +28,29 @@ public static class InvoiceManagedPaymentRules
             ? payment.ExpenseClientId == invoice.ExpenseClientId && payment.ExpenseLegalEntityId == invoice.ExpenseLegalEntityId
             : payment.ClientId == invoice.ClientId && payment.LegalEntityId == invoice.LegalEntityId);
 
+    internal const string PostedServiceMessage = "Услуга проведённого платежа меняется только через согласованную корректировку.";
+
+    internal static bool HasSettlementEvidence(Payment payment)
+        => HasSettlementEvidence(payment.Status, payment.PaidAmount, payment.IsPaid, payment.PaidDate, payment.LastPaymentDate);
+
+    private static bool HasSettlementEvidence(PaymentStatus status, decimal paidAmount, bool isPaid, DateTime? paidDate, DateTime? lastPaymentDate)
+        => paidAmount > 0m || isPaid || paidDate.HasValue || lastPaymentDate.HasValue || status == PaymentStatus.Completed;
+
+    internal static bool HasProtectedActivity(Payment payment)
+        => HasProtectedActivity(payment.Status, payment.PaidAmount, payment.IsPaid, payment.PaidDate, payment.LastPaymentDate);
+
+    internal static bool HasProtectedActivity(PaymentStatus status, decimal paidAmount, bool isPaid, DateTime? paidDate, DateTime? lastPaymentDate)
+        => HasSettlementEvidence(status, paidAmount, isPaid, paidDate, lastPaymentDate)
+            || status is PaymentStatus.Processing or PaymentStatus.Cancelled;
+
+    // Inspect the stored row before applying the command. The initial settlement
+    // can still choose its own service. Legacy partial updates may omit the field.
+    internal static bool KeepsOriginalService(Payment original)
+        => original.DocumentKind == DocumentKind.Payment && HasProtectedActivity(original);
+
+    internal static bool ChangesPostedService(Payment original, Payment input)
+        => input.ServiceId.HasValue && input.ServiceId != original.ServiceId && KeepsOriginalService(original);
+
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";
     public const string DeleteBlockedMessage = "Счет и график рассрочки удаляются только через раздел \"Счета\".";

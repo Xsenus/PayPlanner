@@ -891,7 +891,7 @@ public partial class ContractsController : ControllerBase
             updatedContract,
             BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
             ct);
-        var dto = MapToDto(updatedContract);
+        var dto = await MapToDtoAsync(updatedContract, ct);
         return Ok(dto);
     }
 
@@ -1170,8 +1170,13 @@ public partial class ContractsController : ControllerBase
             WriteTerminationProcess(draft, request.TerminationDate, request.Terms, request.Reason, request.FinancialTerms,
                 source, reviewed, now);
             if (request.InstallmentDecisions is { } installmentDecisions)
+            {
                 draft.InstallmentDecisionPlanJson = installmentDecisions.Length == 0 ? null : JsonSerializer.Serialize(
                     new TerminationInstallmentPlan(source.Fingerprint, installmentDecisions.OrderBy(item => item.PaymentId).ToArray()));
+                if (installmentDecisions.Any(item => item.Action != ContractTerminationInstallmentDecision.KeepActive)
+                    && ReadTerminationPackageJson<SavedTerminationWork>(draft.WorkReviewJson) is { DebtDisposition: not null } work)
+                    draft.WorkReviewJson = JsonSerializer.Serialize(work with { DebtDisposition = null });
+            }
             if (request.ClearConfirmation || evidence is not null)
             {
                 WriteTerminationEvidence(draft, evidence);
@@ -1220,7 +1225,7 @@ public partial class ContractsController : ControllerBase
             updatedContract,
             BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
             ct);
-        var dto = MapToDto(updatedContract);
+        var dto = await MapToDtoAsync(updatedContract, ct);
         return Ok(dto);
     }
 
@@ -1248,7 +1253,7 @@ public partial class ContractsController : ControllerBase
             updatedContract,
             BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
             ct);
-        var dto = MapToDto(updatedContract);
+        var dto = await MapToDtoAsync(updatedContract, ct);
         return Ok(dto);
     }
 
@@ -1288,7 +1293,7 @@ public partial class ContractsController : ControllerBase
         var originalAmount = contract.Amount;
         if (status == ContractStatus.Terminated)
         {
-            return originalStatus == ContractStatus.Terminated ? Ok(MapToDto(contract)) : BadRequest(UseTerminationAction);
+            return originalStatus == ContractStatus.Terminated ? Ok(await MapToDtoAsync(contract, ct)) : BadRequest(UseTerminationAction);
         }
         if (status == ContractStatus.Cancelled && await ContractScheduleReplacements(id).AnyAsync(ct))
             return Conflict(new { message = LockedTerminationSchedule });
@@ -1372,7 +1377,7 @@ public partial class ContractsController : ControllerBase
                 ct);
         }
 
-        var dto = MapToDto(updatedContract);
+        var dto = await MapToDtoAsync(updatedContract, ct);
         return Ok(dto);
     }
 
@@ -1462,7 +1467,7 @@ public partial class ContractsController : ControllerBase
             if (signatureAccess is null || await ReadRecordedTerminationClosingEvidenceAsync(id, approvedAct.VersionId,
                     approvedAct.Target, signatureAccess, approvedAct.SignatureExceptionId, ct) != closingEvidence)
                 return Conflict(new { message = closingEvidenceError });
-            if (await CheckTerminationDebtDispositionAsync(contract, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
+            if (await CheckTerminationDebtDispositionAsync(contract, draft, work, approvedAct, closingEvidence, reversals, ct) is { } debtError)
                 return debtError;
             if (await CheckTerminationOverpaymentAsync(contract, draft, work, approvedAct, closingEvidence, balancePreparation, post: true, ct) is { } refundError)
                 return refundError;
@@ -1495,7 +1500,7 @@ public partial class ContractsController : ControllerBase
                 updatedContract,
                 BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
                 ct);
-            var dto = MapToDto(updatedContract);
+            var dto = await MapToDtoAsync(updatedContract, ct);
             if (work?.Result is { Difference: < 0m, ConfirmedAtUtc: not null })
             {
                 dto.HasTerminationBalanceCredit = balanceConsent is not null;
@@ -1548,6 +1553,7 @@ public partial class ContractsController : ControllerBase
             var originalValidUntil = contract.ValidUntil;
             var originalAmount = contract.Amount;
             var now = DateTime.UtcNow;
+            if (await HasCorrectionHistoryAsync(id, ct)) return Conflict(new { message = CorrectionHistoryConflict });
             var contractTimeZone = await ResolveContractTimeZoneAsync(ct);
             contract.Status = ContractStatus.Cancelled;
             contract.CancelledAt ??= ContractDomainService.NormalizeLocalDate(now);
@@ -1563,7 +1569,7 @@ public partial class ContractsController : ControllerBase
                 updatedContract,
                 BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
                 ct);
-            var dto = MapToDto(updatedContract);
+            var dto = await MapToDtoAsync(updatedContract, ct);
             return Ok(dto);
         }, ct);
     }
@@ -1640,6 +1646,8 @@ public partial class ContractsController : ControllerBase
 
             var normalized = await ValidateAndNormalizePayload(request, null, ct);
             if (normalized.Error is not null) return normalized.Error;
+            var changes = await PlanPaymentLinksAsync(null, normalized.PaymentIds, ct);
+            if (changes is null) return Conflict(new { message = PostedContractConflict });
             var status = NormalizeContractStatusOrNull(request.Status) ?? ContractStatus.Draft;
             if (!string.IsNullOrWhiteSpace(request.Status) && !ContractStatus.IsValid(request.Status))
             {
@@ -1673,13 +1681,14 @@ public partial class ContractsController : ControllerBase
             ApplyLinks(contract, normalized.Clients, normalized.LegalEntities, normalized.ActIds, normalized.InvoiceIds, normalized.PaymentIds);
             _db.Contracts.Add(contract);
             await _db.SaveChangesAsync(ct);
-            await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+            await AssignCanonicalInvoicesAsync(contract, normalized.InvoiceIds, ct);
+            changes.Apply(contract.Id);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
             _db.ChangeTracker.Clear();
             var createdContract = await BuildContractDetailQuery().FirstAsync(c => c.Id == contract.Id, ct);
             await NotifyContractCreatedAsync(createdContract, ct);
-            var dto = MapToDto(createdContract);
+            var dto = await MapToDtoAsync(createdContract, ct);
             return Created($"/api/contracts/{dto.Id}", dto);
         }, ct);
     }
@@ -1801,6 +1810,9 @@ public partial class ContractsController : ControllerBase
                     || !normalized.LegalEntities.Select(link => (int?)link.LegalEntityId).SequenceEqual(item.LegalEntityId is int legalId ? [legalId] : [])))
                 return Conflict(new { message = ReviewRemainderInvoice });
 
+            var changes = compact is null ? await PlanPaymentLinksAsync(contract, normalized.PaymentIds, ct) : null;
+            if (compact is null && changes is null) return Conflict(new { message = PostedContractConflict });
+
             contract.Number = normalized.Number!;
             contract.Title = Normalize(request.Title);
             contract.Description = Normalize(request.Description);
@@ -1821,12 +1833,13 @@ public partial class ContractsController : ControllerBase
 
             SyncClientLinks(contract, normalized.Clients);
             SyncLegalEntityLinks(contract, normalized.LegalEntities);
-            if (compact is null)
+            if (changes is not null)
             {
                 SyncLinks(contract.ContractActs, normalized.ActIds, id, actId => new ContractAct { ContractId = id, ActId = actId }, (l, v) => l.ActId == v);
                 SyncLinks(contract.ContractInvoices, normalized.InvoiceIds, id, invoiceId => new ContractInvoice { ContractId = id, InvoiceId = invoiceId }, (l, v) => l.InvoiceId == v);
-                SyncLinks(contract.ContractPayments, normalized.PaymentIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
-                await AssignCanonicalContractLinks(contract, normalized.InvoiceIds, normalized.PaymentIds, ct);
+                SyncLinks(contract.ContractPayments, changes.ManualIds, id, paymentId => new ContractPayment { ContractId = id, PaymentId = paymentId }, (l, v) => l.PaymentId == v);
+                await AssignCanonicalInvoicesAsync(contract, normalized.InvoiceIds, ct);
+                changes.Apply(contract.Id);
             }
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
@@ -1836,7 +1849,7 @@ public partial class ContractsController : ControllerBase
                 updatedContract,
                 BuildContractChangeLabels(originalStatus, updatedContract.Status, originalValidUntil, updatedContract.ValidUntil, originalAmount, updatedContract.Amount),
                 ct);
-            var dto = MapToDto(updatedContract);
+            var dto = await MapToDtoAsync(updatedContract, ct);
             return Ok(dto);
         }, ct);
     }
@@ -1867,6 +1880,7 @@ public partial class ContractsController : ControllerBase
                 return Conflict(new { message = LockedTerminationSchedule });
             if (await ContractRemainderInvoices(id).AnyAsync(ct))
                 return Conflict(new { message = ReviewRemainderInvoice });
+            if (await HasCorrectionHistoryAsync(id, ct)) return Conflict(new { message = CorrectionHistoryConflict });
             _db.Contracts.Remove(contract);
             await _db.SaveChangesAsync(ct);
             await lease.CommitAsync(ct);
@@ -1922,7 +1936,7 @@ public partial class ContractsController : ControllerBase
         AuditDeletedByUserId = EF.Property<int?>(contract, "DeletedByUserId"),
         AuditDeletedByUserName = EF.Property<string?>(contract, "DeletedByUserName"),
         InvoiceAmountTotal = contract.ContractInvoices.Sum(x => (decimal?)x.Invoice.Amount) ?? 0m,
-        ActAmountTotal = contract.ContractActs.Sum(x => (decimal?)x.Act.Amount) ?? 0m,
+        // Calculated once with both direct links and invoice links in ApplyFinancialSummariesAsync.
         PaymentAmountTotal = contract.ContractPayments.Sum(x => (decimal?)x.Payment.Amount) ?? 0m,
         Clients = contract.ClientContracts.Where(link => link.Client != null).Select(link => new ContractClientDto
         {
@@ -1944,6 +1958,31 @@ public partial class ContractsController : ControllerBase
         InvoiceIds = new List<int>(),
         PaymentIds = new List<int>(),
     };
+
+    private const string CorrectionHistoryConflict = "Связь с актом защищена историей корректировок. Проверьте документы перед изменением договора.";
+
+    private IQueryable<Act> ActsWithCorrectionHistory()
+        => _db.Acts.AsNoTracking().Where(a => a.OriginalActId.HasValue || a.CorrectionActs.Any());
+
+    private Task<bool> HasCorrectionHistoryAsync(int id, CancellationToken ct)
+        => ActsWithCorrectionHistory().AnyAsync(a => a.ContractActs.Any(link => link.ContractId == id)
+            || (a.Invoice != null && a.Invoice.ContractId == id)
+            || _db.ContractInvoices.Any(link => link.ContractId == id && link.InvoiceId == a.InvoiceId), ct);
+
+    // Keep every link in the editor. Resolve the whole page in one query, including
+    // originals whose approved replacement now belongs to another contract.
+    private async Task<HashSet<int>> InactiveVersionsAsync(IEnumerable<(int Id, int? OriginalId)> rows, CancellationToken ct)
+    {
+        var versions = rows.Distinct().ToArray();
+        if (versions.Length == 0) return [];
+        var originals = versions.Select(row => row.OriginalId ?? row.Id).Distinct().ToArray();
+        var active = await _db.Acts.AsNoTracking().Where(root => originals.Contains(root.Id)
+                && (root.Status != ActStatus.Terminated || !root.CorrectionActs.Any()))
+            .EffectiveActIds(_db).ToListAsync(ct);
+        var inactive = versions.Select(row => row.Id).ToHashSet();
+        inactive.ExceptWith(active);
+        return inactive;
+    }
 
     private async Task ApplyFinancialSummariesAsync(IReadOnlyCollection<ContractDto> contracts, CancellationToken ct)
     {
@@ -1984,6 +2023,7 @@ public partial class ContractsController : ControllerBase
             {
                 link.ContractId,
                 DocumentId = link.ActId,
+                link.Act.OriginalActId,
                 link.Act.Amount,
                 IsDirect = true,
             })
@@ -1996,6 +2036,7 @@ public partial class ContractsController : ControllerBase
                 {
                     link.ContractId,
                     DocumentId = act.Id,
+                    act.OriginalActId,
                     act.Amount,
                     IsDirect = false,
                 })
@@ -2011,11 +2052,13 @@ public partial class ContractsController : ControllerBase
                 {
                     ContractId = invoiceDocument.ContractId!.Value,
                     DocumentId = act.Id,
+                    act.OriginalActId,
                     act.Amount,
                     IsDirect = false,
                 })
             .ToArrayAsync(ct);
 
+        var inactiveVersions = await InactiveVersionsAsync(actRows.Select(row => (row.DocumentId, row.OriginalActId)), ct);
         var paymentRows = await _db.ContractPayments
             .AsNoTracking()
             .Where(link =>
@@ -2095,7 +2138,7 @@ public partial class ContractsController : ControllerBase
             contract.InvoiceIds = invoices.Select(row => row.DocumentId).ToList();
             contract.InvoiceAmountTotal = invoices.Sum(row => row.Amount);
             contract.ActIds = acts.Where(row => row.IsDirect).Select(row => row.DocumentId).ToList();
-            contract.ActAmountTotal = acts.Sum(row => row.Amount);
+            contract.ActAmountTotal = acts.Where(row => !inactiveVersions.Contains(row.DocumentId)).Sum(row => row.Amount);
             contract.PaymentIds = payments.Select(row => row.DocumentId).ToList();
             contract.PaymentAmountTotal = payments.Sum(row => row.Amount);
         }
@@ -2617,7 +2660,7 @@ public partial class ContractsController : ControllerBase
             .ToList();
     }
 
-    private ContractDto MapToDto(Contract contract)
+    private async Task<ContractDto> MapToDtoAsync(Contract contract, CancellationToken ct)
     {
         var entry = _db.Entry(contract);
         var legacyInvoiceIds = contract.ContractInvoices.Select(link => link.InvoiceId).ToHashSet();
@@ -2634,7 +2677,6 @@ public partial class ContractsController : ControllerBase
             .Where(payment => !legacyInvoiceIds.Contains(payment.Id))
             .Sum(payment => payment.Amount);
         var legacyActIds = contract.ContractActs.Select(link => link.ActId).ToHashSet();
-        var legacyActAmount = contract.ContractActs.Sum(link => link.Act?.Amount ?? 0m);
         var invoiceLinkedActs = contract.ContractInvoices
             .Where(link => link.Invoice != null)
             .SelectMany(link => link.Invoice!.Acts)
@@ -2646,6 +2688,8 @@ public partial class ContractsController : ControllerBase
             .GroupBy(act => act.Id)
             .Select(group => group.First())
             .ToList();
+        var linkedActs = contract.ContractActs.Select(link => link.Act).OfType<Act>().Concat(invoiceLinkedActs).ToList();
+        var inactiveVersions = await InactiveVersionsAsync(linkedActs.Select(act => (act.Id, act.OriginalActId)), ct);
         var contractInvoicePayments = contract.ContractInvoices
             .Where(link => link.Invoice != null)
             .Select(link => link.Invoice)
@@ -2733,7 +2777,7 @@ public partial class ContractsController : ControllerBase
             AuditDeletedByUserId = entry.Property<int?>("DeletedByUserId").CurrentValue,
             AuditDeletedByUserName = entry.Property<string?>("DeletedByUserName").CurrentValue,
             InvoiceAmountTotal = legacyInvoiceAmount + canonicalInvoiceAmount,
-            ActAmountTotal = legacyActAmount + invoiceLinkedActs.Sum(act => act.Amount),
+            ActAmountTotal = linkedActs.Where(act => !inactiveVersions.Contains(act.Id)).Sum(act => act.Amount),
             PaymentAmountTotal = legacyPaymentAmount + canonicalPaymentAmount + invoiceLinkedPaymentAmount,
             Clients = contract.ClientContracts
                 .Where(link => link.Client != null)
@@ -2862,7 +2906,7 @@ public partial class ContractsController : ControllerBase
         var paymentIds = NormalizeIds(request.PaymentIds);
         if (paymentIds.Count > 0)
         {
-            var existing = await _db.Payments.AsNoTracking().Where(x => paymentIds.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
+            var existing = await _db.Payments.AsNoTracking().Where(x => x.DocumentKind != DocumentKind.Invoice && paymentIds.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
             if (existing.Count != paymentIds.Count)
             {
                 return (BadRequest($"Не найдены платежи: {string.Join(", ", paymentIds.Except(existing))}"), null, null, false, null, null, [], [], [], [], []);
@@ -2890,6 +2934,13 @@ public partial class ContractsController : ControllerBase
                 return (ValidationError(nameof(request.Amount), "Сумма привязанных счетов превышает сумму договора."), null, null, false, null, null, [], [], [], [], []);
             }
         }
+        if ((contractId.HasValue || actIds.Count > 0 || invoiceIds.Count > 0)
+            && await ActsWithCorrectionHistory().AnyAsync(a =>
+                a.ContractActs.Any(link => link.ContractId == contractId) != actIds.Contains(a.Id)
+                || (a.InvoiceId.HasValue && (a.Invoice == null || !contractId.HasValue || a.Invoice.ContractId != contractId)
+                    && _db.ContractInvoices.Any(link => link.ContractId == contractId && link.InvoiceId == a.InvoiceId)
+                        != invoiceIds.Contains(a.InvoiceId.Value)), ct))
+            return (Conflict(new { message = CorrectionHistoryConflict }), null, null, false, null, null, [], [], [], [], []);
         return (null, number, billingMode, isOpenEnded, normalizedAmount, normalizedValidUntil, clients, legalEntities, actIds, invoiceIds, paymentIds);
     }
     private async Task<ActionResult?> EnsureContractNumberIsUniqueAsync(string number, int? excludeId, CancellationToken ct)
@@ -3128,7 +3179,7 @@ public partial class ContractsController : ControllerBase
             if (!existing.Any(link => match(link, id))) existing.Add(create(id));
     }
 
-    private async Task AssignCanonicalContractLinks(Contract contract, List<int> invoiceIds, List<int> paymentIds, CancellationToken ct)
+    private async Task AssignCanonicalInvoicesAsync(Contract contract, List<int> invoiceIds, CancellationToken ct)
     {
         var invoiceTargets = invoiceIds.Distinct().ToHashSet();
         var invoiceCandidates = await _db.Payments
@@ -3139,19 +3190,76 @@ public partial class ContractsController : ControllerBase
         {
             payment.ContractId = invoiceTargets.Contains(payment.Id) ? contract.Id : null;
         }
+    }
 
-        var paymentTargets = paymentIds.Distinct().ToHashSet();
-        var schedule = ContractScheduleReplacements(contract.Id);
-        paymentTargets.UnionWith(await schedule.Select(item => item.ReplacementPaymentId).ToArrayAsync(ct));
-        paymentTargets.UnionWith(await schedule.SelectMany(item => item.RetiredInstallments).Select(item => item.PaymentId).ToArrayAsync(ct));
-        var paymentCandidates = await _db.Payments
-            .Where(x => x.DocumentKind != DocumentKind.Invoice && (x.ContractId == contract.Id || paymentTargets.Contains(x.Id)))
-            .ToListAsync(ct);
+    private const string PostedContractConflict = "Договор проведённого платежа можно изменить только через согласованную корректировку. Обновите карточку договора и проверьте связи.";
 
-        foreach (var payment in paymentCandidates)
+    private sealed record PaymentLinkChanges(List<int> ManualIds, List<Payment> Added, List<Payment> Removed)
+    {
+        public void Apply(int contractId)
         {
-            payment.ContractId = paymentTargets.Contains(payment.Id) ? contract.Id : null;
+            foreach (var payment in Added) payment.ContractId = contractId;
+            foreach (var payment in Removed) payment.ContractId = null;
         }
+    }
+
+    // GET returns a union of manual links, canonical links and payments visible through
+    // invoices. Only an explicit change in membership can change the stored links.
+    private async Task<PaymentLinkChanges?> PlanPaymentLinksAsync(Contract? current, List<int> requested, CancellationToken ct)
+    {
+        var manual = current?.ContractPayments.Select(link => link.PaymentId).ToHashSet() ?? [];
+        var targets = requested.ToHashSet();
+        if (current is null && targets.Count == 0) return new([], [], []);
+
+        var contractId = current?.Id ?? 0;
+        var rows = await _db.Payments
+            .Where(p => p.DocumentKind != DocumentKind.Invoice &&
+                (p.ContractId == contractId || targets.Contains(p.Id) || manual.Contains(p.Id)))
+            .ToListAsync(ct);
+        var inherited = new HashSet<int>();
+        var reserved = new HashSet<int>();
+        if (current is not null)
+        {
+            var possible = rows.Where(p => p.ContractId != contractId && !manual.Contains(p.Id) && p.InvoiceId.HasValue)
+                .Select(p => p.InvoiceId!.Value).Distinct().ToArray();
+            if (possible.Length > 0)
+            {
+                var linked = current.ContractInvoices.Select(link => link.InvoiceId).ToArray();
+                inherited = await _db.Payments.AsNoTracking()
+                    .Where(p => p.DocumentKind == DocumentKind.Invoice && p.InvoiceId.HasValue && possible.Contains(p.InvoiceId.Value)
+                        && (p.ContractId == contractId || linked.Contains(p.Id)))
+                    .Select(p => p.InvoiceId!.Value).ToHashSetAsync(ct);
+            }
+
+            var schedule = ContractScheduleReplacements(contractId);
+            reserved.UnionWith(await schedule.Select(item => item.ReplacementPaymentId).ToArrayAsync(ct));
+            reserved.UnionWith(await schedule.SelectMany(item => item.RetiredInstallments).Select(item => item.PaymentId).ToArrayAsync(ct));
+        }
+
+        var added = new List<Payment>();
+        var removed = new List<Payment>();
+        foreach (var payment in rows)
+        {
+            if (reserved.Contains(payment.Id)) continue;
+            var direct = manual.Contains(payment.Id) || payment.ContractId == contractId;
+            if (direct == targets.Contains(payment.Id)) continue;
+            if (!direct && payment.InvoiceId is int invoiceId && inherited.Contains(invoiceId)) continue;
+            if (payment.DocumentKind == DocumentKind.Payment && InvoiceManagedPaymentRules.HasProtectedActivity(payment))
+                return null;
+
+            if (direct)
+            {
+                manual.Remove(payment.Id);
+                if (payment.ContractId == contractId) removed.Add(payment);
+            }
+            else
+            {
+                manual.Add(payment.Id);
+                added.Add(payment);
+            }
+        }
+
+        return new([.. manual], added, removed);
     }
 
     private static IQueryable<Contract> ApplyFilters(

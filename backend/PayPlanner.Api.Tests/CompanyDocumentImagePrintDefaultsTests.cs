@@ -144,7 +144,8 @@ public class CompanyDocumentImagePrintDefaultsTests
             (Func<SystemSetting, int>)(row => row.Id), (Func<SystemSetting, int>)(row => row.Id),
             (Func<SystemSetting, string>)Key, (Func<SystemSetting, string>)Key,
             (Action<SystemSetting, SystemSetting>)((from, to) => { to.Key = from.Key; to.Value = from.Value; }),
-            new Dictionary<int, int>(), CancellationToken.None, null!, CompanyDocumentImagePrintDefaultsService.KeyPrefix.ToUpperInvariant()];
+            new Dictionary<int, int>(), CancellationToken.None, Type.Missing,
+            CompanyDocumentImagePrintDefaultsService.KeyPrefix.ToUpperInvariant(), Type.Missing];
         await Assert.IsAssignableFrom<Task>(method.Invoke(service, arguments));
         Assert.Equal(1, table.Skipped); Assert.Equal(1, table.Inserted);
         Assert.Equal("target profile", (await target.SystemSettings.AsNoTracking().SingleAsync(row => row.Key == CompanyDocumentImagePrintDefaultsService.Key(7))).Value);

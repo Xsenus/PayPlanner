@@ -44,6 +44,7 @@ public static class MaxMessageTemplateCatalog
         => PayloadPrefix + notificationType + (sourceKey is { Length: > 64 }
             && (CaseCourtNotificationDeliveryGuard.IsManaged(sourceKey) || CaseCourtLegacyKey.IsCandidate(sourceKey)
                 || notificationType == UserNotificationTypes.TaskCompleted
+                || notificationType == UserNotificationTypes.TaskDeadlineChangeRequested
                 || notificationType == UserNotificationTypes.TaskReminder && IsSettlementReminderEvent(sourceKey)) ? "\n" + sourceKey : "");
 
     private static bool IsSettlementReminderEvent(string sourceKey)
@@ -59,7 +60,8 @@ public static class MaxMessageTemplateCatalog
         var separator = payload.IndexOf('\n');
         if (separator < 0) return storedKey.StartsWith("sha256:", StringComparison.Ordinal) ? null : storedKey;
         var key = payload[(separator + 1)..];
-        return key.Length > 0 && key.Length <= 512 && !key.Contains('\n') && MaxOutboxService.NormalizeEventKey(key) == storedKey ? key : null;
+        return key.Length <= 512 && !string.IsNullOrWhiteSpace(key) && !key.Contains('\n')
+            && MaxOutboxService.NormalizeEventKey(key) == storedKey ? key : null;
     }
 
     internal static string? ResolveNotificationType(string payload, string? sourceType)
@@ -169,6 +171,43 @@ internal static class MaxNotificationRecipientPolicy
                 ? UserNotificationPreferenceSettings.Parse(user.Preference)
                 : RoleNotificationPreferenceSettings.ParseForRole(roleSetting, user.RoleId)
                     ?? RoleNotificationPreferenceDefaults.Resolve(user.RoleName).Preferences);
+    }
+}
+
+internal static class DeadlineReviewerMaxDelivery
+{
+    internal static string EventKey(int taskId, int requestId, int reviewerId, DateTime? updatedAt)
+        => FormattableString.Invariant($"task:{taskId}:deadline-change-request:{requestId}:reviewer:{reviewerId}:{updatedAt?.Ticks ?? 0}");
+
+    // Only an absent suffix can represent a pre-upgrade message. An invalid suffix
+    // must not fall back to a plausible digest or a neutral legacy notification.
+    internal static bool HasInvalidSource(string? type, string payload, string? sourceKey)
+        => type == UserNotificationTypes.TaskDeadlineChangeRequested && payload.Contains('\n')
+            && (sourceKey is null || sourceKey != sourceKey.Trim());
+
+    internal static bool MayBeAssignment(string key)
+        => key.StartsWith("sha256:", StringComparison.Ordinal)
+            || key.StartsWith("task:", StringComparison.Ordinal) && key.Contains(":deadline-change-request:", StringComparison.Ordinal)
+                && key.Contains(":reviewer:", StringComparison.Ordinal);
+
+    internal static async Task<bool> IsCurrentAsync(PaymentContext db, string? type, string key,
+        int? recipientId, Uri? taskLink, CancellationToken ct)
+    {
+        // The initial ":requested" notice also goes to observers and is not a reassignment.
+        if (type != UserNotificationTypes.TaskDeadlineChangeRequested || !MayBeAssignment(key)) return true;
+        // Legacy neutral messages have no task link. Reassignment producers always attach one.
+        if (taskLink is null && key.StartsWith("sha256:", StringComparison.Ordinal)) return true;
+        if (recipientId is not int reviewerId || taskLink is null || taskLink.Scheme != Uri.UriSchemeHttps
+            || !MaxTaskNotificationPresentation.TryReadTaskPath(taskLink, out var taskId)) return false;
+
+        // Long keys in existing rows have only a digest. Rebuild it from this task's pending
+        // request, including the assignment timestamp so returning to the same reviewer is distinct.
+        var current = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
+            .Where(item => item.TaskJournalItemId == taskId && item.Status == "pending" && item.ReviewerUserId == reviewerId)
+            .Select(item => new { item.Id, item.UpdatedAt }).SingleOrDefaultAsync(ct);
+        if (current is null) return false;
+        var expected = EventKey(taskId, current.Id, reviewerId, current.UpdatedAt);
+        return key == expected || key == MaxOutboxService.NormalizeEventKey(expected);
     }
 }
 
@@ -283,6 +322,8 @@ public sealed class MaxOutboxService(
             CreatedAt = now,
             UpdatedAt = now
         };
+        if (!await DeadlineReviewerMaxDelivery.IsCurrentAsync(db, notificationType, request.EventKey.Trim(), request.RecipientUserId, actionUri, ct))
+            throw new InvalidOperationException("Запрос переноса уже обработан или согласующий изменился.");
         db.MaxOutboxMessages.Add(message);
         try
         {
@@ -308,6 +349,21 @@ public sealed class MaxOutboxService(
             throw new InvalidOperationException("Повтор доступен только для неокончательной ошибки MAX с оставшимися попытками.");
         if (message.RecipientLink.Status != MaxRecipientLinkStatuses.Verified || !message.RecipientLink.MaxUserId.HasValue)
             throw new InvalidOperationException("Получатель MAX больше не привязан.");
+
+        if (message.Scenario == MaxMessengerScenarios.Notifications && DeadlineReviewerMaxDelivery.MayBeAssignment(message.EventKey))
+        {
+            var payload = _protector.Unprotect(message.ProtectedText);
+            var type = MaxMessageTemplateCatalog.ResolveNotificationType(payload, null);
+            if (type == UserNotificationTypes.TaskDeadlineChangeRequested)
+            {
+                var link = message.ProtectedActionUrl is null ? null : new Uri(_protector.Unprotect(message.ProtectedActionUrl));
+                var sourceKey = MaxMessageTemplateCatalog.SourceKey(payload, message.EventKey);
+                if (DeadlineReviewerMaxDelivery.HasInvalidSource(type, payload, sourceKey))
+                    throw new InvalidOperationException("Не удалось подтвердить источник уведомления о переносе срока.");
+                if (!await DeadlineReviewerMaxDelivery.IsCurrentAsync(db, type, sourceKey ?? message.EventKey, message.RecipientUserId, link, ct))
+                    throw new InvalidOperationException("Запрос переноса уже обработан или согласующий изменился.");
+            }
+        }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         message.Status = MaxOutboxStatuses.Queued;
@@ -545,6 +601,13 @@ public sealed class MaxOutboxProcessor(
                         notificationTypes.TryGetValue((userId, message.EventKey), out var sourceType);
                         var notificationType = MaxMessageTemplateCatalog.ResolveNotificationType(payload, sourceType);
                         var originalSourceKey = MaxMessageTemplateCatalog.SourceKey(payload, message.EventKey);
+                        if (DeadlineReviewerMaxDelivery.HasInvalidSource(notificationType, payload, originalSourceKey))
+                        {
+                            message.Status = MaxOutboxStatuses.Cancelled;
+                            message.LastErrorCode = "deadline-source-invalid";
+                            message.UpdatedAt = now;
+                            continue;
+                        }
                         sourceEventKey = originalSourceKey ?? message.EventKey;
                         var linkedCoalesced = coalescedKeys.Contains((userId, message.EventKey));
                         if (notificationType == UserNotificationTypes.TaskCompleted && originalSourceKey is not null && originalSourceKey != message.EventKey)
@@ -824,6 +887,12 @@ public sealed class MaxOutboxProcessor(
                             continue;
                         }
                     }
+                }
+                if (!await DeadlineReviewerMaxDelivery.IsCurrentAsync(db, notificationType, sourceEventKey,
+                    message.RecipientUserId, message.ProtectedActionUrl is null ? null : actionUrl, ct))
+                {
+                    await CancelAsync(message, "deadline-reviewer-changed", ct);
+                    continue;
                 }
                 var result = await apiClient.SendTextAsync(
                     recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);

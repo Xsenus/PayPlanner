@@ -7,7 +7,7 @@ describe('task contract billing settings and decision transport', () => {
 
   it.each([
     ['billable', 'internal'], ['internal', 'billable'], ['billable', 'billable'], ['internal', 'internal'],
-  ] as const)('round trips independent case billing rules (%s, %s)', async (hearing, cancellation) => {
+  ] as const)('round trips independent hearing and cancellation rules (%s, %s)', async (hearing, cancellation) => {
     const rules = {
       courtHearingBillingClassification: hearing,
       courtAttendanceBillingClassification: hearing === 'internal' ? 'billable' : 'internal',
@@ -40,17 +40,17 @@ describe('task contract billing settings and decision transport', () => {
     expect(received).not.toHaveProperty('courtAttendanceBillingClassification');
     expect(received).not.toHaveProperty('caseFinalReportBillingClassification');
     expect(received.cancelledTaskBillingClassification).toBe('internal');
-    const input = { ...received, courtHearingBillingClassification: 'billable', caseFinalReportBillingClassification: value, cancelledTaskBillingClassification: value } as unknown as UpdateTaskJournalSettingsRequest;
+    const input = { ...received, courtHearingBillingClassification: 'billable', cancelledTaskBillingClassification: value, caseFinalReportBillingClassification: value } as unknown as UpdateTaskJournalSettingsRequest;
     const saved = await apiService.updateTaskJournalSettings(input);
     const body = JSON.parse(String(request.mock.calls[1][1]?.body));
     expect(body.courtHearingBillingClassification).toBe('billable');
     expect(body).not.toHaveProperty('cancelledTaskBillingClassification');
     expect(body).not.toHaveProperty('caseFinalReportBillingClassification');
+    expect(saved).not.toHaveProperty('caseFinalReportBillingClassification');
     expect(input.cancelledTaskBillingClassification).toBe(value);
     expect(saved.courtHearingBillingClassification).toBe('billable');
     expect(saved).not.toHaveProperty('cancelledTaskBillingClassification');
     expect(saved).not.toHaveProperty('courtAttendanceBillingClassification');
-    expect(saved).not.toHaveProperty('caseFinalReportBillingClassification');
   });
 
   it.each(['retainContractTasks', 'allowFutureClassification'] as const)('loads and coalesces the canonical %s mode', async mode => {

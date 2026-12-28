@@ -158,9 +158,12 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.994-installed.json',
     'deployment-baseline-1.14.995-installed.json',
     'deployment-baseline-1.14.996-installed.json',
+    'deployment-baseline-1.14.1000-installed.json',
+    'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
-    assert.ok(script.includes('  ' + name + '\n'), name + ' must be verified after transfer');
+    const digest = createHash('sha256').update(readFileSync(join(config.root, 'scripts', name))).digest('hex');
+    assert.ok(script.includes(digest + '  ' + name + '\n'), name + ' must be verified after transfer');
   }
   assert.match(script, /bash prune-deploy-backups\.test\.sh\nbash preserve-data-protection-keys\.test\.sh/);
   assert.match(script, /python3 -B deploy-history-archive\.test\.py\n/);
@@ -184,7 +187,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
 });
 
 const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed', '1.14.983-fe10d3ced-installed', '1.14.983-046ee33af-installed', '1.14.983-9b91fa9ee-installed', '1.14.984-installed', '1.14.985-installed', '1.14.986-installed', '1.14.987-installed', '1.14.988-installed', '1.14.989-installed', '1.14.990-installed', '1.14.991-installed', '1.14.992-installed', '1.14.993-installed', '1.14.994-installed', '1.14.995-installed', '1.14.996-installed'];
-for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines]) {
+const correctionBaselines = ['corrections', '1.14.1000-installed'];
+for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines, ...correctionBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
     const state = harness(config);
@@ -202,10 +206,43 @@ for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa6
       }
     }
     for (const part of ['review', 'delta']) {
-      assert.equal(controls.args.includes(join(state.directory(), `deploy-security-center-${part}.json`)), securityBaselines.includes(baseline));
+      assert.equal(controls.args.includes(join(state.directory(), `deploy-security-center-${part}.json`)),
+        securityBaselines.includes(baseline) || correctionBaselines.includes(baseline));
+      assert.equal(controls.args.includes(join(state.directory(), `deploy-corrections-${part}.json`)), correctionBaselines.includes(baseline));
     }
   });
 }
+
+test('rejects a mismatched corrections plan before transferring installer controls or the archive', async t => {
+  const baseline = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-corrections.json'), 'utf8'));
+  const installed = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1000-installed.json'), 'utf8'));
+  const migrations = baseline.expectedMigration.split('+');
+  for (const [name, patch, reason] of [
+    ['wrong revision', { previousRevision: 'b'.repeat(40) }, /Corrections require installed/],
+    ['missing migrations', { expectedMigration: null }, /Exact corrections migrations/],
+    ['partial migrations', { expectedMigration: migrations.slice(0, -1).join('+') }, /Exact corrections migrations/],
+    ['reordered migrations', { expectedMigration: [...migrations].reverse().join('+') }, /Exact corrections migrations/],
+    ['different catalog', { expectedReleaseCatalogSha256: 'f'.repeat(64) }, /Corrections catalog differs/],
+    ['wrong installed revision', { ...installed, previousRevision: baseline.previousRevision }, /1\.14\.1001 requires installed/],
+    ['replayed migrations', { ...installed, expectedMigration: baseline.expectedMigration }, /plan differs: expectedMigration/],
+    ['missing installed rows', { ...installed, expectedBaselineMigrationRows: baseline.expectedBaselineMigrationRows }, /plan differs: expectedBaselineMigrationRows/],
+    ['wrong next catalog', { ...installed, expectedReleaseCatalogSha256: baseline.expectedReleaseCatalogSha256 }, /plan differs: expectedReleaseCatalogSha256/],
+    ['replayed releases', { ...installed, expectedReleaseSeeds: baseline.expectedReleaseSeeds }, /plan differs: expectedReleaseSeeds/],
+  ]) {
+    await t.test(name, async child => {
+      const { config } = fixture(child);
+      const state = harness(config);
+      const prepared = state.options.prepare();
+      Object.assign(prepared.plan, baseline, patch);
+      state.options.prepare = () => prepared;
+      await assert.rejects(deploy(config, state.options), reason);
+      assert.ok(!state.calls.some(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-')));
+      assert.ok(!state.calls.some(call => call.args.includes(config.archive)));
+      assert.ok(!state.calls.some(call => call.args.at(-1).includes('--execute ')));
+      assert.ok(!existsSync(state.directory()));
+    });
+  }
+});
 
 test('delivers the reviewed Andrey evidence to the Linux installer from the Windows snapshot', async t => {
   const { config } = fixture(t);
@@ -518,7 +555,7 @@ test('native backup streaming writes exact bytes with bounded memory and propaga
     /Native backup stream timed out/);
 });
 
-test('changed history or security-center evidence after Linux preflight cannot reach archive upload', async t => {
+test('changed history, security-center or corrections evidence after Linux preflight cannot reach archive upload', async t => {
   for (const name of ['deploy-history-archive.py', 'deploy-history-archive.test.py',
     'deployment-baseline-1.14.978-installed.json', 'deployment-baseline-security-center.json', 'deployment-baseline-1.14.979-installed.json',
     'deployment-baseline-1.14.980-installed.json', 'deployment-baseline-1.14.981-installed.json', 'deployment-baseline-1.14.982-installed.json',
@@ -540,6 +577,8 @@ test('changed history or security-center evidence after Linux preflight cannot r
     'deployment-baseline-1.14.994-installed.json',
     'deployment-baseline-1.14.995-installed.json',
     'deployment-baseline-1.14.996-installed.json',
+    'deployment-baseline-1.14.1000-installed.json',
+    'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {
       const { config } = fixture(child);

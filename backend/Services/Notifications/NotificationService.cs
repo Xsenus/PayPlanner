@@ -3924,6 +3924,13 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         return NotifyTaskDeadlineChangeRequestedCoreAsync(task, request, recipients, eventKey, cancellationToken);
     }
 
+    // A reassignment may invalidate a claim while channels or external settings are being resolved.
+    private Task<bool> IsCurrentDeadlineAssignmentAsync(TaskJournalDeadlineChangeRequest route, int recipientId, CancellationToken ct)
+        => _context.TaskJournalDeadlineChangeRequests.AsNoTracking().AnyAsync(item =>
+            item.Id == route.Id && item.TaskJournalItemId == route.TaskJournalItemId && item.Status == "pending"
+            && item.ReviewerUserId == recipientId && item.UpdatedAt == route.UpdatedAt
+            && item.ReviewerDispatchLeaseToken == route.ReviewerDispatchLeaseToken, ct);
+
     public async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskDeadlineReviewerAssignedAsync(
         TaskJournalItem task,
         TaskJournalDeadlineChangeRequest request,
@@ -3935,10 +3942,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         var access = await _context.ResolveSectionAccessAsync(CreateNotificationRecipientPrincipal(reviewerId), RolePermissionCatalog.Tasks, cancellationToken, requireApprovedUser: true);
         if (access is null || (!access.Visibility.IsAdmin && access.Permission?.CanView != true)
             || !await _context.TaskJournalItems.AsNoTracking().Where(item => item.Id == task.Id).ApplyTaskVisibility(access.Visibility, _context).AnyAsync(cancellationToken)
-            || !await _context.TaskJournalDeadlineChangeRequests.AsNoTracking().AnyAsync(item => item.Id == request.Id && item.TaskJournalItemId == task.Id && item.Status == "pending" && item.ReviewerUserId == reviewerId && item.UpdatedAt == request.UpdatedAt, cancellationToken))
+            || task.Id != request.TaskJournalItemId || !await IsCurrentDeadlineAssignmentAsync(request, reviewerId, cancellationToken))
             return Array.Empty<NotificationDelivery>();
 
-        var eventKey = $"task:{task.Id}:deadline-change-request:{request.Id}:reviewer:{reviewerId}:{request.UpdatedAt?.Ticks ?? 0}";
+        var eventKey = DeadlineReviewerMaxDelivery.EventKey(task.Id, request.Id, reviewerId, request.UpdatedAt);
         return await NotifyTaskDeadlineChangeRequestedCoreAsync(task, request, recipients, eventKey, cancellationToken, retryMaxQueue: true);
     }
 
@@ -4022,7 +4029,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                     },
                     cancellationToken,
                     recipientNotificationChannels[userId],
-                    retryMaxQueue);
+                    retryMaxQueue,
+                    deadlineRoute: retryMaxQueue ? request : null);
             }
 
             var enabledChannels = channels
@@ -4030,6 +4038,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 .ToList();
             if (enabledChannels.Count > 0 && deliveryRecipients.TryGetValue(userId, out var recipient))
             {
+                if (retryMaxQueue && !await IsCurrentDeadlineAssignmentAsync(request, userId, cancellationToken)) continue;
                 deliveries.AddRange(await SendAsync(recipient, WithObserverGuard(message, task, recipient.UserId), enabledChannels, eventKey, cancellationToken));
             }
         }
@@ -5037,7 +5046,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         bool retryMaxQueue = false,
         bool replayRealtimeOnRetry = false,
         int? expectedApprovalParticipantId = null,
-        bool deferDelivery = false)
+        bool deferDelivery = false,
+        TaskJournalDeadlineChangeRequest? deadlineRoute = null)
         => CreateUserNotificationAsync(
             new NotificationEventEnvelope(
                 recipientUserId,
@@ -5056,7 +5066,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             retryMaxQueue: retryMaxQueue,
             replayRealtimeOnRetry: replayRealtimeOnRetry,
             expectedApprovalParticipantId: expectedApprovalParticipantId,
-            deferDelivery: deferDelivery);
+            deferDelivery: deferDelivery,
+            deadlineRoute: deadlineRoute);
 
     private Task<bool> CreateUserNotificationAsync(
         int recipientUserId,
@@ -5103,7 +5114,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         bool replayRealtimeOnRetry = false,
         int? expectedApprovalParticipantId = null,
         CaseCourtDeliveryClaim? courtClaim = null,
-        bool deferDelivery = false)
+        bool deferDelivery = false,
+        TaskJournalDeadlineChangeRequest? deadlineRoute = null)
     {
         if (notificationEvent.RecipientUserId <= 0 || string.IsNullOrWhiteSpace(notificationEvent.EventKey))
         {
@@ -5193,7 +5205,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 {
                     if (deferDelivery) return false;
                     await QueueMaxNotificationIfAvailableAsync(existing, cancellationToken, throwOnFailure: true,
-                        coalescedCompletion: completionChannels?.Coalesced == true);
+                        coalescedCompletion: completionChannels?.Coalesced == true, deadlineRoute: deadlineRoute);
                     if (completionChannels?.Coalesced == true)
                     {
                         if (!await IsDurableTaskRecipientCurrentAsync(notificationEvent.Task!, existing.RecipientUserId, true, cancellationToken)) return false;
@@ -5263,6 +5275,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             && !await IsTaskReminderSnapshotCurrentAsync(reminderTask, notificationEvent.RecipientUserId, cancellationToken))
             return false;
 
+        if (deadlineRoute is not null && !await IsCurrentDeadlineAssignmentAsync(deadlineRoute, notificationEvent.RecipientUserId, cancellationToken))
+            return false;
         var notification = StageInboxNotification(_context, notificationEvent, type, DateTime.UtcNow, observerTaskId);
         await _context.SaveChangesAsync(cancellationToken);
         if (courtAccessLease is not null)
@@ -5276,7 +5290,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             type == UserNotificationTypes.TaskCompleted, cancellationToken, expectedApprovalParticipantId)) return false;
         if (deferDelivery) return true;
         await QueueMaxNotificationIfAvailableAsync(notification, cancellationToken, throwOnFailure: retryMaxQueue,
-            coalescedCompletion: completionChannels?.Coalesced == true);
+            coalescedCompletion: completionChannels?.Coalesced == true, deadlineRoute: deadlineRoute);
         if (completionChannels?.Coalesced == true)
         {
             if (!await IsDurableTaskRecipientCurrentAsync(notificationEvent.Task!, notification.RecipientUserId, true, cancellationToken)) return true;
@@ -5309,6 +5323,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             await _context.SaveChangesAsync(cancellationToken);
             return true;
         }
+        if (deadlineRoute is not null && !await IsCurrentDeadlineAssignmentAsync(deadlineRoute, notification.RecipientUserId, cancellationToken))
+            return true;
         if (replayRealtimeOnRetry)
             await PublishDurableRealtimeAsync(notification, toastEnabled, cancellationToken);
         else
@@ -5328,8 +5344,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 type,
                 NotificationChannels.WebPush,
                 cancellationToken);
-        if (_webPushNotificationService is not null
-            && webPushEnabled)
+        if (_webPushNotificationService is not null && webPushEnabled
+            && (deadlineRoute is null || await IsCurrentDeadlineAssignmentAsync(deadlineRoute, notification.RecipientUserId, cancellationToken)))
         {
             await _webPushNotificationService.SendUserNotificationAsync(notification, cancellationToken);
         }
@@ -5406,7 +5422,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
     }
 
     private async Task QueueMaxNotificationIfAvailableAsync(UserNotification notification, CancellationToken cancellationToken,
-        bool throwOnFailure = false, bool coalescedCompletion = false)
+        bool throwOnFailure = false, bool coalescedCompletion = false, TaskJournalDeadlineChangeRequest? deadlineRoute = null)
     {
         if (_maxService is null || _maxOutboxService is null
             || UserNotificationTypes.Find(notification.Type) is not { } typeDefinition
@@ -5440,6 +5456,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                         && link.Status == MaxRecipientLinkStatuses.Verified && link.MaxUserId != null, cancellationToken))
                 return;
 
+            if (deadlineRoute is not null && !await IsCurrentDeadlineAssignmentAsync(deadlineRoute, notification.RecipientUserId, cancellationToken))
+                return;
             await _maxOutboxService.QueueAsync(new MaxQueueRequest(
                 notification.RecipientUserId,
                 MaxMessengerScenarios.Notifications,

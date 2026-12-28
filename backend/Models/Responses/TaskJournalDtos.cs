@@ -176,6 +176,8 @@ public class TaskJournalDeadlineChangeRequestDto
     public int? ReviewerUserId { get; set; }
     public string ReviewerName { get; set; } = string.Empty;
     public string CurrentDueAt { get; set; } = string.Empty;
+    public string? ActualDueAt { get; set; }
+    public bool CanSupersedeAppliedRequest { get; set; }
     public string RequestedDueAt { get; set; } = string.Empty;
     public string Reason { get; set; } = string.Empty;
     public string Status { get; set; } = "pending";

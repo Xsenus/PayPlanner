@@ -24,6 +24,14 @@ describe('invoice editor seller draft', () => {
     expect(restored.lineItems[0]).toMatchObject({ name: 'Услуга', price: '100' });
   });
 
+  it('restores persisted source line identities without accepting invalid references or crossing owners', () => {
+    seed({ mode: 'edit', form: {}, invoiceId: 27,
+      lineItems: [71, -1, 2.5, '71', null, undefined, Number.MAX_SAFE_INTEGER + 1].map(sourceLineId => ({ sourceLineId })) });
+    expect(peekInvoiceEditorDraft(8)).toBeNull();
+    expect(peekInvoiceEditorDraft(7)?.lineItems.map(line => line.sourceLineId))
+      .toEqual([71, undefined, undefined, undefined, null, undefined, undefined]);
+  });
+
   it('does not restore an orphan branch or an unsafe company identifier', () => {
     seed({ mode: 'create', form: {}, sellerSelection: { companyId: Number.MAX_SAFE_INTEGER + 1, branchId: 42 } });
     expect(peekInvoiceEditorDraft(7)?.sellerSelection).toEqual({ companyId: null, branchId: null });

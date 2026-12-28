@@ -1,10 +1,12 @@
-## Учёт задач на итоговый отчёт по делу
+## 1.14.998–1.14.1000 — задачи, кассовые ордера и согласование переноса срока
 
-Настройка оплаты сдвинула пять вызовов в контроллере задач. Состав 250 пакетных операций и условия блокировки сохранены.
+Состав 250 пакетных операций сохранён. Актуальные места блокировок и записи в очередь согласования приведены ниже.
 
-- Удаление файла удерживает задачу в `backend/Controllers/TasksController.cs:3829`.
-- Изменение расчёта удерживает задачу в `backend/Controllers/TasksController.cs:5833` и правило договора в `backend/Controllers/TasksController.cs:6064`.
-- Групповое и одиночное удаление удерживает задачи в `backend/Controllers/TasksController.cs:6230` и `backend/Controllers/TasksController.cs:6548`.
+- При удалении файла удерживается задача в `backend/Controllers/TasksController.cs:3938`. При изменении расчёта удерживаются задача и правило договора в `backend/Controllers/TasksController.cs:5918`, `backend/Controllers/TasksController.cs:6136`. Групповое и одиночное удаление задач используют `backend/Controllers/TasksController.cs:6302`, `backend/Controllers/TasksController.cs:6620`.
+- При удалении пользователя `backend/Data/PaymentContext.cs:5428` удерживает запись до остановки таймеров в `backend/Data/PaymentContext.cs:5431`. При закрытии задачи или отзыве доступа `backend/Data/PaymentContext.cs:5439` останавливает открытые таймеры. Оба обновления сохраняют начало интервала и исключают отрицательную длительность.
+- При инвентаризации блокируются организация и касса в `backend/Controllers/CashOrdersController.cs:612`, `backend/Controllers/CashOrdersController.cs:616`. При создании ордера из денежной операции блокируется также исходная операция в `backend/Controllers/CashOrdersController.cs:862`, `backend/Controllers/CashOrdersController.cs:866`, `backend/Controllers/CashOrdersController.cs:875`. При обычном создании используются `backend/Controllers/CashOrdersController.cs:962`, `backend/Controllers/CashOrdersController.cs:965`.
+- При проведении ордера организация, касса и ордер удерживаются в `backend/Controllers/CashOrdersController.cs:1163`, `backend/Controllers/CashOrdersController.cs:1166`, `backend/Controllers/CashOrdersController.cs:1171`, при копировании в `backend/Controllers/CashOrdersController.cs:1269`, `backend/Controllers/CashOrdersController.cs:1273`, `backend/Controllers/CashOrdersController.cs:1278`.
+- При смене согласующего сбрасываются попытки и срок резервирования в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:47`. Отправитель атомарно резервирует запись в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:93` и подтверждает результат только для своего резервирования в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:116`.
 
 ## 1.14.996 — выбор договора при создании задачи
 
@@ -61,7 +63,7 @@
 
 - `backend/Controllers/TasksController.cs:3745` удерживает задачу при удалении файла. Строки `backend/Controllers/TasksController.cs:5704` и `backend/Controllers/TasksController.cs:5935` удерживают задачу и правило договора при изменении расчёта. Строки `backend/Controllers/TasksController.cs:6101` и `backend/Controllers/TasksController.cs:6411` удерживают задачи при групповом и одиночном удалении.
 - `backend/Controllers/MoneyOperationsController.cs:2050` удерживает банковский счёт компании на время повторной проверки доступа к импорту выписки.
-- `backend/Services/SpreadsheetImportService.Rollback.cs:447` записывает ошибку отката акта, если операция ещё не завершилась удалением или восстановлением.
+- `backend/Services/SpreadsheetImportService.Rollback.cs:461` записывает ошибку отката акта, если операция ещё не завершилась удалением или восстановлением.
 
 ## Перенос срока задачи администратором-исполнителем
 
@@ -85,7 +87,7 @@
 - `backend/Services/Security/SessionSecurityService.cs:190`, `backend/Services/Security/SessionSecurityService.cs:269`, `backend/Services/Security/SessionSecurityService.cs:297` — Однократно погашает подтверждение для того же пользователя, браузера и версии. Обновляет сведения о входе либо продлевает действующий сеанс. Вход и продление различаются в журнале безопасности.
 - `backend/Services/Security/TotpService.cs:53`, `backend/Services/Security/TotpService.cs:92`, `backend/Services/Security/TotpService.cs:124`, `backend/Services/Security/TotpService.cs:128`, `backend/Services/Security/TotpService.cs:149` — Сверяет версию при настройке, подтверждении, отключении и использовании второго фактора. Счётчик неудач, защищённый секрет и хеши кодов обрабатываются отдельно от журнала действий.
 - `backend/Services/Security/SecurityMaintenance.cs:43`, `backend/Services/Security/SecurityMaintenance.cs:45`, `backend/Services/Security/SecurityMaintenance.cs:52`, `backend/Services/Security/SecurityMaintenance.cs:55`, `backend/Services/Security/SecurityMaintenance.cs:72` — Удаляет просроченные подтверждения и незавершённые настройки с учётом блокировок. Очищает старые события и сеансы по сроку хранения. Истечение действующих записей фиксируется отдельным событием.
-- `backend/Data/PaymentContext.cs:5399`, `backend/Data/PaymentContext.cs:5402`, `backend/Data/PaymentContext.cs:5410` — При удалении сотрудника блокирует его строку и останавливает таймеры. При закрытии задачи или отзыве доступа останавливает соответствующие открытые таймеры.
+- `backend/Data/PaymentContext.cs:5335`, `backend/Data/PaymentContext.cs:5338`, `backend/Data/PaymentContext.cs:5346`, `backend/Data/PaymentContext.cs:5419`, `backend/Data/PaymentContext.cs:5422`, `backend/Data/PaymentContext.cs:5430` — При удалении сотрудника блокирует его строку и останавливает таймеры. При закрытии задачи или отзыве доступа останавливает соответствующие открытые таймеры.
 - `backend/Services/AuthService.cs:292`, `backend/Services/AuthService.cs:826` — Перенос ссылок на регистрацию входа и глобальный выход с увеличением версии токена.
 - `backend/Services/ExternalAuthService.cs:936`, `backend/Services/ExternalAuthService.cs:959` — Запросы внешнего входа и Telegram погашаются однократно перед выдачей результата. Повторный запрос не создаёт сеанс.
 
@@ -341,7 +343,7 @@
 
 Отметка публикации в `backend/Controllers/V2/CasesV2Controller.cs:5880` связывает технический результат обычной публикации акта из наряда с конкретным документом. Условие включает сотрудника, ключ, вид операции, дело, акт и пустую отметку публикации. Требуется ровно одна обновлённая запись. Документ, отметка, предметный аудит и уведомления фиксируются существующей атомарной операцией сохранения. Сохранённая отметка участвует в восстановлении и обработке подтверждённого удаления документа.
 
-Запись ошибки отката в `backend/Services/SpreadsheetImportService.Rollback.cs:450` выполняется после освобождения неудачной транзакции. Один UPDATE по идентификатору меняет статус, сообщение и время импортной операции с условием, что она ещё не завершена удалением или восстановлением. Нулевой результат приводит к повторному чтению завершённого результата. Такой порядок сохраняет успешную конкурирующую попытку и подтверждённый commit после потери ответа. Изменение акта и числовой границы выполняется в соответствующей транзакции отката.
+Запись ошибки отката в `backend/Services/SpreadsheetImportService.Rollback.cs:461` выполняется после освобождения неудачной транзакции. Один UPDATE по идентификатору меняет статус, сообщение и время импортной операции с условием, что она ещё не завершена удалением или восстановлением. Нулевой результат приводит к повторному чтению завершённого результата. Такой порядок сохраняет успешную конкурирующую попытку и подтверждённый commit после потери ответа. Изменение акта и числовой границы выполняется в соответствующей транзакции отката.
 
 В сохранённой локальной квалификации актового этапа прошли 143 сценария, включая 77 PostgreSQL. Проверены требование транзакции и возврат номера при rollback, исчерпание серии, повторное использование отметки публикации, конкурентное восстановление файла на PostgreSQL и повтор отката импорта после блокировки или потери подтверждения. [Точный манифест актового этапа](D:/PayPlannerRelease/20261112-home-integration/backend/mixed-act-corrections-qualified/annual143-case-manifest.json). Текущий выпуск проходит отдельную полную квалификацию.
 
@@ -450,7 +452,7 @@
 - `backend/Services/SpreadsheetImportService.Rollback.cs:33`
 - `backend/Services/SpreadsheetImportService.Rollback.cs:35`
 - `backend/Services/SpreadsheetImportService.Rollback.cs:43`
-- `backend/Services/SpreadsheetImportService.Rollback.cs:450`
+- `backend/Services/SpreadsheetImportService.Rollback.cs:461`
 - `backend/Services/Storage/CaseDocumentPublicationProcessor.cs:172`
 - `backend/Services/Storage/CaseDocumentPublicationProcessor.cs:187`
 - `backend/Services/Storage/CaseDocumentUploadRetirementService.cs:25`

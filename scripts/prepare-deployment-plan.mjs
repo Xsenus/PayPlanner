@@ -48,6 +48,14 @@ export const release993InstalledRevision = '6917f53b1bb7dfaf4c37f5022e500215901e
 export const release994InstalledRevision = 'fc809afec7489199ee8e3551732490f2bfe73b1e';
 export const release995InstalledRevision = '1bf2edb90dce31347de9197b9aac94444fb44c55';
 export const release996InstalledRevision = 'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d';
+export const release1000InstalledRevision = '2fe009004d292d253496d43e5c26f4a1fcf4e51e';
+export const correctionMigrations = [
+  '20261226111501_AddPaymentContractCorrectionsPostgreSql',
+  '20261226133001_AddInvoiceServiceChangesPostgreSql',
+  '20261227010001_AddPaymentServiceCorrectionsPostgreSql',
+].join('+');
+const correctionsCatalogSha = '6ebfb204833a9e852a6ad60a7b5c3a771ca5e823373b9c494e3d56736adec843';
+const correctionsReviewSha = 'c1d718ccf3b650f1221f7b3494049efa249aa6726dd44609628261342908feae';
 export const securityCenterMigration = '20261214080905_AddSecurityCenterPostgreSql';
 const securityCenterInstalledSha = 'bffca6b270a357e4d2cefa030ea3fde613b8346ca08056a998abfb9c86f2eedc';
 const securityCenterBaselineSha = '747e56c98bb625e010b04cee911af19ea0ec8044d4eaf113a4637a96c5336ddc';
@@ -88,6 +96,7 @@ const andreyInstalledBaselines = new Map([
   [release994InstalledRevision, { file: 'deployment-baseline-1.14.994-installed.json', sha256: '8fbb64a41034c65a2f8ba3cbcd4e3de1c0321b9cd25922d058146c76f04e0b29' }],
   [release995InstalledRevision, { file: 'deployment-baseline-1.14.995-installed.json', sha256: '48f18e60035ef1a9e8c09e09c4af2f5c2a349a93c8173aabb2437a8bcb21090c' }],
   [release996InstalledRevision, { file: 'deployment-baseline-1.14.996-installed.json', sha256: 'e344a822b2dfdefe05f1bb7bc2433896d70e4adef2c376156f178807c0fbf313' }],
+  [release1000InstalledRevision, { file: 'deployment-baseline-1.14.1000-installed.json', sha256: '46266b72b96b354cc917c7192b8c8eaf9eb81f005dc938e9760b1aabb33c95ac' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -158,22 +167,34 @@ export function validateReviewedBaseline(baseline, root) {
   const reviewedInstalled = andreyInstalledBaselines.get(baseline.previousRevision);
   const caseWorkflow = baseline.previousRevision === release972InstalledRevision
     && baseline.expectedMigration?.startsWith(caseWorkflowFirstMigration + '+');
-  if (reviewedInstalled && !caseWorkflow) {
+  const corrections = baseline.expectedMigration === correctionMigrations;
+  if (corrections) {
+    assert.equal(baseline.previousRevision, release996InstalledRevision, 'Unexpected corrections source revision');
+    assert.equal(baseline.expectedBaselineMigrationRows.length, 274);
+    assert.equal(baseline.expectedReleaseCatalogSha256, correctionsCatalogSha);
+    assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1000', '1.14.999', '1.14.998', '1.14.997']);
+  }
+  if (reviewedInstalled && !caseWorkflow && !corrections) {
     assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
+    if (baseline.previousRevision === release1000InstalledRevision) {
+      assert.equal(baseline.expectedBaselineMigrationRows.length, 277);
+      assert.deepEqual(baseline.expectedBaselineMigrationRows.slice(-3).map(row => row.MigrationId), correctionMigrations.split('+'));
+      assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1001']);
+    }
     return;
   }
-  if (securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
+  if (corrections || securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
     const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
-    const profile = securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
+    const profile = corrections ? 'corrections' : securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
     const reviewPath = join(root, `scripts/deploy-${profile}-review.json`);
     const reviewBytes = readFileSync(reviewPath);
     assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
     const review = JSON.parse(reviewBytes.toString('utf8'));
-    const expectedReview = securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
+    const expectedReview = corrections ? correctionsReviewSha : securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
     assert.equal(canonicalHash(review), expectedReview, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
+    assert.equal(review.migrationIds.length, corrections ? 3 : securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
     const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);
@@ -181,13 +202,16 @@ export function validateReviewedBaseline(baseline, root) {
     assert.equal(sha256(deltaBytes), fileHash(deltaPath), 'Reviewed unified schema changed while reading');
     assert.equal(sha256(Buffer.from(deltaBytes.toString('utf8').replaceAll('\r\n', '\n'))), review.schemaDeltaFileSha256,
       'Reviewed unified schema fixture changed');
-    if (securityCenter) {
-      assert.deepEqual(review.migrationIds, [securityCenterMigration]);
+    if (securityCenter || corrections) {
+      assert.deepEqual(review.migrationIds, corrections ? correctionMigrations.split('+') : [securityCenterMigration]);
+      assert.equal(review.postgresVersion, '180006');
       const delta = JSON.parse(deltaBytes.toString('utf8'));
-      assert.deepEqual(delta.migrations.added.map(row => row.MigrationId), [securityCenterMigration]);
+      assert.deepEqual(delta.migrations.added.map(row => row.MigrationId), review.migrationIds);
       for (const change of Object.values(delta)) assert.deepEqual(change.removed, [], 'Only additive schema changes permitted');
-      assert.ok(Object.hasOwn(review.migrationSourceFiles,
-        `backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${securityCenterMigration}.cs`));
+      for (const id of review.migrationIds) {
+        assert.ok(Object.hasOwn(review.migrationSourceFiles,
+          `backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${id}.cs`));
+      }
     }
     for (const [source, expected] of Object.entries(review.migrationSourceFiles)) {
       safeRelativePath(source);
@@ -289,7 +313,6 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   assert.equal(transfer.manifestSha256, operator.historyManifestSha256);
   const original = Buffer.from(transfer.originalManifestBase64, 'base64');
   assert.equal(original.toString('base64'), transfer.originalManifestBase64);
-  assert.equal(sha256(original), '7b9dddf2b27f55a430e48ab0e895b74947f3863a14179280ee761b84df9beb98');
   assert.equal(transfer.manualEntriesSha256, '4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654');
   assert.equal(transfer.archiveSha256, 'af4065316e53683467949f0767612594f84811c46fcc6ba0c6e2b9b403a20205');
   assert.equal(history.archiveReferences[0].sha256, transfer.archiveSha256);
@@ -298,7 +321,7 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   const stopped = operator.stoppedArchive;
   assert.match(stopped?.directory ?? '', /^payplanner-deploy-[A-Za-z0-9]{6}$/u, 'Independent rollback archive required');
   assert.match(stopped.sha256, /^[a-f0-9]{64}$/u);
-  assert.ok(history.archiveReferences.every(row => row.sha256 !== stopped.sha256));
+  assert.ok(history.archiveReferences.every(row => row.sha256 !== stopped.sha256), 'Rollback archive must be independent of history');
   if (baselineRevision === release991InstalledRevision) {
     assert.equal(stopped.sha256, 'fea1a5f836f7aed2f114001b48f4945fe5700ee3a2285d6dac083e13d4fd3872');
   }
@@ -317,6 +340,11 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   if (baselineRevision === release996InstalledRevision) {
     assert.equal(stopped.sha256, '05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5');
   }
+  if (baselineRevision === release1000InstalledRevision) {
+    assert.equal(stopped.sha256, 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df',
+      'Wrong 1.14.1000 rollback archive');
+  }
+  assert.equal(sha256(original), '7b9dddf2b27f55a430e48ab0e895b74947f3863a14179280ee761b84df9beb98');
   return { profile: offsiteProfile, rollbackSha256: stopped.sha256, previousRevision: baselineRevision,
     manifestSha256: transfer.manifestSha256, releaseSha: revision };
 }
@@ -335,6 +363,11 @@ export function createPlan({ root, archive, revision, operator, env = process.en
     // Never fall back to the installed-only evidence: 1.14.979 needs its migration.
     baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-security-center.json'), 'utf8'));
     assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
+  } else if (operator.expectedPreviousRevision === release996InstalledRevision
+      && existsSync(candidateCatalog) && fileHash(candidateCatalog) === correctionsCatalogSha) {
+    baseline = JSON.parse(readFileSync(join(root, 'scripts/deployment-baseline-corrections.json'), 'utf8'));
+    assert.equal(baseline.previousRevision, operator.expectedPreviousRevision, 'Reviewed installed revision differs');
+    assert.equal(baseline.expectedMigration, correctionMigrations, 'Exact corrections migration set required');
   } else if (installed) {
     const useWorkflow = operator.expectedPreviousRevision === release972InstalledRevision
       && existsSync(candidateCatalog) && fileHash(candidateCatalog) === caseWorkflowCatalogSha;

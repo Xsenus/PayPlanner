@@ -4581,7 +4581,18 @@ export interface ContractInput extends DocumentSellerCreateSelection {
   paymentIds?: number[];
 }
 
+export interface ApprovedPaymentService {
+  paymentId: number;
+  revision: number;
+  previousId: number | null;
+  previousName: string;
+  serviceId: number;
+  name: string;
+  decidedAt: string;
+}
+
 export interface Payment {
+  serviceCorrection?: ApprovedPaymentService | null;
   remainderConfirmationToken?: string | null;
   id: number;
   date: string;
@@ -4770,6 +4781,8 @@ export interface InvoiceResponsible {
 }
 
 export interface InvoiceActLink {
+  countsTowardInvoice?: boolean;
+  originalActId?: number | null;
   id: number;
   invoiceLinkReadOnly?: boolean;
   number: string;

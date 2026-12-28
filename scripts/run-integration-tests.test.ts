@@ -95,6 +95,8 @@ describe('integration runner', () => {
       'src/components/Accounts/InstallmentPlanner.integration.test.tsx',
       'src/components/Accounts/InvoiceModal.integration.test.tsx',
       'src/components/Accounts/InvoicePaymentReturn.integration.test.tsx',
+      'src/components/Accounts/InvoiceServiceReview.integration.test.tsx',
+      'src/components/Accounts/PaymentContractReview.integration.test.tsx',
       'src/components/Acts/ActModal.integration.test.tsx',
       'src/components/Calendar/Calendar.integration.test.tsx',
       'src/components/Calendar/PaymentModal.integration.test.tsx',

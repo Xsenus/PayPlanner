@@ -64,6 +64,68 @@ public sealed class PaymentSummaryQueryTests
                 && !sql.Contains("FROM \"Payments\"", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Get_JoinsOnlyCurrentApprovedServiceToPagedReceiptsWithinTwoQueries()
+    {
+        var recorder = new RecordingCommandInterceptor();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new PaymentContext(new DbContextOptionsBuilder<PaymentContext>()
+            .UseSqlite(connection).AddInterceptors(recorder).Options);
+        await db.Database.EnsureCreatedAsync();
+
+        var receipt = CreatePayment(4, PaymentType.Income, 400m);
+        var mismatch = CreatePayment(3, PaymentType.Income, 300m);
+        var invoice = CreatePayment(2, PaymentType.Income, 200m);
+        invoice.DocumentKind = DocumentKind.Invoice;
+        db.Payments.AddRange(receipt, mismatch, invoice, CreatePayment(1, PaymentType.Income, 100m));
+        await db.SaveChangesAsync();
+        db.PaymentServiceCorrections.AddRange(
+            Decision(receipt, 1), Decision(receipt, 2), Decision(receipt, 3, status: "rejected"),
+            Decision(receipt, 4, createdAt: receipt.CreatedAt.AddDays(-1)),
+            Decision(mismatch, 1), Decision(mismatch, 2, originalServiceId: 77),
+            Decision(invoice, 1));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        recorder.Commands.Clear();
+
+        var result = await new PaymentsV2Controller(db).Get(null, null, null, null,
+            excludeInstallmentParents: false, sortBy: "date", sortDir: "desc", pageSize: 3);
+        var response = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+        Assert.Equal(4, response.Total);
+        Assert.Equal(1_000m, response.Summary.Income);
+        Assert.Equal(new[] { receipt.Id, mismatch.Id, invoice.Id }, response.Items.Select(item => item.Id));
+        Assert.Null(response.Items[0].ServiceId);
+        var applied = Assert.IsType<ApprovedPaymentServiceDto>(response.Items[0].ServiceCorrection);
+        Assert.Equal(2, applied.Revision);
+        Assert.Equal("Услуга 2", applied.Name);
+        Assert.Equal(DateTimeKind.Utc, applied.DecidedAt.Kind);
+        Assert.Null(response.Items[1].ServiceCorrection);
+        Assert.Null(response.Items[2].ServiceCorrection);
+        var reads = recorder.Commands.Where(sql => sql.Contains("FROM \"Payments\"", StringComparison.Ordinal)
+            || sql.Contains("\"PaymentServiceCorrections\"", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, reads.Length);
+        Assert.Single(reads, sql => sql.Contains("\"PaymentServiceCorrections\"", StringComparison.Ordinal));
+    }
+
+    private static PaymentServiceCorrection Decision(Payment payment, int revision, string status = "approved",
+        DateTime? createdAt = null, int? originalServiceId = null) => new()
+        {
+            Id = Guid.NewGuid(),
+            PaymentId = payment.Id,
+            PaymentCreatedAt = createdAt ?? payment.CreatedAt,
+            OriginalServiceId = originalServiceId,
+            Revision = revision,
+            TargetServiceId = revision,
+            TargetName = $"Услуга {revision}",
+            RequestedByUserId = 10,
+            RequestedAt = payment.CreatedAt,
+            DecisionByUserId = 11,
+            DecidedAt = payment.CreatedAt.AddMinutes(10 - revision),
+            Status = status,
+        };
+
     private static Payment CreatePayment(int day, PaymentType type, decimal amount)
     {
         var date = new DateTime(2026, 7, day);
