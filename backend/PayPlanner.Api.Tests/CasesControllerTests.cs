@@ -41,6 +41,8 @@ public class CasesControllerTests
         var task = Assert.Single(await db.TaskJournalItems.Where(item => item.ClientCaseId == clientCase.Id).ToListAsync());
         Assert.Equal("new", task.Status);
         Assert.Equal(reportOwner.Id, task.AssigneeUserId);
+        Assert.Equal(TaskClientBillingClassification.Internal, task.ClientBillingClassification);
+        Assert.Equal(task.CreatedAt, task.BillingDecisionAt);
     }
 
     [Fact]

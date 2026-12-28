@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
 import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
-  release1000InstalledRevision,
+  release1000InstalledRevision, release1001InstalledRevision,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -654,7 +654,7 @@ test('selects the verified CRM follow-up revision and its exact next release', t
   assert.throws(() => createPlan(input), /Reviewed installed Andrey baseline differs/u);
 });
 
-for (const [installedVersion, installedRevision, version, releaseId, itemCount, migrationCount = 267] of [
+for (const [installedVersion, installedRevision, version, releaseId, itemCount, migrationCount = 267, releaseCount = 1] of [
   ['1.14.967', release967InstalledRevision, '1.14.968', '2026-12-05-task-billing-review-resume', 1],
   ['1.14.968', release968InstalledRevision, '1.14.969', '2026-12-05-task-review-counters-login', 3],
   ['1.14.969', release969InstalledRevision, '1.14.970', '2026-12-06-task-billing-wizard', 3],
@@ -682,6 +682,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.995', release995InstalledRevision, '1.14.996', '2026-12-22-payplanner-court-assignment', 7, 274],
   ['1.14.996', release996InstalledRevision, '1.14.997', '2026-12-26-payplanner-installment-update', 1, 274],
   ['1.14.1000', release1000InstalledRevision, '1.14.1001', '2026-12-27-payplanner-contractor-payment-case', 2, 277],
+  ['1.14.1001', release1001InstalledRevision, '1.14.1006', '2026-12-27-case-finance-workbook', 2, 277, 5],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);
@@ -699,8 +700,9 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   assert.equal(plan.expectedProtectedTables.length, 16);
   assert.equal(seed.version, version);
   assert.equal(seed.items.length, itemCount);
-  assert.deepEqual(plan.expectedReleaseSeeds, [seed]);
-  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, [seed]);
+  const seeds = JSON.parse(catalog).slice(0, releaseCount);
+  assert.deepEqual(plan.expectedReleaseSeeds, seeds);
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, seeds);
   assert.equal(plan.expectedReleaseCatalogSha256, sha256(catalog));
 
   for (const mutate of [
@@ -862,6 +864,27 @@ test('1.14.996 to 1.14.1000 requires the three measured migrations, their source
     copyFileSync(resolve(file), join(input.root, file));
   }
   assert.equal(createPlan(input).plan.expectedMigration, correctionMigrations);
+});
+
+test('1.14.1006 keeps the 1.14.1001 schema and catalog and admits exactly the five additional releases', () => {
+  const plan = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1001-installed.json')));
+  const previous = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1000-installed.json')));
+  const oldCatalog = catalogStartingAt('2026-12-27-payplanner-contractor-payment-case');
+  const current = catalogStartingAt('2026-12-27-case-finance-workbook');
+  validateReviewedBaseline(plan, resolve('.'));
+  assert.equal(plan.previousRevision, release1001InstalledRevision);
+  assert.equal(plan.expectedMigration, null);
+  assert.equal(sha256(oldCatalog), previous.expectedReleaseCatalogSha256);
+  assert.equal(sha256(current), plan.expectedReleaseCatalogSha256);
+  assert.deepEqual(plan.expectedBaselineMigrationRows, previous.expectedBaselineMigrationRows);
+  assert.deepEqual(plan.expectedProtectedTables, previous.expectedProtectedTables);
+  assert.deepEqual(plan.expectedReleaseSeeds.map(seed => seed.version),
+    ['1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003', '1.14.1002']);
+  assert.deepEqual(JSON.parse(current), [...plan.expectedReleaseSeeds, ...JSON.parse(oldCatalog)]);
+  for (const patch of [
+    { expectedMigration: correctionMigrations }, { expectedReleaseSeeds: plan.expectedReleaseSeeds.slice(0, -1) },
+    { expectedReleaseSeeds: plan.expectedReleaseSeeds.toReversed() }, { previousRevision: release1000InstalledRevision },
+  ]) assert.throws(() => validateReviewedBaseline({ ...plan, ...patch }, resolve('.')));
 });
 
 test('1.14.1001 preserves all three installed corrections and appends only the contractor payment release', () => {

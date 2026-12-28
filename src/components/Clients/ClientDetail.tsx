@@ -7791,13 +7791,13 @@ function ClientDetailScreen({
                       {"Комментарий к расширенной карточке" + requiredMark("Comment")}
                     </dt>
                     <dd className="min-w-0 whitespace-pre-wrap text-sm text-gray-900 [overflow-wrap:anywhere]">
-                      {clientFormState.comment || "Не указано"}
+                      {typeof clientFormState.comment === "string" && clientFormState.comment.trim() ? clientFormState.comment : "Не указано"}
                     </dd>
                   </div>
                   <div className="min-w-0">
                     <dt className="mb-2 text-sm text-gray-500">Исторические заметки (не удаляются)</dt>
                     <dd className="min-w-0 whitespace-pre-wrap text-sm text-gray-900 [overflow-wrap:anywhere]">
-                      {clientFormState.legacyNotes || "Не указано"}
+                      {typeof clientFormState.legacyNotes === "string" && clientFormState.legacyNotes.trim() ? clientFormState.legacyNotes : "Не указано"}
                     </dd>
                   </div>
                 </dl>

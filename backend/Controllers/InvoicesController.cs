@@ -5692,8 +5692,8 @@ public partial class InvoicesController : ControllerBase
             {
                 var installment = item.Payment;
                 var ownCase = SeparateCaseFor(installment);
-                SyncPaymentBindingsFromInvoice(installment, invoicePayment);
-                SyncInvoiceClientCasesFromInvoice(installment, invoicePayment, ownCase);
+                if (SyncPaymentBindingsFromInvoice(installment, invoicePayment))
+                    SyncInvoiceClientCasesFromInvoice(installment, invoicePayment, ownCase);
                 SyncPaymentResponsibles(installment, responsibleIds);
             }
             return null;
@@ -5941,8 +5941,8 @@ public partial class InvoicesController : ControllerBase
 
         foreach (var linkedPayment in linkedPayments)
         {
-            SyncPaymentBindingsFromInvoice(linkedPayment, invoicePayment);
-            await SyncInvoiceClientCasesAsync(linkedPayment, clientCaseIds, ct);
+            if (SyncPaymentBindingsFromInvoice(linkedPayment, invoicePayment))
+                await SyncInvoiceClientCasesAsync(linkedPayment, clientCaseIds, ct);
             SyncPaymentResponsibles(linkedPayment, responsibleIds);
         }
 
@@ -5964,8 +5964,16 @@ public partial class InvoicesController : ControllerBase
         linkedPayment.PlannedDate = dueDate;
     }
 
-    private static void SyncPaymentBindingsFromInvoice(Payment payment, Payment invoicePayment)
+    private static bool KeepSettledCases(Payment payment, Payment invoicePayment)
+        => InvoiceManagedPaymentRules.HasSettlementEvidence(payment)
+            && InvoiceManagedPaymentRules.SameCaseOwner(payment, invoicePayment);
+
+    // Return whether the caller should also synchronise the case collection.
+    private static bool SyncPaymentBindingsFromInvoice(Payment payment, Payment invoicePayment)
     {
+        // A settled payment can have its own case (including no case at all).
+        // Check the owner before applying invoice changes.
+        var syncCases = !KeepSettledCases(payment, invoicePayment);
         payment.Account = invoicePayment.Account;
         payment.AccountDate = invoicePayment.AccountDate;
         payment.Type = invoicePayment.Type;
@@ -5979,12 +5987,16 @@ public partial class InvoicesController : ControllerBase
             payment.ContractId = invoicePayment.ContractId;
             payment.ServiceId = invoicePayment.ServiceId;
         }
-        payment.ClientCaseId = invoicePayment.ClientCaseId;
-        payment.ClientCaseReference = invoicePayment.ClientCaseReference;
+        if (syncCases)
+        {
+            payment.ClientCaseId = invoicePayment.ClientCaseId;
+            payment.ClientCaseReference = invoicePayment.ClientCaseReference;
+        }
         payment.PaymentSourceId = invoicePayment.PaymentSourceId;
         payment.IncomeTypeId = invoicePayment.IncomeTypeId;
         payment.DealTypeId = invoicePayment.DealTypeId;
         payment.PaymentStatusId = invoicePayment.PaymentStatusId;
+        return syncCases;
     }
 
     private Task<List<Payment>> LoadInvoiceCancellationPaymentsAsync(
@@ -6315,7 +6327,8 @@ public partial class InvoicesController : ControllerBase
             var original = ExtractInstallmentPaymentMetadata(payment.SystemNotes);
             payment.DocumentKind = DocumentKind.Payment;
             payment.SystemNotes = MergeInstallmentMetadataIntoSystemNotes(payment.SystemNotes, plan, item, original);
-            SyncInvoiceClientCasesFromInvoice(payment, invoicePayment, ownCase);
+            if (!KeepSettledCases(payment, invoicePayment))
+                SyncInvoiceClientCasesFromInvoice(payment, invoicePayment, ownCase);
             SyncPaymentResponsibles(payment, responsibleIds);
             return;
         }
@@ -6446,9 +6459,12 @@ public partial class InvoicesController : ControllerBase
         var sameLegalEntity = payment.LegalEntityId == request.LegalEntityId;
         var sameExpenseClient = payment.ExpenseClientId == invoicePayment.ExpenseClientId;
         var sameExpenseLegalEntity = payment.ExpenseLegalEntityId == invoicePayment.ExpenseLegalEntityId;
-        var sameCase = payment.ClientCaseId == (ownCase ?? invoicePayment.ClientCaseId);
+        // Replaying the same generated instalment leaves its settled case intact.
+        // Legacy rows without an identified schedule item must still match the case.
+        var caseMatches = payment.ClientCaseId == (ownCase ?? invoicePayment.ClientCaseId)
+            || (original?.Sequence == item.Sequence && KeepSettledCases(payment, invoicePayment));
         var sameContract = payment.ContractId == request.ContractId;
-        return sameClient && sameLegalEntity && sameExpenseClient && sameExpenseLegalEntity && sameCase && sameContract;
+        return sameClient && sameLegalEntity && sameExpenseClient && sameExpenseLegalEntity && caseMatches && sameContract;
     }
 
     private static string BuildInstallmentDescription(string? invoiceNumber, int sequence, int totalCount)

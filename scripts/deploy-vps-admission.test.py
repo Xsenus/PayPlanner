@@ -659,6 +659,22 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
         self.check_corrections_evidence('1', 3)
 
+    def test_installed_1001_preserves_schema_and_requires_all_five_releases(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1001-installed.json')
+        original = self.plan
+        self.assertEqual(original['previousRevision'], 'bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c')
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 277)
+        self.assertEqual([seed['version'] for seed in original['expectedReleaseSeeds']],
+                         ['1.14.1006', '1.14.1005', '1.14.1004', '1.14.1003', '1.14.1002'])
+        for change in (dict(expectedReleaseSeeds=original['expectedReleaseSeeds'][:-1]),
+                       dict(expectedReleaseCatalogSha256='f'*64),
+                       dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1])):
+            self.plan = dict(original, **change)
+            self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.check_corrections_evidence('0', 0)
+
     def test_installed_1000_admits_only_1001_without_reapplying_corrections(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
         self.assertEqual(self.plan['previousRevision'], '2fe009004d292d253496d43e5c26f4a1fcf4e51e')

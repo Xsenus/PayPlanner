@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Client, InstallmentPlanInput } from '../../types';
@@ -40,6 +40,74 @@ describe('InstallmentPlanner integration', () => {
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
     calculateInstallmentMock.mockReset();
+  });
+
+  it('names automatic schedules by their own heading in simultaneous planner instances', () => {
+    const onApplyA = vi.fn();
+    const onApplyB = vi.fn();
+    const initialPlan = (total: number, date: string) => ({
+      total, downPayment: 0, annualRate: 0, months: 1, startDate: date, toPay: total, overpay: 0,
+      items: [{ sequence: 1, date, principal: total, payment: total, interest: 0, balance: 0 }],
+    });
+    render(
+      <>
+        <div data-testid="planner-a"><InstallmentPlanner mode="invoice" initialTotal={10000}
+          initialPlan={initialPlan(10000, '2027-01-15')} onApplyPlan={onApplyA} onCancel={vi.fn()} /></div>
+        <div data-testid="planner-b"><InstallmentPlanner mode="invoice" initialTotal={20000}
+          initialPlan={initialPlan(20000, '2027-02-20')} onApplyPlan={onApplyB} onCancel={vi.fn()} /></div>
+      </>,
+    );
+    const a = within(screen.getByTestId('planner-a'));
+    const b = within(screen.getByTestId('planner-b'));
+    const aHeading = a.getByRole('heading', { name: 'График платежей' });
+    const bHeading = b.getByRole('heading', { name: 'График платежей' });
+    const aTable = a.getByRole('table', { name: 'График платежей' });
+    const bTable = b.getByRole('table', { name: 'График платежей' });
+    expect(aHeading.id).toBeTruthy();
+    expect(bHeading.id).toBeTruthy();
+    expect(aHeading.id).not.toBe(bHeading.id);
+    expect(aTable.getAttribute('aria-labelledby')).toBe(aHeading.id);
+    expect(bTable.getAttribute('aria-labelledby')).toBe(bHeading.id);
+    expect(document.getElementById(aHeading.id)).toBe(aHeading);
+    expect(document.getElementById(bHeading.id)).toBe(bHeading);
+    expect(within(aTable).getAllByRole('columnheader')).toHaveLength(6);
+    expect(within(bTable).getAllByRole('columnheader')).toHaveLength(6);
+    expect(aTable.querySelector('input[type=date]')).toHaveProperty('value', '2027-01-15');
+    expect(bTable.querySelector('input[type=date]')).toHaveProperty('value', '2027-02-20');
+    expect(within(aTable).getAllByRole('row')[1].textContent).toContain('10 000,00');
+    expect(within(bTable).getAllByRole('row')[1].textContent).toContain('20 000,00');
+    expect(onApplyA).not.toHaveBeenCalled();
+    expect(onApplyB).not.toHaveBeenCalled();
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+  });
+
+  it('names a twice-monthly schedule only when it has rows', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    render(<InstallmentPlanner mode="invoice" initialTotal={46200.59} initialStartDate="2027-01-14"
+      onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+    expect(screen.queryByRole('table')).toBeNull();
+    await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+    await user.click(screen.getByRole('option', { name: 'Дважды в месяц' }));
+    expect(screen.queryByRole('table')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Сумма 1'), { target: { value: '11500' } });
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '10000' } });
+    const heading = screen.getByRole('heading', { name: 'График платежей' });
+    const table = screen.getByRole('table', { name: 'График платежей' });
+    expect(heading.id).toBeTruthy();
+    expect(table.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(document.getElementById(heading.id)).toBe(heading);
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Дата', 'Платёж', 'Остаток']);
+    expect(within(table).getAllByRole('row')).toHaveLength(6);
+    expect(within(table).getByText('28.02.2027')).toBeTruthy();
+    expect(within(table).getByRole('row', { name: /15.03.2027.*3 200,59/ })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '' } });
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'График платежей' })).toBe(heading);
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '10000' } });
+    expect(screen.getByRole('table', { name: 'График платежей' }).getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(onApplyPlan).not.toHaveBeenCalled();
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
   });
 
   it('calculates a schedule and passes it back to the invoice editor on save', async () => {

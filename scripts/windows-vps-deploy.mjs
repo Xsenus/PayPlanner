@@ -3,12 +3,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, existsSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, correctionMigrations, createPlan, fileHash, isAndreyInstalledRevision,
-  release1000InstalledRevision, validateReviewedBaseline,
+  release1000InstalledRevision, release1001InstalledRevision, validateReviewedBaseline,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
   release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
@@ -51,6 +51,7 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.995-installed.json',
   'deployment-baseline-1.14.996-installed.json',
   'deployment-baseline-1.14.1000-installed.json',
+  'deployment-baseline-1.14.1001-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
@@ -181,7 +182,7 @@ export function prepareDelivery(config) {
     ...(history.archiveReferences.length === 3 ? [history.previousRecoveryReceipt.path] : []),
     ...history.archiveReferences.map(row => row.path)].flatMap(path => {
     const suffix = relative(resolve(operator.offsiteRoot), resolve(path));
-    assert.ok(!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..\\'), 'Recovery evidence escapes its private root');
+    assert.ok(!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep), 'Recovery evidence escapes its private root');
     return ancestors(path);
   }))];
   validatePrivateRecovery(adapter.inspect(paths), paths, resolve(operator.offsiteRoot));
@@ -196,7 +197,7 @@ export function validatePrivateRecovery(report, paths, root) {
   const allowed = new Set([report.sid, 'S-1-5-18', 'S-1-5-32-544']);
   for (const item of report.items) {
     const suffix = relative(resolve(root), resolve(item.path));
-    if (isAbsolute(suffix) || suffix === '..' || suffix.startsWith('..\\')) continue;
+    if (isAbsolute(suffix) || suffix === '..' || suffix.startsWith('..' + sep)) continue;
     for (const rule of item.rules) {
       assert.ok(!rule.allow || rule.inheritOnly || allowed.has(rule.sid) || rule.rights === 0,
         'Recovery data must not grant access to another Windows account');
@@ -275,7 +276,7 @@ async function withConnection(config, callback, { run = nativeRun, workspace = c
   try {
     const knownHosts = trustedHostLine(execute('ssh-keyscan', ['-T', '15', '-p', config.port, '-t', 'ed25519,rsa', config.host], { echo: false }), config);
     directory = workspace(config, run);
-    assert.ok(resolve(directory).startsWith(config.temporaryRoot + '\\') && basename(directory).startsWith('payplanner-deploy-'), 'Private workspace must belong to this invocation');
+    assert.ok(resolve(directory).startsWith(config.temporaryRoot + sep) && basename(directory).startsWith('payplanner-deploy-'), 'Private workspace must belong to this invocation');
     ownsDirectory = true;
     writeFileSync(join(directory, 'known_hosts'), knownHosts, { flag: 'wx' });
     writeFileSync(join(directory, 'identity'), config.key, { flag: 'wx' });
@@ -350,7 +351,7 @@ export async function deploy(config, options = {}) {
       prepared = prepare(config);
       const recoveryConfig = { ...config, temporaryRoot: prepared.offsiteRoot };
       evidence = recoveryWorkspace(recoveryConfig, run);
-      assert.ok(resolve(evidence).startsWith(resolve(prepared.offsiteRoot) + '\\') && basename(evidence).startsWith('payplanner-deploy-'), 'Durable evidence must remain under its private recovery root');
+      assert.ok(resolve(evidence).startsWith(resolve(prepared.offsiteRoot) + sep) && basename(evidence).startsWith('payplanner-deploy-'), 'Durable evidence must remain under its private recovery root');
       writeFileSync(join(evidence, 'source-pins.json'), JSON.stringify(Object.fromEntries(sourceFiles.map(path => [basename(path), hash(content.get(path))])), null, 2), { flag: 'wx' });
       log('Private recovery evidence: ' + evidence);
       control = execute('ssh', [...sshArgs, destination, `umask 077; mktemp -d /tmp/payplanner-control-${config.sha}-XXXXXXXX`], { echo: false }).trim();
@@ -362,7 +363,7 @@ export async function deploy(config, options = {}) {
           prepared.plan.expectedMigration?.endsWith('+20261203153001_AddTaskObserverSubscriptionsPostgres')) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
-      const correctionsInstalled = prepared.plan.previousRevision === release1000InstalledRevision;
+      const correctionsInstalled = [release1000InstalledRevision, release1001InstalledRevision].includes(prepared.plan.previousRevision);
       const securityInstalled = correctionsInstalled || [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
         release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
@@ -372,7 +373,17 @@ export async function deploy(config, options = {}) {
       // The same installed revision also has a historical, migration-free 1.14.997 plan.
       const corrections = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-corrections.json')));
       const installed = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1000-installed.json')));
-      if (correctionsInstalled || prepared.plan.expectedReleaseCatalogSha256 === installed.expectedReleaseCatalogSha256) {
+      const latest = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1001-installed.json')));
+      if (prepared.plan.previousRevision === release1001InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === latest.expectedReleaseCatalogSha256) {
+        assert.equal(prepared.plan.previousRevision, release1001InstalledRevision, '1.14.1006 requires latest 1.14.1001');
+        assert.equal(latest.previousRevision, release1001InstalledRevision);
+        validateReviewedBaseline(latest, config.root);
+        for (const [field, value] of Object.entries(latest)) {
+          assert.deepEqual(prepared.plan[field], value, 'Installed 1.14.1001 plan differs: ' + field);
+        }
+        controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
+          'deploy-corrections-review.json', 'deploy-corrections-delta.json');
+      } else if (correctionsInstalled || prepared.plan.expectedReleaseCatalogSha256 === installed.expectedReleaseCatalogSha256) {
         assert.equal(prepared.plan.previousRevision, release1000InstalledRevision, '1.14.1001 requires installed 1.14.1000');
         assert.equal(installed.previousRevision, release1000InstalledRevision);
         validateReviewedBaseline(installed, config.root);

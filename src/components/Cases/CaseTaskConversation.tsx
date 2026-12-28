@@ -496,6 +496,7 @@ export function CaseTaskConversation({
           </div>
           <div data-conversation-body className="whitespace-pre-wrap break-words text-sm text-slate-700">
             <ChatMessageText text={message.text} hideUnknownMentionId
+              linkParticipantIds={message.linkParticipantIds?.length ? new Set(message.linkParticipantIds) : undefined}
               peopleById={message.mentions?.length ? new Map(message.mentions.map(person => [person.userId, person])) : undefined} />
           </div>
           {message.attachments.map((file) => <button key={file.id} type="button" disabled={busy}
