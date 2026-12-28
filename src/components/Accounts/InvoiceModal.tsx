@@ -54,7 +54,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import type { PinInvoice } from '../../utils/pinInvoice';
 import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
-import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
+import { storeInvoiceEditorDraft, taskInvoiceDescription } from '../../utils/invoiceEditorBridge';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
@@ -112,6 +112,7 @@ type FormState = {
 
 type LineItem = {
   id: string;
+  taskDescription?: string;
   sourceLineId?: number | null;
   name: string;
   quantity: string;
@@ -2742,19 +2743,31 @@ export function InvoiceModal({
   };
 
   const removeLineItem = async (id: string) => {
+    const owner = captureEditorDraft();
+    const row = lineItems.find(item => item.id === id);
+    if (!owner || !row) return;
+    const taskLine = mode === 'create' && isBillingTaskLine(row);
     const accepted = await confirm({
       title: 'Удалить позицию',
-      description: 'Точно ли хотите удалить позицию?',
+      description: taskLine
+        ? 'Задача останется без счёта. После удаления проверьте описание счёта и выбранные дела.'
+        : 'Точно ли хотите удалить позицию?',
       confirmLabel: 'Удалить',
       cancelLabel: 'Отмена',
       variant: 'danger',
     });
-    if (!accepted) return;
+    if (!accepted || !owner.isCurrent()) return;
 
     setLineItems((prev) => {
-      if (prev.length <= 1) return prev;
-      const next = prev.filter((item) => item.id !== id);
-      setForm((current) => ({ ...current, amount: calculateLineItemsTotal(next) }));
+      if (!prev.includes(row) || (prev.length === 1 && mode !== 'create')) return prev;
+      const next = prev.length === 1 ? normalizeLineItems() : prev.filter(item => item.id !== id);
+      const previousDescription = taskLine && row.taskDescription ? taskInvoiceDescription(prev) : '';
+      setForm(current => ({
+        ...current,
+        amount: calculateLineItemsTotal(next),
+        description: previousDescription && previousDescription === current.description
+          ? taskInvoiceDescription(next) : current.description,
+      }));
       return next;
     });
   };

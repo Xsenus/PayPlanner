@@ -158,7 +158,7 @@ import {
   type TaskJournalType,
   type TaskJournalUpsertPayload,
 } from '../../utils/taskJournalStore';
-import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
+import { taskInvoiceDescription, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import {
   DEFAULT_TASK_NOTIFICATION_DEFAULTS,
   parseTaskNotificationDefaults,
@@ -1285,29 +1285,20 @@ function buildInvoiceTaskUrl(taskId: number) {
   return new URL(`/tasks/${taskId}`, window.location.origin).toString();
 }
 
-function buildPaidTasksInvoiceDescription(tasks: TaskJournalItem[]) {
-  const taskLines = tasks.map((task, index) => {
-    const createdAt = formatInvoiceTaskDate(task.createdAt);
-    const completedAt = formatInvoiceTaskDate(task.updatedAt);
-    const completionText = task.status === 'done'
-      ? `выполнена ${completedAt}`
-      : task.status === 'approved'
-        ? `выполнена и согласована ${completedAt}`
-        : task.status === 'onApproval' || task.status === 'overdueApproval'
-          ? `выполнена и направлена на согласование ${completedAt}`
-          : `работа учтена ${completedAt}`;
-    const normalizedResult = task.result.replace(/\s+/g, ' ').trim();
-    const resultText = normalizedResult ? ` Результат: ${normalizedResult}` : '';
+function invoiceTaskDescription(task: TaskJournalItem) {
+  const createdAt = formatInvoiceTaskDate(task.createdAt);
+  const completedAt = formatInvoiceTaskDate(task.updatedAt);
+  const completionText = task.status === 'done'
+    ? `выполнена ${completedAt}`
+    : task.status === 'approved'
+      ? `выполнена и согласована ${completedAt}`
+      : task.status === 'onApproval' || task.status === 'overdueApproval'
+        ? `выполнена и направлена на согласование ${completedAt}`
+        : `работа учтена ${completedAt}`;
+  const normalizedResult = task.result.replace(/\s+/g, ' ').trim();
+  const resultText = normalizedResult ? ` Результат: ${normalizedResult}` : '';
 
-    return `${index + 1}. Задача №${task.id} от ${createdAt} — ${completionText}. ${task.title}.${resultText}\n${buildInvoiceTaskUrl(task.id)}`;
-  });
-
-  return [
-    'Счёт подготовлен на основе фактически выполненных услуг по задачам:',
-    '',
-    ...taskLines.flatMap((line) => [line, '']),
-    'Задачи созданы по поручению клиента и хранятся в электронном виде в CRM-системе исполнителя.',
-  ].join('\n');
+  return `Задача №${task.id} от ${createdAt} — ${completionText}. ${task.title}.${resultText}\n${buildInvoiceTaskUrl(task.id)}`;
 }
 
 function formatPeriodTitle(date: Date, mode: PeriodMode) {
@@ -5742,6 +5733,16 @@ export function TaskJournal({
       .filter((id): id is number => typeof id === 'number' && id > 0)));
     const today = toLocalDateKey(new Date());
 
+    const lineItems = selection.map((task) => ({
+      id: `billing-task-${task.id}`,
+      name: `${task.title} (задача №${task.id} от ${new Date(task.createdAt).toLocaleDateString('ru-RU')})`,
+      taskDescription: invoiceTaskDescription(task),
+      quantity: '1',
+      unit: 'шт',
+      price: '0',
+      serviceCategoryId: '',
+      serviceId: '',
+    }));
     onCreateInvoiceDraft({
       mode: 'create',
       presentation: 'modal',
@@ -5760,7 +5761,7 @@ export function TaskJournal({
         expenseLegalEntityId: '',
         contractId: contractIds.length === 1 ? contractIds[0] : '',
         clientCaseReference: caseIds.length === 0 ? '' : caseIds.length === 1 ? `Дело: ${first.clientCaseTitle || first.objectName}` : `${caseIds.length} дел(а) по платным задачам`,
-        description: buildPaidTasksInvoiceDescription(selection),
+        description: taskInvoiceDescription(lineItems),
         isNotForAccounting: false,
         actReference: '',
         paidDate: '',
@@ -5768,15 +5769,7 @@ export function TaskJournal({
           ? [String(taskSettings.financialDocumentsResponsibleUserId)]
           : [],
       },
-      lineItems: selection.map((task) => ({
-        id: `billing-task-${task.id}`,
-        name: `${task.title} (задача №${task.id} от ${new Date(task.createdAt).toLocaleDateString('ru-RU')})`,
-        quantity: '1',
-        unit: 'шт',
-        price: '0',
-        serviceCategoryId: '',
-        serviceId: '',
-      })),
+      lineItems,
       selectedActs: [],
       selectedClientCaseIds: caseIds,
       billingTaskIds: selection.map((task) => task.id),

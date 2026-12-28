@@ -25,7 +25,7 @@ import type { BaseDictItem } from '../../types/dictionaries';
 import { apiService, type PagedResult } from '../../services/api';
 import { createPinInvoice, savePinInvoiceMode } from '../../utils/pinInvoice';
 import type { User as PinUser } from '../../services/authService';
-import { storeInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
+import { storeInvoiceEditorDraft, taskInvoiceDescription, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import { defaultRolePermissions, type RolePermissions } from '../../types/permissions';
 import { configureDocumentDeliveryTestApi } from '../../test/documentDeliveryFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -250,7 +250,8 @@ vi.mock('../Clients/ClientStatusBadge', () => ({
   ClientStatusBadge: () => null,
 }));
 
-vi.mock('../../utils/invoiceEditorBridge', () => ({
+vi.mock('../../utils/invoiceEditorBridge', async original => ({
+  ...await original<typeof import('../../utils/invoiceEditorBridge')>(),
   storeInvoiceEditorDraft: vi.fn(),
 }));
 
@@ -952,6 +953,8 @@ describe('InvoiceModal integration', () => {
         lineItems: [42, 43].map(id => ({ id: `billing-task-${id}`, name: `Услуга ${id}`, quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' })),
         selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42, 43],
       };
+      resumeDraft.lineItems.forEach((line, index) => { line.taskDescription = 'Задача №' + (42 + index); });
+      resumeDraft.form.description = taskInvoiceDescription(resumeDraft.lineItems);
       const clients = [createTestClient(1, 'Клиент счёта')];
       const contracts = createPagedResult([{ id: 77, number: 'CT-077', date: '2026-04-15' } as Contract]);
       vi.mocked(apiService.getContracts).mockResolvedValueOnce(contracts).mockResolvedValueOnce(contracts);
@@ -961,6 +964,7 @@ describe('InvoiceModal integration', () => {
       await waitFor(() => expect(screen.getAllByLabelText('Цена')).toHaveLength(1));
       const saved = pinInvoice.capture(actor, { userId: actor.id, sessionId: 'tab-session' });
       expect(saved?.snapshot.draft.billingTaskIds).toEqual([43]);
+      expect(saved?.snapshot.draft.form.description).toBe(taskInvoiceDescription([{ taskDescription: 'Задача №43' }]));
       view.unmount();
       const restored = { ...resumeDraft, ...saved!.snapshot.draft, billingTaskIds: [42, 43] };
       render(<InvoiceModal {...current} clients={clients} resumeDraft={restored} />);
@@ -970,7 +974,7 @@ describe('InvoiceModal integration', () => {
         billingTaskIds: [43], amount: 1000, lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
       })));
     });
-    it('offers an explicit contract reset after the last company task is removed, including draft recovery', async () => {
+    it.each(['manual', 'only', 'edited'] as const)('allows an explicit contract reset after removing a task and recovering the draft (%s)', async scenario => {
       const current = referenceProps();
       const actor = { ...printAuthState.user, isActive: true, isApproved: true } as PinUser;
       const pinInvoice = createPinInvoice();
@@ -985,11 +989,21 @@ describe('InvoiceModal integration', () => {
         lineItems: [42, 43].map(id => ({ id: id === 42 ? 'billing-task-42' : 'manual-service', name: `Услуга ${id}`, quantity: '1', unit: 'шт', price: '1000', serviceCategoryId: '', serviceId: '' })),
         selectedActs: [], selectedClientCaseIds: [], billingTaskIds: [42],
       };
+      resumeDraft.lineItems[0].taskDescription = 'Задача №42';
+      if (scenario !== 'manual') {
+        resumeDraft.lineItems = [resumeDraft.lineItems[0]];
+        resumeDraft.lineItems[0].name = '';
+        resumeDraft.form.amount = '1000';
+        if (scenario === 'only') resumeDraft.form.description = taskInvoiceDescription(resumeDraft.lineItems);
+      }
       const legalEntities = [{ id: 12, shortName: 'Организация' } as LegalEntitySummary];
       const contracts = createPagedResult([{ id: 77, number: 'CT-077', date: '2026-04-15' } as Contract]);
       vi.mocked(apiService.getContracts).mockResolvedValueOnce(contracts).mockResolvedValueOnce(contracts);
       const view = render(<InvoiceModal {...current} legalEntities={legalEntities} pinInvoice={pinInvoice} resumeDraft={resumeDraft} />);
       await screen.findAllByText(/CT-077/);
+      expect(getContractSelect().disabled).toBe(true);
+      confirmMock.mockResolvedValueOnce(false);
+      await act(async () => { fireEvent.click(screen.getAllByTitle('Удалить позицию')[0]); });
       expect(getContractSelect().disabled).toBe(true);
       fireEvent.click(screen.getAllByTitle('Удалить позицию')[0]);
       await waitFor(() => expect(getContractSelect().disabled).toBe(false));
@@ -998,15 +1012,22 @@ describe('InvoiceModal integration', () => {
       await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('не осталось позиций из задач'), 'Проверьте данные счета'));
       expect(current.onSubmit).not.toHaveBeenCalled();
       fireEvent.change(getContractSelect(), { target: { value: '' } });
+      if (scenario !== 'manual') {
+        expect(screen.getByLabelText('Цена').getAttribute('value')).not.toContain('1 000');
+        fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '500' } });
+      }
       const saved = pinInvoice.capture(actor, { userId: actor.id, sessionId: 'tab-session' });
       expect(saved?.snapshot.draft).toMatchObject({ billingTaskIds: [], form: { contractId: '' } });
+      expect(saved?.snapshot.draft.form.description).toBe(scenario === 'only' ? '' : 'Работы');
+      expect(saved?.snapshot.draft.lineItems[0].id).not.toBe('billing-task-42');
       view.unmount();
       render(<InvoiceModal {...current} legalEntities={legalEntities} resumeDraft={saved!.snapshot.draft} />);
       await waitFor(() => expect(getContractSelect().value).toBe(''));
       fireEvent.submit(document.getElementById('invoice-edit-form')!);
       await waitFor(() => expect(current.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-        legalEntityId: 12, contractId: undefined, billingTaskIds: [], amount: 1000,
-        lineItems: [expect.objectContaining({ name: 'Услуга 43' })],
+        legalEntityId: 12, contractId: undefined, billingTaskIds: [], amount: scenario === 'manual' ? 1000 : 500,
+        description: scenario === 'only' ? undefined : 'Работы',
+        lineItems: scenario === 'manual' ? [expect.objectContaining({ name: 'Услуга 43' })] : [],
       })));
     });
     it.each([true, false])('blocks a priced unnamed row without detaching a task or inflating the total (unnamed task: %s)', async unnamedTask => {

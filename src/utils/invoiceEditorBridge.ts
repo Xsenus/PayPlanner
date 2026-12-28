@@ -44,6 +44,7 @@ export interface InvoiceEditorFormDraft {
 
 export interface InvoiceEditorLineItemDraft {
   id: string;
+  taskDescription?: string;
   sourceLineId?: number | null;
   name: string;
   quantity: string;
@@ -52,6 +53,17 @@ export interface InvoiceEditorLineItemDraft {
   vatRate?: string;
   serviceCategoryId: string;
   serviceId: string;
+}
+
+export function taskInvoiceDescription(items: readonly { taskDescription?: string }[]) {
+  const rows = items.flatMap(item => item.taskDescription ? [item.taskDescription] : []);
+  if (!rows.length) return '';
+  return [
+    'Счёт подготовлен на основе фактически выполненных услуг по задачам:',
+    '',
+    ...rows.flatMap((line, index) => [`${index + 1}. ${line}`, '']),
+    'Задачи созданы по поручению клиента и хранятся в электронном виде в CRM-системе исполнителя.',
+  ].join('\n');
 }
 
 export interface InvoiceEditorActDraft {
@@ -168,6 +180,7 @@ function normalizeInvoiceEditorDraft(raw: unknown): InvoiceEditorDraftState | nu
         .filter(isRecord)
         .map((item, index): InvoiceEditorLineItemDraft => ({
           id: readString(item.id) || `draft-line-${index}`,
+          ...(typeof item.taskDescription === 'string' ? { taskDescription: item.taskDescription } : {}),
           sourceLineId: item.sourceLineId === null ? null
             : typeof item.sourceLineId === 'number' && Number.isSafeInteger(item.sourceLineId) && item.sourceLineId > 0
               ? item.sourceLineId : undefined,
