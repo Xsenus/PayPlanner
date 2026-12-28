@@ -346,6 +346,41 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task GetFinanceSummary_KeepsOnlyAnIsolatedVisibleHeaderForAnotherClientsHiddenPayment()
+    {
+        await using var db = await CreateContextAsync();
+        var seed = await SeedRegistryCaseAsync(db);
+        await GrantSectionPermissionAsync(db, seed.Actor, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.Own);
+        var other = await CreateUserAsync(db, "outside@example.test", "Другой отдел");
+        var header = RegistryInvoice(seed, seed.First.Id, 20m, 0m);
+        var hidden = RegistryPayment(seed, seed.First.Id, 10m, 10m, "PRIVATE-INSTALMENT");
+        hidden.Invoice = header.Invoice;
+        hidden.ClientCase = null;
+        hidden.Client = new Client { Name = "Чужой клиент", ResponsibleUserId = other.Id };
+        db.Payments.AddRange(header, hidden);
+        await db.SaveChangesAsync();
+
+        async Task<ClientCase> DetailAsync() => Assert.IsType<ClientCase>(Assert.IsType<OkObjectResult>(
+            await CreateController(db, seed.Actor).GetById(seed.Case.Id, default)).Value);
+        var own = await DetailAsync();
+        Assert.False(own.HasCompletePaymentVisibility);
+        Assert.Equal(20m, own.IncomeTotal);
+        Assert.Equal(0m, own.IncomePaid);
+        Assert.Equal(20m, own.IncomeOutstanding);
+        Assert.Equal(header.Id, Assert.Single(own.Payments).Id);
+        Assert.Empty((await ReadRegistryAsync(db, seed)).Items);
+
+        hidden.SellerCompanyId = seed.Second.Id;
+        await db.SaveChangesAsync();
+        Assert.Equal(0m, (await DetailAsync()).IncomeTotal);
+
+        hidden.SellerCompanyId = seed.First.Id;
+        hidden.Client.ResponsibleUserId = seed.Actor.Id;
+        await db.SaveChangesAsync();
+        Assert.Equal(0m, (await DetailAsync()).IncomeTotal);
+    }
+
+    [Fact]
     public async Task GetFinanceRegistry_CountsInstalmentOnceAndRequiresConfirmedSellerForInvoiceAndCash()
     {
         await using var db = await CreateContextAsync();

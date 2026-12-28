@@ -11735,9 +11735,8 @@ public partial class CasesV2Controller : ControllerBase
 
         var caseById = cases.ToDictionary(item => item.Id);
         var caseIdSet = caseIds.ToHashSet();
-        var scoped = CaseFinanceAccruals.ScopeCompanies(_db,
-            _db.Payments.AsNoTracking().ApplyPaymentVisibility(paymentsVisibility), access.AllowedCompanyIds);
-        var allowedPayments = CaseFinanceAccruals.IncludeCaseAccrualSources(_db, scoped.ApplyUnambiguousInvoiceLinks());
+        var scoped = CaseFinanceAccruals.ScopeSummaryPayments(_db, paymentsVisibility, access.AllowedCompanyIds);
+        var allowedPayments = CaseFinanceAccruals.IncludeCaseAccrualSources(_db, scoped);
         var batchPayments = allowedPayments.Where(payment =>
             (payment.ClientCaseId.HasValue && caseIds.Contains(payment.ClientCaseId.Value))
             || payment.InvoiceClientCases.Any(link => caseIds.Contains(link.ClientCaseId)));

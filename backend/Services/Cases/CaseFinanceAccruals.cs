@@ -29,6 +29,25 @@ internal sealed class CaseFinanceAccruals(
                 && !allowed.Any(visible => visible.Id == header.Id)));
     }
 
+    public static IQueryable<Payment> ScopeSummaryPayments(PaymentContext db, DataVisibilityAccess visibility, int[] allowedCompanyIds)
+    {
+        var visible = db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility);
+        var scoped = ScopeCompanies(db, visible, allowedCompanyIds);
+        if (visibility.SeesAll) return scoped.ApplyUnambiguousInvoiceLinks();
+
+        // A hidden payment for another client must not remove the viewer's own
+        // invoice from the case total. Count only the standalone header here.
+        // Never join a conflicting schedule, seller, branch or second header.
+        var consistent = db.Payments.AsNoTracking().ApplyUnambiguousInvoiceLinks();
+        return scoped.Where(payment => payment.InvoiceId == null || consistent.Any(row => row.Id == payment.Id)
+            || (payment.DocumentKind == DocumentKind.Invoice && payment.Invoice != null
+                && !payment.Invoice.Payments.Any(other => other.Id != payment.Id
+                    && (other.DocumentKind == DocumentKind.Invoice
+                        || (other.SellerCompanyId.HasValue && other.SellerCompanyId != payment.SellerCompanyId)
+                        || (other.SellerBranchId.HasValue && other.SellerBranchId != payment.SellerBranchId)
+                        || visible.Any(row => row.Id == other.Id)))));
+    }
+
     public static IQueryable<Payment> IncludeCaseAccrualSources(PaymentContext db, IQueryable<Payment> query)
     {
         var reversedInvoiceIds = PostedInvoiceAccrualReversal.InvoiceIds(db);
