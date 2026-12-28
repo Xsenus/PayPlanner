@@ -1,7 +1,7 @@
 ## 1.14.1007 — массовое редактирование в журнале задач
 
-- При удалении файла строку задачи удерживает `backend/Controllers/TasksController.cs:3938`. При изменении учёта блокировки задачи и настройки договора находятся в `backend/Controllers/TasksController.cs:6042` и `backend/Controllers/TasksController.cs:6260`.
-- Блокировки перед групповым и одиночным удалением находятся в `backend/Controllers/TasksController.cs:6426` и `backend/Controllers/TasksController.cs:6744`. Эти операции не меняют значения полей. Массовые изменения постановщика и привязки клиента сохраняются вместе с историей задачи через SaveChangesAsync.
+- При удалении файла строку задачи удерживает `backend/Controllers/TasksController.cs:3938`. При изменении учёта блокировки задачи и настройки договора находятся в `backend/Controllers/TasksController.cs:6043` и `backend/Controllers/TasksController.cs:6261`.
+- Блокировки перед групповым и одиночным удалением находятся в `backend/Controllers/TasksController.cs:6427` и `backend/Controllers/TasksController.cs:6745`. Эти операции не меняют значения полей. Массовые изменения постановщика и привязки клиента сохраняются вместе с историей задачи через SaveChangesAsync.
 
 ## 1.14.1003–1.14.1006 — финансы дела
 
