@@ -310,7 +310,7 @@ export function ExternalWorkOrderApprovalPage() {
       <main className="grid min-h-screen place-items-center bg-slate-50 p-4">
         <section className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
           <FileCheck2 className="mx-auto h-10 w-10 text-rose-500" />
-          <h1 className="mt-3 text-xl font-semibold text-slate-900">Заказ-наряд недоступен</h1>
+          <h1 className="mt-3 text-xl font-semibold text-slate-900">{canRetryOpening ? 'Не удалось проверить ссылку' : 'Заказ-наряд недоступен'}</h1>
           <p className="mt-2 text-sm text-slate-600" role="alert">{error}</p>
           {canRetryOpening ? (
             <button type="button" onClick={() => setOpenAttempt((current) => current + 1)}

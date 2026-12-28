@@ -84,6 +84,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
       render(<ExternalWorkOrderApprovalPage />);
 
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
       expect(screen.getByText('Проверка ссылки заняла слишком много времени.')).toBeTruthy();
       expect((opening.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
       expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
@@ -121,10 +122,48 @@ describe('ExternalWorkOrderApprovalPage', () => {
 
     render(<ExternalWorkOrderApprovalPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить' });
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    fireEvent.click(retry);
     expect(await screen.findByText('Ссылка больше недоступна.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([408, 429, 503])('describes an HTTP %i opening failure as retryable, not an unavailable order', async (status) => {
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(status, 'Временная ошибка проверки.'));
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('keeps a different version response retryable without displaying its content', async () => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const snapshot = await opening();
+    opening.mockClear();
+    opening.mockResolvedValueOnce({ ...snapshot, publicId: ATTACHMENT_ID });
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Получен ответ по другой версии заказ-наряда.');
+    expect(screen.queryByText('Тестовое дело')).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a retry for an explicit forbidden link', async () => {
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(403, 'Ссылка недоступна.'));
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
     expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
   });
 

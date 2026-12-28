@@ -393,7 +393,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                     <article key={item.id} aria-label={snapshotLabel} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <h4 className="font-semibold text-slate-800">
-                          {snapshotLabel} · {statusLabels[item.status] ?? item.status}
+                          {snapshotLabel} · {Object.hasOwn(statusLabels, item.status) ? statusLabels[item.status] : 'Неизвестный статус'}
                         </h4>
                         <div className="flex gap-1">
                           <button

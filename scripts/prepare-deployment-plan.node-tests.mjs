@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
 import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
-  release1000InstalledRevision,
+  release1000InstalledRevision, release1001InstalledRevision,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -682,6 +682,7 @@ for (const [installedVersion, installedRevision, version, releaseId, itemCount, 
   ['1.14.995', release995InstalledRevision, '1.14.996', '2026-12-22-payplanner-court-assignment', 7, 274],
   ['1.14.996', release996InstalledRevision, '1.14.997', '2026-12-26-payplanner-installment-update', 1, 274],
   ['1.14.1000', release1000InstalledRevision, '1.14.1001', '2026-12-27-payplanner-contractor-payment-case', 2, 277],
+  ['1.14.1001', release1001InstalledRevision, '1.14.1002', '2026-12-28-payplanner-invoice-case-and-workflows', 4, 277],
 ]) test(`selects the reviewed ${installedVersion} source and binds the exact ${version} release`, t => {
   const catalog = catalogStartingAt(releaseId);
   const input = fixture(t, false, false, catalog);

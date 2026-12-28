@@ -514,6 +514,7 @@ describe('TaskJournalSettings', () => {
       await open(initial);
       expect(control(hearing).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
+      expect(screen.getByText(/По умолчанию при закрытии дела задача на итоговый отчёт создаётся как внутренняя/u)).toBeTruthy();
       expect(screen.getByText(/Ручной выбор имеет приоритет/u)).toBeTruthy();
       expect(screen.getByText(/не пересчитывает существующие задачи и не создаёт счета/u)).toBeTruthy();
       expect(control(attendance).textContent).toContain(internal);
@@ -534,6 +535,7 @@ describe('TaskJournalSettings', () => {
       }));
       expect(control(hearing).textContent).toContain(internal);
       expect(control(cancellation).textContent).toContain(paid);
+      expect(control(report).textContent).toContain(paid);
     });
 
     it('leaves missing and unknown server rules unset when saving unrelated changes', async () => {
@@ -570,12 +572,14 @@ describe('TaskJournalSettings', () => {
       expect(apiMock.updateTaskJournalSettings.mock.calls[1][0]).not.toHaveProperty('cancelledTaskBillingClassification');
     });
 
-    it('retains both choices after a denied update and locks them during the request', async () => {
+    it('retains choices after a denied update and retries the selected report rule', async () => {
       await open(initial);
       let fail!: (error: Error) => void;
       apiMock.updateTaskJournalSettings.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
       choose(hearing, internal);
+      choose(report, paid);
       fireEvent.click(save());
+      expect(control(report).hasAttribute('disabled')).toBe(true);
       expect(control(cancellation).hasAttribute('disabled')).toBe(true);
       expect(control(hearing).hasAttribute('disabled')).toBe(true);
       await act(async () => { fail(new Error('HTTP 403: Настройки доступны администратору.')); });
@@ -583,7 +587,11 @@ describe('TaskJournalSettings', () => {
       expect(toastMock.success).not.toHaveBeenCalled();
       expect(control(hearing).textContent).toContain(internal);
       expect(control(cancellation).textContent).toContain(internal);
+      expect(control(report).textContent).toContain(paid);
       expect(save().disabled).toBe(false);
+      fireEvent.click(save());
+      await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+      expect(apiMock.updateTaskJournalSettings.mock.calls[1][0].caseFinalReportBillingClassification).toBe('billable');
     });
 
     it('cannot overwrite stored settings with initial values after a failed load', async () => {

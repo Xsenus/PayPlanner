@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
@@ -1267,12 +1266,7 @@ public sealed partial class InternalChatController : ControllerBase
     }
 
     private static HashSet<int> ParseMentionIds(string text, IEnumerable<int>? explicitIds)
-    {
-        var ids = (explicitIds ?? []).Where(id => id > 0).ToHashSet();
-        foreach (Match match in MentionPattern().Matches(text))
-            if (int.TryParse(match.Groups[1].Value, out var id) && id > 0) ids.Add(id);
-        return ids;
-    }
+        => InternalChatText.MentionIds(text, explicitIds);
 
     private static string SafeFileName(string value)
     {
@@ -1294,9 +1288,6 @@ public sealed partial class InternalChatController : ControllerBase
 
     private string AttachmentPath(int threadId, string storedFileName)
         => Path.Combine(_filesRoot, threadId.ToString(), Path.GetFileName(storedFileName));
-
-    [GeneratedRegex(@"@\[(\d+)\]", RegexOptions.CultureInvariant)]
-    private static partial Regex MentionPattern();
 }
 
 public sealed record InternalChatThreadDto(int Id, string Kind, string Name, int? TaskJournalItemId, string Role, string NotificationMode, bool IsArchived, IReadOnlyList<int> MemberUserIds, IReadOnlyList<int> GuestUserIds, int UnreadCount, string? LastMessagePreview, DateTime? LastMessageAt, DateTime CreatedAt, int? LastReadMessageId = null, int? FirstUnreadMessageId = null);
