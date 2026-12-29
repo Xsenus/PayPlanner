@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, authState, toastMock, todayAt, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, authState, toastMock, todayAt, toDatetimeLocalInputValue, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal } from './TaskJournal.test-support';
 import { TaskJournal } from './TaskJournal';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
@@ -543,13 +543,24 @@ describe('TaskJournal', () => {
     apiMock.getTaskFileUploadStates.mockResolvedValue([{ uploadKey: 'created-pending', fileName: 'очередь.pdf',
       status: 'waiting', fileId: null, message: 'Ожидание обязательных копий.' }]);
     vi.clearAllMocks();
+    const due = new Date();
+    due.setDate(due.getDate() + 2);
+    due.setHours(11, 0, 0, 0);
+    fireEvent.change(within(card).getByTestId('task-due-at-input'), { target: { value: toDatetimeLocalInputValue(due) } });
     fireEvent.click(within(card).getByRole('button', { name: 'Создать задачу' }));
     await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1));
     const saved = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     await waitFor(() => expect(within(saved).queryByRole('button', { name: 'Создать задачу' })).toBeNull());
     expect(await within(saved).findByText('Ожидание обязательных копий.')).toBeTruthy();
     expect(screen.queryByTestId('task-table')).toBeNull();
-    expect(apiMock.getTaskJournalItems).not.toHaveBeenCalled();
+    // Only the bounded availability read may precede creation. Retaining the card
+    // for a pending upload must not issue a subsequent journal refresh.
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'active', includeOngoing: true, from: expect.any(String), to: expect.any(String),
+      page: 1, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(apiMock.getTaskJournalItems.mock.invocationCallOrder[0]).toBeLessThan(apiMock.createTaskJournalItem.mock.invocationCallOrder[0]);
     expect(apiMock.getTaskJournalSummary).not.toHaveBeenCalled();
     expect(apiMock.getTaskJournalCaseAutomationCandidates).not.toHaveBeenCalled();
   });

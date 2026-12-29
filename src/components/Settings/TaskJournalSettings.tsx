@@ -34,6 +34,15 @@ const CASE_BILLING_RULES = [
   { key: 'cancelledTaskBillingClassification', label: 'При отмене задачи' },
 ] as const;
 
+function savedDeadlineSelection(settings: TaskJournalSettingsDto) {
+  return new Set(settings.restrictExecutorDeadlineChanges && settings.deadlineChangeRestrictionMode === 'selected'
+    ? settings.deadlineChangeRestrictedUserIds ?? [] : []);
+}
+
+function sameDeadlineIds(left: ReadonlySet<number>, right: ReadonlySet<number>) {
+  return left.size === right.size && [...left].every(id => right.has(id));
+}
+
 function settingsForForm(response: TaskJournalSettingsDto): TaskJournalSettingsDto {
   const form: TaskJournalSettingsDto = {
     ...normalizeTaskJournalSettings(response),
@@ -250,9 +259,14 @@ export function TaskJournalSettings({
   const onRevision = settings.completionApprovalOnRevision ?? 'resume';
   const availableAssigneeIds = new Set(assignees.map((user) => user.id));
   const deadlineSelectionRef = useRef<HTMLFieldSetElement>(null);
+  const [confirmedDeadlineIds, setConfirmedDeadlineIds] = useState<ReadonlySet<number>>(() => new Set<number>());
   const selectedDeadlineIds = new Set(settings.deadlineChangeRestrictedUserIds ?? []);
   const selectDeadlineEmployees = settings.restrictExecutorDeadlineChanges && settings.deadlineChangeRestrictionMode === 'selected';
-  const missingDeadlineEmployee = selectDeadlineEmployees && !assignees.some(({ id }) => selectedDeadlineIds.has(id));
+  // При сбое справочника можно сохранить только прежний непустой выбор. Сервер проверит активность сотрудников.
+  const keepSavedDeadlineSelection = selectedDeadlineIds.size > 0 && sameDeadlineIds(selectedDeadlineIds, confirmedDeadlineIds);
+  const missingDeadlineEmployee = selectDeadlineEmployees && (assigneeStatus === 'ready'
+    ? !assignees.some(({ id }) => selectedDeadlineIds.has(id))
+    : !keepSavedDeadlineSelection);
   const [escalationDepartments, setEscalationDepartments] = useState<Array<{ id: number; name: string }> | null>(null);
   const [escalationDepartmentsUnavailable, setEscalationDepartmentsUnavailable] = useState(false);
   const escalation = settings.overdueEscalation ?? DEFAULT_ESCALATION;
@@ -329,6 +343,7 @@ export function TaskJournalSettings({
       .then(([response, nextAssignees, nextDiagnostics]) => {
         if (active) {
           setSettings(settingsForForm(response));
+          setConfirmedDeadlineIds(savedDeadlineSelection(response));
           setAssignees(nextAssignees ?? []);
           setAssigneeStatus(nextAssignees ? 'ready' : 'failed');
           setDiagnostics(nextDiagnostics);
@@ -418,12 +433,13 @@ export function TaskJournalSettings({
         completionApprovalOnRevision: approvalEnabled ? onRevision : undefined,
       });
       const saved = settingsForForm(response);
+      setConfirmedDeadlineIds(savedDeadlineSelection(saved));
       notifyTaskJournalSettingsChanged();
       void refreshDiagnostics();
       const savedDeadlineIds = new Set(saved.deadlineChangeRestrictedUserIds ?? []);
       if (Boolean(saved.restrictExecutorDeadlineChanges) !== Boolean(settings.restrictExecutorDeadlineChanges)
         || saved.deadlineChangeRestrictionMode !== settings.deadlineChangeRestrictionMode
-        || savedDeadlineIds.size !== selectedDeadlineIds.size || [...selectedDeadlineIds].some(id => !savedDeadlineIds.has(id))) {
+        || !sameDeadlineIds(selectedDeadlineIds, savedDeadlineIds)) {
         toast.error('Сервер не подтвердил настройки запрета переноса срока. Проверьте режим и список сотрудников.', 'Журнал задач');
         return;
       }
@@ -1317,6 +1333,7 @@ export function TaskJournalSettings({
               {assigneeStatus !== 'ready' ? (
                 <div role="alert" className="flex flex-wrap items-center gap-2 text-amber-800">
                   Не удалось загрузить список сотрудников.
+                  {keepSavedDeadlineSelection ? ' При сохранении других настроек сервер проверит ранее выбранных сотрудников.' : null}
                   <button type="button" onClick={() => void retryAssignees()} disabled={saving || assigneeStatus === 'retrying'}
                     className="font-medium underline">
                     {assigneeStatus === 'retrying' ? 'Загружаем сотрудников…' : 'Повторить загрузку сотрудников'}

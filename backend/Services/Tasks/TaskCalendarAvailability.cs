@@ -37,7 +37,7 @@ internal static class TaskCalendarAvailability
             }
         }
         if (primaryId is > 0) keys.Add((primaryId, string.Empty));
-        else if (keys.Count == 0 && !string.IsNullOrWhiteSpace(primaryName))
+        else if (!string.IsNullOrWhiteSpace(primaryName))
             keys.Add((null, primaryName.Trim().ToLowerInvariant()));
         return keys;
     }

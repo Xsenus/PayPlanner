@@ -224,6 +224,7 @@ public class TasksController : ControllerBase
         [FromQuery] string? sortDir = null,
         [FromQuery] string? billingStatus = null,
         [FromQuery] bool untriaged = false,
+        [FromQuery] bool includeOngoing = false,
         CancellationToken ct = default)
     {
         var access = await GetTaskAccessAsync(ct, calendarView ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
@@ -238,13 +239,16 @@ public class TasksController : ControllerBase
         }
 
         var deadlineScope = approvalScope && !access.IsAdmin ? await ReadDeadlineScopeAsync(ct) : null;
+        // Only schedule lookups opt in. Keep the journal's usual start-date filter
+        // and apply visibility, assignee and period before counting or paginating.
+        var ongoingFrom = includeOngoing && to.HasValue ? from : null;
         var query = BuildTaskJournalListQuery(
             access,
             search,
             status,
             type,
             assigneeUserId,
-            from,
+            ongoingFrom.HasValue ? null : from,
             to,
             clientCaseId,
             clientId,
@@ -260,6 +264,12 @@ public class TasksController : ControllerBase
             billingStatus,
             calendarView,
             deadlineScope);
+
+        if (ongoingFrom is DateTime start)
+        {
+            query = query.Where(task => task.DueAt >= start ||
+                task.DueAt.AddMinutes(task.PlannedDurationMinutes < 15 ? 15 : task.PlannedDurationMinutes) > start);
+        }
 
         query = ApplyTaskUntriagedFilter(query, untriaged);
 
@@ -3118,7 +3128,8 @@ public class TasksController : ControllerBase
             .ThenByDescending(item => item.Id)
             .ToListAsync(ct);
 
-        return Ok(await ReadDeadlineListAsync(requests, actual.Value, access, ct));
+        var details = await ReadDeadlineListAsync(requests, actual.Value, access, ct);
+        return details is null ? NotFound() : Ok(details);
     }
 
     [HttpGet("{id:int}/deadline-change-requests/{requestId:int}")]
@@ -3148,7 +3159,7 @@ public class TasksController : ControllerBase
             .FirstOrDefaultAsync(ct);
 
         if (request is null) return NotFound();
-        return Ok(await ReadDeadlineDetailsAsync(request.Request, request.ActualDueAt, access, ct));
+        return await ReadDeadlineDetailsAsync(request.Request, request.ActualDueAt, access, ct);
     }
 
     private async Task<bool> IsApprovedDeadlineAdminAsync(TaskAccess access, CancellationToken ct)
@@ -3202,7 +3213,7 @@ public class TasksController : ControllerBase
         }
         await lease.CommitAsync(ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
-        return Ok(await ReadDeadlineDetailsAsync(pending, task.DueAt, access, ct));
+        return await ReadDeadlineDetailsAsync(pending, task.DueAt, access, ct);
     }
 
     private static bool IsAppliedOrphan(TaskJournalDeadlineChangeRequest request, DateTime actual)
@@ -3213,11 +3224,14 @@ public class TasksController : ControllerBase
             && request.CreatedComment is { Kind: "system" } comment && comment.TaskJournalItemId == request.TaskJournalItemId
             && comment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker, StringComparison.Ordinal);
 
-    private async Task<TaskJournalDeadlineChangeRequestDto> ReadDeadlineDetailsAsync(
+    private async Task<ActionResult<TaskJournalDeadlineChangeRequestDto>> ReadDeadlineDetailsAsync(
         TaskJournalDeadlineChangeRequest request, DateTime actual, TaskAccess access, CancellationToken ct)
-        => (await ReadDeadlineListAsync([request], actual, access, ct)).Single();
+    {
+        var details = await ReadDeadlineListAsync([request], actual, access, ct);
+        return details is null ? NotFound() : Ok(details.Single());
+    }
 
-    private async Task<List<TaskJournalDeadlineChangeRequestDto>> ReadDeadlineListAsync(
+    private async Task<List<TaskJournalDeadlineChangeRequestDto>?> ReadDeadlineListAsync(
         IReadOnlyList<TaskJournalDeadlineChangeRequest> requests, DateTime actual, TaskAccess access, CancellationToken ct)
     {
         // A notification can outlive a change of assignees, access or policy. Resolve the
@@ -3226,15 +3240,17 @@ public class TasksController : ControllerBase
         var policy = pending is null ? null : await TaskDeadlinePolicy.ReadAsync(_db, ct);
         var task = pending is null ? null : await BuildVisibleTaskBaseQuery(access).AsNoTracking().Include(item => item.Participants)
             .SingleOrDefaultAsync(item => item.Id == pending.TaskJournalItemId, ct);
+        // The task may no longer be visible between the initial read and the route lookup.
+        // Return the same result as a missing task instead of inventing a reviewer requirement.
+        if (pending is not null && task is null) return null;
         var details = requests.Select(request => request.Status == "pending"
             ? MapDeadlineChangeRequest(request, task, policy, access.IsAdmin ? access.UserId : null)
             : MapDeadlineChangeRequest(request)).ToList();
         foreach (var item in details) item.ActualDueAt = ToIso(actual);
         if (policy is null) return details;
-        var active = details.Where(item => item.Status == "pending" && (item.RequiresIndependentReviewer || task is null)).ToArray();
+        var active = details.Where(item => item.Status == "pending" && item.RequiresIndependentReviewer).ToArray();
         foreach (var item in active)
         {
-            item.RequiresIndependentReviewer = true;
             item.ReviewerUserId = null;
             item.ReviewerName = string.Empty;
         }

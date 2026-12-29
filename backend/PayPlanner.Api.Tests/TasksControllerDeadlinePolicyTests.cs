@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
@@ -12,6 +14,57 @@ namespace PayPlanner.Api.Tests;
 
 public partial class TasksControllerTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectDeadlinePolicy_MissingTaskDuringRouteLookupDoesNotInventAnIndependentReviewer(bool single)
+    {
+        var visibility = new MissingDeadlineTaskInterceptor();
+        await using var db = await CreateContextAsync(visibility);
+        var author = await CreateTaskUserAsync(db, "lost-author@example.test", "Постановщик", canEdit: true);
+        var worker = await CreateTaskUserAsync(db, "lost-worker@example.test", "Исполнитель", canEdit: true);
+        var task = await CreateTaskAsync(db, author.Id, null, worker.Id);
+        var controller = CreateController(db, new RecordingNotificationService(), worker);
+        Assert.IsType<CreatedResult>((await controller.CreateDeadlineChangeRequest(task.Id,
+            new() { RequestedDueAt = task.DueAt.AddDays(1), Reason = "Встреча перенесена." }, default)).Result);
+        var request = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(author.Id, request.ReviewerUserId);
+
+        visibility.Enabled = true;
+        var result = single
+            ? (await controller.GetDeadlineChangeRequest(task.Id, request.Id, default)).Result
+            : (await controller.GetDeadlineChangeRequests(task.Id, default)).Result;
+        Assert.True(visibility.Hidden);
+        Assert.IsType<NotFoundResult>(result);
+
+        visibility.Enabled = false;
+        var current = await controller.GetDeadlineChangeRequest(task.Id, request.Id, default);
+        var dto = Assert.IsType<TaskJournalDeadlineChangeRequestDto>(Assert.IsType<OkObjectResult>(current.Result).Value);
+        Assert.False(dto.RequiresIndependentReviewer);
+        Assert.Equal(author.Id, dto.ReviewerUserId);
+    }
+
+    // Simulate loss of visibility between the request read and the subsequent route lookup.
+    private sealed class MissingDeadlineTaskInterceptor : DbCommandInterceptor
+    {
+        public bool Enabled { get; set; }
+        public bool Hidden { get; private set; }
+        private bool _readRequests;
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (!Enabled) return result;
+            if (command.CommandText.Contains("TaskJournalDeadlineChangeRequests", StringComparison.OrdinalIgnoreCase))
+                _readRequests = true;
+            else if (_readRequests && command.CommandText.Contains("TaskJournalItems", StringComparison.OrdinalIgnoreCase))
+            {
+                while (await result.ReadAsync(cancellationToken)) Hidden = true;
+            }
+            return result;
+        }
+    }
+
     [Theory]
     [InlineData("done")]
     [InlineData("CANCELLED")]

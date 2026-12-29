@@ -195,7 +195,7 @@ END:VCALENDAR
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task DirectDeadlinePolicy_YandexKeepsPendingChoiceWhenExecutorIsDeselectedWithoutEditRights(bool accept)
+    public async Task DirectDeadlinePolicy_YandexKeepsPendingChoiceWhenExecutorIsDeselectedWithoutEffectiveTaskEditRights(bool accept)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "executor-deadline@example.test", "calendar-editor");

@@ -121,6 +121,70 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ReviewerDispatch_SettlementTimeoutAfterQueue_ReplaysOnlyTheSameAssignment(bool postgres)
+    {
+        await using var h = await Harness.CreateAsync(postgres ? databases : null);
+        var id = await h.SeedAsync();
+        var timeout = new CancelReviewerSettlement();
+        await using var first = h.Context(timeout);
+        var request = await first.TaskJournalDeadlineChangeRequests.Include(item => item.TaskJournalItem).SingleAsync(item => item.Id == id);
+        request.TaskJournalItem.ChannelsJson = "[\"inApp\"]";
+        first.MaxRecipientLinks.Add(new MaxRecipientLink
+        {
+            UserId = request.ReviewerUserId!.Value, Status = MaxRecipientLinkStatuses.Verified,
+            MaxUserId = 12345, LinkTokenHash = new string('a', 64),
+        });
+        await first.SaveChangesAsync();
+        first.ChangeTracker.Clear();
+
+        var clock = new AdjustableTimeProvider(DateTimeOffset.UtcNow);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:FrontendUrl"] = "https://crm.example.test" }).Build();
+        var max = new ReadyMax();
+        var protection = new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider();
+        NotificationService Service(PaymentContext db) => new(db, configuration,
+            DispatchProxy.Create<PayPlanner.Api.Services.IEmailService, DenyExternalTransport>(),
+            DispatchProxy.Create<ITelegramNotificationService, DenyExternalTransport>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<NotificationService>.Instance,
+            maxService: max, maxOutboxService: new MaxOutboxService(db, max, protection, clock));
+
+        Assert.False(await new TaskDeadlineReviewerDispatchProcessor(first, Service(first), clock).ProcessAsync(id, default));
+        Assert.True(timeout.Cancelled);
+        var notice = await first.UserNotifications.AsNoTracking().SingleAsync();
+        var queued = await first.MaxOutboxMessages.AsNoTracking().SingleAsync();
+        Assert.True((await first.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerDispatchPending);
+
+        await using var retry = h.Context();
+        var processor = new TaskDeadlineReviewerDispatchProcessor(retry, Service(retry), clock);
+        Assert.False(await processor.ProcessAsync(id, default));
+        clock.Advance(TimeSpan.FromMinutes(3));
+        Assert.True(await processor.ProcessAsync(id, default));
+        Assert.Equal(notice.Id, (await retry.UserNotifications.AsNoTracking().SingleAsync()).Id);
+        Assert.Equal(queued.Id, (await retry.MaxOutboxMessages.AsNoTracking().SingleAsync()).Id);
+        Assert.False((await retry.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerDispatchPending);
+    }
+
+    private sealed class CancelReviewerSettlement : DbCommandInterceptor
+    {
+        public bool Cancelled { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command, CommandEventData eventData, InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("ReviewerDispatchPending", StringComparison.OrdinalIgnoreCase)
+                && !command.CommandText.Contains("ReviewerDispatchAttempts", StringComparison.OrdinalIgnoreCase))
+            {
+                Cancelled = true;
+                throw new OperationCanceledException("Synthetic settlement timeout");
+            }
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RetryAfterInAppNotificationSaved_DoesNotCreateDuplicate(bool postgres)
     {
         await using var h = await Harness.CreateAsync(postgres ? databases : null); var id = await h.SeedAsync();
@@ -470,7 +534,7 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
             if (!postgres) { await using var db = harness.Context(); await db.Database.EnsureCreatedAsync(); }
             return harness;
         }
-        public PaymentContext Context(SaveChangesInterceptor? interceptor = null)
+        public PaymentContext Context(IInterceptor? interceptor = null)
         {
             if (postgres)
             {

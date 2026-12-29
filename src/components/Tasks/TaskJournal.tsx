@@ -253,10 +253,14 @@ type TaskCreationWizardState = {
 } | null;
 
 type TaskForm = TaskJournalUpsertPayload & { dueAt: string; approvalDueAt: string | null };
+type TaskCreationSchedule =
+  | { confirmed: true }
+  | { confirmed: false; confirmConflict: () => Promise<boolean> };
 type TaskCreationMaterials = {
   commentText: string;
   commentExternalCalendarVisible: boolean;
   files: File[];
+  schedule?: TaskCreationSchedule;
 };
 
 const EXTERNAL_CALENDAR_COMMENT_HELP =
@@ -2571,6 +2575,24 @@ async function findScheduleConflict(
     }
   }
   return nearest?.task ?? null;
+}
+
+async function createTaskWithScheduleCheck(payload: TaskForm, schedule?: TaskCreationSchedule) {
+  const change = payload.calendarChange;
+  if (change?.conflictPolicy !== 'warn' || schedule?.confirmed) {
+    return apiService.createTaskJournalItem(payload);
+  }
+
+  // Только этот отказ гарантирует, что сервер нашёл пересечение до записи задачи.
+  try {
+    return await apiService.createTaskJournalItem({ ...payload, calendarChange: { ...change, conflictPolicy: 'block' } });
+  } catch (error) {
+    if (schedule?.confirmed !== false || !error || typeof error !== 'object'
+      || !('status' in error) || error.status !== 409
+      || !('code' in error) || error.code !== 'calendarConflict') throw error;
+    if (!await schedule.confirmConflict()) return null;
+    return apiService.createTaskJournalItem(payload);
+  }
 }
 
 function getTimelineTaskTone(
@@ -5976,7 +5998,7 @@ export function TaskJournal({
     }
   };
 
-  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem): Promise<boolean> => {
+  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem): Promise<boolean | null> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -6099,9 +6121,12 @@ export function TaskJournal({
           closeTaskModal();
         }
       } else {
-        const created = await apiService.createTaskJournalItem(normalized);
+        const created = await createTaskWithScheduleCheck(normalized, creationMaterials?.schedule);
+        if (!created) return null;
         reportSkippedObservers(created);
-        if (created.calendarConflict) toast.info('У исполнителя есть пересечение по времени.', 'Журнал задач');
+        if (created.calendarConflict && normalized.calendarChange?.conflictPolicy !== 'warn') {
+          toast.info('У исполнителя есть пересечение по времени.', 'Журнал задач');
+        }
         const materialOperations: Promise<unknown>[] = [];
         const materialLabels: string[] = [];
         const waitingMaterials: string[] = [];
@@ -11958,6 +11983,9 @@ export function TaskDaySchedulePanel({
   );
 }
 
+const CREATION_CONFLICT_MESSAGE = 'У исполнителя уже есть задача на это время.';
+type CreationScheduleResult = { text: string; conflict: boolean };
+
 function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: boolean, calendarView: boolean, policy: TaskCalendarConflictPolicy) {
   const keys = JSON.stringify([...assignees].sort());
   const start = parseLocalInputDate(form.dueAt)?.getTime() ?? NaN;
@@ -11965,24 +11993,24 @@ function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: b
   const { confirm } = useDialog();
   const toast = useToast();
   const [message, setMessage] = useState('');
-  const active = useRef<(() => Promise<string>) | null>(null);
+  const active = useRef<(() => Promise<CreationScheduleResult>) | null>(null);
 
   useEffect(() => {
     setMessage('');
     if (!enabled || !Number.isFinite(start) || keys === '[]') return undefined;
     const controller = new AbortController();
     const next = { id: 0, start, end: start + duration * 60_000 };
-    let pending: Promise<string> | undefined;
+    let pending: Promise<CreationScheduleResult> | undefined;
     // A fast save starts the same lookup immediately, even before the timer fires.
     const check = () => {
       pending ??= findScheduleConflict(next, JSON.parse(keys) as string[], calendarView, controller.signal)
-        .then((conflict) => conflict ? 'У исполнителя уже есть задача на это время.' : '')
-        .catch(() => 'Не удалось проверить занятость.')
-        .then((text) => {
-          if (!controller.signal.aborted) setMessage(text);
+        .then((conflict) => ({ text: conflict ? CREATION_CONFLICT_MESSAGE : '', conflict: Boolean(conflict) }))
+        .catch(() => ({ text: 'Не удалось проверить занятость.', conflict: false }))
+        .then((result) => {
+          if (!controller.signal.aborted) setMessage(result.text);
           // Повторное создание в режиме запрета должно заново проверить тот же интервал.
-          if (text && policy === 'block') pending = undefined;
-          return text;
+          if (result.text && policy === 'block') pending = undefined;
+          return result;
         });
       return pending;
     };
@@ -11998,29 +12026,43 @@ function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: b
     };
   }, [start, duration, keys, calendarView, enabled, policy]);
 
-  const confirmSchedule = async (isDraftCurrent: () => boolean) => {
+  const confirmSchedule = async (isDraftCurrent: () => boolean): Promise<TaskCreationSchedule | null | undefined> => {
     const check = active.current;
-    if (!check) return true;
+    if (!check) return undefined;
     const canContinue = () => {
       if (active.current !== check) return false;
       if (isDraftCurrent()) return true;
       toast.info('Во время проверки занятости черновик изменился. Проверьте правки и нажмите «Создать задачу» ещё раз.', 'Журнал задач');
       return false;
     };
-    const description = await check();
-    if (!canContinue()) return false;
-    if (!description) return true;
-    if (policy === 'block') {
-      toast.error(description + ' Выберите другое время или повторите проверку.', 'Журнал задач');
-      return false;
+    const confirmWarning = async (description: string) => {
+      const accepted = await confirm({
+        title: 'Создать задачу на выбранное время?',
+        description,
+        confirmLabel: 'Создать всё равно',
+        cancelLabel: 'Вернуться к расписанию',
+      });
+      return accepted && canContinue();
+    };
+    const { text, conflict } = await check();
+    if (!canContinue()) return null;
+    if (text) {
+      if (policy === 'block') {
+        toast.error(text + ' Выберите другое время или повторите проверку.', 'Журнал задач');
+        return null;
+      }
+      if (!await confirmWarning(text)) return null;
+      // Подтверждение ошибки загрузки не означает согласия на пересечение.
+      if (conflict) return { confirmed: true };
     }
-    const accepted = await confirm({
-      title: 'Создать задачу на выбранное время?',
-      description,
-      confirmLabel: 'Создать всё равно',
-      cancelLabel: 'Вернуться к расписанию',
-    });
-    return accepted && canContinue();
+    return {
+      confirmed: false,
+      confirmConflict: async () => {
+        if (!canContinue()) return false;
+        setMessage(CREATION_CONFLICT_MESSAGE);
+        return confirmWarning(CREATION_CONFLICT_MESSAGE);
+      },
+    };
   };
   return { message, confirmSchedule };
 }
@@ -12704,7 +12746,7 @@ type TaskModalProps = {
   canSendFilesToYandexDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
-  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem) => Promise<boolean>;
+  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem) => Promise<boolean | null>;
   onTaskUpdated: (task: TaskJournalItem, recoveredApproval?: boolean) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -13374,23 +13416,24 @@ function TaskModal({
     Boolean(state && !taskId && !isReadOnly && !directDeadlineBlocked && !scheduleOpen), calendarView, calendarConflictPolicy);
 
   // Текст, комментарий и файлы могут измениться без смены проверяемого интервала.
-  const latestDraft = useRef({ form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult });
+  const latestDraft = useRef({ form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope });
   useLayoutEffect(() => {
-    latestDraft.current = { form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult };
-  }, [form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult]);
+    latestDraft.current = { form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope };
+  }, [form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope]);
   const confirmCreationSchedule = (submitted: TaskForm) => schedule.confirmSchedule(() => {
     const latest = latestDraft.current;
     // saveWithStatus сам устанавливает отправляемую форму перед проверкой.
     return (latest.form === form || latest.form === submitted)
+      && latest.wizardReferenceScope === wizardReferenceScope
       && latest.changeComment === changeComment && latest.commentText === commentText
       && latest.commentExternalCalendarVisible === commentExternalCalendarVisible
       && latest.pendingFiles === pendingFiles && latest.approvalResultPromptResult === approvalResultPromptResult;
   });
 
-  const getCreationMaterials = (): TaskCreationMaterials | undefined => taskId ? undefined : {
-    commentText,
-    commentExternalCalendarVisible,
-    files: pendingFiles,
+  const prepareCreation = async (submitted: TaskForm): Promise<TaskCreationMaterials | null> => {
+    const checked = isTaskJournalActive(submitted.status) ? await confirmCreationSchedule(submitted) : undefined;
+    if (checked === null) return null;
+    return { commentText, commentExternalCalendarVisible, files: pendingFiles, schedule: checked };
   };
 
   const saveTask = async (nextForm: TaskForm, existingTaskId?: number) => {
@@ -13403,9 +13446,10 @@ function TaskModal({
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
-      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
-      const saved = await onSave(nextForm, existingTaskId, getCreationMaterials(), originalScheduleTask);
-      if (!saved && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
+      const materials = existingTaskId ? undefined : await prepareCreation(nextForm);
+      if (materials === null) return;
+      const saved = await onSave(nextForm, existingTaskId, materials, originalScheduleTask);
+      if (saved === false && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
@@ -13521,7 +13565,8 @@ function TaskModal({
     let published = false;
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
-      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
+      const materials = existingTaskId ? undefined : await prepareCreation(nextForm);
+      if (materials === null) return;
       if (files.length > 0) {
         if (!existingTaskId) {
           setApprovalResultPromptError('Сначала сохраните задачу, затем прикрепите файл к результату.');
@@ -13537,7 +13582,8 @@ function TaskModal({
       }
       const saved = isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
-        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials(), originalScheduleTask);
+        : await onSave(nextForm, existingTaskId, materials, originalScheduleTask);
+      if (saved === null) return;
       if (!saved) {
         if (isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
         setApprovalResultPromptError(completionErrorWithFiles(
