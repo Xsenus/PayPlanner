@@ -4613,6 +4613,54 @@ public class PaymentsControllerTests
     [Theory]
     [InlineData("calendar")]
     [InlineData("payments")]
+    public async Task PaymentStatistics_DirectPaymentWithOnlyCancelledReceiptIsNotCompletedReceipt(string scope)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreatePaymentsUserAsync(db, canExport: false);
+        var date = new DateTime(2026, 4, 12);
+        await SeedLegacyStatsInvoiceAsync(db, date, (0, 4_000m, PaymentStatus.Cancelled));
+        var summary = await FilteredStatsAsync(db, actor.Id, date, date, scope);
+        Assert.Equal(10_000m, summary.Income.TotalAmount);
+        Assert.Equal(4_000m, summary.Income.CollectedAmount);
+        Assert.Equal(6_000m, summary.Income.RemainingAmount);
+        Assert.Equal(1, summary.Income.TotalCount);
+        Assert.Equal(0m, summary.Income.CompletedAmount);
+        Assert.Equal(0, summary.Income.CompletedCount);
+        Assert.False(summary.Income.HasInvoicePaymentMismatch);
+
+        var completed = await FilteredStatsAsync(db, actor.Id, date, date, scope, status: PaymentStatus.Completed);
+        Assert.Equal(summary.Income.CompletedAmount, completed.Income.TotalAmount);
+        Assert.Equal(0, completed.Income.TotalCount);
+    }
+
+    [Theory]
+    [InlineData("calendar")]
+    [InlineData("payments")]
+    public async Task PaymentStatistics_CancelledLegacyInstallmentDoesNotRestoreParent(string scope)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreatePaymentsUserAsync(db, canExport: false);
+        var date = new DateTime(2026, 4, 12);
+        await SeedLegacyStatsInvoiceAsync(db, date, (0, 5_000m, PaymentStatus.Pending), (0, 5_000m, PaymentStatus.Cancelled));
+        foreach (var row in await db.Payments.ToListAsync())
+        {
+            row.DocumentKind = DocumentKind.Invoice;
+            row.PaidAmount = 0m;
+            if (row.Status != PaymentStatus.Cancelled) row.Status = PaymentStatus.Pending;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var summary = await FilteredStatsAsync(db, actor.Id, date, date, scope);
+        Assert.Equal(5_000m, summary.Income.TotalAmount);
+        Assert.Equal(5_000m, summary.Income.RemainingAmount);
+        Assert.Equal(1, summary.Income.TotalCount);
+        Assert.False(summary.Income.HasInvoicePaymentMismatch);
+    }
+
+    [Theory]
+    [InlineData("calendar")]
+    [InlineData("payments")]
     public async Task PaymentStatistics_CancelledReceiptDoesNotHideUnpaidInvoice(string scope)
     {
         await using var db = await CreateContextAsync();

@@ -117,6 +117,7 @@ namespace PayPlanner.Api.Services
 
                 var balances = linked.Where(item => item.Invoice.Type == paymentType).ToList();
                 var adjustment = balances.Sum(item => item.PaidAdjustment);
+                var directPaid = balances.Sum(item => item.DirectPaid);
                 var due = balances.Where(item => item.Invoice.Status != PaymentStatus.Overdue).ToList();
                 var late = balances.Where(item => item.Invoice.Status == PaymentStatus.Overdue).ToList();
 
@@ -129,8 +130,8 @@ namespace PayPlanner.Api.Services
                     PendingCount = pending.Count + due.Count,
                     OverdueAmount = overdue.Sum(payment => payment.OutstandingAmount) + late.Sum(item => item.Invoice.OutstandingAmount),
                     OverdueCount = overdue.Count + late.Count,
-                    CollectedAmount = byType.Sum(payment => payment.PaidAmount) + adjustment,
-                    TotalAmount = byType.Sum(payment => payment.Amount) + balances.Sum(item => item.Invoice.OutstandingAmount) + adjustment,
+                    CollectedAmount = byType.Sum(payment => payment.PaidAmount) + adjustment + directPaid,
+                    TotalAmount = byType.Sum(payment => payment.Amount) + balances.Sum(item => item.Invoice.OutstandingAmount) + adjustment + directPaid,
                     TotalCount = byType.Count + balances.Count,
                 };
             }
@@ -150,7 +151,7 @@ namespace PayPlanner.Api.Services
             };
         }
 
-        private sealed record InvoiceBalance(Payment Invoice, decimal PaidAdjustment);
+        private sealed record InvoiceBalance(Payment Invoice, decimal PaidAdjustment, decimal DirectPaid = 0m);
 
         private async Task<List<InvoiceBalance>> GetOrdinaryBalancesAsync(
             List<Payment> payments, IQueryable<Payment> visible, bool seesAll, CancellationToken ct)
@@ -200,12 +201,17 @@ namespace PayPlanner.Api.Services
                 if (allRows.Any(row => row.Special) || !allRows.Any(row => row.Id == group.Header.Id && row.Active))
                     continue;
 
-                // A cancelled receipt alone does not settle the invoice. A live row
-                // outside the selection can instead be a separate scheduled payment.
-                if (group.Header.PaidAmount == 0m && allRows.Any(row => row.Active && row.Id != group.Header.Id))
-                    continue;
-
                 var paid = group.Rows.Where(row => row.Status == PaymentStatus.Completed).ToList();
+                if (paid.Count == 0)
+                {
+                    // A payment recorded directly on the invoice is not a completed receipt.
+                    // A separate active receipt may instead lie outside this selection.
+                    var hasOtherActiveRows = allRows.Any(row => row.Active && row.Id != group.Header.Id);
+                    if (!hasOtherActiveRows || group.Header.HasPartialPayment)
+                        result.Add(new InvoiceBalance(group.Header, 0m, hasOtherActiveRows ? 0m : group.Header.PaidAmount));
+                    continue;
+                }
+
                 // Only reconcile a complete group. Otherwise the selection contains
                 // just its visible receipts and the invoice's remaining balance.
                 var complete = seesAll && allRows.Where(row => row.Active).Select(row => row.Id)

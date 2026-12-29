@@ -45,7 +45,7 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
     to: to ?? '',
     clientId: opts?.clientId ?? null,
     caseId: opts?.caseId ?? null,
-    excludeInstallmentParents: opts?.excludeInstallmentParents ?? false,
+    excludeInstallmentParents: opts?.excludeInstallmentParents ?? null,
     sortBy: opts?.sortBy ?? 'date',
     sortDir: opts?.sortDir ?? 'asc',
   });
@@ -55,7 +55,6 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
       if (activeKey.current !== paramsKey || abortRef.current) return;
       const ac = new AbortController();
       abortRef.current = ac;
-      setFailure(null);
       setPending(true);
 
       try {
@@ -74,6 +73,7 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
 
         if (ac.signal.aborted) return;
         if (!Array.isArray(res)) throw new Error('Не удалось загрузить платежи.');
+        setFailure(null);
         setPage(previous => previous?.key === paramsKey && sameCalendarRows(previous.rows, res)
           ? previous
           : { key: paramsKey, rows: res });
@@ -94,8 +94,8 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
   useEffect(() => {
     // An A → B → A switch must wait for fresh data even when B never settled.
     setPage(null);
+    setFailure(null);
     if (!enabled) {
-      setFailure(null);
       setPending(false);
       return;
     }
@@ -127,7 +127,8 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
   // A successful empty page stays visible on polls. An unanswered query has no page yet.
   const current = enabled && page?.key === paramsKey ? page : null;
   const payments = current?.rows ?? emptyPayments;
-  const error = enabled && failure?.key === paramsKey ? failure.message : null;
+  // Retry an initial failure as loading, but keep the warning beside stale results.
+  const error = enabled && (!pending || current !== null) && failure?.key === paramsKey ? failure.message : null;
   const loading = enabled && !current && error === null;
   const refreshing = pending && current !== null;
 

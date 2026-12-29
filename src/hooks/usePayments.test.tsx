@@ -71,6 +71,40 @@ describe('usePayments', () => {
     expect(result.current).toMatchObject({ loading: false, refreshing: false, error: 'Нет связи' });
   });
 
+  it.each([true, false])('keeps the warning during a pending retry of a stale page (empty %s)', async empty => {
+    const rows = empty ? [] : [payment(1)];
+    let finish!: (next: Payment[]) => void;
+    getPaymentsMock.mockResolvedValueOnce(rows).mockRejectedValueOnce(new Error('Нет связи'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { result } = renderHook(() => usePayments('2026-07-01'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.error).toBe('Нет связи');
+    act(() => { void result.current.refresh(); });
+    expect(result.current).toMatchObject({ refreshing: true, error: 'Нет связи', payments: rows });
+    await act(async () => finish([payment(2)]));
+    expect(result.current).toMatchObject({ refreshing: false, error: null, payments: [payment(2)] });
+  });
+
+  it('separates the default installment filter from an explicit request to show parents', async () => {
+    getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockReturnValueOnce(new Promise(() => {}));
+    const seen: number[] = [];
+    const { result, rerender } = renderHook(({ show }: { show: boolean }) => {
+      const state = usePayments('2026-07-01', undefined, show ? { excludeInstallmentParents: false } : {});
+      seen.push(state.payments.length);
+      return state;
+    }, { initialProps: { show: false } });
+    await waitFor(() => expect(result.current.payments).toHaveLength(1));
+    const previousRefresh = result.current.refresh;
+    seen.length = 0;
+    rerender({ show: true });
+    expect(seen[0]).toBe(0);
+    expect(result.current.loading).toBe(true);
+    expect(getPaymentsMock.mock.calls[1][0].excludeInstallmentParents).toBe(false);
+    await act(async () => { await previousRefresh(); });
+    expect(getPaymentsMock).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps successful rows after a background failure and clears the error on recovery', async () => {
     getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockRejectedValueOnce(new Error('Нет связи'))
       .mockResolvedValueOnce([payment(2)]);
