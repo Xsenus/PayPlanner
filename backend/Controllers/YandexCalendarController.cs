@@ -185,7 +185,8 @@ public sealed class YandexCalendarController : ControllerBase
         }
         catch (YandexCalendarReviewUnavailableException ex)
         {
-            return Problem(title: "YandexCalendarReviewUnavailable", detail: ex.Message, statusCode: 503);
+            return Problem(title: "YandexCalendarReviewUnavailable", detail: ex.Message, statusCode: 503,
+                extensions: new Dictionary<string, object?> { ["code"] = "YandexCalendarReviewUnavailable" });
         }
     }
 

@@ -182,6 +182,18 @@ END:VCALENDAR
         Assert.Equal(HttpStatusCode.BadRequest, missingDecision.StatusCode);
         Assert.Equal("pending", (await db.YandexCalendarSyncLogs.AsNoTracking().SingleAsync(item => item.Id == proposal.Id)).Status);
 
+        if (accept)
+        {
+            handler.ReportStatus = HttpStatusCode.Forbidden;
+            using var unavailable = await client.PostAsJsonAsync(decisionPath, new { accept, proposal.CrmVersion });
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+            var problem = await unavailable.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+            Assert.Equal("YandexCalendarReviewUnavailable", problem.GetProperty("code").GetString());
+            Assert.Equal("pending", (await db.YandexCalendarSyncLogs.AsNoTracking().SingleAsync(item => item.Id == proposal.Id)).Status);
+            Assert.Equal(task.DueAt, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+            handler.ReportStatus = (HttpStatusCode)207;
+        }
+
         using var decided = await client.PostAsJsonAsync(decisionPath, new { accept, proposal.CrmVersion });
         Assert.Equal(HttpStatusCode.OK, decided.StatusCode);
         var status = Assert.IsType<YandexCalendarStatusDto>(await decided.Content.ReadFromJsonAsync<YandexCalendarStatusDto>());

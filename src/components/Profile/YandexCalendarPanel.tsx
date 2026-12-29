@@ -41,6 +41,8 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [reviewStale, setReviewStale] = useState(false);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
   const [form, setForm] = useState<UpdateYandexCalendarSettingsRequest>({
     isEnabled: true,
@@ -50,10 +52,11 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
     syncFromDate: null,
   });
 
-  const loadStatus = useCallback(async () => {
+  const loadStatus = useCallback(async (keepForm = false) => {
     const next = await apiService.getYandexCalendarStatus();
     setStatus(next);
-    if (next.connection) {
+    setReviewStale(false);
+    if (!keepForm && next.connection) {
       setForm({
         isEnabled: next.connection.isEnabled,
         syncEnabled: next.connection.syncEnabled,
@@ -77,6 +80,17 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
       popupRef.current.close();
     }
   }, []);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await loadStatus(reviewStale);
+    } catch (error) {
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить статус Яндекс.Календаря.'));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -162,11 +176,26 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
       setStatus(await apiService.resolveYandexCalendarChange(change.id, accept, change.crmVersion));
       toast.success(accept ? 'Решение сохранено.' : 'Сохранена версия CRM.');
     } catch (error) {
-      if (error instanceof ApiHttpFailure && (error.status === 409 || error.status === 404)) {
+      const http = error instanceof ApiHttpFailure ? error : null;
+      const unavailable = http?.status === 503 && http.code === 'YandexCalendarReviewUnavailable';
+      const uncertain = !http || http.status === 408 || (http.status >= 500 && !unavailable);
+      if (uncertain || unavailable || http?.status === 409 || http?.status === 404) {
+        // The decision may already have committed. Only read the list, never replay the POST.
         try {
-          setStatus(await apiService.getYandexCalendarStatus());
+          const fresh = await apiService.getYandexCalendarStatus();
+          setStatus(fresh);
+          if (uncertain) {
+            toast.info(fresh.pendingChanges?.some(item => item.id === change.id)
+              ? 'Не удалось подтвердить результат. Изменение ещё в списке. Проверьте его перед повторным решением.'
+              : 'Не удалось подтвердить результат. Список обновлён. Проверьте задачу в CRM.');
+            return;
+          }
         } catch {
-          // Keep the current proposal available if refreshing also failed.
+          setReviewStale(true);
+          if (uncertain) {
+            toast.info('Не удалось подтвердить результат и обновить список. Проверьте задачу в CRM перед повторным решением.');
+            return;
+          }
         }
       }
       toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить решение по событию.'));
@@ -227,7 +256,7 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
   }
 
   const connection = status?.connection;
-  const busy = connecting || saving || syncing || disconnecting;
+  const busy = refreshing || connecting || saving || syncing || disconnecting || resolvingId !== null;
   const manualFullSyncAvailableAt = connection?.manualFullSyncAvailableAt ?? null;
   const manualFullSyncBlocked = Boolean(
     manualFullSyncAvailableAt && new Date(manualFullSyncAvailableAt).getTime() > Date.now(),
@@ -250,7 +279,7 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
         </div>
         <button
           type="button"
-          onClick={() => void loadStatus()}
+          onClick={() => void handleRefresh()}
           disabled={busy}
           className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-slate-300 text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           title="Обновить статус"
@@ -275,7 +304,7 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
           <button
             type="button"
             onClick={() => void handleConnect()}
-            disabled={!status?.yandexOAuthReady || connecting}
+            disabled={!status?.yandexOAuthReady || busy}
             className="inline-flex items-center gap-2 rounded-2xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarCheck className="h-4 w-4" />}
@@ -324,6 +353,7 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Синхронизация</span>
               <SystemSelect
+                aria-label="Синхронизация"
                 value={form.syncEnabled ? 'enabled' : 'disabled'}
                 onChange={(event) => setForm((current) => ({ ...current, syncEnabled: event.target.value === 'enabled' }))}
                 className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -410,6 +440,11 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
           {!!status?.pendingChanges?.length && (
             <section aria-label="Изменения на подтверждение" className="rounded-xl border border-slate-200">
               <h4 className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold">Изменения на подтверждение</h4>
+              {reviewStale && (
+                <p role="status" className="border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Список мог измениться. Обновите статус перед следующим решением.
+                </p>
+              )}
               <div className="divide-y divide-slate-200">
                 {status.pendingChanges.map((change) => (
                   <div key={change.id} className="space-y-2 p-3 text-sm">
@@ -434,12 +469,12 @@ export function YandexCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
                       </dl>
                     )}
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={resolvingId !== null}
+                      <button type="button" disabled={busy || reviewStale}
                         onClick={() => void handleReview(change, true)}
                         className="rounded-lg bg-sky-700 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
                         {change.deleted ? 'Подтвердить удаление события' : 'Принять изменения'}
                       </button>
-                      <button type="button" disabled={resolvingId !== null}
+                      <button type="button" disabled={busy || reviewStale}
                         onClick={() => void handleReview(change, false)}
                         className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold disabled:opacity-50">
                         {change.deleted ? 'Восстановить событие' : 'Оставить версию CRM'}

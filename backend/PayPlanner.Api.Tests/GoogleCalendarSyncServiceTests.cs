@@ -1115,6 +1115,71 @@ public partial class GoogleCalendarSyncServiceTests
             item.Status == "success");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoCalendarMovesKeepTheOriginalEventAndRejectAnUnrelatedReply(bool unrelated)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "executor-update-google@example.com", "user");
+        await EnableGoogleSettingsAsync(db);
+        await SetUserTimeZoneAsync(db, user.Id, "Asia/Kamchatka");
+        var connection = await CreateConnectionAsync(db, user.Id);
+        var task = await CreateTaskAsync(
+            db,
+            user.Id,
+            "Update linked Google event",
+            dueAt: new DateTime(2026, 6, 4, 11, 30, 0, DateTimeKind.Utc));
+        var calendar = await CreateCalendarAsync(db, connection.Id, "calendar-update", "PayPlanner задачи");
+        db.GoogleCalendarTaskLinks.Add(new GoogleCalendarTaskLink
+        {
+            ConnectionId = connection.Id,
+            CalendarSyncCalendarId = calendar.Id,
+            TaskJournalItemId = task.Id,
+            GoogleCalendarId = calendar.GoogleCalendarId,
+            GoogleEventId = "event-update",
+            SyncStatus = "active",
+            LastCrmHash = "old-crm-hash",
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        });
+        await db.SaveChangesAsync();
+        var handler = new RecordingGoogleHandler { UpdateResponseId = unrelated ? "another-event" : null };
+        var service = CreateService(db, new FakeHttpClientFactory(handler));
+        var first = await service.DispatchTaskForConnectedUsersAsync(task.Id, default);
+        db.ChangeTracker.Clear();
+        var firstLink = await db.GoogleCalendarTaskLinks.AsNoTracking().SingleAsync();
+        Assert.Equal("event-update", firstLink.GoogleEventId);
+        if (unrelated)
+        {
+            Assert.NotNull(first);
+            Assert.Equal("old-crm-hash", firstLink.LastCrmHash);
+            Assert.False(await db.GoogleCalendarSyncLogs.AnyAsync(x => x.Operation == "update-event" && x.Status == "success"));
+        }
+        else Assert.Null(first);
+
+        handler.UpdateResponseId = null;
+        var current = await db.TaskJournalItems.SingleAsync(x => x.Id == task.Id);
+        current.DueAt = current.DueAt.AddHours(1);
+        await db.SaveChangesAsync();
+        Assert.Null(await service.DispatchTaskForConnectedUsersAsync(task.Id, default));
+        db.ChangeTracker.Clear();
+        var secondLink = await db.GoogleCalendarTaskLinks.AsNoTracking().SingleAsync();
+        Assert.Equal(firstLink.Id, secondLink.Id);
+        Assert.Equal("event-update", secondLink.GoogleEventId);
+        Assert.NotEqual(firstLink.LastCrmHash, secondLink.LastCrmHash);
+        var writes = handler.Requests.Where(x => x.RequestUri!.AbsolutePath.Contains("/events", StringComparison.Ordinal)
+            && x.Method != HttpMethod.Get).ToArray();
+        Assert.Equal(2, writes.Length);
+        Assert.All(writes, request =>
+        {
+            Assert.Equal(HttpMethod.Put, request.Method);
+            Assert.EndsWith("/calendars/calendar-update/events/event-update", request.RequestUri!.AbsolutePath);
+        });
+        using var payload = JsonDocument.Parse(await writes[1].Content!.ReadAsStringAsync());
+        Assert.Equal("2026-06-05T00:30:00+12:00", payload.RootElement.GetProperty("start").GetProperty("dateTime").GetString());
+    }
+
     [Fact]
     public async Task SyncTaskForConnectedUsersAsync_UpdatesLinkedGoogleEventAndWritesLocalTimeLog()
     {
@@ -3577,6 +3642,7 @@ public partial class GoogleCalendarSyncServiceTests
     {
         private readonly HttpStatusCode _deleteStatusCode;
         public object[] EventItems { get; set; }
+        public string? UpdateResponseId { get; set; }
         private readonly string? _eventCalendarId;
         private int _eventListRateLimitCount;
         private int _eventListTransientFailureCount;
@@ -3657,7 +3723,7 @@ public partial class GoogleCalendarSyncServiceTests
 
             if (path.Contains("/events", StringComparison.Ordinal) && request.Method == HttpMethod.Put)
             {
-                return Task.FromResult(Json(new { id = "event-1", etag = "\"etag-2\"" }));
+                return Task.FromResult(Json(new { id = UpdateResponseId ?? Uri.UnescapeDataString(request.RequestUri!.Segments[^1]), etag = "\"etag-2\"" }));
             }
 
             if (request.Method == HttpMethod.Delete && path.Contains("/calendar/v3/calendars", StringComparison.Ordinal))
