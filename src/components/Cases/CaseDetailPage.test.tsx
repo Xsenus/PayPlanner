@@ -10718,6 +10718,37 @@ describe('CaseDetailPage', () => {
       expectDraft();
     });
 
+    it.each(['{Enter}', ' '])('reaches the second namesake entirely by keyboard with %s', async key => {
+      await open();
+      const page = [{ ...contact, organizationName: 'Команда А' },
+        ...Array.from({ length: 49 }, (_, i) => ({ ...directoryContact(200 + i), fullName: 'Я ' + i }))];
+      vi.mocked(apiService.getContacts).mockImplementation(async options => options?.page === 2
+        ? [{ ...contact, sourceId: 77, organizationName: 'Команда Б' }]
+        : page);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      const user = setupDocumentUser();
+      const more = await screen.findByRole('button', { name: 'Ещё записи справочника участников' });
+      query().focus();
+      async function tabUntil(target: HTMLElement, max: number) {
+        for (let i = 0; i < max && document.activeElement !== target; ++i) await user.tab();
+        expect(document.activeElement === target).toBe(true);
+      }
+      await tabUntil(more, 8);
+      await user.keyboard('{Enter}');
+      const matches = within(await screen.findByRole('list', { name: 'Результаты поиска участников' }));
+      const second = await matches.findByRole('button', { name: /#77.*Команда Б/ });
+      expect(matches.getByRole('button', { name: /#76.*Команда А/ })).toBeTruthy();
+      expect(picker()).toHaveProperty('value', '');
+      expect(document.activeElement).toBe(query());
+      await tabUntil(second, 4);
+      await user.keyboard(key);
+      expect(document.activeElement).toBe(screen.getByLabelText('Роль участника'));
+      expect(picker()).toHaveProperty('value', '77');
+      expectDraft();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+    });
+
     it('distinguishes contacts with the same name after loading another page without picking one automatically', async () => {
       await open();
       const page = [contact, ...Array.from({ length: 49 }, (_, i) => ({ ...directoryContact(200 + i), fullName: 'Я ' + i }))];

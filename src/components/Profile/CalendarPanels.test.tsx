@@ -166,7 +166,10 @@ describe('calendar profile panels', () => {
         fireEvent.click(refresh);
         await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
         expect(accept.disabled).toBe(true);
-        apiMock.getYandexCalendarStatus.mockResolvedValueOnce(status);
+        const freshVersion = '2026-12-03T13:42:22.654321Z';
+        apiMock.getYandexCalendarStatus.mockResolvedValueOnce({
+          ...status, pendingChanges: [{ ...status.pendingChanges[0], crmVersion: freshVersion }],
+        });
         fireEvent.click(refresh);
         expect(refresh.disabled).toBe(true);
         fireEvent.click(accept);
@@ -176,6 +179,14 @@ describe('calendar profile panels', () => {
         expect(apiMock.getYandexCalendarStatus).toHaveBeenCalledTimes(4);
         expect(apiMock.resolveYandexCalendarChange).toHaveBeenCalledWith(41, chooseExternal, crmVersion);
         expect(screen.getByRole('combobox', { name: /Синхронизация/ }).textContent).toContain('Остановлена');
+
+        apiMock.resolveYandexCalendarChange.mockResolvedValueOnce({ ...status, pendingChanges: [] });
+        fireEvent.click(keep);
+        await waitFor(() => expect(toastMock.success).toHaveBeenCalledTimes(1));
+        expect(apiMock.resolveYandexCalendarChange.mock.calls).toEqual([
+          [41, chooseExternal, crmVersion], [41, false, freshVersion],
+        ]);
+        expect(screen.queryByRole('region', { name: 'Изменения на подтверждение' })).toBeNull();
       }
     },
   );
