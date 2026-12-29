@@ -20,25 +20,39 @@ public sealed class TaskDeadlineReviewerDispatchProcessor(
         var policy = await TaskDeadlinePolicy.ReadAsync(db, ct);
         var requests = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
             .Where(item => item.Id > afterId && item.Status == "pending" && item.RequestedByUserId.HasValue &&
-                (policy.Restrict || item.CreatedComment != null && item.CreatedComment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker)))
+                (policy.Restrict || item.CreatedComment != null && item.CreatedComment.MetadataJson.Contains(TaskDeadlinePolicy.IndependentReviewerMarker)
+                    || item.UpdatedAt.HasValue && item.ReviewerUserId != item.TaskJournalItem.AuthorUserId))
             .OrderBy(item => item.Id).Take(25)
             .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
+            .Include(item => item.CreatedComment)
             .ToListAsync(ct);
-        var reviewers = await policy.ResolveReviewersAsync(db, requests
+        var independent = requests.Where(policy.RequiresIndependentReviewer).ToList();
+        var reviewers = await policy.ResolveReviewersAsync(db, independent
             .Select(request => (request.Id, request.TaskJournalItem, request.RequestedByUserId)).ToList(), ct);
         foreach (var request in requests)
         {
             var reviewer = reviewers.GetValueOrDefault(request.Id);
+            if (!policy.RequiresIndependentReviewer(request))
+            {
+                if (!TaskDeadlinePolicy.HasReassignedReviewer(request, request.TaskJournalItem.AuthorUserId)) continue;
+                reviewer = TaskDeadlinePolicy.AuthorReviewer(request.TaskJournalItem);
+            }
             if (request.ReviewerUserId == reviewer?.Id) continue;
             await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(
                 db, request.RequestedByUserId!.Value, request.TaskJournalItemId, ct);
             if (lease is null) continue;
             var latest = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
                 .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
+                .Include(item => item.CreatedComment)
                 .SingleOrDefaultAsync(item => item.Id == request.Id && item.Status == "pending", ct);
             var currentPolicy = await TaskDeadlinePolicy.ReadAsync(db, ct);
             if (latest is null) continue;
-            reviewer = await currentPolicy.ResolveReviewerAsync(db, latest.TaskJournalItem, ct, latest.RequestedByUserId);
+            if (currentPolicy.RequiresIndependentReviewer(latest))
+                reviewer = await currentPolicy.ResolveReviewerAsync(db, latest.TaskJournalItem, ct, latest.RequestedByUserId);
+            else if (TaskDeadlinePolicy.HasReassignedReviewer(latest, latest.TaskJournalItem.AuthorUserId))
+                reviewer = TaskDeadlinePolicy.AuthorReviewer(latest.TaskJournalItem);
+            else
+                continue;
             if (latest.ReviewerUserId == reviewer?.Id) continue;
             var id = reviewer?.Id;
             var name = reviewer?.Name ?? string.Empty;
@@ -99,9 +113,13 @@ public sealed class TaskDeadlineReviewerDispatchProcessor(
         {
             var request = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
                 .Include(item => item.TaskJournalItem).ThenInclude(task => task.Participants)
+                .Include(item => item.CreatedComment)
                 .SingleOrDefaultAsync(item => item.Id == id && item.ReviewerDispatchPending && item.ReviewerDispatchLeaseToken == token, ct);
             if (request is null) return false;
-            if (string.Equals(request.Status, "pending", StringComparison.OrdinalIgnoreCase) && request.ReviewerUserId is > 0)
+            // A delivery can be claimed before this page is visited by RefreshRoutesAsync.
+            var obsoleteFallback = TaskDeadlinePolicy.HasReassignedReviewer(request, request.TaskJournalItem.AuthorUserId)
+                && !(await TaskDeadlinePolicy.ReadAsync(db, ct)).RequiresIndependentReviewer(request);
+            if (!obsoleteFallback && string.Equals(request.Status, "pending", StringComparison.OrdinalIgnoreCase) && request.ReviewerUserId is > 0)
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(90));

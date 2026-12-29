@@ -2561,6 +2561,9 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeRestrictionMode?: 'all' | 'selected' | null;
+  deadlineChangeRestrictedUserIds?: number[] | null;
+  executorDeadlineRestrictionApplies?: boolean;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
   deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;
@@ -2753,6 +2756,8 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeRestrictionMode?: 'all' | 'selected' | null;
+  deadlineChangeRestrictedUserIds?: number[] | null;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
   deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;

@@ -9,6 +9,10 @@ describe('TaskJournal calendar load: changing duration', () => {
   const heading = 'Календарь задач';
   const base = Date.parse('2026-06-04T05:00:00Z');
   const at = (minute: number) => new Date(base + minute * 60_000).toISOString();
+  const payment = {
+    contractorPaymentEnabled: true, contractorPaymentAmount: 1250, contractorPaymentDueDate: null,
+    contractorPaymentOnResult: true, contractorPaymentResultDelayDays: 0,
+  };
   const mount = async (policy: 'warn' | 'block', offset = 61, restricted = false) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.setSystemTime(new Date('2026-06-04T07:00:00Z'));
@@ -19,7 +23,7 @@ describe('TaskJournal calendar load: changing duration', () => {
       ? { key, value: 'Asia/Novosibirsk' } : null);
     const participant = { role: 'assignee' as const, userId: 9, displayName: 'Второй исполнитель' };
     const tasks = [
-      createTask({ dueAt: at(0), plannedDurationMinutes: 60, isUnderControl: true, participants: [participant] }),
+      createTask({ ...payment, dueAt: at(0), plannedDurationMinutes: 60, isUnderControl: true, participants: [participant] }),
       createTask({ id: 102, dueAt: at(offset), title: 'Не показывать название', isUnderControl: false,
         assigneeUserId: 8, assigneeName: 'Другой сотрудник', participants: [participant] }),
     ];
@@ -75,7 +79,9 @@ describe('TaskJournal calendar load: changing duration', () => {
         'Длительность обновлена, но у исполнителя есть пересечение по времени.', heading));
       expect(dialogMock.confirm).toHaveBeenCalledOnce();
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
-        plannedDurationMinutes: 75, dueAt: at(0), scheduleConfirmationToken: 'preview-token',
+        ...payment, plannedDurationMinutes: 75, dueAt: at(0), expectedDueAt: at(0),
+        calendarChange: { operation: 'resize', calendarView: true, conflictPolicy: 'warn', expectedUpdatedAt: expect.any(String) },
+        scheduleConfirmationToken: 'preview-token',
       }));
       const [, preview] = apiMock.previewTaskSchedule.mock.calls[0];
       expect(preview.scheduleConfirmationToken).toBeUndefined();
@@ -213,8 +219,8 @@ describe('TaskJournal calendar load: changing duration', () => {
     await mount('block', 75);
     click();
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
-      plannedDurationMinutes: 75, dueAt: at(0),
-      calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
+      ...payment, plannedDurationMinutes: 75, dueAt: at(0), expectedDueAt: at(0),
+      calendarChange: { operation: 'resize', calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
     })));
     expect(toastMock.error).not.toHaveBeenCalled();
     expect(dialogMock.confirm).not.toHaveBeenCalled();
@@ -224,7 +230,8 @@ describe('TaskJournal calendar load: changing duration', () => {
     await mount('block', 5);
     click(true);
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
-      plannedDurationMinutes: 45, dueAt: at(0),
+      ...payment, plannedDurationMinutes: 45, dueAt: at(0), expectedDueAt: at(0),
+      calendarChange: { operation: 'resize', calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
     })));
     expect(apiMock.getTaskJournalItems.mock.calls.some(([query]) => query.assigneeUserId || query.assigneeUserIds)).toBe(false);
     expect(apiMock.previewTaskSchedule).not.toHaveBeenCalled();

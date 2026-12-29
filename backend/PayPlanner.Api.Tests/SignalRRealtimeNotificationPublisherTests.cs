@@ -319,6 +319,21 @@ public sealed class SignalRRealtimeNotificationPublisherTests
         Assert.Empty(hubContext.ClientsRecorder.Proxy.LastArguments);
     }
 
+    [Fact]
+    public async Task PublishTaskJournalSettingsChangedAsync_SendsOnlyAnInvalidationWithoutEmployeeData()
+    {
+        var hubContext = new RecordingHubContext();
+        var publisher = new SignalRRealtimeNotificationPublisher(
+            hubContext,
+            NullLogger<SignalRRealtimeNotificationPublisher>.Instance);
+
+        await publisher.PublishTaskJournalSettingsChangedAsync();
+
+        Assert.True(hubContext.ClientsRecorder.AllWasRequested);
+        Assert.Equal(NotificationsHub.TaskJournalSettingsChangedEvent, hubContext.ClientsRecorder.Proxy.LastMethodName);
+        Assert.Empty(hubContext.ClientsRecorder.Proxy.LastArguments);
+    }
+
     private sealed class RecordingHubContext : IHubContext<NotificationsHub>
     {
         public RecordingHubClients ClientsRecorder { get; } = new();

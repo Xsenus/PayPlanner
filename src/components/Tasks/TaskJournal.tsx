@@ -1030,8 +1030,13 @@ function normalizeTaskDuration(value: number | null | undefined) {
   return Math.round(clamped / 15) * 15;
 }
 
+// Existing external events can have off-grid durations and run past the editor limit.
+function storedTaskDuration(value: number | null | undefined) {
+  return Number.isFinite(value ?? NaN) ? Math.max(15, Number(value)) : 60;
+}
+
 function formatDuration(minutes: number | null | undefined) {
-  return formatTotalDuration(normalizeTaskDuration(minutes));
+  return formatTotalDuration(storedTaskDuration(minutes));
 }
 
 function formatTotalDuration(minutes: number) {
@@ -1426,7 +1431,7 @@ function getTaskAuthorName(task: Pick<TaskJournalItem, 'authorName'>) {
 
 function buildTaskTooltipLines(task: TaskJournalItem) {
   const due = new Date(task.dueAt);
-  const duration = normalizeTaskDuration(task.plannedDurationMinutes);
+  const duration = storedTaskDuration(task.plannedDurationMinutes);
   const end = new Date(due.getTime() + duration * 60 * 1000);
   const dueDateLabel = getTaskDateLabel(due);
   const dueTimeLabel = getTaskTimeLabel(due);
@@ -1746,8 +1751,8 @@ function getApprovalSummary(task: TaskJournalItem) {
 }
 
 function isStaleDeadlineRequest(task: TaskJournalItem, request: TaskJournalDeadlineChangeRequest, restricted?: boolean) {
-  return request.status === 'pending' && (restricted || request.requiresIndependentReviewer)
-    && Date.parse(task.dueAt) !== Date.parse(request.currentDueAt);
+  return request.status === 'pending' && ((request.deadlineRestrictionAppliesToRequester ?? restricted) || request.requiresIndependentReviewer)
+    && Date.parse(request.actualDueAt ?? task.dueAt) !== Date.parse(request.currentDueAt);
 }
 
 function getPendingDeadlineChangeRequests(task: TaskJournalItem) {
@@ -1758,7 +1763,7 @@ function getPendingDeadlineChangeRequests(task: TaskJournalItem) {
 function canReviewDeadlineRequest(task: TaskJournalItem, request: TaskJournalDeadlineChangeRequest,
   userId: number | null, isAdminUser: boolean, restricted?: boolean) {
   if (request.status !== 'pending') return false;
-  const independent = restricted || request.requiresIndependentReviewer;
+  const independent = (request.deadlineRestrictionAppliesToRequester ?? restricted) || request.requiresIndependentReviewer;
   if (!independent && isAdminUser) return true;
   return userId !== null && request.reviewerUserId === userId
     && (!independent || (request.requestedByUserId !== userId && !isTaskExecutorForUser(task, userId)));
@@ -2135,6 +2140,10 @@ function isTaskReadOnlyForCurrentUser(
     && task.authorUserId !== currentUserId;
 }
 
+function executorDeadlineRestricted(settings: TaskJournalSettingsDto) {
+  return Boolean(settings.executorDeadlineRestrictionApplies ?? settings.restrictExecutorDeadlineChanges);
+}
+
 function isDirectDeadlineMoveBlocked(
   task: TaskJournalItem,
   userId: number | null,
@@ -2144,7 +2153,7 @@ function isDirectDeadlineMoveBlocked(
   nextIsExecutor?: boolean,
   nextStatus = task.status,
 ) {
-  if (!userId || !settings.restrictExecutorDeadlineChanges) return false;
+  if (!userId || !executorDeadlineRestricted(settings)) return false;
   const wasExecutor = isTaskExecutorForUser(task, userId);
   const willExecute = nextIsExecutor ?? wasExecutor;
   if (!wasExecutor && !willExecute) return false;
@@ -2165,7 +2174,7 @@ function taskDeadlineMoveRestriction(
   const executor = isTaskExecutorForUser(task, userId);
   const readOnly = isTaskReadOnlyForCurrentUser(task, userId, isAdmin, settings, permissions);
   if (!readOnly && !isDirectDeadlineMoveBlocked(task, userId, isAdmin, settings)) return null;
-  if (!executor || (!settings.restrictExecutorDeadlineChanges && task.authorUserId === userId)) {
+  if (!executor || (!executorDeadlineRestricted(settings) && task.authorUserId === userId)) {
     return 'У вас нет права менять срок этой задачи.';
   }
   return settings.allowExecutorDeadlineChangeRequests
@@ -2437,7 +2446,7 @@ function getTaskStartMinute(task: TaskJournalItem) {
 }
 
 function getTaskEndMinute(task: TaskJournalItem) {
-  return getTaskStartMinute(task) + normalizeTaskDuration(task.plannedDurationMinutes);
+  return getTaskStartMinute(task) + storedTaskDuration(task.plannedDurationMinutes);
 }
 
 function getTaskAssigneeNames(task: TaskJournalItem) {
@@ -2445,7 +2454,7 @@ function getTaskAssigneeNames(task: TaskJournalItem) {
   return unique(participantNames.length > 0 ? participantNames : [task.assigneeName || 'Без исполнителя']);
 }
 
-function getTaskAssigneeConflictKeys(task: Pick<TaskJournalItem, 'participants' | 'assigneeUserId' | 'assigneeName'>) {
+function getTaskAssigneeConflictKeys(task: Pick<TaskJournalItem, 'assigneeUserId' | 'assigneeName' | 'participants'>) {
   const keys = new Set<string>();
   if (task.assigneeUserId) {
     keys.add(`user:${task.assigneeUserId}`);
@@ -2463,7 +2472,7 @@ function getTaskAssigneeConflictKeys(task: Pick<TaskJournalItem, 'participants' 
     }
   });
 
-  if (keys.size === 0 && task.assigneeName?.trim()) {
+  if (!task.assigneeUserId && task.assigneeName?.trim()) {
     keys.add(`name:${task.assigneeName.trim().toLowerCase()}`);
   }
 
@@ -2486,7 +2495,7 @@ function getTaskWorkloadAssignees(task: TaskJournalItem, workloadUserIds: Readon
 }
 
 function taskScheduleInterval(task: TaskJournalItem, start = parseInstant(task.dueAt).getTime()) {
-  return { id: task.id, start, end: start + normalizeTaskDuration(task.plannedDurationMinutes) * 60_000 };
+  return { id: task.id, start, end: start + storedTaskDuration(task.plannedDurationMinutes) * 60_000 };
 }
 
 function buildTaskCalendarPeriod(tasks: TaskJournalItem[], days: Date[], timeZoneId: string) {
@@ -2554,8 +2563,12 @@ function buildTaskConflictTaskIds(tasks: TaskJournalItem[]) {
 }
 
 async function findTaskScheduleConflict(task: TaskJournalItem, dueAt: string, calendarView: boolean, signal: AbortSignal) {
-  const taskKeys = getTaskAssigneeConflictKeys(task);
-  const next = taskScheduleInterval(task, parseInstant(dueAt).getTime());
+  return findScheduleConflict(taskScheduleInterval(task, parseInstant(dueAt).getTime()), getTaskAssigneeConflictKeys(task), calendarView, signal);
+}
+
+async function findScheduleConflict(
+  next: ReturnType<typeof taskScheduleInterval>, taskKeys: string[], calendarView: boolean, signal: AbortSignal,
+) {
   // The journal can be filtered by case, employee or period. Read the allowed
   // slots independently, including starts before midnight and the week boundary.
   const tasks = await loadTaskWeekSchedule({
@@ -2569,7 +2582,7 @@ async function findTaskScheduleConflict(task: TaskJournalItem, dueAt: string, ca
   // overlap, then the closest start if multiple tasks are already in progress.
   let nearest: { task: TaskJournalItem; overlap: number; distance: number } | null = null;
   for (const candidate of tasks) {
-    if (candidate.id === task.id || !isTaskJournalActive(candidate.status)) continue;
+    if (candidate.id === next.id || !isTaskJournalActive(candidate.status)) continue;
     if (!getTaskAssigneeConflictKeys(candidate).some((key) => taskKeys.includes(key))) continue;
     const slot = taskScheduleInterval(candidate);
     if (!intervalsOverlap(next.start, next.end, slot.start, slot.end)) continue;
@@ -3169,6 +3182,7 @@ export function TaskJournal({
   const taskListRequestRef = useRef<AbortController | null>(null);
   const taskListReadCompletionRef = useRef<Promise<void> | null>(null);
   const taskMetadataRequestRef = useRef(0);
+  const taskSettingsReadRef = useRef<Promise<TaskJournalSettingsDto> | null>(null);
   const taskListLoadedRef = useRef(false);
   const taskReadCalendarScopeRef = useRef(shouldUseCalendarVisibility);
   useLayoutEffect(() => {
@@ -3805,6 +3819,16 @@ export function TaskJournal({
   }, false);
   const assignees = offlineCalendarSnapshot ? EMPTY_TASK_ASSIGNEES : assigneeSnapshot.value;
 
+  const readTaskSettings = useCallback(async () => {
+    const read = apiService.getTaskJournalSettings();
+    taskSettingsReadRef.current = read;
+    try {
+      return await read;
+    } finally {
+      if (taskSettingsReadRef.current === read) taskSettingsReadRef.current = null;
+    }
+  }, []);
+
   // Загружает редко меняющиеся справочники и настройки отдельно от списка задач,
   // чтобы создание или редактирование задачи не повторяло эти запросы.
   const refreshTaskMetadata = useCallback(async () => {
@@ -3816,7 +3840,7 @@ export function TaskJournal({
     automationCandidatesRequestKeyRef.current = null;
     automationSummaryRequestKeyRef.current = null;
     try {
-      const settingsPromise = apiService.getTaskJournalSettings().then((settingsResponse) => {
+      const settingsPromise = readTaskSettings().then((settingsResponse) => {
         if (isCurrent()) {
           setTaskSettings({
             ...settingsResponse,
@@ -3855,12 +3879,53 @@ export function TaskJournal({
     } catch {
       if (isCurrent()) toast.error('Не удалось загрузить настройки журнала задач.', 'Журнал задач');
     }
-  }, [currentUserId, toast]);
+  }, [currentUserId, readTaskSettings, toast]);
 
   useEffect(() => {
     void refreshTaskMetadata();
     return () => { taskMetadataRequestRef.current += 1; };
   }, [refreshTaskMetadata]);
+
+  useEffect(() => {
+    if (!currentUserId) return;
+    let revision = 0;
+    let timer: number | null = null;
+    const refresh = async (request: number) => {
+      const metadata = taskMetadataRequestRef.current;
+      const current = () => request === revision && metadata === taskMetadataRequestRef.current;
+      // API объединяет параллельные GET. Дождёмся старого ответа, чтобы запросить настройки заново.
+      await taskSettingsReadRef.current?.catch(() => undefined);
+      if (!current()) return;
+      try {
+        const fresh = await readTaskSettings();
+        if (!current()) return;
+        // Обновляем ограничения редактирования и переноса, сохраняя открытую карточку с черновиком.
+        setTaskSettings(previous => ({
+          ...previous,
+          restrictExecutorEditing: fresh.restrictExecutorEditing ?? previous.restrictExecutorEditing,
+          restrictExecutorDeadlineChanges: fresh.restrictExecutorDeadlineChanges,
+          executorDeadlineRestrictionApplies: fresh.executorDeadlineRestrictionApplies,
+          allowExecutorDeadlineChangeRequests: fresh.allowExecutorDeadlineChangeRequests,
+          canDirectlyMoveSelfAssignedDeadline: fresh.canDirectlyMoveSelfAssignedDeadline,
+          canDirectlyMoveOtherAuthorDeadline: fresh.canDirectlyMoveOtherAuthorDeadline,
+        }));
+      } catch {
+        if (current()) toast.error('Не удалось обновить правила переноса срока. Обновите журнал перед переносом.', 'Журнал задач');
+      }
+    };
+    const onSettingsChange = (event: Event) => {
+      if (!(event instanceof CustomEvent) || event.detail?.settingsChanged !== true) return;
+      const request = ++revision;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = null; void refresh(request); }, REALTIME_TASK_REFRESH_DEBOUNCE_MS);
+    };
+    window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, onSettingsChange);
+    return () => {
+      revision += 1;
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, onSettingsChange);
+    };
+  }, [currentUserId, readTaskSettings, toast]);
 
   // В режиме списка читает только текущую страницу и компактную сводку параллельно.
   // Календарь и доска сохраняют полную выборку, поскольку им нужны все события периода.
@@ -4768,7 +4833,8 @@ export function TaskJournal({
     calendarResponsibleUserId, calendarAnchorDate, effectiveTaskJournalTimeZoneId, caseFilter, periodMode, viewMode,
   ]));
   const { begin: beginCalendarMove, kind: movingTaskKey, scope: calendarMoveScope } = useDocumentDeliveryOwner(JSON.stringify([
-    caseCalendarScope, permissions.tasks, taskSettingsReady, taskSettings.restrictExecutorDeadlineChanges,
+    caseCalendarScope, permissions.tasks, taskSettingsReady, taskSettings.restrictExecutorEditing,
+    taskSettings.restrictExecutorDeadlineChanges, taskSettings.executorDeadlineRestrictionApplies,
     taskSettings.canDirectlyMoveSelfAssignedDeadline, taskSettings.canDirectlyMoveOtherAuthorDeadline,
     taskSettings.allowExecutorDeadlineChangeRequests, calendarConflictPolicy, shouldUseCalendarVisibility,
     Boolean(offlineCalendarSnapshot), listFilterKey, routeTaskId,
@@ -5238,8 +5304,13 @@ export function TaskJournal({
 
   useEffect(() => {
     if (deadlineChangeDecisionPrompt) {
+      // Routed cards load their own request history. The previous page can contain a stale reviewer.
+      if (isRouteTaskPage) return;
       const latestTask = tasks.find((task) => task.id === deadlineChangeDecisionPrompt.task.id);
-      const latestRequest = latestTask?.activeDeadlineChangeRequests?.find((item) => item.id === deadlineChangeDecisionPrompt.request.id);
+      // A card reads requests separately after opening. Only a refreshed list can supersede that snapshot.
+      const latestRequest = latestTask === deadlineChangeDecisionPrompt.task
+        ? deadlineChangeDecisionPrompt.request
+        : latestTask?.activeDeadlineChangeRequests?.find((item) => item.id === deadlineChangeDecisionPrompt.request.id);
       // A routed card can be outside the current page. Only invalidate it on a confirmed change.
       if (!isApprovalsMode && (!latestTask || (!latestRequest && !deadlineChangeDecisionPrompt.task.activeDeadlineChangeRequests?.length))) return;
       if (!latestTask || !latestRequest || !canReviewDeadlineRequest(latestTask, latestRequest, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges)) {
@@ -5247,7 +5318,11 @@ export function TaskJournal({
         setDeadlineChangeDecisionDueAt('');
         setDeadlineChangeDecisionComment('');
         setDeadlineChangeDecisionError(null);
-      } else if (latestTask.dueAt !== deadlineChangeDecisionPrompt.task.dueAt) {
+      } else if (latestTask.dueAt !== deadlineChangeDecisionPrompt.task.dueAt
+        || latestRequest.currentDueAt !== deadlineChangeDecisionPrompt.request.currentDueAt
+        || latestRequest.actualDueAt !== deadlineChangeDecisionPrompt.request.actualDueAt
+        || latestRequest.requiresIndependentReviewer !== deadlineChangeDecisionPrompt.request.requiresIndependentReviewer
+        || latestRequest.deadlineRestrictionAppliesToRequester !== deadlineChangeDecisionPrompt.request.deadlineRestrictionAppliesToRequester) {
         setDeadlineChangeDecisionPrompt({ task: latestTask, request: latestRequest });
       }
       return;
@@ -5270,6 +5345,7 @@ export function TaskJournal({
     isAdminUser,
     taskSettings.restrictExecutorDeadlineChanges,
     isApprovalsMode,
+    isRouteTaskPage,
     modal,
     pendingDeadlineChangeDecision,
     approvalDecisionPrompt,
@@ -5957,7 +6033,7 @@ export function TaskJournal({
     }
   };
 
-  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials): Promise<boolean> => {
+  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem): Promise<boolean> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -6041,15 +6117,13 @@ export function TaskJournal({
         : null,
     };
 
-    // Both card layouts submit here. Keep ordinary non-schedule edits independent
-    // of the calendar preference, including edits to completed tasks.
-    const original = modal?.task?.id === taskId ? modal?.task : undefined;
+    // Обе карточки передают версию, по которой открыли форму, до фоновых обновлений учёта.
     const executors = getTaskAssigneeConflictKeys(normalized);
     const changedSchedule = original
       ? original.dueAt !== normalized.dueAt || normalizeTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
         || getTaskAssigneeConflictKeys(original).sort().join('\n') !== executors.sort().join('\n')
       : !taskId && executors.length > 0;
-    if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView)) {
+    if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView || shouldUseCalendarVisibility)) {
       normalized.calendarChange = {
         conflictPolicy: calendarConflictPolicy,
         calendarView: shouldUseCalendarVisibility,
@@ -6345,6 +6419,10 @@ export function TaskJournal({
 
     const { task, request } = deadlineChangeDecisionPrompt;
     const comment = deadlineChangeDecisionComment.trim();
+    if (isStaleDeadlineRequest(task, request, taskSettings.restrictExecutorDeadlineChanges)) {
+      setDeadlineChangeDecisionError('Срок уже изменился. Отклоните прежний запрос.');
+      return;
+    }
     if (!deadlineChangeDecisionDueAt) {
       setDeadlineChangeDecisionError('Укажите дату и время нового срока.');
       return;
@@ -6670,10 +6748,24 @@ export function TaskJournal({
     }
   };
 
-  const calendarChange = (task: TaskJournalItem) => ({
-    conflictPolicy: calendarConflictPolicy,
-    calendarView: shouldUseCalendarVisibility,
-    expectedUpdatedAt: task.updatedAt,
+  const calendarPayload = (
+    task: TaskJournalItem,
+    change: { operation: 'move'; dueAt: string } | { operation: 'resize'; plannedDurationMinutes: number },
+  ) => taskToPayload(task, {
+    ...originalSchedule(task),
+    ...(change.operation === 'move' ? { dueAt: change.dueAt } : { plannedDurationMinutes: change.plannedDurationMinutes }),
+    // Поля оплаты сохраняются при переносе и изменении длительности, но не попадают в дубликат задачи.
+    contractorPaymentEnabled: task.contractorPaymentEnabled,
+    contractorPaymentAmount: task.contractorPaymentAmount,
+    contractorPaymentDueDate: task.contractorPaymentDueDate,
+    contractorPaymentOnResult: task.contractorPaymentOnResult,
+    contractorPaymentResultDelayDays: task.contractorPaymentResultDelayDays,
+    calendarChange: {
+      operation: change.operation,
+      conflictPolicy: calendarConflictPolicy,
+      calendarView: shouldUseCalendarVisibility,
+      expectedUpdatedAt: task.updatedAt ?? null,
+    },
   });
 
   async function persistSchedule(
@@ -6741,7 +6833,7 @@ export function TaskJournal({
       return;
     }
 
-    const payload = taskToPayload(task, { ...originalSchedule(task), calendarChange: calendarChange(task), dueAt });
+    const payload = calendarPayload(task, { operation: 'move', dueAt });
     const move = beginCalendarMove(String(task.id));
     if (!move) return;
     const controller = new AbortController();
@@ -6813,7 +6905,7 @@ export function TaskJournal({
       return;
     }
 
-    const currentDuration = normalizeTaskDuration(task.plannedDurationMinutes);
+    const currentDuration = storedTaskDuration(task.plannedDurationMinutes);
     const nextDuration = normalizeTaskDuration(currentDuration + deltaMinutes);
     if (nextDuration === currentDuration) return;
     const revision = permissionSnapshotRef.current.revision;
@@ -6846,7 +6938,7 @@ export function TaskJournal({
         return;
       }
 
-      const payload = taskToPayload(task, { ...originalSchedule(task), calendarChange: calendarChange(task), plannedDurationMinutes: nextDuration });
+      const payload = calendarPayload(task, { operation: 'resize', plannedDurationMinutes: nextDuration });
       const updated = await persistSchedule(task.id, payload, () => isCurrent() && !read.signal.aborted, 'resize',
         conflict ? { signal: read.signal, visibleTitle } : undefined);
       if (!updated || !isCurrent() || read.signal.aborted) return;
@@ -7141,6 +7233,7 @@ export function TaskJournal({
             openChatInitially={openRouteTaskChat}
             initialChatMessageId={openRouteTaskChat ? routeTaskChatMessageId : undefined}
             calendarView={shouldUseCalendarVisibility}
+            calendarConflictPolicy={calendarConflictPolicy}
             assignees={assignees}
             assigneesAllowed={canReadTaskAssignees}
             assigneesLoading={assigneeSnapshot.loading}
@@ -7175,8 +7268,16 @@ export function TaskJournal({
             onResultSave={handleResultSave}
             onCompleteWithoutApproval={completeCardWithoutApproval}
             onApprovalDecision={handleApprovalDecision}
-            onReviewDeadlineChange={(task, request) => {
-              openDeadlineChangeDecisionPrompt(task, request);
+            onReviewDeadlineChange={openDeadlineChangeDecisionPrompt}
+            onDeadlineRequestsLoaded={(id, requests) => {
+              if (!deadlineChangeDecisionPrompt || deadlineChangeDecisionSaving || deadlineChangeDecisionPrompt.task.id !== id) return;
+              const { task, request } = deadlineChangeDecisionPrompt;
+              const fresh = requests.find(item => item.id === request.id);
+              if (!fresh || !canReviewDeadlineRequest(task, fresh, currentUserId, isAdminUser, taskSettings.restrictExecutorDeadlineChanges)) {
+                resetDeadlineChangeDecisionPrompt();
+              } else {
+                setDeadlineChangeDecisionPrompt({ task, request: fresh });
+              }
             }}
             onReviewApproval={(task, participant) => {
               openApprovalDecisionPrompt(task, participant);
@@ -7926,6 +8027,8 @@ export function TaskJournal({
             key={JSON.stringify([bulkDraftScope, selectedTasksForBulk.map(task => [task.id, task.updatedAt])])}
             currentUserId={currentUserId}
             taskSettings={taskSettings}
+            deadlinePolicyReady={taskSettingsReady}
+            onRetryDeadlinePolicy={taskSettingsLoadError ? () => void refreshTaskMetadata() : undefined}
             selectedTasks={selectedTasksForBulk}
             canChangeAuthor={isAdminUser}
             authorsReady={canReadTaskAssignees && !assigneeSnapshot.loading && !assigneeSnapshot.error}
@@ -8216,6 +8319,7 @@ export function TaskJournal({
           presentation="modal"
           state={modal}
           calendarView={shouldUseCalendarVisibility}
+          calendarConflictPolicy={calendarConflictPolicy}
           assignees={assignees}
           assigneesAllowed={canReadTaskAssignees}
           assigneesLoading={assigneeSnapshot.loading}
@@ -8825,7 +8929,7 @@ function TaskDeadlineChangeDecisionPrompt({
           </div>
           <div>
             <div className="text-xs font-semibold uppercase text-slate-400">Текущий срок</div>
-            <div className="mt-1 font-medium">{formatDateTime(task.dueAt)}</div>
+            <div className="mt-1 font-medium">{formatDateTime(request.actualDueAt ?? task.dueAt)}</div>
           </div>
           <div>
             <div className="text-xs font-semibold uppercase text-slate-400">Запрошенный исполнителем срок</div>
@@ -9436,6 +9540,8 @@ function TaskBulkActionsPanel({
   selectedTasks,
   currentUserId,
   taskSettings,
+  deadlinePolicyReady,
+  onRetryDeadlinePolicy,
   canChangeAuthor,
   authorsReady,
   canViewCases,
@@ -9454,6 +9560,8 @@ function TaskBulkActionsPanel({
   selectedTasks: TaskJournalItem[];
   currentUserId: number | null;
   taskSettings: TaskJournalSettingsDto;
+  deadlinePolicyReady: boolean;
+  onRetryDeadlinePolicy?: () => void;
   canChangeAuthor: boolean;
   authorsReady: boolean;
   canViewCases: boolean;
@@ -9483,7 +9591,7 @@ function TaskBulkActionsPanel({
   const author = canChangeAuthor && authorsReady ? assignees.find(user => String(user.id) === authorId) : undefined;
   const executor = assignees.find(user => String(user.id) === assigneeUserId);
   const nextDueAt = dueAt ? fromLocalInputValue(dueAt) : null;
-  const blockedMoves = nextDueAt && taskSettings.restrictExecutorDeadlineChanges
+  const blockedMoves = deadlinePolicyReady && nextDueAt && executorDeadlineRestricted(taskSettings)
     ? selectedTasks.filter(task => parseInstant(task.dueAt).getTime() !== parseInstant(nextDueAt).getTime()
       && isDirectDeadlineMoveBlocked(task, currentUserId, canChangeAuthor, taskSettings,
         author?.id ?? task.authorUserId, executor ? executor.id === currentUserId : undefined, status || task.status)).length
@@ -9508,7 +9616,8 @@ function TaskBulkActionsPanel({
     && selectedTasks.every(task => !task.clientId && !task.legalEntityId);
   const caseChoice = caseId || (firstBinding ? 'none' : '');
   const clientOnly = caseChoice === 'none' && !needsCase;
-  const incomplete = searchPending || Boolean(authorId && !author) || Boolean(assigneeUserId && !executor)
+  const incomplete = Boolean(dueAt && !deadlinePolicyReady)
+    || searchPending || Boolean(authorId && !author) || Boolean(assigneeUserId && !executor)
     || Boolean(counterparty && (!client || (!clientOnly && !selectedCase) || (needsBilling && !classification)));
   const owner = useDocumentDeliveryOwner(JSON.stringify([
     author?.id, counterparty, client?.label, selectedCase?.id, clientOnly, classification, incomplete,
@@ -9621,6 +9730,21 @@ function TaskBulkActionsPanel({
           )}
         </div>
       )}
+      {!deadlinePolicyReady && (
+        <div role={onRetryDeadlinePolicy ? 'alert' : 'status'} className="mb-2 text-sm text-amber-900">
+          {onRetryDeadlinePolicy ? (
+            <>
+              Не удалось загрузить правила переноса срока.{' '}
+              <button type="button" className="font-semibold underline" disabled={busy}
+                onClick={onRetryDeadlinePolicy}>Повторить загрузку</button>
+            </>
+          ) : 'Загружаем правила переноса срока…'}
+          {dueAt && (
+            <button type="button" className="ml-2 font-semibold underline" disabled={busy}
+              onClick={() => setDueAt('')}>Оставить прежние сроки</button>
+          )}
+        </div>
+      )}
       {blockedMoves > 0 && (
         <div role="status" className="mb-2 text-sm text-amber-900">
           Срок нельзя изменить напрямую у задач: {blockedMoves}. Проверьте исполнителя и постановщика.
@@ -9690,10 +9814,10 @@ function TaskBulkActionsPanel({
             <SystemDateInput
               type="datetime-local"
               value={dueAt}
-              disabled={busy}
+              disabled={busy || !deadlinePolicyReady}
               commitOnBlur
               applyLabel="Выбрать срок"
-              onChange={(event) => setDueAt(event.target.value)}
+              onChange={(event) => { if (deadlinePolicyReady) setDueAt(event.target.value); }}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить срок"
             />
@@ -11148,7 +11272,8 @@ function TaskTimelineCalendar({
                         const tone = getTimelineTaskTone(task, currentUserId, assigneeFilter, colorMode, completedTaskCalendarAction);
                         const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const moveRestriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
-                        const canDrag = movingTaskId === null && deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
+                        const canMove = deadlinePolicyReady && !readOnly && !moveRestriction && isTaskJournalActive(task.status);
+                        const canDrag = movingTaskId === null && canMove;
                         const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                         const isAwaitingApproval = isTaskAwaitingApproval(task);
                         const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
@@ -11158,7 +11283,7 @@ function TaskTimelineCalendar({
                           && (taskSettings.approvalQuickActionMode === 'separateButton'
                             || !reviewableApprovalParticipant);
                         const start = new Date(task.dueAt);
-                        const end = new Date(start.getTime() + normalizeTaskDuration(task.plannedDurationMinutes) * 60 * 1000);
+                        const end = new Date(start.getTime() + storedTaskDuration(task.plannedDurationMinutes) * 60 * 1000);
                         const width = `calc(${100 / laneCount}% - ${TIMELINE_TASK_LANE_GAP}px)`;
                         const left = `calc(${(lane * 100) / laneCount}% + ${TIMELINE_TASK_LANE_GAP / 2}px)`;
                         const isCompactTask = height < 52;
@@ -11194,8 +11319,8 @@ function TaskTimelineCalendar({
                                   <span className="mt-0.5 block truncate opacity-90">{getTaskAssigneeNames(task).join(', ')}</span>
                                 ) : null}
                               </button>
-                              {canDrag && (task.clientId || task.legalEntityId) ? (
-                                <button type="button" onClick={() => onOpenMove(task)} title="Перенести задачу"
+                              {canMove && (task.clientId || task.legalEntityId) ? (
+                                <button type="button" disabled={movingTaskId !== null} onClick={() => onOpenMove(task)} title="Перенести задачу"
                                   aria-label={`Перенести задачу «${task.title}»`}
                                   className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/20 text-white hover:bg-white/30">
                                   <CalendarClock className="h-3.5 w-3.5" />
@@ -11876,7 +12001,7 @@ export function TaskDaySchedulePanel({
     : conflictSource.filter((task) =>
       task.id !== currentTaskId &&
       intervalsOverlap(selectedStartMinute, selectedEndMinute, getTaskStartMinute(task), getTaskEndMinute(task)));
-  const visibleScheduleLoadMinutes = activeVisibleScheduleTasks.reduce((sum, task) => sum + normalizeTaskDuration(task.plannedDurationMinutes), 0);
+  const visibleScheduleLoadMinutes = activeVisibleScheduleTasks.reduce((sum, task) => sum + storedTaskDuration(task.plannedDurationMinutes), 0);
 
   if (!selectedDate) {
     return (
@@ -11922,7 +12047,7 @@ export function TaskDaySchedulePanel({
         <div className="mt-4 max-h-64 space-y-2 overflow-y-auto pr-1">
           {visibleScheduleTasks.map((task) => {
             const start = new Date(task.dueAt);
-            const duration = normalizeTaskDuration(task.plannedDurationMinutes);
+            const duration = storedTaskDuration(task.plannedDurationMinutes);
             const isCurrent = task.id === currentTaskId;
             const sameAssignee = taskMatchesAssignee(task, assigneeUserId, assigneeName);
             const isConflict = conflicts.some((item) => item.id === task.id);
@@ -11979,6 +12104,73 @@ function parseWeekScheduleInput(value: string, timeZoneId: string) {
   const instant = parseInstant(fromTimeZoneDateTimeInput(value, timeZoneId));
   // A local time skipped by the spring clock change has no matching instant.
   return toTimeZoneDateTimeInput(instant, timeZoneId) === value ? instant : null;
+}
+
+function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: boolean, calendarView: boolean, policy: TaskCalendarConflictPolicy) {
+  const keys = JSON.stringify([...assignees].sort());
+  const start = parseLocalInputDate(form.dueAt)?.getTime() ?? NaN;
+  const duration = normalizeTaskDuration(form.plannedDurationMinutes);
+  const { confirm } = useDialog();
+  const toast = useToast();
+  const [message, setMessage] = useState('');
+  const active = useRef<(() => Promise<string>) | null>(null);
+
+  useEffect(() => {
+    setMessage('');
+    if (!enabled || !Number.isFinite(start) || keys === '[]') return undefined;
+    const controller = new AbortController();
+    const next = { id: 0, start, end: start + duration * 60_000 };
+    let pending: Promise<string> | undefined;
+    // A fast save starts the same lookup immediately, even before the timer fires.
+    const check = () => {
+      pending ??= findScheduleConflict(next, JSON.parse(keys) as string[], calendarView, controller.signal)
+        .then((conflict) => conflict ? 'У исполнителя уже есть задача на это время.' : '')
+        .catch(() => 'Не удалось проверить занятость.')
+        .then((text) => {
+          if (!controller.signal.aborted) setMessage(text);
+          // Повторное создание в режиме запрета должно заново проверить тот же интервал.
+          if (text && policy === 'block') pending = undefined;
+          return text;
+        });
+      return pending;
+    };
+    const timer = window.setTimeout(check, 350);
+    active.current = () => {
+      window.clearTimeout(timer);
+      return check();
+    };
+    return () => {
+      active.current = null;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [start, duration, keys, calendarView, enabled, policy]);
+
+  const confirmSchedule = async (isDraftCurrent: () => boolean) => {
+    const check = active.current;
+    if (!check) return true;
+    const canContinue = () => {
+      if (active.current !== check) return false;
+      if (isDraftCurrent()) return true;
+      toast.info('Во время проверки занятости черновик изменился. Проверьте правки и нажмите «Создать задачу» ещё раз.', 'Журнал задач');
+      return false;
+    };
+    const description = await check();
+    if (!canContinue()) return false;
+    if (!description) return true;
+    if (policy === 'block') {
+      toast.error(description + ' Выберите другое время или повторите проверку.', 'Журнал задач');
+      return false;
+    }
+    const accepted = await confirm({
+      title: 'Создать задачу на выбранное время?',
+      description,
+      confirmLabel: 'Создать всё равно',
+      cancelLabel: 'Вернуться к расписанию',
+    });
+    return accepted && canContinue();
+  };
+  return { message, confirmSchedule };
 }
 
 function TaskWeekScheduleDialog({
@@ -12180,7 +12372,7 @@ function TaskWeekScheduleDialog({
         <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">Показаны доступные вам активные задачи всех выбранных исполнителей, независимо от фильтров журнала.</p>
         {conflicts.length > 0 ? (
           <div role="alert" className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm font-medium text-rose-800">
-            Выберите свободный слот: задача пересекается с «{conflicts[0].title}» ({formatTimeRange(parseInstant(conflicts[0].dueAt), normalizeTaskDuration(conflicts[0].plannedDurationMinutes))}).
+            Выберите свободный слот: задача пересекается с «{conflicts[0].title}» ({formatTimeRange(parseInstant(conflicts[0].dueAt), storedTaskDuration(conflicts[0].plannedDurationMinutes))}).
           </div>
         ) : null}
 
@@ -12224,7 +12416,7 @@ function TaskWeekScheduleDialog({
                     {getTimelineHourLabels().slice(0, -1).map((hour, index) => <div key={hour} className="pointer-events-none absolute left-0 right-0 border-t border-slate-200" style={{ top: index * TIMELINE_HOUR_HEIGHT }} />)}
                     {dayTasks.map((task) => {
                       const start = getTaskStartMinute(task);
-                      const duration = normalizeTaskDuration(task.plannedDurationMinutes);
+                      const duration = storedTaskDuration(task.plannedDurationMinutes);
                       return (
                         <div key={task.id} className="absolute left-1 right-1 overflow-hidden rounded-md border border-slate-300 bg-slate-100 px-1.5 py-1 text-[11px] text-slate-700 shadow-sm" style={{ top: Math.max(0, (start - TIMELINE_START_MINUTE) * TIMELINE_MINUTE_HEIGHT), height: Math.max(28, duration * TIMELINE_MINUTE_HEIGHT) }} title={`${task.title} · ${formatTimeRange(parseInstant(task.dueAt), duration)}`}>
                           <div className="truncate font-semibold">{task.title}</div><div className="truncate">{formatTimeRange(parseInstant(task.dueAt), duration)}</div>
@@ -12663,6 +12855,7 @@ type TaskModalProps = {
   initialChatMessageId?: number;
   chrome?: TaskCardChrome;
   calendarView?: boolean;
+  calendarConflictPolicy: TaskCalendarConflictPolicy;
   externalUploadStatusRevision?: number;
   state: ModalState;
   assignees: TaskJournalAssignee[];
@@ -12690,7 +12883,7 @@ type TaskModalProps = {
   canSendFilesToYandexDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
-  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials) => Promise<boolean>;
+  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem) => Promise<boolean>;
   onTaskUpdated: (task: TaskJournalItem, recoveredApproval?: boolean) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -12706,6 +12899,7 @@ type TaskModalProps = {
     revisionDueAt?: string | null,
   ) => Promise<ApprovalDecisionOutcome>;
   onReviewDeadlineChange: (task: TaskJournalItem, request: TaskJournalDeadlineChangeRequest) => void;
+  onDeadlineRequestsLoaded?: (id: number, items: TaskJournalDeadlineChangeRequest[]) => void;
   onReviewApproval: (task: TaskJournalItem, participant: TaskJournalParticipant) => void;
   onDelete: (task: TaskJournalItem) => boolean | Promise<boolean>;
   onDuplicate: (task: TaskJournalItem) => boolean | Promise<boolean>;
@@ -12795,7 +12989,10 @@ function useTaskCardComments(context: string) {
     beginComment: begin, commentSaving: busy, captureCommentOwner: capture };
 }
 
-function useTaskDeadlineRequests(taskId: number | null, context: string) {
+function useTaskDeadlineRequests(taskId: number | null, context: string,
+  onLoaded?: (id: number, items: TaskJournalDeadlineChangeRequest[]) => void) {
+  const notify = useRef(onLoaded);
+  useLayoutEffect(() => { notify.current = onLoaded; }, [onLoaded]);
   const { capture, scope } = useDocumentDeliveryOwner(JSON.stringify([taskId, context]));
   const revision = useRef(0);
   const [list, setList] = useState<{
@@ -12817,6 +13014,7 @@ function useTaskDeadlineRequests(taskId: number | null, context: string) {
     try {
       const rows = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
       if (!isCurrent()) return;
+      notify.current?.(taskId, rows);
       // POST returns the system comment. Only the list supplies the request ID and reviewer.
       const missing = receipt !== null && !rows.some(row =>
         row.taskJournalItemId === taskId && row.createdCommentId === receipt);
@@ -12833,6 +13031,21 @@ function useTaskDeadlineRequests(taskId: number | null, context: string) {
 
   useEffect(() => { void load(); }, [load]);
   const current = list.scope === scope ? list : null;
+  const receipt = current?.receipt;
+  useEffect(() => {
+    if (!taskId) return;
+    let timer: number | undefined;
+    const refresh = (event: Event) => {
+      if (!(event instanceof CustomEvent) || event.detail?.settingsChanged !== true) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void load(receipt); }, REALTIME_TASK_REFRESH_DEBOUNCE_MS);
+    };
+    window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, refresh);
+    return () => {
+      window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, refresh);
+      window.clearTimeout(timer);
+    };
+  }, [taskId, load, receipt]);
   return {
     rows: current?.rows ?? [],
     loading: current?.loading ?? false,
@@ -12851,6 +13064,7 @@ function TaskModal({
   initialChatMessageId,
   chrome = 'legacy',
   calendarView = false,
+  calendarConflictPolicy,
   externalUploadStatusRevision = 0,
   state,
   assignees,
@@ -12886,6 +13100,7 @@ function TaskModal({
   onResultSave,
   onCompleteWithoutApproval,
   onApprovalDecision,
+  onDeadlineRequestsLoaded,
   onReviewDeadlineChange,
   onReviewApproval,
   onDelete,
@@ -12898,6 +13113,7 @@ function TaskModal({
   const taskId = state?.task?.id ?? null;
   // A billing refresh may advance task.updatedAt without replacing the result displayed in this editor.
   const [shownApprovalTask] = useState(() => state?.approvalSource ?? state?.task);
+  const [originalScheduleTask] = useState(() => state?.task);
   const [approvalConflict, setApprovalConflict] = useState(false);
   const lastViewedAssignment = useRef<string | null>(null);
   useEffect(() => {
@@ -13044,7 +13260,7 @@ function TaskModal({
   const [taskSaving, setTaskSaving] = useState(false);
   const firstCommentLocked = !taskId && (taskSaving || approvalResultPromptSaving);
   const taskSavingRef = useRef(false);
-  const deadlineList = useTaskDeadlineRequests(taskId, JSON.stringify([wizardReferenceScope, currentUserId]));
+  const deadlineList = useTaskDeadlineRequests(taskId, JSON.stringify([wizardReferenceScope, currentUserId]), onDeadlineRequestsLoaded);
   const { rows: deadlineChangeRequests, loading: deadlineChangeRequestsLoading } = deadlineList;
   const [changeComment, setChangeComment] = useState('');
   const [deadlineRequestDueAt, setDeadlineRequestDueAt] = useState('');
@@ -13198,18 +13414,27 @@ function TaskModal({
     requestCardCancellationReason(`Задача «${title}» останется в журнале. Причина сохранится в истории задачи.`);
   const isLockedViewWithEditAccess = Boolean(isReadOnly && canSwitchToEdit);
   const isPersistedDeadlineExecutor = Boolean(state?.task && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
-  const directDeadlineBlocked = Boolean(state?.task && currentUserId && isDirectDeadlineMoveBlocked(
-    state.task, currentUserId, isAdminUser, taskSettings, form.authorUserId,
-    form.assigneeUserId === currentUserId || form.participants?.some((participant) =>
+  const deadlineBlockedFor = (draft: TaskForm) => Boolean(state?.task && currentUserId && isDirectDeadlineMoveBlocked(
+    state.task, currentUserId, isAdminUser, taskSettings, draft.authorUserId,
+    draft.assigneeUserId === currentUserId || draft.participants?.some((participant) =>
       participant.role === 'assignee' && participant.userId === currentUserId) === true,
-    form.status,
+    draft.status,
   ));
+  const directDeadlineBlocked = deadlineBlockedFor(form);
+  const baselineDueAt = state?.task ? toLocalInputValue(state.task.dueAt) : '';
+  const hasBlockedDraftDeadline = (draft: TaskForm) =>
+    !isReadOnly && draft.dueAt !== baselineDueAt && deadlineBlockedFor(draft);
+  const deadlineResetMessage = 'Срок больше нельзя изменить напрямую. Верните исходный срок, чтобы сохранить остальные правки.';
   const otherAuthorDeadline = Boolean(state?.task && isAdminUser && isPersistedDeadlineExecutor
     && state.task.authorUserId && state.task.authorUserId > 0 && currentUserId !== state.task.authorUserId
-    && taskSettings.restrictExecutorDeadlineChanges && taskSettings.canDirectlyMoveOtherAuthorDeadline);
+    && executorDeadlineRestricted(taskSettings) && taskSettings.canDirectlyMoveOtherAuthorDeadline);
   const deadlineTaskIsActive = Boolean(state?.task && isTaskJournalActive(state.task.status)
     && (!otherAuthorDeadline || isTaskJournalActive(form.status)));
   const blocksClosingWithMovedDeadline = (next: TaskForm) => {
+    if (hasBlockedDraftDeadline(next) && (!otherAuthorDeadline || isTaskJournalActive(next.status))) {
+      toast.error(deadlineResetMessage, 'Журнал задач');
+      return true;
+    }
     if (!otherAuthorDeadline || isTaskJournalActive(next.status) || !state?.task
       || (next.dueAt === toLocalInputValue(state.task.dueAt)
         && normalizeTaskDuration(next.plannedDurationMinutes) === normalizeTaskDuration(state.task.plannedDurationMinutes))) return false;
@@ -13221,13 +13446,20 @@ function TaskModal({
     && !deadlineList.error
     && !deadlineChangeRequests.some((request) => request.status === 'pending')
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
-    && (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state.task.authorUserId !== currentUserId)));
+    && (executorDeadlineRestricted(taskSettings) || (isReadOnly && state.task.authorUserId !== currentUserId)));
   const deadlineRequestOwner = useDocumentDeliveryOwner(JSON.stringify([
     wizardReferenceScope, currentUserId, taskId, state?.task?.status, state?.task?.dueAt, isAdminUser, canSwitchToEdit, canRequestDeadlineChange,
   ]));
   const deadlineRequestSaving = deadlineRequestOwner.busy;
   useEffect(() => setDeadlineRequestDialogScope(null), [deadlineRequestOwner.scope]);
-  const deadlineRestrictionHint = otherAuthorDeadline && !deadlineTaskIsActive ? (
+  const deadlineRestrictionHint = hasBlockedDraftDeadline(form) ? (
+    <div role="alert" className="mt-1 text-xs text-amber-800">
+      {deadlineResetMessage}{' '}
+      <button type="button" className="font-semibold underline" onClick={() => update('dueAt', baselineDueAt)}>
+        Вернуть исходный срок
+      </button>
+    </div>
+  ) : otherAuthorDeadline && !deadlineTaskIsActive ? (
     <p className="mt-1 text-xs text-slate-600">Срок можно изменить только у активной задачи, отдельно от её завершения или отмены.</p>
   ) : directDeadlineBlocked && deadlineTaskIsActive ? (
     <p className="mt-1 text-xs text-slate-600">
@@ -13451,6 +13683,24 @@ function TaskModal({
     update('authorUserId', authorUserId);
   };
 
+  const scheduleAssignees = getTaskAssigneeConflictKeys(form);
+  const schedule = useNewTaskScheduleCheck(form, scheduleAssignees,
+    Boolean(state && !taskId && !isReadOnly && !directDeadlineBlocked && !scheduleOpen), calendarView, calendarConflictPolicy);
+
+  // Текст, комментарий и файлы могут измениться без смены проверяемого интервала.
+  const latestDraft = useRef({ form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult });
+  useLayoutEffect(() => {
+    latestDraft.current = { form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult };
+  }, [form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult]);
+  const confirmCreationSchedule = (submitted: TaskForm) => schedule.confirmSchedule(() => {
+    const latest = latestDraft.current;
+    // saveWithStatus сам устанавливает отправляемую форму перед проверкой.
+    return (latest.form === form || latest.form === submitted)
+      && latest.changeComment === changeComment && latest.commentText === commentText
+      && latest.commentExternalCalendarVisible === commentExternalCalendarVisible
+      && latest.pendingFiles === pendingFiles && latest.approvalResultPromptResult === approvalResultPromptResult;
+  });
+
   const getCreationMaterials = (): TaskCreationMaterials | undefined => taskId ? undefined : {
     commentDraft,
     owner: captureCommentOwner(),
@@ -13458,7 +13708,7 @@ function TaskModal({
   };
 
   const saveTask = async (nextForm: TaskForm, existingTaskId?: number) => {
-    if (taskSavingRef.current || isReadOnly) return;
+    if (taskSavingRef.current || isReadOnly || blocksClosingWithMovedDeadline(nextForm)) return;
     taskSavingRef.current = true;
     setTaskSaving(true);
     try {
@@ -13467,7 +13717,8 @@ function TaskModal({
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
-      const saved = await onSave(nextForm, existingTaskId, getCreationMaterials());
+      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
+      const saved = await onSave(nextForm, existingTaskId, getCreationMaterials(), originalScheduleTask);
       if (!saved && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
     } finally {
       taskSavingRef.current = false;
@@ -13573,6 +13824,10 @@ function TaskModal({
       result: approvalResultPromptResult.trim(),
     };
 
+    if (!reason && hasBlockedDraftDeadline(nextForm)) {
+      setApprovalResultPromptError(deadlineResetMessage);
+      return;
+    }
     taskSavingRef.current = true;
     setApprovalResultPromptSaving(true);
     setApprovalResultPromptError(null);
@@ -13580,6 +13835,7 @@ function TaskModal({
     let published = false;
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
+      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
       if (files.length > 0) {
         if (!existingTaskId) {
           setApprovalResultPromptError('Сначала сохраните задачу, затем прикрепите файл к результату.');
@@ -13595,7 +13851,7 @@ function TaskModal({
       }
       const saved = isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
-        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials());
+        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials(), originalScheduleTask);
       if (!saved) {
         if (isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
         setApprovalResultPromptError(completionErrorWithFiles(
@@ -14983,6 +15239,12 @@ function TaskModal({
     </div>
   ) : null;
 
+  const scheduleHint = schedule.message && !scheduleOpen ? (
+    <div role="status" className="mt-1 rounded-lg bg-amber-50 px-2 py-1 text-xs text-amber-900">
+      {schedule.message}{' '}
+      <button type="button" className="font-semibold underline" onClick={() => setScheduleOpen(true)}>Посмотреть неделю</button>
+    </div>
+  ) : null;
   const weekScheduleDialog = (
     <TaskWeekScheduleDialog
       open={scheduleOpen}
@@ -14991,15 +15253,7 @@ function TaskModal({
       plannedDurationMinutes={form.plannedDurationMinutes}
       assigneeUserId={form.assigneeUserId}
       assigneeName={selectedAssignee?.name || form.assigneeName}
-      assigneeConflictKeys={unique([
-        ...(form.assigneeUserId ? [`user:${form.assigneeUserId}`] : []),
-        ...(form.participants ?? [])
-          .filter((participant) => participant.role === 'assignee')
-          .map((participant) => participant.userId
-            ? `user:${participant.userId}`
-            : `name:${getParticipantDisplayName(participant).trim().toLowerCase()}`),
-        ...(!form.assigneeUserId && form.assigneeName.trim() ? [`name:${form.assigneeName.trim().toLowerCase()}`] : []),
-      ].filter((key) => !key.endsWith(':')))}
+      assigneeConflictKeys={scheduleAssignees}
       currentTaskId={taskId}
       taskTitle={form.title}
       readOnly={isReadOnly || directDeadlineBlocked}
@@ -15694,6 +15948,7 @@ function TaskModal({
                   <CalendarClock className="h-4 w-4" />
                   Расписание на неделю
                 </button>
+                {scheduleHint}
                 <div className="grid grid-cols-2 items-start gap-3 rounded-xl bg-slate-50 p-2.5" data-testid="task-classification-fields-row">
                   <ModernTaskQuickField icon={<TypeIcon className="h-4 w-4" />} label="Тип задачи" embedded>
                     <SystemSelect value={form.type} onChange={(event) => update('type', event.target.value as TaskJournalType)} disabled={isReadOnly} className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-sm outline-none focus:border-blue-400 focus:bg-white">
@@ -16426,6 +16681,7 @@ function TaskModal({
                 </button>
               </div>
               {deadlineRestrictionHint}
+              {scheduleHint}
             </Field>
             <Field label="Срок согласования">
               <SystemDateInput

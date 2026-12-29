@@ -85,6 +85,18 @@ public sealed class SignalRRealtimeNotificationPublisher : IRealtimeNotification
         }
     }
 
+    public async Task PublishTaskJournalSettingsChangedAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _hubContext.Clients.All.SendAsync(NotificationsHub.TaskJournalSettingsChangedEvent, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to publish task journal settings change signal.");
+        }
+    }
+
     public Task PublishTaskJournalChangedOrThrowAsync(CancellationToken cancellationToken = default)
         => _hubContext.Clients.All.SendAsync(NotificationsHub.TaskJournalChangedEvent, cancellationToken);
 

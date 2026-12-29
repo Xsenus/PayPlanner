@@ -193,6 +193,7 @@ export type TaskJournalDeadlineChangeRequestStatus = 'pending' | 'approved' | 'r
 export interface TaskJournalDeadlineChangeRequest {
   id: number;
   requiresIndependentReviewer?: boolean;
+  deadlineRestrictionAppliesToRequester?: boolean | null;
   actualDueAt?: string | null;
   canSupersedeAppliedRequest?: boolean;
   taskJournalItemId: number;
@@ -316,6 +317,7 @@ export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
   changeComment?: string | null;
   cancellationReason?: string;
   calendarChange?: {
+    operation?: 'move' | 'resize';
     conflictPolicy: 'warn' | 'block';
     calendarView: boolean;
     expectedUpdatedAt: string | null;

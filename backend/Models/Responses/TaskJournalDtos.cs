@@ -176,6 +176,7 @@ public class TaskJournalDeadlineChangeRequestDto
 {
     public int Id { get; set; }
     public bool RequiresIndependentReviewer { get; set; }
+    public bool? DeadlineRestrictionAppliesToRequester { get; set; }
     public int TaskJournalItemId { get; set; }
     public int? RequestedByUserId { get; set; }
     public string RequestedByName { get; set; } = string.Empty;
@@ -350,6 +351,9 @@ public class TaskJournalSettingsDto
     public bool RestrictExecutorEditing { get; set; } = true;
     public bool AllowExecutorDeadlineChangeRequests { get; set; } = true;
     public bool RestrictExecutorDeadlineChanges { get; set; }
+    public string? DeadlineChangeRestrictionMode { get; set; }
+    public List<int>? DeadlineChangeRestrictedUserIds { get; set; }
+    public bool ExecutorDeadlineRestrictionApplies { get; set; }
     public int? DeadlineChangeReviewerUserId { get; set; }
     public List<int>? DeadlineChangeAdminExceptionRoleIds { get; set; }
     public List<int>? DeadlineChangeAdminOtherAuthorRoleIds { get; set; }

@@ -9,9 +9,12 @@ using PayPlanner.Api.Models;
 namespace PayPlanner.Api.Services.Tasks;
 
 internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int? FallbackReviewerId,
-    IReadOnlyCollection<int>? AdminExceptionRoleIds = null, IReadOnlyCollection<int>? AdminOtherAuthorRoleIds = null)
+    IReadOnlyCollection<int>? AdminExceptionRoleIds = null, IReadOnlyCollection<int>? AdminOtherAuthorRoleIds = null,
+    string RestrictionMode = "all", IReadOnlySet<int>? RestrictedUserIds = null)
 {
     public const string RestrictKey = "tasks.restrictExecutorDeadlineChanges";
+    public const string ModeKey = "tasks.deadlineChangeRestrictionMode";
+    public const string RestrictedUsersKey = "tasks.deadlineChangeRestrictedUserIds";
     public const string AllowRequestsKey = "tasks.allowExecutorDeadlineChangeRequests";
     public const string ReviewerKey = "tasks.deadlineChangeReviewerUserId";
     public const string AdminExceptionRolesKey = "tasks.deadlineChangeAdminExceptionRoleIds";
@@ -21,16 +24,47 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     public const string ReviewerUnavailableMessage = "Нет доступного согласующего, который не выполняет эту задачу. Попросите администратора проверить руководителя по переносам.";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    internal static string ReadMode(IReadOnlyDictionary<string, string> values) =>
+        values.GetValueOrDefault(ModeKey) == "selected" ? "selected" : "all";
+
+    // Legacy installations and incomplete settings keep the original protection for everyone.
+    internal bool RestrictsEveryone => Restrict && (RestrictionMode != "selected" || RestrictedUserIds is not { Count: > 0 });
+
+    internal bool AppliesTo(int? userId) =>
+        Restrict && (RestrictsEveryone || userId is not > 0 || RestrictedUserIds!.Contains(userId.Value));
+
+    // A selected co-executor cannot set a different due date by reviewing another executor's request.
+    internal bool RequiresIndependentReviewer(TaskJournalItem task, int? requesterId, int? reviewingAdminId = null) =>
+        AppliesTo(requesterId) ||
+        (task.AuthorUserId is int authorId && AppliesTo(authorId) && IsExecutor(task, authorId)) ||
+        (reviewingAdminId is int adminId && AppliesTo(adminId) && IsExecutor(task, adminId));
+
+    internal bool RequiresIndependentReviewer(TaskJournalDeadlineChangeRequest request) =>
+        request.CreatedComment?.MetadataJson.Contains(IndependentReviewerMarker, StringComparison.Ordinal) == true ||
+        RequiresIndependentReviewer(request.TaskJournalItem, request.RequestedByUserId);
+
+    // UpdatedAt of a pending request is the version of its reassignment. Original assignments
+    // and completed reviews are history. Only an obsolete fallback route may return to the author.
+    internal static bool HasReassignedReviewer(TaskJournalDeadlineChangeRequest request, int? authorId) =>
+        request.Status == "pending" && request.UpdatedAt.HasValue && request.RequestedByUserId.HasValue &&
+        request.ReviewerUserId != authorId;
+
+    internal static Reviewer? AuthorReviewer(TaskJournalItem task) =>
+        task.AuthorUserId is int authorId ? new Reviewer(authorId, task.AuthorName) : null;
+
     internal static async Task<TaskDeadlinePolicy> ReadAsync(PaymentContext db, CancellationToken ct)
     {
         var values = await db.SystemSettings.AsNoTracking()
-            .Where(item => item.Key == RestrictKey || item.Key == AllowRequestsKey || item.Key == ReviewerKey || item.Key == AdminExceptionRolesKey)
+            .Where(item => item.Key == RestrictKey || item.Key == ModeKey || item.Key == RestrictedUsersKey ||
+                item.Key == AllowRequestsKey || item.Key == ReviewerKey || item.Key == AdminExceptionRolesKey)
             .ToDictionaryAsync(item => item.Key, item => item.Value, ct);
         return new(
             bool.TryParse(values.GetValueOrDefault(RestrictKey), out var restrict) && restrict,
             !bool.TryParse(values.GetValueOrDefault(AllowRequestsKey), out var enabled) || enabled,
             int.TryParse(values.GetValueOrDefault(ReviewerKey), out var reviewer) && reviewer > 0 ? reviewer : null,
-            TaskCompletionApprovalPolicy.ParseUserIds(values.GetValueOrDefault(AdminExceptionRolesKey)));
+            TaskCompletionApprovalPolicy.ParseUserIds(values.GetValueOrDefault(AdminExceptionRolesKey)),
+            RestrictionMode: ReadMode(values),
+            RestrictedUserIds: TaskCompletionApprovalPolicy.ParseUserIds(values.GetValueOrDefault(RestrictedUsersKey)).ToHashSet());
     }
 
     // A queued MAX assignment includes UpdatedAt. Preserve its identity across PostgreSQL
@@ -67,7 +101,7 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
 
     internal async Task<AdminExceptions> GetJournalExceptionsAsync(PaymentContext db, int userId, CancellationToken ct)
     {
-        if (!Restrict || (AdminExceptionRoleIds is not { Count: > 0 } && AdminOtherAuthorRoleIds is not { Count: > 0 }))
+        if (!AppliesTo(userId) || (AdminExceptionRoleIds is not { Count: > 0 } && AdminOtherAuthorRoleIds is not { Count: > 0 }))
             return default;
 
         // Одна проверка актуальной роли на операцию, в том числе при массовом переносе.
@@ -92,7 +126,7 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
 
     internal MovePermission CheckJournalMove(TaskJournalItem task, int userId, AdminExceptions exceptions, int? nextAuthorId, bool willExecute)
     {
-        if (!Restrict) return MovePermission.Direct;
+        if (!AppliesTo(userId)) return MovePermission.Direct;
         var wasExecutor = IsExecutor(task, userId);
         if (!wasExecutor && !willExecute) return MovePermission.Direct;
         // Нельзя получить исключение, одновременно меняя постановщика или назначая/снимая себя.
@@ -153,9 +187,10 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
 
     // The caller owns the transaction and has locked and freshly read the task.
     internal async Task<bool> QueueCalendarRequestAsync(PaymentContext db, TaskJournalItem task, int actorId,
-        DateTime requestedDueAt, string provider, CancellationToken ct)
+        DateTime requestedDueAt, string provider, CancellationToken ct, bool executorCannotEdit = false)
     {
-        if (!AllowRequests || !IsExecutor(task, actorId) || requestedDueAt == default || task.DueAt == requestedDueAt
+        if (!AllowRequests || !Restrict || (!AppliesTo(actorId) && !executorCannotEdit)
+            || !IsExecutor(task, actorId) || requestedDueAt == default || task.DueAt == requestedDueAt
             || task.Status?.Trim().ToLowerInvariant() is "done" or "cancelled") return false;
         var actor = await ResolveTaskAccessAsync(db, actorId, ct);
         if (actor is null || !await db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(actor.Visibility, db)

@@ -22,6 +22,9 @@ public interface IRealtimeNotificationPublisher
     Task PublishUserNotificationAsync(UserNotification notification, bool toastEnabled = true, CancellationToken cancellationToken = default);
 
     Task PublishTaskJournalChangedAsync(CancellationToken cancellationToken = default);
+
+    Task PublishTaskJournalSettingsChangedAsync(CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }
 
 public interface IReliableRealtimeNotificationPublisher

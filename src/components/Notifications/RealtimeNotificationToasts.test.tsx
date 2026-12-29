@@ -8,6 +8,7 @@ import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
 import {
   REALTIME_TASK_JOURNAL_CHANGED_EVENT,
+  REALTIME_TASK_JOURNAL_SETTINGS_CHANGED_EVENT,
   REALTIME_USER_NOTIFICATION_CREATED_EVENT,
   TASK_JOURNAL_REALTIME_EVENT,
   type RealtimeUserNotification,
@@ -2203,6 +2204,27 @@ describe('RealtimeNotificationToasts', () => {
     window.removeEventListener(USER_NOTIFICATIONS_EVENT, handleChanged);
   });
 
+  it('refreshes task permissions once when start succeeds after onclose', async () => {
+    vi.useFakeTimers();
+    const listener = vi.fn();
+    window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, listener);
+    const view = render(<RealtimeNotificationToasts userId={5} onOpenTask={vi.fn()} />);
+    try {
+      await flushRealtimeStart();
+      expect(connectionState.start).toHaveBeenCalledTimes(1);
+      expect(listener).not.toHaveBeenCalled();
+      act(() => (connectionState.onclose.mock.calls[0][0] as () => void)());
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(connectionState.start).toHaveBeenCalledTimes(2);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener.mock.calls[0][0].detail).toEqual({ settingsChanged: true });
+    } finally {
+      view.unmount();
+      window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, listener);
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards the global task journal signal without notification data', async () => {
     const listener = vi.fn();
     window.addEventListener(TASK_JOURNAL_REALTIME_EVENT, listener);
@@ -2215,6 +2237,11 @@ describe('RealtimeNotificationToasts', () => {
     });
 
     expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener.mock.calls[0][0].detail).toBeNull();
+    act(() => connectionState.handlers.get(REALTIME_TASK_JOURNAL_SETTINGS_CHANGED_EVENT)?.({} as RealtimeUserNotification));
+    expect(listener.mock.calls[1][0].detail).toEqual({ settingsChanged: true });
+    act(() => (connectionState.onreconnected.mock.calls[0][0] as () => void)());
+    expect(listener.mock.calls[2][0].detail).toEqual({ settingsChanged: true });
     window.removeEventListener(TASK_JOURNAL_REALTIME_EVENT, listener);
   });
 

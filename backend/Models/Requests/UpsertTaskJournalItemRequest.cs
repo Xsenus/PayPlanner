@@ -5,6 +5,8 @@ public sealed class TaskCalendarChange
     public required string ConflictPolicy { get; init; }
     public required bool CalendarView { get; init; }
     public required string? ExpectedUpdatedAt { get; init; }
+    // Calendar gestures change only one field. Ordinary card saves omit Operation.
+    public string? Operation { get; init; }
 }
 
 public class UpsertTaskJournalItemRequest

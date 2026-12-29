@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { TASK_JOURNAL_EVENT } from '../../utils/taskJournalStore';
+import { TASK_JOURNAL_REALTIME_EVENT } from '../../services/realtimeNotifications';
 import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 
 describe('TaskJournal', () => {
@@ -115,6 +116,43 @@ describe('TaskJournal', () => {
     expect(screen.getByTestId('task-calendar-tooltip-101').textContent).toContain('Поручил: Постановщик');
   });
 
+  it('keeps the chosen employee across all seven dates of a week crossing New Year and back to the list', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 11, 29, 12));
+      const first = createTask({ id: 101, assigneeUserId: 7, title: 'Задача сотрудника А', participants: [] });
+      const second = createTask({ id: 102, assigneeUserId: 8, assigneeName: 'Сотрудник Б', title: 'Задача сотрудника Б', participants: [] });
+      await renderJournal([first, second], { assignees: [
+        { id: 7, name: 'Администратор', email: 'test7@example.test' },
+        { id: 8, name: 'Сотрудник Б', email: 'test8@example.test' },
+      ], waitForTitle: second.title });
+      const employee = () => screen.getByLabelText('Исполнитель') as HTMLSelectElement;
+      fireEvent.change(employee(), { target: { value: '8' } });
+      await waitFor(() => expect(screen.queryByText(first.title)).toBeNull());
+      expect(screen.getAllByText(second.title).length).toBeGreaterThan(0);
+      fireEvent.click(screen.getByTestId('task-view-calendar'));
+      fireEvent.click(await screen.findByRole('button', { name: 'Неделя' }));
+      expect(await screen.findByTestId('task-calendar-task-102')).toBeTruthy();
+      expect(screen.queryByTestId('task-calendar-task-101')).toBeNull();
+      const days = ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03'];
+      expect(screen.getAllByTestId(/^task-calendar-day-\d{4}-/).map(day => day.dataset.testid))
+        .toEqual(days.map(day => `task-calendar-day-${day}`));
+      const strip = within(screen.getByTestId('task-calendar-mobile-strip'));
+      expect(strip.getAllByRole('button', { name: /^Выбрать / }).map(button => button.getAttribute('aria-label')))
+        .toEqual(days.map(day => 'Выбрать ' + new Date(day + 'T12:00:00').toLocaleDateString('ru-RU', {
+          day: '2-digit', month: 'long', year: 'numeric',
+        })));
+      fireEvent.click(screen.getByTestId('task-view-list'));
+      await screen.findByTestId('task-table');
+      expect(employee().value).toBe('8');
+      expect(screen.queryByText(first.title)).toBeNull();
+      expect(screen.getAllByText(second.title).length).toBeGreaterThan(0);
+      expect(screen.queryByTestId('task-calendar-mobile-strip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('can open directly in calendar mode from the journal submenu', async () => {
     await renderJournal([createTask()], { initialView: 'calendar' });
 
@@ -160,6 +198,33 @@ describe('TaskJournal', () => {
       dueAt: expect.any(String),
     }));
     expect(apiMock.updateTaskJournalItem.mock.calls[0][1].dueAt).not.toEqual(createTask().dueAt);
+  });
+
+  it.each([
+    { applies: true, assigneeUserId: 7, authorUserId: 7, draggable: false },
+    { applies: false, assigneeUserId: 7, authorUserId: 7, draggable: true },
+    { applies: true, assigneeUserId: 8, authorUserId: 7, draggable: true },
+  ])('uses the current executor restriction for calendar drag %#', async ({ applies, assigneeUserId, authorUserId, draggable }) => {
+    const task = createTask({ assigneeUserId, authorUserId, participants: [] });
+    await renderJournal([task], {
+      initialView: 'calendar',
+      settings: { restrictExecutorDeadlineChanges: true, restrictExecutorEditing: false, executorDeadlineRestrictionApplies: applies },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Неделя' }));
+    const card = screen.getByTestId('task-calendar-task-101');
+    expect(card.draggable).toBe(draggable);
+    const nextDay = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="task-calendar-day-"]'))
+      .find(element => element.dataset.testid !== `task-calendar-day-${dateKey(new Date(task.dueAt))}`);
+    const dataTransfer = createDataTransfer();
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(nextDay!, { dataTransfer });
+    fireEvent.drop(nextDay!, { dataTransfer });
+    if (!draggable) {
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      return;
+    }
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101,
+      expect.objectContaining({ expectedDueAt: task.dueAt })));
   });
 
   it('blocks drag immediately and keeps the deadline request available to the assigned administrator', async () => {
@@ -638,6 +703,20 @@ describe('TaskJournal', () => {
     expect(screen.getByTestId('task-calendar-task-101').getAttribute('title')).toContain('Конфликт: задача пересекается');
   });
 
+  it.each([[65, 60, true], [53, 53, false]] as const)(
+    'keeps %i imported minutes when the next event starts %i minutes later',
+    async (plannedDurationMinutes, distance, busy) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date('2026-06-04T04:00:00.000Z'));
+      await renderJournal([
+        createTask({ dueAt: todayAt(11), plannedDurationMinutes, assigneeUserId: 7 }),
+        createTask({ id: 102, dueAt: todayAt(11, distance), plannedDurationMinutes: 15, assigneeUserId: 7 }),
+      ], { initialView: 'calendar' });
+      const card = screen.getByTestId('task-calendar-task-101');
+      expect(card.className.includes('border-rose-200')).toBe(busy);
+    },
+  );
+
   it('saves the selected calendar conflict policy', async () => {
     await renderJournal([createTask()], { initialView: 'calendar' });
 
@@ -1115,9 +1194,22 @@ describe('TaskJournal', () => {
       fireEvent.click(dialog.getByRole('button', { name: 'Перенести' }));
       await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
         expectedDueAt: dueAt, dueAt: instant('2026-06-05T00:00'),
-        calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
+        calendarChange: { operation: 'move', calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
       })));
       expect(screen.queryByRole('dialog', { name: 'Перенос задачи' })).toBeNull();
+    });
+
+    it.each(['calendar', 'timeline'] as const)('hides the alternative move action for a restricted executor in %s', async view => {
+      setupWeek('warn', view);
+      const task = createTask({ authorUserId: 7, assigneeUserId: 7, dueAt: instant('2026-06-04T11:00') });
+      await renderJournal([task], { initialView: view, settings: {
+        restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: true,
+      } });
+      const source = await screen.findByTestId(`task-${view}-task-101`);
+      await waitFor(() => expect(source.title).toContain('Запросить перенос срока'));
+      expect(source.draggable).toBe(false);
+      expect(screen.queryByRole('button', { name: `Перенести задачу «${task.title}»` })).toBeNull();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     });
 
     it('keeps the chosen time for correction when busy and closes on Escape', async () => {
@@ -1127,14 +1219,21 @@ describe('TaskJournal', () => {
         createTask({ id: 102, title: 'Встреча', dueAt: instant('2026-06-05T09:00') }),
       ], { initialView: 'calendar' });
       await waitForSlot('09:00');
-      fireEvent.click(await screen.findByRole('button', { name: 'Перенести задачу «Отчёт»' }));
+      const opener = await screen.findByRole('button', { name: 'Перенести задачу «Отчёт»' });
+      opener.focus();
+      fireEvent.click(opener);
       const dialog = screen.getByRole('dialog', { name: 'Перенос задачи' });
+      fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Отмена' }));
+      fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+      expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Выбрать: Новый срок' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'На день позже' }));
       fireEvent.click(within(dialog).getByRole('button', { name: 'Перенести' }));
       await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Встреча'), 'Календарь задач'));
       expect(within(dialog).getByLabelText('Новый срок')).toHaveProperty('value', '2026-06-05T09:00');
       fireEvent.keyDown(dialog, { key: 'Escape' });
       expect(screen.queryByRole('dialog', { name: 'Перенос задачи' })).toBeNull();
+      expect(document.activeElement).toBe(opener);
       expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     });
 
@@ -1153,7 +1252,7 @@ describe('TaskJournal', () => {
         'Задача перенесена, но у исполнителя есть пересечение по времени.', 'Календарь задач',
       ));
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
-        ...payment, calendarChange: { calendarView: true, conflictPolicy: 'warn', expectedUpdatedAt: updatedAt },
+        ...payment, calendarChange: { operation: 'move', calendarView: true, conflictPolicy: 'warn', expectedUpdatedAt: updatedAt },
       }));
     });
 
@@ -1167,10 +1266,37 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.any(String), 'Календарь задач'));
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
         expectedDueAt: dueAt, dueAt: instant('2026-06-01T00:15'),
-        calendarChange: { calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
+        calendarChange: { operation: 'move', calendarView: true, conflictPolicy: 'block', expectedUpdatedAt: expect.any(String) },
       }));
       expect(within(screen.getByTestId('task-calendar-day-2026-06-04')).getByTestId('task-calendar-task-101')).toBeTruthy();
       expect(toastMock.success).not.toHaveBeenCalled();
+    });
+
+    it('cancels an in-flight calendar move when editing another author’s task becomes restricted', async () => {
+      setupWeek('warn');
+      authState.isAdmin = false;
+      const task = createTask({ dueAt: instant('2026-06-04T00:15'), authorUserId: 8, assigneeUserId: 7, participants: [] });
+      await renderJournal([task], { initialView: 'calendar', settings: {
+        restrictExecutorEditing: false, restrictExecutorDeadlineChanges: false, executorDeadlineRestrictionApplies: false,
+      } });
+      await waitForSlot('00:15');
+      const settings = await apiMock.getTaskJournalSettings();
+      let resolveRead!: () => void;
+      apiMock.getTaskJournalItems.mockClear().mockImplementationOnce(() => new Promise((resolve) => {
+        resolveRead = () => resolve({ items: [], total: 0 });
+      }));
+      drop('2026-06-01');
+      expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
+      const signal = apiMock.getTaskJournalItems.mock.calls[0][1].signal;
+      apiMock.getTaskJournalSettings.mockClear().mockResolvedValueOnce({ ...settings, restrictExecutorEditing: true });
+      fireEvent(window, new CustomEvent(TASK_JOURNAL_REALTIME_EVENT, { detail: { settingsChanged: true } }));
+      await waitFor(() => expect(apiMock.getTaskJournalSettings).toHaveBeenCalled());
+      await waitFor(() => expect(screen.getByTestId('task-calendar-task-101').draggable).toBe(false));
+      expect(signal.aborted).toBe(true);
+      resolveRead();
+      await waitFor(() => expect(screen.queryByRole('button', { name: `Перенести задачу «${task.title}»` })).toBeNull());
+      expect(screen.getByTestId('task-calendar-task-101').draggable).toBe(false);
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     });
 
     it.each(['unmount', 'role change'])('ignores a second drop and aborts a pending availability read on %s', async (action) => {

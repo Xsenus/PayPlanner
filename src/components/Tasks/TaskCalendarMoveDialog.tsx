@@ -37,15 +37,36 @@ export function TaskCalendarMoveDialog({ task, timeZoneId, busy, blockConflicts,
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-3">
       <form ref={form} role="dialog" aria-modal="true" aria-labelledby={title} aria-busy={busy} tabIndex={-1}
         className="max-h-full w-full max-w-sm space-y-3 overflow-auto rounded-2xl bg-white p-4 shadow-xl outline-none"
-        onKeyDown={event => { if (event.currentTarget.contains(event.target as Node)) handleKeys(event); }}
-        onSubmit={event => { event.preventDefault(); if (canSubmit) onMove(instant); }}>
+        onKeyDown={event => {
+          const container = event.currentTarget;
+          if (!container.contains(event.target as Node)) return;
+          if (event.key === 'Escape' && container.querySelector('[aria-expanded="true"]')) return;
+          // У SystemDateInput нативный input скрыт. При обходе фокуса используем видимую кнопку.
+          if (event.key === 'Tab') {
+            const controls = container.querySelectorAll<HTMLElement>('[tabindex="0"], button:not(:disabled)');
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (!first || (event.shiftKey ? event.target === first || event.target === container : event.target === last)) {
+              event.preventDefault();
+              (event.shiftKey ? last ?? container : first ?? container).focus();
+            }
+            return;
+          }
+          handleKeys(event);
+        }}
+        onSubmit={event => {
+          event.preventDefault();
+          if (!canSubmit) return;
+          event.currentTarget.focus();
+          onMove(instant);
+        }}>
         <div>
           <h3 id={title} className="font-semibold text-slate-900">Перенос задачи</h3>
           <p className="mt-1 break-words text-sm text-slate-600">{task.title}</p>
         </div>
         <div>
           <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor={field}>Новый срок · {timeZoneId}</label>
-          <SystemDateInput id={field} type="datetime-local" required disabled={busy} aria-label="Новый срок"
+          <SystemDateInput id={field} type="datetime-local" required commitOnBlur disabled={busy} aria-label="Новый срок"
             value={value} onChange={event => setValue(event.target.value)} />
         </div>
         <div className="grid grid-cols-2 gap-2">
