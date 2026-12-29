@@ -35,6 +35,66 @@ describe('usePayments', () => {
     getPaymentsMock.mockReset();
   });
 
+  it('hides the old error on the very first render of a new date range', async () => {
+    getPaymentsMock.mockRejectedValueOnce(new Error('Июль недоступен')).mockReturnValueOnce(new Promise(() => {}));
+    const seen: Array<{ loading: boolean; error: string | null }> = [];
+    const { result, rerender } = renderHook((from: string) => {
+      const state = usePayments(from);
+      seen.push({ loading: state.loading, error: state.error });
+      return state;
+    }, { initialProps: '2026-07-01' });
+    await waitFor(() => expect(result.current.error).toBe('Июль недоступен'));
+    seen.length = 0;
+    rerender('2026-08-01');
+    expect(seen[0]).toEqual({ loading: true, error: null });
+  });
+
+  it('shows loading on retry until a valid page arrives and keeps an empty page during later polls', async () => {
+    let finish!: (rows: Payment[]) => void;
+    let fail!: (error: Error) => void;
+    getPaymentsMock.mockRejectedValueOnce(new Error('Недоступно'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const { result } = renderHook(() => usePayments('2026-07-01', '2026-07-31'));
+    await waitFor(() => expect(result.current.error).toBe('Недоступно'));
+    expect(result.current.loading).toBe(false);
+
+    act(() => { void result.current.refresh(); void result.current.refresh(); });
+    expect(getPaymentsMock).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: true, refreshing: false, error: null });
+    await act(async () => finish([]));
+    expect(result.current).toMatchObject({ loading: false, refreshing: false, error: null, payments: [] });
+
+    act(() => { void result.current.refresh(); });
+    expect(result.current).toMatchObject({ loading: false, refreshing: true, error: null });
+    await act(async () => fail(new Error('Нет связи')));
+    expect(result.current).toMatchObject({ loading: false, refreshing: false, error: 'Нет связи' });
+  });
+
+  it('keeps successful rows after a background failure and clears the error on recovery', async () => {
+    getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockRejectedValueOnce(new Error('Нет связи'))
+      .mockResolvedValueOnce([payment(2)]);
+    const { result } = renderHook(() => usePayments());
+    await waitFor(() => expect(result.current.payments).toEqual([payment(1)]));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current).toMatchObject({ loading: false, error: 'Нет связи', payments: [payment(1)] });
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current).toMatchObject({ loading: false, error: null, payments: [payment(2)] });
+  });
+
+  it('stops active requests and ignores retry callbacks while finance is disabled', async () => {
+    getPaymentsMock.mockReturnValue(new Promise(() => {}));
+    const { result, rerender } = renderHook((enabled: boolean) => usePayments(undefined, undefined, { enabled }),
+      { initialProps: true });
+    const retry = result.current.refresh;
+    const signal = getPaymentsMock.mock.calls[0][1].signal as AbortSignal;
+    rerender(false);
+    expect(signal.aborted).toBe(true);
+    expect(result.current).toMatchObject({ payments: [], loading: false, refreshing: false, error: null });
+    await act(async () => { await retry(); await result.current.refresh(); });
+    expect(getPaymentsMock).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reuse the first page after returning to a filter while another read is pending', async () => {
     let finish!: (rows: Payment[]) => void;
     getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockReturnValueOnce(new Promise(() => {}))

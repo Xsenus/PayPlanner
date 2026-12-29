@@ -5281,6 +5281,7 @@ export type PeriodKey =
   | 'ytd';
 
 export type SummaryBucket = {
+  hasInvoicePaymentMismatch?: boolean;
   totalAmount: number;
   totalCount: number;
   collectedAmount: number;

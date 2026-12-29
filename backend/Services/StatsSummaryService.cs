@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Invoices;
 
 namespace PayPlanner.Api.Services
 {
@@ -86,6 +87,10 @@ namespace PayPlanner.Api.Services
                     Status = x.Status,
                     DocumentKind = x.DocumentKind,
                     SystemNotes = x.SystemNotes,
+                    LegalEntityId = x.LegalEntityId,
+                    ExpenseLegalEntityId = x.ExpenseLegalEntityId,
+                    InvoiceWorkflowStatus = x.InvoiceWorkflowStatus,
+                    InvoiceCancelledAt = x.InvoiceCancelledAt,
                 })
                 .ToListAsync(ct);
 
@@ -93,6 +98,12 @@ namespace PayPlanner.Api.Services
                 .FilterVisiblePayments(payments)
                 .Where(payment => tableScope || !status.HasValue || payment.Status == status.Value)
                 .ToList();
+
+            // A plain invoice and its receipts are two kinds of rows in the list, but
+            // represent the same money. Do not change the shared invoice or ledger rules.
+            var linked = tableScope && !status.HasValue && !partialOnly && visiblePayments.Count < payments.Count
+                ? await GetOrdinaryBalancesAsync(payments, visibleQuery, visibility.SeesAll, ct)
+                : new List<InvoiceBalance>();
 
             StatsBucket MakeBucket(PaymentType paymentType)
             {
@@ -104,17 +115,23 @@ namespace PayPlanner.Api.Services
                 var pending = byType.Where(payment => payment.Status == PaymentStatus.Pending || payment.Status == PaymentStatus.Processing).ToList();
                 var overdue = byType.Where(payment => payment.Status == PaymentStatus.Overdue).ToList();
 
+                var balances = linked.Where(item => item.Invoice.Type == paymentType).ToList();
+                var adjustment = balances.Sum(item => item.PaidAdjustment);
+                var due = balances.Where(item => item.Invoice.Status != PaymentStatus.Overdue).ToList();
+                var late = balances.Where(item => item.Invoice.Status == PaymentStatus.Overdue).ToList();
+
                 return new StatsBucket
                 {
-                    CompletedAmount = completed.Sum(payment => payment.PaidAmount),
+                    HasInvoicePaymentMismatch = balances.Any(item => item.PaidAdjustment != 0m),
+                    CompletedAmount = completed.Sum(payment => payment.PaidAmount) + adjustment,
                     CompletedCount = completed.Count,
-                    PendingAmount = pending.Sum(payment => payment.OutstandingAmount),
-                    PendingCount = pending.Count,
-                    OverdueAmount = overdue.Sum(payment => payment.OutstandingAmount),
-                    OverdueCount = overdue.Count,
-                    CollectedAmount = byType.Sum(payment => payment.PaidAmount),
-                    TotalAmount = byType.Sum(payment => payment.Amount),
-                    TotalCount = byType.Count,
+                    PendingAmount = pending.Sum(payment => payment.OutstandingAmount) + due.Sum(item => item.Invoice.OutstandingAmount),
+                    PendingCount = pending.Count + due.Count,
+                    OverdueAmount = overdue.Sum(payment => payment.OutstandingAmount) + late.Sum(item => item.Invoice.OutstandingAmount),
+                    OverdueCount = overdue.Count + late.Count,
+                    CollectedAmount = byType.Sum(payment => payment.PaidAmount) + adjustment,
+                    TotalAmount = byType.Sum(payment => payment.Amount) + balances.Sum(item => item.Invoice.OutstandingAmount) + adjustment,
+                    TotalCount = byType.Count + balances.Count,
                 };
             }
 
@@ -132,6 +149,80 @@ namespace PayPlanner.Api.Services
                 Expense = expense
             };
         }
+
+        private sealed record InvoiceBalance(Payment Invoice, decimal PaidAdjustment);
+
+        private async Task<List<InvoiceBalance>> GetOrdinaryBalancesAsync(
+            List<Payment> payments, IQueryable<Payment> visible, bool seesAll, CancellationToken ct)
+        {
+            var result = new List<InvoiceBalance>();
+            var candidates = payments.Where(p => p.InvoiceId > 0)
+                .GroupBy(p => p.InvoiceId!.Value)
+                .Where(group => group.Count() > 1 && group.Count(p => p.DocumentKind == DocumentKind.Invoice) == 1)
+                .Select(group => new
+                {
+                    InvoiceId = group.Key,
+                    Header = group.Single(p => p.DocumentKind == DocumentKind.Invoice),
+                    Rows = group.Where(p => p.DocumentKind != DocumentKind.Invoice).ToList(),
+                })
+                .Where(group => (group.Header.HasPartialPayment
+                        || (group.Header.PaidAmount == 0m && group.Header.Amount > 0m
+                            && group.Rows.All(row => row.Status == PaymentStatus.Cancelled)))
+                    && group.Header.Status is PaymentStatus.Processing or PaymentStatus.Pending or PaymentStatus.Overdue
+                    && group.Header.InvoiceCancelledAt == null
+                    && group.Header.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
+                    && !PaymentRemainderTransferRules.IsPartialRemainderSourcePayment(group.Header)
+                    && group.Rows.All(row => IsOrdinaryReceipt(group.Header, row)))
+                .ToList();
+            if (candidates.Count == 0) return result;
+
+            // A single extra query for all candidate invoices. Read only identities and
+            // classification, never amounts outside the selected date range or search.
+            var ids = candidates.Select(group => group.InvoiceId).ToArray();
+            var reversed = PostedInvoiceAccrualReversal.InvoiceIds(_db);
+            var related = await visible.Where(p => p.InvoiceId.HasValue && ids.Contains(p.InvoiceId.Value))
+                .Select(p => new
+                {
+                    p.Id,
+                    InvoiceId = p.InvoiceId!.Value,
+                    Active = p.Status != PaymentStatus.Cancelled,
+                    Special = reversed.Contains(p.InvoiceId.Value)
+                        || _db.TerminationRemainderInvoices.Any(t => t.InvoiceId == p.InvoiceId)
+                        || _db.PaymentRemainderTransfers.Any(t => t.SourcePaymentId == p.Id || t.RemainderPaymentId == p.Id)
+                        || (p.SystemNotes != null && (p.SystemNotes.Contains(InvoiceManagedPaymentRules.InstallmentPaymentMarker)
+                            || p.SystemNotes.Contains(PaymentRemainderTransferRules.PartialRemainderMarker)
+                            || p.SystemNotes.Contains(PaymentRemainderTransferRules.PartialRemainderSourceMarker))),
+                }).ToListAsync(ct);
+            var groups = related.ToLookup(row => row.InvoiceId);
+            foreach (var group in candidates)
+            {
+                var allRows = groups[group.InvoiceId];
+                if (allRows.Any(row => row.Special) || !allRows.Any(row => row.Id == group.Header.Id && row.Active))
+                    continue;
+
+                // A cancelled receipt alone does not settle the invoice. A live row
+                // outside the selection can instead be a separate scheduled payment.
+                if (group.Header.PaidAmount == 0m && allRows.Any(row => row.Active && row.Id != group.Header.Id))
+                    continue;
+
+                var paid = group.Rows.Where(row => row.Status == PaymentStatus.Completed).ToList();
+                // Only reconcile a complete group. Otherwise the selection contains
+                // just its visible receipts and the invoice's remaining balance.
+                var complete = seesAll && allRows.Where(row => row.Active).Select(row => row.Id)
+                    .ToHashSet().SetEquals(paid.Select(row => row.Id).Append(group.Header.Id));
+                var adjustment = complete ? group.Header.PaidAmount - paid.Sum(row => row.PaidAmount) : 0m;
+                result.Add(new InvoiceBalance(group.Header, adjustment));
+            }
+
+            return result;
+        }
+
+        private static bool IsOrdinaryReceipt(Payment header, Payment row) =>
+            row.DocumentKind == DocumentKind.Payment && row.Type == header.Type
+            && row.ClientId == header.ClientId && row.ExpenseClientId == header.ExpenseClientId
+            && row.LegalEntityId == header.LegalEntityId && row.ExpenseLegalEntityId == header.ExpenseLegalEntityId
+            && (row.Status == PaymentStatus.Cancelled
+                || (row.Status == PaymentStatus.Completed && row.PaidAmount > 0m && row.Amount == row.PaidAmount));
 
         // Calendar.tsx searches the six displayed text fields and the original enum names.
         // Match the names before building the query so both providers compare enum values in SQL.

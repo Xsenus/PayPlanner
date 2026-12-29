@@ -233,6 +233,9 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
 
   const {
     payments,
+    loading: paymentsLoading,
+    refreshing: paymentsRefreshing,
+    error: paymentsError,
     createPayment,
     updatePayment,
     deletePayment,
@@ -519,6 +522,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
   );
 
   const tableTotalPages = Math.max(1, Math.ceil(tableFilteredPayments.length / pageSize));
+  const showPaymentResults = !paymentsLoading && (!paymentsError || payments.length > 0);
 
   const pagedTablePayments = useMemo(() => {
     const start = (tablePage - 1) * pageSize;
@@ -851,6 +855,26 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
           </button>
         </div>
 
+        {paymentsLoading ? (
+          <div role="status" className="mb-6 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
+            {t('payments') ?? 'Платежи'} · {t('loading') ?? 'Загрузка...'}
+          </div>
+        ) : paymentsError ? (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+            <p role="alert">
+              {t('paymentsLoadError') ?? 'Не удалось загрузить платежи. Проверьте подключение и попробуйте снова.'}
+              {payments.length > 0 ? ' Показаны последние загруженные данные.' : null}
+            </p>
+            <button
+              type="button"
+              disabled={paymentsRefreshing}
+              onClick={() => void refreshPayments()}
+              className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-2 font-medium hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-60">
+              {t('paymentsRetry') ?? 'Повторить попытку'}
+            </button>
+          </div>
+        ) : null}
+
         {viewMode === 'table' && (
           <div className="mb-6 -mt-2 rounded-xl border border-emerald-100 bg-white/80 px-4 py-3 sm:flex sm:items-center sm:justify-between">
             <div className="text-sm text-gray-600 space-y-1 sm:space-y-0">
@@ -859,9 +883,11 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
                   ? `${t('activeFilter') ?? 'Активный фильтр:'} ${tableFilter.label}`
                   : t('filteredSummary') ?? 'Сводка по текущему фильтру'}
               </div>
-              <div className="text-gray-500">
-                {(t('recordsFound') ?? 'Найдено записей:')} {tableFilteredPayments.length}
-              </div>
+              {showPaymentResults ? (
+                <div className="text-gray-500">
+                  {(t('recordsFound') ?? 'Найдено записей:')} {tableFilteredPayments.length}
+                </div>
+              ) : null}
             </div>
             <div className="mt-3 flex items-center justify-end gap-2 sm:mt-0">
               <button
@@ -920,7 +946,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
           </div>
         ) : null}
 
-        {viewMode === 'calendar' ? (
+        {!showPaymentResults ? null : viewMode === 'calendar' ? (
           <CalendarGrid
             currentDate={currentDate}
             payments={filteredPayments}

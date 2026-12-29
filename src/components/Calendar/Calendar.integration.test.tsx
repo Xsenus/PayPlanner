@@ -6,6 +6,9 @@ import { Calendar } from './Calendar';
 
 const paymentsResult = {
   payments: [] as Payment[],
+  loading: false,
+  refreshing: false,
+  error: null as string | null,
   createPayment: vi.fn(),
   updatePayment: vi.fn(),
   deletePayment: vi.fn(),
@@ -216,6 +219,10 @@ vi.mock('../Tasks/TaskJournal', () => ({
 describe('Calendar integration', () => {
   beforeEach(() => {
     paymentsResult.payments = [];
+    paymentsResult.loading = false;
+    paymentsResult.refreshing = false;
+    paymentsResult.error = null;
+    paymentsResult.refresh.mockClear();
     permissionsState.tasksCanView = true;
     permissionsState.paymentsCanView = true;
     permissionsState.calendarCanViewAnalytics = true;
@@ -223,6 +230,79 @@ describe('Calendar integration', () => {
     statsPropsMock.mockClear();
     localStorage.removeItem('pp.calendar_view');
     localStorage.removeItem('pp.calendar_section_mode');
+  });
+
+  it.each(['calendar', 'table'])('waits for the first payment response before showing an empty %s', mode => {
+    localStorage.setItem('pp.calendar_view', mode);
+    paymentsResult.loading = true;
+    const view = render(<Calendar />);
+    expect(screen.getByRole('status').textContent).toContain('Загрузка');
+    expect(screen.queryByTestId('calendar-grid')).toBeNull();
+    expect(screen.queryByTestId('calendar-table-ids')).toBeNull();
+    expect(screen.queryByText(/Найдено записей/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    paymentsResult.loading = false;
+    view.rerender(<Calendar />);
+    const content = mode === 'table' ? 'calendar-table-ids' : 'calendar-grid';
+    expect(screen.getByTestId(content)).toBeTruthy();
+    if (mode === 'table') expect(screen.getByText('Найдено записей: 0')).toBeTruthy();
+
+    paymentsResult.refreshing = true;
+    view.rerender(<Calendar />);
+    expect(screen.getByTestId(content)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it.each(['calendar', 'table'])('retries a failed %s request without displaying a false empty result', mode => {
+    localStorage.setItem('pp.calendar_view', mode);
+    paymentsResult.error = 'Internal technical error';
+    const view = render(<Calendar />);
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось загрузить платежи');
+    expect(screen.queryByText(/Internal technical error/)).toBeNull();
+    expect(screen.queryByText(/Найдено записей/)).toBeNull();
+    expect(screen.queryByTestId('calendar-grid')).toBeNull();
+    expect(screen.queryByTestId('calendar-table-ids')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить попытку' }));
+    expect(paymentsResult.refresh).toHaveBeenCalledTimes(1);
+    paymentsResult.error = null;
+    paymentsResult.loading = true;
+    view.rerender(<Calendar />);
+    expect(screen.getByRole('status')).toBeTruthy();
+    expect(screen.queryByTestId('calendar-table-ids')).toBeNull();
+    expect(screen.queryByTestId('calendar-grid')).toBeNull();
+    expect(screen.queryByText(/Найдено записей/)).toBeNull();
+
+    paymentsResult.loading = false;
+    paymentsResult.payments = [payment(42, 'Pending')];
+    view.rerender(<Calendar />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    if (mode === 'table') {
+      expect(screen.getByTestId('calendar-table-ids').textContent).toBe('42');
+      expect(screen.getByText('Найдено записей: 1')).toBeTruthy();
+    } else {
+      expect(screen.getByRole('button', { name: 'open-payment-42' })).toBeTruthy();
+    }
+  });
+
+  it('keeps the last rows visible during polling and offers retry after a failed refresh', () => {
+    paymentsResult.payments = [payment(7, 'Completed')];
+    const view = render(<Calendar />);
+    paymentsResult.refreshing = true;
+    view.rerender(<Calendar />);
+    expect(screen.getByRole('button', { name: 'open-payment-7' })).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
+
+    paymentsResult.refreshing = false;
+    paymentsResult.error = 'Network error';
+    view.rerender(<Calendar />);
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'open-payment-7' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить попытку' }));
+    expect(paymentsResult.refresh).toHaveBeenCalledTimes(1);
+    expect(usePaymentsMock.mock.lastCall?.[2]).toMatchObject({ enabled: true, pollInterval: 5000 });
   });
 
   it('labels a partially paid calendar entry and shows only the outstanding amount', async () => {
@@ -380,12 +460,15 @@ describe('Calendar integration', () => {
 
   it('opens the CRM calendar and skips finance requests when payment access is closed', async () => {
     permissionsState.paymentsCanView = false;
+    paymentsResult.error = 'Forbidden';
     localStorage.setItem('pp.calendar_section_mode', 'finance');
 
     render(<Calendar />);
 
     expect((await screen.findByTestId('crm-task-calendar')).textContent).toContain('timeline');
     expect(screen.queryByRole('button', { name: 'Финансы' })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Повторить попытку' })).toBeNull();
     expect(screen.queryByTestId('calendar-grid')).toBeNull();
     expect(usePaymentsMock).toHaveBeenLastCalledWith(
       expect.any(String),

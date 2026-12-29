@@ -17,6 +17,49 @@ const oldPayment = (type: Payment['type']) =>
   ({ type, status: 'Completed', amount: 750, date: '2026-06-30' } as Payment);
 
 describe('TypeStatsBlock', () => {
+  it.each([
+    ['Income', 'income', 'доходам', 'Expense'],
+    ['Expense', 'expense', 'расходам', 'Income'],
+  ] as const)('shows the invoice mismatch only in the affected %s block without changing totals', (kind, key, label, other) => {
+    const amounts = { ...zero, completedAmount: 4000, pendingAmount: 6000, remainingAmount: 6000, totalAmount: 10000 };
+    const data = { income: zero, expense: zero, [key]: { ...amounts, hasInvoicePaymentMismatch: true } };
+    summary.mockReturnValue({ loading: false, data });
+    const { container, rerender } = render(<TypeStatsBlock kind={kind} invoiceId={7} />);
+    expect(screen.getByRole('status').textContent).toContain('Оплаченная сумма по счёту расходится с суммой связанных платежей');
+    expect(screen.getByRole('status').textContent).toContain(`В итогах по ${label} используется сумма из счёта`);
+    expect(cardValues(container)).toEqual([4000, 6000, 0, 10000, 6000].map(money));
+
+    rerender(<TypeStatsBlock kind={other} invoiceId={7} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(cardValues(container)).toEqual(Array(5).fill(money(0)));
+
+    summary.mockReturnValue({ loading: false, data: { ...data, [key]: { ...amounts, hasInvoicePaymentMismatch: false } } });
+    rerender(<TypeStatsBlock kind={kind} invoiceId={7} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(cardValues(container)).toEqual([4000, 6000, 0, 10000, 6000].map(money));
+  });
+
+  it('clears the mismatch while changing filters, on failure and for an unflagged response', () => {
+    const previous = { income: { ...zero, hasInvoicePaymentMismatch: true }, expense: zero };
+    const warning = /Оплаченная сумма по счёту расходится/;
+    summary.mockReturnValue({ loading: false, data: previous });
+    const { rerender } = render(<TypeStatsBlock kind="Income" invoiceId={7} />);
+    expect(screen.getByText(warning)).toBeTruthy();
+
+    summary.mockReturnValue({ loading: true, data: previous });
+    rerender(<TypeStatsBlock kind="Income" invoiceId={8} />);
+    expect(screen.queryByText(warning)).toBeNull();
+    summary.mockReturnValue({ loading: false, data: previous, error: 'Unavailable' });
+    rerender(<TypeStatsBlock kind="Income" invoiceId={8} />);
+    expect(screen.queryByText(warning)).toBeNull();
+
+    for (const income of [zero, { ...zero, hasInvoicePaymentMismatch: false }, { ...zero, hasInvoicePaymentMismatch: 'false' }]) {
+      summary.mockReturnValue({ loading: false, data: { income, expense: zero } });
+      rerender(<TypeStatsBlock kind="Income" invoiceId={8} />);
+      expect(screen.queryByRole('status')).toBeNull();
+    }
+  });
+
   it('passes the same document filters and partial payment status to both layouts', () => {
     summary.mockClear().mockReturnValue({ loading: false, data: { income: zero, expense: zero } });
     const filters = { clientId: 2, caseId: 3, contractId: 4, invoiceId: 5, actId: 6 };

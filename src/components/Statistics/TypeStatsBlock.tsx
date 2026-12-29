@@ -95,6 +95,8 @@ export function TypeStatsBlock({
   });
   // Calendar rows load separately and may still belong to the previous period.
   const m = mapServerStats(data, kind);
+  const hasMismatch = !loading && !error
+    && data?.[kind === 'Income' ? 'income' : 'expense']?.hasInvoicePaymentMismatch === true;
   const missing = Object.values(m).some(value => value === undefined);
   const fmt = (n: number | undefined) => n === undefined ? { full: '—' } : formatCurrencySmart(n);
   const title = kind === 'Income' ? 'Доходы' : 'Расходы';
@@ -207,6 +209,14 @@ export function TypeStatsBlock({
       {data?.isPartial ? (
         <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
           Показаны только доступные вам платежи; общие суммы и количество операций могут быть больше.
+        </p>
+      ) : null}
+      {hasMismatch ? (
+        <p role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">
+          <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Оплаченная сумма по счёту расходится с суммой связанных платежей. В итогах по {kind === 'Income' ? 'доходам' : 'расходам'} используется сумма из счёта.
+          </span>
         </p>
       ) : null}
       {loading ? (
