@@ -1037,8 +1037,11 @@ public partial class ProviderSpecificSqlTests
         var reviewEnd = yandexSource.IndexOf("private async Task<bool> IsYandexReviewCurrentAsync", reviewStart, StringComparison.Ordinal);
         Assert.True(reviewStart >= 0 && reviewEnd > reviewStart);
         AssertOrdered(yandexSource[reviewStart..reviewEnd], "item.UserId == userId", "BeginYandexImportTransactionAsync(connection.Id, ct)",
-            "ResolveYandexTaskAccessAsync(userId, ct)", "log.ConnectionId == connection.Id",
+            "ResolveConnectionCalendarVisibilityAsync(userId, ct) is null", "ResolveYandexTaskAccessAsync(userId, ct) is null",
+            "throw new KeyNotFoundException()", "log.ConnectionId == connection.Id", "log.Operation == YandexReviewOperation",
             "var taskId = proposal.TaskJournalItemId.Value", "if (_db.Database.IsNpgsql())", "{taskId} FOR UPDATE",
+            "ResolveConnectionCalendarVisibilityAsync(userId, ct)", "ResolveYandexTaskAccessAsync(userId, ct)",
+            "if (calendarAccess is null || taskAccess is null) throw new KeyNotFoundException()",
             "_db.TaskJournalItems.ApplyTaskVisibility(taskAccess.Visibility, _db)", "CanSyncTaskForConnection(connection, task, calendarAccess)");
         Approve(yandexPath, yandexSource, "ResolvePendingChangeAsync", reviewStart, reviewEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE", ct);"""]);

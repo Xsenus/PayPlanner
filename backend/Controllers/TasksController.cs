@@ -9486,7 +9486,18 @@ public class TasksController : ControllerBase
                 group => (IReadOnlyList<TaskJournalDeadlineChangeRequest>)group.ToList());
     }
 
-    private static TaskJournalItemDto Map(
+    // PostgreSQL stores whole microseconds. Return the same tokens that the next write will compare.
+    private string TaskTimestamp(DateTime value)
+    {
+        if (_db.Database.IsNpgsql() && value != DateTime.MinValue && value != DateTime.MaxValue)
+        {
+            var sinceEpoch = value.Ticks - new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+            value = value.AddTicks(-(sinceEpoch % TimeSpan.TicksPerMicrosecond));
+        }
+        return ToIso(value);
+    }
+
+    private TaskJournalItemDto Map(
         TaskJournalItem entity,
         TaskClientBinding? binding = null,
         IReadOnlyList<TaskJournalDeadlineChangeRequest>? activeDeadlineChangeRequests = null,
@@ -9518,7 +9529,7 @@ public class TasksController : ControllerBase
             AssigneeName = entity.AssigneeName,
             AuthorUserId = entity.AuthorUserId,
             AuthorName = entity.AuthorName,
-            DueAt = ToIso(entity.DueAt),
+            DueAt = TaskTimestamp(entity.DueAt),
             ApprovalDueAt = entity.ApprovalDueAt.HasValue ? ToIso(entity.ApprovalDueAt.Value) : null,
             CompletionApprovalRequired = completionApprovalRequired,
             PlannedDurationMinutes = entity.PlannedDurationMinutes,
@@ -9577,7 +9588,7 @@ public class TasksController : ControllerBase
                 .Select(request => MapDeadlineChangeRequest(request, entity, deadlinePolicy, reviewingAdminId))
                 .ToList(),
             CreatedAt = ToIso(entity.CreatedAt),
-            UpdatedAt = entity.UpdatedAt.HasValue ? ToIso(entity.UpdatedAt.Value) : null,
+            UpdatedAt = entity.UpdatedAt.HasValue ? TaskTimestamp(entity.UpdatedAt.Value) : null,
         };
 
     private static TaskJournalTemplateDto MapTemplate(TaskJournalTemplate entity)
