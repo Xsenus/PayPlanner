@@ -94,7 +94,7 @@ export interface StorageCasePublicationPageDto {
   nextCursor: string | null;
 }
 export class ApiHttpFailure extends Error {
-  constructor(public readonly status: number, message: string) { super(message); }
+  constructor(public readonly status: number, message: string, public readonly code?: string) { super(message); }
 }
 const AUTH_SESSION_EXPIRED_MESSAGE = 'Сессия истекла. Войдите снова.';
 const AUTH_TOKEN_STORAGE_KEYS = ['pp_token', 'auth_token', 'pp.jwt'];
@@ -2536,6 +2536,9 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeRestrictionMode?: 'all' | 'selected' | null;
+  deadlineChangeRestrictedUserIds?: number[] | null;
+  executorDeadlineRestrictionApplies?: boolean;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
   deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;
@@ -2619,6 +2622,7 @@ export interface TaskJournalListParams {
   todayFrom?: string;
   todayTo?: string;
   calendarView?: boolean;
+  includeOngoing?: boolean;
   includeDeadlineChangeRequests?: boolean;
   page?: number;
   pageSize?: number;
@@ -2727,6 +2731,8 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   restrictExecutorEditing: boolean;
   allowExecutorDeadlineChangeRequests: boolean;
   restrictExecutorDeadlineChanges?: boolean;
+  deadlineChangeRestrictionMode?: 'all' | 'selected' | null;
+  deadlineChangeRestrictedUserIds?: number[] | null;
   deadlineChangeReviewerUserId?: number | null;
   deadlineChangeAdminExceptionRoleIds?: number[] | null;
   deadlineChangeAdminOtherAuthorRoleIds?: number[] | null;
@@ -3362,12 +3368,17 @@ function parseContentDispositionFileName(header: string | null): string | null {
 }
 
 export async function extractResponseErrorMessage(response: Response): Promise<string> {
+  return (await extractResponseError(response)).message;
+}
+
+async function extractResponseError(response: Response): Promise<{ message: string; code?: string }> {
   const contentType = response.headers.get('content-type') || '';
 
   if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
     try {
       const payload = await response.json() as
         | {
+            code?: string;
             detail?: string;
             title?: string;
             message?: string;
@@ -3377,11 +3388,12 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         | string
         | null;
 
-      if (typeof payload === 'string') return payload.trim();
+      if (typeof payload === 'string') return { message: payload.trim() };
 
+      const code = typeof payload?.code === 'string' ? payload.code : undefined;
       const detail = payload?.detail?.trim();
       if (detail) {
-        return detail;
+        return { message: detail, code };
       }
 
       const message = payload?.message?.trim();
@@ -3389,10 +3401,10 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         ? payload.missingFields.map((field) => `${field}`.trim()).filter(Boolean)
         : [];
       if (message && missingFields.length > 0) {
-        return JSON.stringify({ message, missingFields });
+        return { message: JSON.stringify({ message, missingFields }), code };
       }
       if (message) {
-        return message;
+        return { message, code };
       }
 
       const firstError = payload?.errors
@@ -3403,20 +3415,18 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         : '';
 
       if (firstError) {
-        return firstError;
+        return { message: firstError, code };
       }
 
       const title = payload?.title?.trim();
-      if (title) {
-        return title;
-      }
+      return { message: title ?? '', code };
     } catch {
       // no-op, fall back to text
     }
   }
 
   const text = await response.text().catch(() => '');
-  return text.trim();
+  return { message: text.trim() };
 }
 
 export interface TaskTimerState {
@@ -3547,10 +3557,11 @@ export class ApiService {
         throw new ApiHttpFailure(401, `HTTP 401 Unauthorized at ${url} - ${AUTH_SESSION_EXPIRED_MESSAGE}`);
       }
 
-      const text = await extractResponseErrorMessage(response);
+      const { message: text, code } = await extractResponseError(response);
       assertAuthSessionIdentity(session);
       throw new ApiHttpFailure(response.status,
         `HTTP ${response.status} ${response.statusText} at ${url} ${text ? `- ${text}` : ''}`,
+        code,
       );
     }
 
@@ -6228,6 +6239,7 @@ export class ApiService {
       todayFrom: params?.todayFrom,
       todayTo: params?.todayTo,
       calendarView: params?.calendarView,
+      includeOngoing: params?.includeOngoing,
       includeDeadlineChangeRequests: params?.includeDeadlineChangeRequests,
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 100,
@@ -6239,7 +6251,7 @@ export class ApiService {
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */
   async getTaskJournalSummary(
-    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests'>,
+    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeOngoing' | 'includeDeadlineChangeRequests'>,
     options?: Pick<RequestInit, 'signal'>,
   ) {
     const q = buildQuery({

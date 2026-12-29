@@ -193,11 +193,77 @@ END:VCALENDAR
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task DirectDeadlinePolicy_YandexConfirmationHonorsSelectedAdminOnlyForKnownActor(bool delegatedCalendar, bool selectedAdmin)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DirectDeadlinePolicy_YandexKeepsPendingChoiceWhenExecutorIsDeselectedWithoutEffectiveTaskEditRights(bool accept)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserAsync(db, "executor-deadline@example.test", "calendar-editor");
+        var author = await CreateUserAsync(db, "author-deadline@example.test", "admin");
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = user.RoleId, Section = RolePermissionCatalog.Calendar, CanView = true, CanEdit = true },
+            new RolePermission { RoleId = user.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, CanCreate = true, CanEdit = true });
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.restrictExecutorEditing", Value = "true" },
+            new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
+            new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = author.Id.ToString() });
+        await db.SaveChangesAsync();
+        var connection = await CreateConnectionAsync(db, user.Id);
+        var calendar = await CreateCalendarAsync(db, connection.Id, "deadline-choice", "Календарь сроков");
+        var handler = new RecordingYandexHandler(reportResponse: NativeYandexReport(calendar, "Встреча", "Обсуждение", "090000"));
+        var service = CreateService(db, new FakeHttpClientFactory(handler));
+        Assert.Equal(1, (await service.SyncDueConnectionsAsync(1)).ImportedEvents);
+        var task = await db.TaskJournalItems.SingleAsync();
+        task.AuthorUserId = author.Id;
+        task.AuthorName = author.FullName;
+        task.AssigneeUserId = user.Id;
+        await db.SaveChangesAsync();
+        var originalDue = task.DueAt;
+        db.ChangeTracker.Clear();
+
+        handler.ReportResponse = NativeYandexReport(calendar, "Чужая правка", "Новое описание", "103000");
+        await MakeYandexConnectionDueAsync(db, connection.Id);
+        Assert.Equal(0, (await service.SyncDueConnectionsAsync(1)).ErrorCount);
+        var original = Assert.Single((await service.GetStatusAsync(user.Id, CreateHttpRequest(user.Id))).PendingChanges);
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.deadlineChangeRestrictionMode", Value = "selected" },
+            new SystemSetting { Key = "tasks.deadlineChangeRestrictedUserIds", Value = $"[{author.Id}]" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var pending = Assert.Single((await service.GetStatusAsync(user.Id, CreateHttpRequest(user.Id))).PendingChanges);
+        Assert.Equal(original.Id, pending.Id);
+        Assert.True(await service.ResolvePendingChangeAsync(user.Id, pending.Id, accept, pending.CrmVersion, default));
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(originalDue, saved.DueAt);
+        Assert.Equal("Встреча", saved.Title);
+        Assert.Equal("Обсуждение", saved.Description);
+        var requests = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().ToListAsync();
+        if (accept)
+        {
+            var change = Assert.Single(requests);
+            Assert.Equal(author.Id, change.ReviewerUserId);
+            Assert.Equal(user.Id, change.RequestedByUserId);
+            Assert.Equal(originalDue.AddMinutes(90), change.RequestedDueAt);
+        }
+        else
+        {
+            Assert.Empty(requests);
+            Assert.Equal("active", (await db.YandexCalendarTaskLinks.AsNoTracking().SingleAsync()).SyncStatus);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, null)]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public async Task DirectDeadlinePolicy_YandexConfirmationHonorsSelectedAdminOnlyForKnownActor(
+        bool delegatedCalendar, bool selectedAdmin, bool? restrictedActor)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "yandex-deadline-actor@example.test", "admin");
@@ -211,6 +277,10 @@ END:VCALENDAR
         db.SystemSettings.AddRange(
             new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
             new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() });
+        if (restrictedActor.HasValue)
+            db.SystemSettings.AddRange(
+                new SystemSetting { Key = "tasks.deadlineChangeRestrictionMode", Value = "selected" },
+                new SystemSetting { Key = "tasks.deadlineChangeRestrictedUserIds", Value = $"[{(restrictedActor.Value ? user.Id : reviewer.Id)}]" });
         if (selectedAdmin)
             db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{user.RoleId}]" });
         await db.SaveChangesAsync();
@@ -235,7 +305,7 @@ END:VCALENDAR
         Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, default));
         Assert.True(await service.ResolvePendingChangeAsync(user.Id, proposal.Id, true, proposal.CrmVersion, default));
 
-        if (selectedAdmin)
+        if (selectedAdmin || restrictedActor == false)
         {
             Assert.Empty(await db.TaskJournalDeadlineChangeRequests.AsNoTracking().ToListAsync());
             Assert.Equal(task.DueAt.AddMinutes(90), (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
