@@ -10,7 +10,7 @@ import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS } from '../../utils/tim
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { JournalDocumentDownload, JournalDocumentPicker, JournalPagination, JournalPanel } from './CaseJournalShared';
-import { useCaseJournal } from './useCaseJournal';
+import { useCaseJournal, type JournalAttempt } from './useCaseJournal';
 
 type Entry = CaseJournalRow<'enforcement'>;
 type Draft = CaseJournalDraft<'enforcement'>;
@@ -20,6 +20,7 @@ interface JournalProps {
   canEdit: boolean;
   timeZoneId?: string;
   writSubmittedAt?: string | null;
+  retainedAttempt?: JournalAttempt<'enforcement'>;
 }
 
 const statuses = {
@@ -39,13 +40,13 @@ function fullProceedingNumber(value: string): string | undefined {
   return /^\d+\/\d{2}\/\d{5}-ИП$/u.test(number) && number.length <= 80 ? number : undefined;
 }
 
-function EnforcementEditor({ caseId, previous, initialNumber, timeZoneId, saving, stale, saveError, onSave, onCancel }: {
+function EnforcementEditor({ caseId, previous, initialNumber, timeZoneId, saving, verification, saveError, onSave, onCancel }: {
   caseId: number;
   previous?: Entry;
   initialNumber?: string;
   timeZoneId: string;
   saving: boolean;
-  stale: boolean;
+  verification: 'ready' | 'checking' | 'failed' | 'changed';
   saveError: string | null;
   onSave: (draft: Draft) => void;
   onCancel: () => void;
@@ -57,12 +58,13 @@ function EnforcementEditor({ caseId, previous, initialNumber, timeZoneId, saving
   });
   const [documentId, setDocumentId] = useState<number | null>(null);
   const [validation, setValidation] = useState('');
+  const canSubmit = !saving && verification === 'ready';
   const zoneHelp = useId();
   const zoneLabel = USER_TIME_ZONE_OPTIONS.find(zone => zone.value === timeZoneId)?.label ?? timeZoneId;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || stale) return;
+    if (!canSubmit) return;
     const data = new FormData(event.currentTarget);
     const text = (name: string) => String(data.get(name) ?? '').trim();
     const proceedingNumber = previous?.proceedingNumber ?? text('proceedingNumber');
@@ -147,10 +149,12 @@ function EnforcementEditor({ caseId, previous, initialNumber, timeZoneId, saving
         </div>
       </fieldset>
       {validation || saveError ? <p role="alert" className="text-sm text-rose-700">{validation || saveError}</p> : null}
-      {stale && <p className="text-amber-900">Данные производства изменились. Скопируйте нужный текст, закройте форму и откройте актуальную запись.</p>}
+      {verification === 'checking' && <p role="status" className="text-slate-600">Сверяем данные с журналом ФССП…</p>}
+      {verification === 'failed' && <p className="text-amber-900">Перед сохранением повторите загрузку журнала. Введённые данные останутся в форме.</p>}
+      {verification === 'changed' && <p className="text-amber-900">Данные производства изменились. Скопируйте нужный текст, закройте форму и откройте актуальную запись.</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" disabled={saving} onClick={onCancel} className={secondary}>Отмена</button>
-        <button type="submit" disabled={saving || stale} className={primary}>{saving ? 'Сохранение…' : 'Сохранить запись'}</button>
+        <button type="submit" disabled={!canSubmit} className={primary}>{saving ? 'Сохранение…' : 'Сохранить запись'}</button>
       </div>
     </form>
   );
@@ -182,23 +186,25 @@ function EnforcementEvent({ caseId, row, timeZoneId, history, onAppend, onHistor
         <span className={`col-start-2 row-start-3 justify-self-start rounded-full px-2 py-1 text-xs font-medium sm:col-start-4 sm:row-start-1 ${color}`}>{label}</span>
         <ChevronRight aria-hidden="true" className={`col-start-3 row-start-1 mt-0.5 h-4 w-4 text-slate-500 sm:col-start-5 ${expanded ? 'rotate-90' : ''}`} />
       </button>
-      {expanded && <div id={detailsId} className="ml-7 space-y-2 pt-1 text-slate-700 [overflow-wrap:anywhere]">
-        <dl className="grid gap-2 sm:grid-cols-2">
-          <div><dt className="text-xs text-slate-500">Должник</dt><dd>{row.debtor}</dd></div>
-          <div><dt className="text-xs text-slate-500">Судебный пристав</dt><dd>{row.officer || 'Не указан'}</dd></div>
-          <div><dt className="text-xs text-slate-500">Сумма взыскания</dt><dd>{formatCurrencySmart(row.amount).full}</dd></div>
-          <div><dt className="text-xs text-slate-500">Остаток долга</dt><dd>{formatCurrencySmart(row.balance).full}</dd></div>
-        </dl>
-        {row.note ? <p className="whitespace-pre-wrap">{row.note}</p> : null}
-        {row.documentId ? <JournalDocumentDownload caseId={caseId} documentId={row.documentId} documentName={row.documentName} /> : null}
-        <p className="text-xs text-slate-500">Запись от {formatDateTimeInTimeZone(row.createdAt, timeZoneId)}{row.authorName ? ` · ${row.authorName}` : ''}</p>
-        {!history && (
-          <div className="flex flex-wrap gap-2">
-            {onAppend && <button type="button" className={secondary} onClick={onAppend}><Plus aria-hidden="true" className="h-4 w-4" />Добавить событие</button>}
-            <button type="button" className={secondary} onClick={onHistory}><History aria-hidden="true" className="h-4 w-4" />История производства</button>
-          </div>
-        )}
-      </div>}
+      <div id={detailsId} hidden={!expanded} className="ml-7 space-y-2 pt-1 text-slate-700 [overflow-wrap:anywhere]">
+        {expanded && <>
+          <dl className="grid gap-2 sm:grid-cols-2">
+            <div><dt className="text-xs text-slate-500">Должник</dt><dd>{row.debtor}</dd></div>
+            <div><dt className="text-xs text-slate-500">Судебный пристав</dt><dd>{row.officer || 'Не указан'}</dd></div>
+            <div><dt className="text-xs text-slate-500">Сумма взыскания</dt><dd>{formatCurrencySmart(row.amount).full}</dd></div>
+            <div><dt className="text-xs text-slate-500">Остаток долга</dt><dd>{formatCurrencySmart(row.balance).full}</dd></div>
+          </dl>
+          {row.note ? <p className="whitespace-pre-wrap">{row.note}</p> : null}
+          {row.documentId ? <JournalDocumentDownload caseId={caseId} documentId={row.documentId} documentName={row.documentName} /> : null}
+          <p className="text-xs text-slate-500">Запись от {formatDateTimeInTimeZone(row.createdAt, timeZoneId)}{row.authorName ? ` · ${row.authorName}` : ''}</p>
+          {!history && (
+            <div className="flex flex-wrap gap-2">
+              {onAppend && <button type="button" className={secondary} onClick={onAppend}><Plus aria-hidden="true" className="h-4 w-4" />Добавить событие</button>}
+              <button type="button" className={secondary} onClick={onHistory}><History aria-hidden="true" className="h-4 w-4" />История производства</button>
+            </div>
+          )}
+        </>}
+      </div>
     </li>
   );
 }
@@ -207,8 +213,9 @@ export function CaseEnforcementJournal(props: JournalProps) {
   return <EnforcementJournalContent key={`${props.caseId}:${props.canEdit}`} {...props} />;
 }
 
-function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedAt }: JournalProps) {
-  const journal = useCaseJournal('enforcement', caseId, canEdit);
+function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedAt, retainedAttempt }: JournalProps) {
+  const journal = useCaseJournal('enforcement', caseId, canEdit, retainedAttempt);
+  const { interrupted } = journal;
   const [editor, setEditor] = useState<{ previous?: Entry; initialNumber?: string; zone: string } | null>(null);
   const [notice, setNotice] = useState('');
   const zone = normalizeUserTimeZoneId(timeZoneId);
@@ -217,8 +224,10 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
   const initialNumber = !journal.status && !journal.total && !journal.error && !journal.loading
     ? fullProceedingNumber(journal.search) : undefined;
   const current = editor?.previous;
-  const stale = !!current && !journal.loading && !journal.error &&
-    journal.items.find(row => row.entryId === current.entryId)?.version !== current.version;
+  // A conflict triggers a fresh read. An unavailable version is not a confirmed match.
+  const verification = journal.loading ? 'checking' : journal.error ? 'failed'
+    : current && !journal.items.some(row => row.entryId === current.entryId && row.id === current.id && row.version === current.version)
+      ? 'changed' : 'ready';
 
   function begin(previous?: Entry) {
     setNotice('');
@@ -240,13 +249,13 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
 
   return (
     <JournalPanel title="Журнал ФССП" icon={Scale}
-      keepOpen={!!(editor || journal.saving || journal.accessDenied || journal.error)}
+      keepOpen={!!(editor || interrupted || journal.saving || journal.accessDenied || journal.error)}
       actions={!editor && !journal.accessDenied && (
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={reload} disabled={journal.loading} className={secondary} aria-label="Обновить журнал ФССП" title="Обновить журнал ФССП">
               <RefreshCw aria-hidden="true" className="h-4 w-4" />
             </button>
-            {canEdit && !history && !journal.allEvents && (
+            {canEdit && !interrupted && !history && !journal.allEvents && (
               <button type="button" className={primary} disabled={journal.loading || !!journal.error} onClick={() => begin()}>
                 <Plus aria-hidden="true" className="h-4 w-4" />{initialNumber ? 'Добавить по введённому номеру' : 'Добавить производство'}
               </button>
@@ -271,8 +280,8 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
       {journal.accessDenied ? (
         !journal.error && <p role="alert" className="text-rose-700">{journal.saveError || 'Нет доступа к журналу.'}</p>
       ) : editor ? (
-        <EnforcementEditor caseId={caseId} previous={current} initialNumber={editor.initialNumber} timeZoneId={editor.zone} saving={journal.saving} stale={stale}
-          saveError={journal.saveError} onSave={save} onCancel={() => setEditor(null)} />
+        <EnforcementEditor caseId={caseId} previous={current} initialNumber={editor.initialNumber} timeZoneId={editor.zone} saving={journal.saving} verification={verification}
+          saveError={journal.saveError} onSave={save} onCancel={() => { journal.beginDraft(); setEditor(null); }} />
       ) : (
         <>
           {history ? (
@@ -305,6 +314,21 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
               )}
             </div>
           )}
+          {interrupted && canEdit && !history && !journal.loading && !journal.error && (
+            <div className="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-950">
+              <p>Сохранение по производству № {interrupted.proceedingNumber} не подтверждено.
+                Сверьте журнал перед повтором.</p>
+              <p className="break-words text-sm">{formatDateTimeInTimeZone(interrupted.occurredAt, zone)} · {interrupted.action}
+                {' · '}Остаток долга {formatCurrencySmart(interrupted.balance).full}</p>
+              {(journal.retryError || journal.saveError) && <p role="alert">{journal.retryError || journal.saveError}</p>}
+              <div className="flex flex-wrap gap-2">
+                {!journal.retryError && <button type="button" className={primary} disabled={journal.saving}
+                  onClick={() => void save(interrupted)}>Повторить сохранение</button>}
+                <button type="button" className={secondary} disabled={journal.saving}
+                  onClick={journal.beginDraft}>Сверка завершена</button>
+              </div>
+            </div>
+          )}
           {(journal.loading || (!journal.error && !journal.items.length)) && (
             <p role="status" className={journal.loading ? 'text-slate-500' : 'rounded-lg border border-dashed border-slate-200 p-3 text-slate-500'}>
               {journal.loading ? 'Загрузка журнала ФССП…' : history ? 'Нет доступных событий производства.' : filtered ? 'По выбранным условиям записей нет.' : 'По делу пока нет записей ФССП.'}
@@ -316,7 +340,7 @@ function EnforcementJournalContent({ caseId, canEdit, timeZoneId, writSubmittedA
                 <ol className="divide-y divide-slate-100 border-y border-slate-100">
                   {journal.items.map(row => (
                     <EnforcementEvent key={row.id} caseId={caseId} row={row} timeZoneId={zone} history={history}
-                      onAppend={canEdit && !history && !journal.allEvents ? () => begin(row) : undefined}
+                      onAppend={canEdit && !interrupted && !history && !journal.allEvents ? () => begin(row) : undefined}
                       onHistory={() => journal.setEntryId(row.entryId)} />
                   ))}
                 </ol>

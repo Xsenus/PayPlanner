@@ -1,3 +1,5 @@
+import { TASK_REMINDER_DEFAULT_OPTIONS } from './taskNotificationDefaults';
+
 const COMMON_FIELD_LABELS: Record<string, string> = {
   Id: 'ID',
   Name: 'Название',
@@ -636,15 +638,7 @@ const JSON_ARRAY_VALUE_LABELS: Record<string, Record<string, string>> = {
     email: 'Email',
     telegram: 'Telegram',
   },
-  remindersjson: {
-    before7d: 'За 7 дней',
-    before3d: 'За 3 дня',
-    before1d: 'За день',
-    before1h: 'За час',
-    before15m: 'За 15 минут',
-    atdue: 'В срок',
-    dailyoverdue: 'Каждый день просрочки',
-  },
+  remindersjson: Object.fromEntries(TASK_REMINDER_DEFAULT_OPTIONS.map(({ value, label }) => [normalizeLookupKey(value), label])),
 };
 
 export interface ParsedAuditFieldChange {
@@ -769,9 +763,8 @@ function formatJsonValue(value: string, fieldName?: string | null): string | nul
   try {
     const parsed = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      if (parsed.length === 0) return 'Пустой список';
-
       const fieldLookupKey = normalizeLookupKey(fieldName ?? '');
+      if (parsed.length === 0) return fieldLookupKey === 'remindersjson' ? 'Напоминания отключены' : 'Пустой список';
       const arrayLabels = JSON_ARRAY_VALUE_LABELS[fieldLookupKey];
       if (arrayLabels && parsed.every((item) => typeof item === 'string')) {
         return parsed

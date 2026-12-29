@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services;
 
@@ -132,8 +133,12 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
         var counts = await context.Database
             .SqlQuery<CalendarSyncLogRetentionCountSnapshot>($$"""
                 SELECT
-                    CAST((SELECT COUNT(*) FROM "GoogleCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}}) AS INTEGER) AS "GoogleCount",
-                    CAST((SELECT COUNT(*) FROM "YandexCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}} AND ("Status" <> 'pending' OR "Operation" <> 'review-external-change' OR "CalendarSyncCalendarId" IS NULL OR "TaskJournalItemId" IS NULL OR "ConnectionId" IS NULL)) AS INTEGER) AS "YandexCount"
+                    CAST((SELECT COUNT(*) FROM "GoogleCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}}
+                        AND ("Status" <> 'pending' OR "Operation" <> 'review-external-change'
+                            OR "CalendarSyncCalendarId" IS NULL OR "TaskJournalItemId" IS NULL OR "ConnectionId" IS NULL)) AS INTEGER) AS "GoogleCount",
+                    CAST((SELECT COUNT(*) FROM "YandexCalendarSyncLogs" WHERE "CreatedAt" < {{cutoff}}
+                        AND ("Status" <> 'pending' OR "Operation" <> 'review-external-change'
+                            OR "CalendarSyncCalendarId" IS NULL OR "TaskJournalItemId" IS NULL OR "ConnectionId" IS NULL)) AS INTEGER) AS "YandexCount"
                 """)
             .SingleAsync(cancellationToken);
         return new CalendarSyncLogRetentionCounts(counts.GoogleCount, counts.YandexCount);
@@ -148,17 +153,21 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
         var sqliteMaintenanceService = scope.ServiceProvider.GetService<ISqliteMaintenanceService>();
         var cutoff = DateTime.UtcNow.AddDays(-settings.RetentionDays);
 
-        var googleCandidates = context.GoogleCalendarSyncLogs
+        // Recheck eligibility when deleting each chunk in case the review state changed.
+        var eligibleGoogle = context.GoogleCalendarSyncLogs
             .AsNoTracking()
-            .Where(item => item.CreatedAt < cutoff)
+            .Where(item => item.CreatedAt < cutoff && (item.Status != "pending" || item.Operation != "review-external-change"
+                || item.CalendarSyncCalendarId == null || item.TaskJournalItemId == null || item.ConnectionId == null));
+        var eligibleYandex = context.YandexCalendarSyncLogs
+            .AsNoTracking()
+            .Where(item => item.CreatedAt < cutoff && (item.Status != "pending" || item.Operation != "review-external-change"
+                || item.CalendarSyncCalendarId == null || item.TaskJournalItemId == null || item.ConnectionId == null));
+        var googleCandidates = eligibleGoogle
             .OrderBy(item => item.CreatedAt)
             .ThenBy(item => item.Id)
             .Select(item => new { Provider = "google", item.Id })
             .Take(settings.BatchSize);
-        var yandexCandidates = context.YandexCalendarSyncLogs
-            .AsNoTracking()
-            .Where(item => item.CreatedAt < cutoff && (item.Status != "pending" || item.Operation != "review-external-change"
-                || item.CalendarSyncCalendarId == null || item.TaskJournalItemId == null || item.ConnectionId == null))
+        var yandexCandidates = eligibleYandex
             .OrderBy(item => item.CreatedAt)
             .ThenBy(item => item.Id)
             .Select(item => new { Provider = "yandex", item.Id })
@@ -175,8 +184,8 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
             .Select(item => item.Id)
             .ToList();
 
-        var googleDeleted = await DeleteGoogleLogsAsync(context, googleIds, cancellationToken);
-        var yandexDeleted = await DeleteYandexLogsAsync(context, yandexIds, cancellationToken);
+        var googleDeleted = await DeleteGoogleLogsAsync(eligibleGoogle, googleIds, cancellationToken);
+        var yandexDeleted = await DeleteYandexLogsAsync(eligibleYandex, yandexIds, cancellationToken);
         if (googleDeleted + yandexDeleted > 0)
         {
             await (sqliteMaintenanceService?.CheckpointAsync(cancellationToken) ?? Task.CompletedTask);
@@ -191,23 +200,23 @@ public sealed class CalendarSyncLogRetentionService : BackgroundService
         return new CalendarSyncLogRetentionResult(googleDeleted, yandexDeleted, true);
     }
 
-    private static async Task<int> DeleteGoogleLogsAsync(PaymentContext context, IReadOnlyList<int> ids, CancellationToken cancellationToken)
+    private static async Task<int> DeleteGoogleLogsAsync(IQueryable<GoogleCalendarSyncLog> eligible, IReadOnlyList<int> ids, CancellationToken cancellationToken)
     {
         var deleted = 0;
         foreach (var chunk in ids.Chunk(DeleteChunkSize))
         {
-            deleted += await context.GoogleCalendarSyncLogs.Where(item => chunk.Contains(item.Id)).ExecuteDeleteAsync(cancellationToken);
+            deleted += await eligible.Where(item => chunk.Contains(item.Id)).ExecuteDeleteAsync(cancellationToken);
         }
 
         return deleted;
     }
 
-    private static async Task<int> DeleteYandexLogsAsync(PaymentContext context, IReadOnlyList<int> ids, CancellationToken cancellationToken)
+    private static async Task<int> DeleteYandexLogsAsync(IQueryable<YandexCalendarSyncLog> eligible, IReadOnlyList<int> ids, CancellationToken cancellationToken)
     {
         var deleted = 0;
         foreach (var chunk in ids.Chunk(DeleteChunkSize))
         {
-            deleted += await context.YandexCalendarSyncLogs.Where(item => chunk.Contains(item.Id)).ExecuteDeleteAsync(cancellationToken);
+            deleted += await eligible.Where(item => chunk.Contains(item.Id)).ExecuteDeleteAsync(cancellationToken);
         }
 
         return deleted;

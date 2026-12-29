@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { apiService } from '../../services/api';
 import type { SalesRequestPage, SalesRequestStatusItem } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 import { formatDateInTimeZone, formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 import { money, SOURCE_LABELS, TYPE_LABELS } from './salesRequestLabels';
@@ -12,6 +12,8 @@ const initialFilters = { statusId: '', source: '', responsibleUserId: '', q: '',
 const field = 'max-w-full rounded-lg border border-slate-300 px-2 py-1';
 interface Props {
   reload: number;
+  onDenied: () => void;
+  excluded: number[];
   statusById: Map<number, SalesRequestStatusItem>;
   assignees: TaskJournalAssignee[];
   userName: (id: number) => string;
@@ -21,10 +23,12 @@ interface Props {
   now: number;
 }
 
-export function SalesRequestList({ reload, statusById, assignees, userName, onOpen, timeZoneId, currentUserId, now }: Props) {
+export function SalesRequestList({ reload, onDenied, excluded, statusById, assignees, userName, onOpen, timeZoneId, currentUserId, now }: Props) {
   const [filters, setFilters] = useState(initialFilters);
   const [query, setQuery] = useState('');
-  const [result, setResult] = useState<SalesRequestPage | null>(null);
+  const [page, setResult] = useState<SalesRequestPage | null>(null);
+  const items = page?.items.filter(item => !excluded.includes(item.id)) ?? [];
+  const result = page && { ...page, items, total: page.total - page.items.length + items.length };
   const [error, setError] = useState('');
   const searching = query.trim() !== filters.q;
   const mine = currentUserId !== null && filters.responsibleUserId === String(currentUserId);
@@ -57,10 +61,12 @@ export function SalesRequestList({ reload, statusById, assignees, userName, onOp
       }
       setResult(data);
     }).catch((cause) => {
-      if (active) setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить заявки.'));
+      if (!active) return;
+      if ([401, 403, 404].some(code => cause?.status === code || isHttpErrorStatus(cause, code))) return onDenied();
+      setError(extractDisplayErrorMessage(cause, 'Не удалось загрузить заявки.'));
     });
     return () => { active = false; };
-  }, [filters, reload, searching]);
+  }, [filters, onDenied, reload, searching]);
 
   const update = (values: Partial<typeof initialFilters>) => setFilters({ ...filters, ...values, page: 1 });
   const changeStatus = (statusId: string) => {

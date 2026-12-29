@@ -260,6 +260,81 @@ public sealed class PostgreSqlModelTemplateTests
     }
 
     [Fact]
+    public async Task OwnerRetriesBothFailedReleasesAfterSessionsCloseAndDropsTemplate()
+    {
+        await using var owner = new PostgreSqlModelTemplate();
+        await using var first = await owner.CreateDatabaseAsync();
+        await using var second = await owner.CreateDatabaseAsync();
+        var admin = Admin(first.ConnectionString);
+        var template = Assert.IsType<string>(owner.TemplateName);
+        foreach (var lease in new[] { first, second })
+        {
+            await using var live = new NpgsqlConnection(lease.ConnectionString);
+            await live.OpenAsync();
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => lease.DisposeAsync().AsTask());
+            Assert.Contains("still has active sessions", error.Message);
+            Assert.Contains(lease.Name, error.Message);
+            Assert.False(lease.Released);
+            Assert.True(await ExistsAsync(admin, lease.Name));
+            await using var query = new NpgsqlCommand("SELECT 1", live);
+            Assert.Equal(1, await query.ExecuteScalarAsync());
+        }
+
+        // Verify the class teardown itself, before the fallback disposals run.
+        await owner.DisposeAsync();
+        Assert.False(await ExistsAsync(admin, first.Name));
+        Assert.False(await ExistsAsync(admin, second.Name));
+        Assert.False(await ExistsAsync(admin, template));
+        Assert.True(first.Released);
+        Assert.True(second.Released);
+    }
+
+    [Fact]
+    public async Task OwnerRetryRechecksMarkersAndSessionsAndReportsEveryBlockedClone()
+    {
+        await using var owner = new PostgreSqlModelTemplate();
+        await using var first = await owner.CreateDatabaseAsync();
+        await using var second = await owner.CreateDatabaseAsync();
+        var admin = Admin(first.ConnectionString);
+        var template = Assert.IsType<string>(owner.TemplateName);
+        try
+        {
+            foreach (var lease in new[] { first, second })
+            {
+                await SetMarkerAsync(admin, lease.Name, "synthetic-foreign-marker");
+                var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => lease.DisposeAsync().AsTask());
+                Assert.Contains("marker change", refused.Message);
+            }
+            var errors = await Assert.ThrowsAsync<AggregateException>(() => owner.DisposeAsync());
+            Assert.Equal(2, errors.InnerExceptions.Count);
+            Assert.All(errors.InnerExceptions, error => Assert.Contains("marker change", error.Message));
+            Assert.True(await ExistsAsync(admin, first.Name));
+            Assert.True(await ExistsAsync(admin, second.Name));
+        }
+        finally
+        {
+            await SetMarkerAsync(admin, first.Name, first.Database.Marker);
+            await SetMarkerAsync(admin, second.Name, second.Database.Marker);
+        }
+
+        await using (var live = new NpgsqlConnection(first.ConnectionString))
+        {
+            await live.OpenAsync();
+            var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => owner.DisposeAsync());
+            Assert.Contains("still has active sessions", blocked.Message);
+            Assert.Contains(first.Name, blocked.Message);
+            Assert.True(await ExistsAsync(admin, first.Name));
+            Assert.True(await ExistsAsync(admin, template));
+            Assert.False(await ExistsAsync(admin, second.Name));
+            await using var query = new NpgsqlCommand("SELECT 1", live);
+            Assert.Equal(1, await query.ExecuteScalarAsync());
+        }
+        await owner.DisposeAsync();
+        Assert.False(await ExistsAsync(admin, first.Name));
+        Assert.False(await ExistsAsync(admin, template));
+    }
+
+    [Fact]
     public async Task OwnerDisposalRejectsActiveLeasesAndCannotTouchAnotherOwner()
     {
         await using var first = new PostgreSqlModelTemplate();

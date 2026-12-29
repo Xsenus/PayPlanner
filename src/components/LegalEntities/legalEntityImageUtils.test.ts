@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it, vi } from 'vitest';
+import { jpegFixtureBase64, pngFixtureBase64 } from './legalEntityImageTestFixtures';
 import {
   LEGAL_ENTITY_IMAGE_UPLOAD_PROFILES,
   LEGAL_ENTITY_SAFE_INLINE_ASSETS_TOTAL_MAX_LENGTH,
@@ -98,12 +99,36 @@ describe('encodeLegalEntityImageCanvas', () => {
 
   it.each(['logo', 'seal', 'signature'] as const)('keeps the PNG for %s without painting a background', kind => {
     const { profile, canvas, context } = drawing(kind);
-    const png = 'data:image/png;base64,encoded-pixels';
+    const png = `data:image/png;base64,${pngFixtureBase64}`;
     canvas.toDataURL.mockReturnValue(png);
     expect(encodeLegalEntityImageCanvas(canvas, context, profile)).toBe(png);
     expect(canvas.toDataURL).toHaveBeenCalledExactlyOnceWith('image/png');
     expect(context.fillRect).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['logo', 'data:,'], ['seal', ''], ['signature', 'data:image/png;base64,'],
+    ['seal', `data:image/jpeg;base64,${jpegFixtureBase64}`], ['logo', 'data:image/png;base64,not-base64'],
+  ] as const)('CMP-01 rejects unusable PNG output for %s (case %#)', (kind, output) => {
+    const { profile, canvas, context } = drawing(kind);
+    canvas.toDataURL.mockReturnValue(output);
+    expect(() => encodeLegalEntityImageCanvas(canvas, context, profile)).toThrow(
+      `${profile.label}: не удалось подготовить изображение для сохранения. Выберите другой файл.`,
+    );
+    expect(canvas.toDataURL).toHaveBeenCalledExactlyOnceWith('image/png');
+    expect(context.fillRect).not.toHaveBeenCalled();
+  });
+
+  it.each(['data:,', '', 'data:image/jpeg;base64,', `data:image/png;base64,${pngFixtureBase64}`])(
+    'CMP-01 rejects invalid JPEG output on logo compression (case %#)', output => {
+      const { profile, canvas, context } = drawing('logo');
+      canvas.toDataURL.mockReturnValueOnce('P'.repeat(profile.maxDataUrlLength + 1)).mockReturnValue(output);
+      expect(() => encodeLegalEntityImageCanvas(canvas, context, profile)).toThrow(
+        'Логотип компании: не удалось подготовить изображение для сохранения. Выберите другой файл.',
+      );
+      expect(canvas.toDataURL.mock.calls).toEqual([['image/png'], ['image/jpeg', 0.9]]);
+    },
+  );
 
   it.each(['seal', 'signature'] as const)('rejects oversized %s without turning transparent pixels white or encoding JPEG', kind => {
     const { profile, canvas, context } = drawing(kind);
@@ -117,9 +142,10 @@ describe('encodeLegalEntityImageCanvas', () => {
 
   it('preserves the existing JPEG fallback for an oversized logo', () => {
     const { profile, canvas, context } = drawing('logo');
+    const jpeg = `data:image/jpeg;base64,${jpegFixtureBase64}`;
     canvas.toDataURL.mockImplementation(mime => mime === 'image/png'
-      ? 'P'.repeat(profile.maxDataUrlLength + 1) : 'data:image/jpeg;base64,logo-pixels');
-    expect(encodeLegalEntityImageCanvas(canvas, context, profile)).toBe('data:image/jpeg;base64,logo-pixels');
+      ? 'P'.repeat(profile.maxDataUrlLength + 1) : jpeg);
+    expect(encodeLegalEntityImageCanvas(canvas, context, profile)).toBe(jpeg);
     expect(canvas.toDataURL.mock.calls).toEqual([['image/png'], ['image/jpeg', 0.9]]);
     expect(context.fillRect).toHaveBeenCalledExactlyOnceWith(0, 0, canvas.width, canvas.height);
   });

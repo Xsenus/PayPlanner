@@ -29,7 +29,7 @@ public partial class BankSyncServiceTests
     public static IEnumerable<object[]> CrossSourceIndependentCases =>
         from postgres in new[] { false, true }
         from nativeFirst in new[] { false, true }
-        from difference in new[] { "amount", "date", "direction", "counterparty", "account", "company", "currency" }
+        from difference in new[] { "amount", "date", "direction", "counterparty", "punctuation", "suffix", "account", "company", "currency" }
         select new object[] { postgres, nativeFirst, difference };
 
     public static IEnumerable<object[]> CrossSourceArchivedCases =>
@@ -89,15 +89,29 @@ public partial class BankSyncServiceTests
 
     [Theory]
     [MemberData(nameof(CrossSourceOverlapCases))]
-    public async Task SharedNative_CrossSourceOverlapRequiresClarificationWithoutSecondMoney(
+    public Task SharedNative_CrossSourceOverlapRequiresClarificationWithoutSecondMoney(
         bool postgres, bool nativeFirst, bool scheduled, bool hasDocument)
+        => CheckCrossSourceOverlapAsync(postgres, nativeFirst, scheduled, hasDocument, "ООО Клиент");
+
+    [Theory]
+    [InlineData(false, "ооо КЛИЕНТ")]
+    [InlineData(true, "ооо КЛИЕНТ")]
+    [InlineData(false, "ООО   Клиент")]
+    [InlineData(true, "ООО   Клиент")]
+    [InlineData(false, "ООО\u00a0КЛИЕНТ")]
+    [InlineData(true, "ООО\u00a0КЛИЕНТ")]
+    public Task SharedNative_CrossSourceNameFormattingKeepsOneFactAndBothOriginalNames(bool nativeFirst, string name)
+        => CheckCrossSourceOverlapAsync(false, nativeFirst, nativeFirst, true, name);
+
+    private async Task CheckCrossSourceOverlapAsync(
+        bool postgres, bool nativeFirst, bool scheduled, bool hasDocument, string name)
     {
         var fixture = await CreateSharedAsync(postgres);
         await using var database = fixture.Database;
         var db = database.Db;
         var account = await AddCrossSourceAccountAsync(fixture);
         var (_, principal) = await AddNativeAdminAsync(db);
-        fixture.Bank.Pages["shared"] = [[Op("shared-source", 2)]];
+        fixture.Bank.Pages["shared"] = [[Op("shared-source", 2) with { CounterpartyName = name }]];
         var invocation = scheduled
             ? BankSyncInvocation.Scheduled("cross-source-overlap")
             : BankSyncInvocation.ForUser(principal, Guid.NewGuid());
@@ -133,7 +147,9 @@ public partial class BankSyncServiceTests
         Assert.Equal(original.Amount, money[0].Amount);
         Assert.Equal(original.Date, money[0].Date);
         Assert.Equal(original.BankStatementImportBatchId, money[0].BankStatementImportBatchId);
+        Assert.Equal(nativeFirst ? name : "ООО Клиент", money[0].CounterpartyName);
         var secondRow = await db.BankStatementImportRows.AsNoTracking().SingleAsync(row => row.BatchId == secondBatchId);
+        Assert.Equal(nativeFirst ? "ООО Клиент" : name, secondRow.CounterpartyName);
         Assert.Equal(BankStatementImportRowStatus.ClarificationRequired, secondRow.Status);
         Assert.Null(secondRow.MoneyOperationId);
         Assert.False(string.IsNullOrWhiteSpace(secondRow.Message));
@@ -172,6 +188,8 @@ public partial class BankSyncServiceTests
             "date" => operation with { Date = Op("independent-source", 3).Date },
             "direction" => operation with { IsIncome = false },
             "counterparty" => operation with { CounterpartyName = "Другой синтетический клиент" },
+            "punctuation" => operation with { CounterpartyName = "ООО-Клиент" },
+            "suffix" => operation with { CounterpartyName = "ООО Клиент Плюс" },
             _ => operation,
         };
         if (difference is "account" or "company" or "currency")
@@ -387,9 +405,11 @@ public partial class BankSyncServiceTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SharedNative_CrossSourceCandidateLimitCannotSilentlyMissLateOverlap(bool postgres)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SharedNative_CrossSourceCandidateLimitCannotSilentlyMissLateOverlap(bool postgres, bool sameAmount)
     {
         var fixture = await CreateSharedAsync(postgres);
         await using var database = fixture.Database;
@@ -410,7 +430,7 @@ public partial class BankSyncServiceTests
         for (var index = 0; index <= 1000; index++)
         {
             var date = Op("candidate", index == 1000 ? 2 : 3).Date;
-            var amount = index == 1000 ? 100m : 150m;
+            var amount = sameAmount || index == 1000 ? 100m : 150m;
             var money = new MoneyOperation
             {
                 Source = MoneyOperationSource.Bank,
@@ -451,7 +471,7 @@ public partial class BankSyncServiceTests
         var row = await db.BankStatementImportRows.AsNoTracking().SingleAsync(item => item.BankStatementOperationId == raw.Id);
         Assert.Equal(BankStatementImportRowStatus.ClarificationRequired, row.Status);
         Assert.Null(row.MoneyOperationId);
-        Assert.InRange(await db.MoneyOperations.IgnoreQueryFilters().CountAsync(), 1001, 1002);
+        Assert.Equal(sameAmount ? 1001 : 1002, await db.MoneyOperations.IgnoreQueryFilters().CountAsync());
         Assert.Equal(1001, await db.MoneyOperations.CountAsync(item => item.BankStatementImportBatchId == batch.Id));
     }
 

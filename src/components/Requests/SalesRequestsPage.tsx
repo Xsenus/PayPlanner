@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { useAsyncOperationOwner } from '../../hooks/useAsyncOperationOwner';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { captureAuthSessionIdentity } from '../../services/authService';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -29,6 +30,8 @@ interface SalesRequestsPageProps {
   allowConfigure?: boolean;
   initialRequestId?: number | null;
   currentUserId?: number | null;
+  requestAccessKey?: string;
+  onDetailClose?: () => void;
   canOpenTasks?: boolean;
   onOpenCaseTasks?: (caseId: number) => void;
 }
@@ -40,11 +43,35 @@ const emptyTask = { assigneeUserId: '', title: '', dueAt: '' };
  * Доступ задаёт серверный раздел прав «requests»; здесь только отображение и подсказки.
  */
 export function SalesRequestsPage(props: SalesRequestsPageProps) {
-  // Чужой поиск, список и незавершённые формы не должны пережить смену пользователя.
-  return <SalesRequestWorkspace key={props.currentUserId ?? 'anonymous'} {...props} />;
+  const { epoch, actor } = captureAuthSessionIdentity();
+  const key = JSON.stringify([epoch, actor, props.currentUserId, props.requestAccessKey,
+    props.allowCreate, props.allowEdit, props.allowConfigure]);
+  const [deniedKey, setDeniedKey] = useState<string | null>(null);
+  const onDenied = useCallback(() => setDeniedKey(key), [key]);
+  const { initialRequestId, onDetailClose } = props;
+  useEffect(() => {
+    if (initialRequestId && deniedKey === key) onDetailClose?.();
+  }, [deniedKey, initialRequestId, key, onDetailClose]);
+  if (deniedKey === key) {
+    return (
+      <section className="space-y-2 p-3 lg:p-4">
+        <p role="alert">Нет доступа к списку заявок.</p>
+        <button type="button" className="text-sm text-blue-700 underline" onClick={() => setDeniedKey(null)}>
+          Повторить проверку доступа
+        </button>
+      </section>
+    );
+  }
+  return <SalesRequestsWorkspace key={key} {...props} onDenied={onDenied} />;
 }
 
-function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks }: SalesRequestsPageProps) {
+function deniedRead(error: unknown) {
+  const status = (error as { status?: unknown } | null)?.status;
+  return [401, 403, 404].some(code => status === code || isHttpErrorStatus(error, code));
+}
+
+function SalesRequestsWorkspace({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null,
+  currentUserId = null, canOpenTasks = false, onOpenCaseTasks, onDetailClose, onDenied }: SalesRequestsPageProps & { onDenied: () => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const [statuses, setStatuses] = useState<SalesRequestStatusItem[]>([]);
@@ -52,7 +79,8 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const [now, setNow] = useState(Date.now);
   const [reload, setReload] = useState(0);
   const refreshList = () => setReload((value) => value + 1);
-  const owner = useAsyncOperationOwner(JSON.stringify([currentUserId, allowCreate, allowEdit]));
+  const { capture: captureAccess, begin: beginCreate } = useDocumentDeliveryOwner('requests');
+  const [excluded, setExcluded] = useState<number[]>([]);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
   const [detail, setDetail] = useState<SalesRequestDetail | null>(null);
   const [creating, setCreating] = useState(false);
@@ -65,7 +93,8 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const detailSequence = useRef(0);
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
-  const caseNavigationPending = useRef(false);
+  const caseNavigation = useDocumentDeliveryOwner(JSON.stringify([Boolean(onOpenCaseTasks), detail?.request.id,
+    detail?.request.version, detail?.request.clientCaseId, busy]));
   const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, busy });
   caseNavigationContext.current = { currentUserId, onOpenCaseTasks, busy };
 
@@ -73,7 +102,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const userName = useCallback((id?: number | null) => assignees.find((item) => item.id === id)?.name ?? (id ? `№${id}` : ''), [assignees]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     const sequence = detailSequence;
     return () => { window.clearInterval(timer); sequence.current++; };
   }, []);
@@ -92,7 +121,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
       void openDetail(initialRequestId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialRequestId, currentUserId]);
+  }, [initialRequestId, currentUserId, captureAccess]);
 
   const loadStatuses = useCallback(() => {
     void apiService.getSalesRequestStatuses().then(setStatuses).catch(() => setStatuses([]));
@@ -104,22 +133,33 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   }, [loadStatuses]);
 
   const openDetail = async (id: number) => {
+    const owner = captureAccess();
+    if (!owner || !Number.isSafeInteger(id) || id <= 0) return;
     const sequence = ++detailSequence.current;
+    if (initialRequestId && initialRequestId !== id) onDetailClose?.();
     const actorId = currentUserId;
-    if (detail && detail.request.id !== id) setDetail(null);
+    if (detail && detail.request.id !== id) {
+      setDetail(null);
+      setEditing(null);
+      setConflict(false);
+    }
     try {
       const loaded = await apiService.getSalesRequest(id);
-      if (sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (!owner.isCurrent() || sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (loaded.request.id !== id) throw new Error('Получена другая заявка. Откройте карточку повторно.');
       loadedDetailSequence.current = sequence;
       loadedDetailActorId.current = actorId;
+      setExcluded(previous => previous.filter(key => key !== id));
       setDetail(loaded);
       setEditing(null);
       setConflict(false);
       setTaskForm(emptyTask);
     } catch (error) {
-      if (sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
-      if (isHttpErrorStatus(error, 403) || isHttpErrorStatus(error, 404)) closeDetail();
-      else if (detail?.request.id === id) loadedDetailSequence.current = sequence;
+      if (!owner.isCurrent() || sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (deniedRead(error)) {
+        closeDetail();
+        setExcluded(previous => previous.includes(id) ? previous : [...previous, id]);
+      } else if (detail?.request.id === id) loadedDetailSequence.current = sequence;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось открыть заявку.'), 'Заявки');
     }
   };
@@ -127,6 +167,8 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const closeDetail = () => {
     // Ответ запроса, отправленного до закрытия карточки, не должен её снова открыть.
     detailSequence.current++;
+    onDetailClose?.();
+    setTaskForm(emptyTask);
     setDetail(null);
     setEditing(null);
     setConflict(false);
@@ -137,12 +179,13 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
     const sequence = detailSequence.current;
     const actorId = currentUserId;
     if (!onOpenCaseTasks || currentUserId === null || loadedDetailActorId.current !== currentUserId
-      || busy || caseNavigationPending.current || loadedDetailSequence.current !== sequence
+      || busy || loadedDetailSequence.current !== sequence
       || typeof caseId !== 'number' || !Number.isSafeInteger(caseId) || caseId <= 0) return;
 
-    caseNavigationPending.current = true;
+    const operation = caseNavigation.begin();
+    if (!operation) return;
     try {
-      if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId) {
+      if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId || taskForm.dueAt) {
         const confirmed = await dialog.confirm({
           title: 'Перейти к задачам дела?',
           description: 'Открытые формы заявки и незавершённое поручение будут закрыты. Введённые данные не сохранятся.',
@@ -152,10 +195,10 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
         if (!confirmed) return;
       }
       const current = caseNavigationContext.current;
-      if (sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy || !current.onOpenCaseTasks) return;
+      if (!operation.isCurrent() || sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy || !current.onOpenCaseTasks) return;
       current.onOpenCaseTasks(caseId);
     } finally {
-      caseNavigationPending.current = false;
+      operation.finish();
     }
   };
 
@@ -204,27 +247,30 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
     }, 'Не удалось сохранить заявку.');
 
   const run = async (action: () => Promise<void>, failure: string) => {
-    const epoch = owner.capture();
+    const owner = captureAccess();
+    if (!owner) return;
     setBusy(true);
     try {
       await action();
     } catch (error) {
-      if (owner.isCurrent(epoch)) toast.error(extractDisplayErrorMessage(error, failure), 'Заявки');
+      if (owner.isCurrent()) toast.error(extractDisplayErrorMessage(error, failure), 'Заявки');
     } finally {
       setBusy(false);
     }
   };
 
-  const submitCreate = (input: SalesRequestCreateInput) =>
-    run(async () => {
-      const epoch = owner.capture();
+  const submitCreate = (input: SalesRequestCreateInput) => {
+    const operation = beginCreate();
+    if (!operation) return;
+    return run(async () => {
       const sequence = detailSequence.current;
       const created = await apiService.createSalesRequest(input);
-      if (!owner.isCurrent(epoch)) return;
+      if (!operation.isCurrent()) return;
       setCreating(false);
       refreshList();
       if (sequence === detailSequence.current) await openDetail(created.id);
-    }, 'Не удалось создать заявку.');
+    }, 'Не удалось создать заявку.').finally(operation.finish);
+  };
 
   const createTask = () => run(async () => {
     if (!detail || !allowEdit) return;
@@ -246,7 +292,8 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const transition = (target: SalesRequestStatusItem, force = false) =>
     run(async () => {
       if (!detail || !allowEdit) return;
-      const epoch = owner.capture();
+      const owner = captureAccess();
+      if (!owner) return;
       const sequence = detailSequence.current;
       try {
         const updated = await apiService.transitionSalesRequest(detail.request.id, {
@@ -257,7 +304,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
         refreshList();
         if (sequence === detailSequence.current) await openDetail(updated.id);
       } catch (error) {
-        if (sequence !== detailSequence.current || !owner.isCurrent(epoch)) return;
+        if (sequence !== detailSequence.current || !owner.isCurrent()) return;
         const message = error instanceof Error ? error.message : '';
         if (target.finalKind !== 'Success' && !force && message.includes('незакрытые задачи')) {
           const confirmed = await dialog.confirm({
@@ -267,7 +314,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
             cancelLabel: 'Отмена',
             variant: 'danger',
           });
-          if (confirmed && sequence === detailSequence.current && owner.isCurrent(epoch)) {
+          if (confirmed && sequence === detailSequence.current && owner.isCurrent()) {
             await transition(target, true);
           }
           return;
@@ -280,7 +327,8 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
   const finalClosed = detail ? detail.request.finalKind !== 'None' : false;
 
   return (
-    <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page">
+    <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page"
+      data-unsaved={Boolean(creating || editing || (detail && (taskForm.title.trim() || taskForm.assigneeUserId || taskForm.dueAt)))}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-slate-900">Заявки</h1>
         <div className="flex flex-wrap gap-2">
@@ -301,7 +349,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
         <SalesRequestAnalytics statusById={statusById} userName={userName} onOpen={openDetail} timeZoneId={timeZoneId} />
       ) : null}
       {creating && allowCreate ? (
-        <SalesRequestCreateForm assignees={assignees} busy={busy} timeZoneId={timeZoneId} onSubmit={submitCreate} onCancel={() => setCreating(false)} />
+        <SalesRequestCreateForm currentUserId={currentUserId} assignees={assignees} busy={busy} timeZoneId={timeZoneId} onSubmit={submitCreate} onCancel={() => setCreating(false)} />
       ) : null}
 
       {detail ? (
@@ -438,7 +486,7 @@ function SalesRequestWorkspace({ allowCreate, allowEdit, allowAnalytics, allowCo
           </ul>
         </div>
       ) : null}
-      <SalesRequestList reload={reload} statusById={statusById} assignees={assignees} userName={userName}
+      <SalesRequestList reload={reload} onDenied={onDenied} excluded={excluded} statusById={statusById} assignees={assignees} userName={userName}
         currentUserId={currentUserId} onOpen={openDetail} timeZoneId={timeZoneId} now={now} />
     </section>
   );

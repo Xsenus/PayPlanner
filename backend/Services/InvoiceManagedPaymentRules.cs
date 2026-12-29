@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services;
@@ -13,6 +15,37 @@ public static class InvoiceManagedPaymentRules
 
     internal static bool IsKnownCaseMode(string? mode)
         => mode is FromInvoice or WhenInvoiceEmpty or PerInstallment;
+
+    // A manual Processing status alone does not mean that money has been received.
+    internal static bool HasRecordedPayment(Payment payment)
+        => HasSettlementEvidence(payment);
+
+    internal static async Task<bool> PreserveServiceAsync(
+        PaymentContext db, Payment original, int? requestedServiceId, CancellationToken ct, Payment? settlement = null)
+    {
+        if (HasRecordedPayment(original) || (KeepsOriginalService(original) && !StartsSettlement(original, settlement)))
+            return true;
+        // A null selection on a generated payment can still inherit a service.
+        if (original.ServiceId == requestedServiceId
+            && (requestedServiceId.HasValue || !IsInvoiceManagedPayment(original))) return false;
+        return (await db.PreviouslyPaidIdsAsync([original.Id], ct)).Contains(original.Id);
+    }
+
+    // A single audit read covers all changed installments, linked payments or
+    // matched import rows. New payments have no original service to preserve.
+    internal static async Task PreserveReversedServicesAsync(PaymentContext db, CancellationToken ct, int? excludeId = null)
+    {
+        var changed = db.ChangeTracker.Entries<Payment>()
+            .Where(entry => entry.State == EntityState.Modified && entry.Entity.Id != excludeId
+                && entry.Property(p => p.ServiceId).OriginalValue != entry.Entity.ServiceId)
+            .ToDictionary(entry => entry.Entity.Id, entry => entry.Property(p => p.ServiceId));
+        foreach (var id in await db.PreviouslyPaidIdsAsync(changed.Keys.ToArray(), ct))
+        {
+            var property = changed[id];
+            property.CurrentValue = property.OriginalValue;
+            property.IsModified = false;
+        }
+    }
 
     internal static bool AllowsPaymentCase(string? mode, Payment invoice)
     {
@@ -48,8 +81,16 @@ public static class InvoiceManagedPaymentRules
     internal static bool KeepsOriginalService(Payment original)
         => original.DocumentKind == DocumentKind.Payment && HasProtectedActivity(original);
 
+    // Processing may be set manually before any money is received. Only an
+    // actual first receipt can choose a service here. PreserveServiceAsync also
+    // checks for a previous receipt that was later reversed.
+    private static bool StartsSettlement(Payment original, Payment? input)
+        => original.Status == PaymentStatus.Processing && !HasSettlementEvidence(original)
+            && input is { PaidAmount: > 0m, Status: not PaymentStatus.Cancelled };
+
     internal static bool ChangesPostedService(Payment original, Payment input)
-        => input.ServiceId.HasValue && input.ServiceId != original.ServiceId && KeepsOriginalService(original);
+        => input.ServiceId.HasValue && input.ServiceId != original.ServiceId && KeepsOriginalService(original)
+            && !StartsSettlement(original, input);
 
     public const string InstallmentPaymentMarker = "[pp:installment-payment]";
     public const string UpdateBlockedMessage = "Платежи счета и график рассрочки редактируются только через раздел \"Счета\".";

@@ -155,17 +155,27 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
     internal async Task<bool> QueueCalendarRequestAsync(PaymentContext db, TaskJournalItem task, int actorId,
         DateTime requestedDueAt, string provider, CancellationToken ct)
     {
-        if (!AllowRequests || !IsExecutor(task, actorId) || task.DueAt == requestedDueAt) return false;
+        if (!AllowRequests || !IsExecutor(task, actorId) || requestedDueAt == default || task.DueAt == requestedDueAt
+            || task.Status?.Trim().ToLowerInvariant() is "done" or "cancelled") return false;
         var actor = await ResolveTaskAccessAsync(db, actorId, ct);
         if (actor is null || !await db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(actor.Visibility, db)
                 .AnyAsync(item => item.Id == task.Id, ct)) return false;
+        var reviewer = await ResolveReviewerAsync(db, task, ct, actorId);
+        if (reviewer is null) return false;
+        // A replay can hold an event for review only while the original request is still actionable.
         var pending = await db.TaskJournalDeadlineChangeRequests.AsNoTracking()
             .Where(item => item.TaskJournalItemId == task.Id && item.Status == "pending")
-            .Select(item => new { item.RequestedByUserId, item.RequestedDueAt })
+            .Select(item => new
+            {
+                item.RequestedByUserId, item.CurrentDueAt, item.RequestedDueAt,
+                Independent = item.CreatedComment != null && item.CreatedComment.TaskJournalItemId == task.Id
+                    && item.CreatedComment.AuthorUserId == actorId
+                    && item.CreatedComment.MetadataJson.Contains(IndependentReviewerMarker),
+            })
             .SingleOrDefaultAsync(ct);
-        if (pending is not null) return pending.RequestedByUserId == actorId && pending.RequestedDueAt == requestedDueAt;
-        var reviewer = await ResolveReviewerAsync(db, task, ct);
-        if (reviewer is null) return false;
+        if (pending is not null)
+            return pending.Independent && pending.RequestedByUserId == actorId && pending.CurrentDueAt == task.DueAt
+                && pending.RequestedDueAt == requestedDueAt;
         var name = await db.Users.AsNoTracking().Where(item => item.Id == actorId)
             .Select(item => item.FullName == "" ? item.Email : item.FullName).SingleAsync(ct);
         var now = DateTime.UtcNow;

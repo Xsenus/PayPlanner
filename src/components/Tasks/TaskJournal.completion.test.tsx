@@ -1,5 +1,6 @@
 import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
 import { TaskJournal } from './TaskJournal';
+import { hasOpenRouteEditor } from '../../appBrowserHistory';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { type TaskJournalItem } from '../../utils/taskJournalStore';
@@ -1239,7 +1240,181 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' }));
     fireEvent.click(screen.getByRole('button', { name: /Добавить комментарий/i }));
 
-    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Комментарий исполнителя', true));
+    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Комментарий исполнителя', true, expect.any(String)));
+  });
+
+  describe.each(['legacy', 'modern'] as const)('comment replies in the %s card', (taskCardWindowMode) => {
+    const comment = (id: number, text: string) => ({
+      id, text, taskJournalItemId: 101, kind: 'comment', authorUserId: 7, authorName: 'Исполнитель',
+      createdAt: todayAt(12), isExternalCalendarVisible: false,
+    });
+    const pendingComment = () => {
+      let resolve!: (value: ReturnType<typeof comment>) => void;
+      const response = new Promise<ReturnType<typeof comment>>(finish => { resolve = finish; });
+      apiMock.createTaskJournalComment.mockReturnValueOnce(response);
+      return async (value: ReturnType<typeof comment>) => act(async () => { resolve(value); await response; });
+    };
+    const open = async () => {
+      authState.isAdmin = false;
+      permissionsState.taskCanEdit = false;
+      permissionsState.taskCanEditOthers = false;
+      const view = await renderJournal([createTask({
+        status: 'inProgress', assigneeUserId: 7, authorUserId: 8, assigneeName: 'Исполнитель',
+        participants: [{ userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' }],
+      })], { settings: { taskCardWindowMode } });
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+      const ui = within(card);
+      expect(ui.queryByRole('button', { name: 'Редактировать задачу' })).toBeNull();
+      const input = ui.getByPlaceholderText(/^(Введите|Напишите) комментарий/);
+      const toggle = ui.getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' });
+      const send = ui.getByRole('button', { name: /^(Добавить|Отправить) комментарий$/ });
+      const type = (value: string) => fireEvent.change(input, { target: { value } });
+      return { view, card, ui, input, toggle, send, type };
+    };
+
+    it('UX-01 protects an executor’s draft even when the task title is read-only', async () => {
+      const confirm = pendingComment();
+      const { input, send, type } = await open();
+      expect(hasOpenRouteEditor('tasks')).toBe(false);
+      type('Ответ исполнителя');
+      expect(hasOpenRouteEditor('tasks')).toBe(true);
+      fireEvent.click(send);
+      expect(hasOpenRouteEditor('tasks')).toBe(true);
+      await confirm(comment(501, 'Ответ исполнителя'));
+      await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(''));
+      expect(hasOpenRouteEditor('tasks')).toBe(false);
+    });
+
+    it.each(['text', 'checkbox', 'edited back'])('preserves the newer draft after changing %s while posting', async change => {
+      const confirm = pendingComment();
+      const { ui, input, toggle, send, type } = await open();
+      type('Первое сообщение');
+      fireEvent.click(send);
+      fireEvent.click(send);
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledExactlyOnceWith(101, 'Первое сообщение', false, expect.any(String));
+      if (change !== 'checkbox') type('Следующее сообщение');
+      if (change === 'edited back') type('Первое сообщение');
+      if (change === 'checkbox') fireEvent.click(toggle);
+      await confirm(comment(502, 'Первое сообщение'));
+      expect(input).toHaveProperty('value', change === 'text' ? 'Следующее сообщение' : 'Первое сообщение');
+      expect(toggle).toHaveProperty('checked', change === 'checkbox');
+      expect(send).toHaveProperty('disabled', false);
+      expect(ui.getAllByText('Первое сообщение', { selector: 'article *' })).toHaveLength(1);
+    });
+
+    it.each([true, false])('keeps both comments once when the initial history resolves before the post: %s', async before => {
+      let finish!: (items: unknown[]) => void;
+      apiMock.getTaskJournalComments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const confirm = pendingComment();
+      const { ui, send, type } = await open();
+      const old = comment(501, 'Ещё один комментарий');
+      const saved = comment(502, 'Зарегистрированное сообщение');
+      type(saved.text);
+      fireEvent.click(send);
+      if (before) await act(async () => { finish([saved, old]); });
+      await confirm(saved);
+      if (!before) await act(async () => { finish([old]); });
+      expect(ui.getAllByText(saved.text)).toHaveLength(1);
+      expect(ui.getAllByText(old.text)).toHaveLength(1);
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the complete attachment history when the older initial read finishes last without a comment post', async () => {
+      const earlier = comment(501, 'До загрузки');
+      const latest = comment(502, 'Подтверждение загрузки');
+      let finishInitial!: (items: unknown[]) => void;
+      apiMock.getTaskJournalComments
+        .mockImplementationOnce(() => new Promise(resolve => { finishInitial = resolve; }))
+        .mockResolvedValueOnce([latest, earlier]);
+      const { card, ui } = await open();
+      await waitFor(() => expect(apiMock.getTaskJournalComments).toHaveBeenCalledTimes(1));
+      const file = new File(['attachment'], 'history.pdf', { type: 'application/pdf' });
+      fireEvent.change(card.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      await ui.findByText(latest.text);
+      await act(async () => { finishInitial([earlier]); });
+      expect(ui.getAllByText(latest.text)).toHaveLength(1);
+      expect(ui.getAllByText(earlier.text)).toHaveLength(1);
+      expect(apiMock.getTaskJournalComments).toHaveBeenCalledTimes(2);
+      expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
+      expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    });
+
+    it('keeps a confirmed comment when an attachment history refresh returns a previous snapshot', async () => {
+      const { card, ui, send, type, input } = await open();
+      await waitFor(() => expect(apiMock.getTaskJournalComments).toHaveBeenCalledTimes(1));
+      let finish!: (items: unknown[]) => void;
+      apiMock.getTaskJournalComments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const file = new File(['attachment'], 'comment.pdf', { type: 'application/pdf' });
+      fireEvent.change(card.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      await waitFor(() => expect(apiMock.getTaskJournalComments).toHaveBeenCalledTimes(2));
+      const saved = comment(503, 'После загрузки файла');
+      apiMock.createTaskJournalComment.mockResolvedValueOnce(saved);
+      type(saved.text);
+      fireEvent.click(send);
+      await waitFor(() => expect(input).toHaveProperty('value', ''));
+      await act(async () => { finish([comment(501, 'До загрузки файла')]); });
+      expect(ui.getAllByText('До загрузки файла')).toHaveLength(1);
+      expect(ui.getAllByText(saved.text)).toHaveLength(1);
+      expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses the request ID only on manual retry after a lost reply and renews it after success', async () => {
+      apiMock.createTaskJournalComment.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const { input, toggle, send, type } = await open();
+      type('Важная деталь');
+      fireEvent.click(toggle);
+      fireEvent.click(send);
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledOnce());
+      const key = apiMock.createTaskJournalComment.mock.calls[0][3];
+      expect(key).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i);
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledExactlyOnceWith(101, 'Важная деталь', true, key);
+      expect(input).toHaveProperty('value', 'Важная деталь');
+      expect(toggle).toHaveProperty('checked', true);
+      fireEvent.click(send);
+      await waitFor(() => expect(input).toHaveProperty('value', ''));
+      expect(toggle).toHaveProperty('checked', false);
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(2);
+      expect(apiMock.createTaskJournalComment).toHaveBeenLastCalledWith(101, 'Важная деталь', true, key);
+      type('Важная деталь');
+      fireEvent.click(toggle);
+      fireEvent.click(send);
+      await waitFor(() => expect(input).toHaveProperty('value', ''));
+      expect(apiMock.createTaskJournalComment).toHaveBeenLastCalledWith(101, 'Важная деталь', true, expect.any(String));
+      expect(apiMock.createTaskJournalComment.mock.calls[2][3]).not.toBe(key);
+      expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    });
+
+    it.each(['text', 'calendar', 'edited back'])('renews a failed request ID after changing %s', async change => {
+      apiMock.createTaskJournalComment.mockRejectedValueOnce(new Error('HTTP 503'));
+      const { input, toggle, send, type } = await open();
+      type('Начальный текст');
+      fireEvent.click(send);
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledOnce());
+      if (change === 'calendar') fireEvent.click(toggle);
+      else type('Изменённый текст');
+      if (change === 'edited back') type('Начальный текст');
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledExactlyOnceWith(101, 'Начальный текст', false, expect.any(String));
+      fireEvent.click(send);
+      await waitFor(() => expect(input).toHaveProperty('value', ''));
+      expect(apiMock.createTaskJournalComment).toHaveBeenLastCalledWith(101,
+        change === 'text' ? 'Изменённый текст' : 'Начальный текст', change === 'calendar', expect.any(String));
+      expect(apiMock.createTaskJournalComment.mock.calls[1][3]).not.toBe(apiMock.createTaskJournalComment.mock.calls[0][3]);
+    });
+
+    it('ignores a late confirmation after closing and reopening the same task', async () => {
+      const confirm = pendingComment();
+      const { view, send, type } = await open();
+      type('Старая карточка');
+      fireEvent.click(send);
+      view.unmount();
+      const next = await open();
+      next.type('Новый черновик');
+      await confirm(comment(502, 'Старая карточка'));
+      expect(next.input).toHaveProperty('value', 'Новый черновик');
+      expect(next.ui.queryByText('Старая карточка')).toBeNull();
+      expect(toastMock.success).not.toHaveBeenCalledWith('Комментарий добавлен.', 'Журнал задач');
+    });
   });
 
   it.each([
@@ -1403,10 +1578,12 @@ describe('TaskJournal', () => {
     fireEvent.click(screen.getByTitle('Просмотр'));
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
 
-    expect(within(card).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' })).toBeTruthy();
-    expect(within(card).getByText(
-      'Если календарь подключён, этот комментарий появится в описании события Google или Яндекс Календаря. Без отметки он останется только в CRM.',
-    )).toBeTruthy();
+    const checkbox = within(card).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' });
+    expect(checkbox).toHaveProperty('checked', false);
+    const help = within(card).getByText(
+      'Без отметки комментарий останется только в CRM. С отметкой его смогут прочитать все, у кого есть доступ к описанию события в Google или Яндекс Календаре. Если места не хватит, комментарий не попадёт в событие. После отзыва разрешения описание обновится при следующей успешной синхронизации.',
+    );
+    expect(checkbox.getAttribute('aria-describedby')).toBe(help.id);
   });
 
   it.each(['legacy', 'modern'] as const)('opens the current task chat in the %s task card', async (taskCardWindowMode) => {

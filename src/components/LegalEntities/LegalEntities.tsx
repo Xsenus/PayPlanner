@@ -782,6 +782,8 @@ export function LegalEntities({
           canCreateAccounts={permissions.accounts.canView && permissions.accounts.canCreate}
           canViewActs={permissions.acts.canView}
           canViewPayments={permissions.payments.canView}
+          relatedRecordPermissions={permissions}
+          onOpenInvoice={permissions.accounts.canView ? onOpenInvoice : undefined}
           mode="page"
           onBack={closeDetailPage}
         />

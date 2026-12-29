@@ -16,7 +16,8 @@ namespace PayPlanner.Api.Controllers;
 
 public partial class ContactsController
 {
-    private sealed record MergePair(string SourceType, object Primary, object Duplicate);
+    private sealed record MergePair(string SourceType, object Primary, object Duplicate,
+        int RequestCount = 0, bool RequestVersionFull = false);
     private sealed record MergeReference(string Table, string? Schema, string Column)
     {
         public string SqlTable => Schema is null
@@ -47,7 +48,7 @@ public partial class ContactsController
             if (error is not null) return error;
 
             var conflicts = await GetMergeConflictsAsync(pair!, ct);
-            var links = await CountMergeReferencesAsync(pair!, ct);
+            var links = conflicts.Contains(MergeHistoryConflict) ? 0 : await CountMergeReferencesAsync(pair!, ct);
             return Ok(BuildMergePreview(pair!, conflicts, links));
         }, false, ct);
     }
@@ -117,6 +118,23 @@ public partial class ContactsController
                     var sql = $"UPDATE {reference.SqlTable} SET {reference.SqlColumn} = {{0}} WHERE {reference.SqlColumn} = {{1}}";
                     await _db.Database.ExecuteSqlRawAsync(sql, [destinationId, GetMergeId(pair.Duplicate)], ct);
                 }
+                if (pair.RequestCount > 0 && pair.Duplicate is Client oldClient)
+                {
+                    // Read the final full profile, including the new ID when the quick contact won.
+                    var target = await _db.Clients.AsNoTracking().Where(item => item.Id == destinationId)
+                        .Select(item => new { item.Name, item.Phone }).SingleOrDefaultAsync(ct);
+                    if (target is null || target.Name.Length > 300 || target.Phone?.Length > 64)
+                        return Conflict(new { message = "Не удалось подтвердить данные клиента для переноса заявок." });
+                    var updatedAt = DateTime.UtcNow;
+                    var moved = await _db.SalesRequests.Where(item => item.ClientId == oldClient.Id && item.Version < int.MaxValue)
+                        .ExecuteUpdateAsync(set => set.SetProperty(item => item.ClientId, destinationId)
+                            .SetProperty(item => item.ClientName, target.Name)
+                            .SetProperty(item => item.ClientPhone, target.Phone ?? string.Empty)
+                            .SetProperty(item => item.UpdatedAt, updatedAt)
+                            .SetProperty(item => item.Version, item => item.Version + 1), ct);
+                    if (moved != pair.RequestCount)
+                        return Conflict(new { message = "Связи с заявками изменились. Проверьте карточки заново." });
+                }
                 if (replacementFullProfileId.HasValue && pair.Primary is ExternalContact selectedQuick)
                 {
                     if (pair.Duplicate is Client) selectedQuick.LinkedClientId = replacementFullProfileId;
@@ -165,7 +183,8 @@ public partial class ContactsController
             {
                 return Conflict(new { message = mergeError.Message });
             }
-        }, true, ct);
+        }, true, ct, mergingClient: request is { DuplicateSourceId: > 0, PrimarySourceId: > 0 }
+            && string.Equals(request.DuplicateSourceType?.Trim(), "client", StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task<(MergePair? Pair, ActionResult? Error)> ResolveMergePairAsync(ContactMergeRequest request, CancellationToken ct, bool execute = false)
@@ -235,6 +254,13 @@ public partial class ContactsController
     private async Task<List<string>> GetMergeConflictsAsync(MergePair pair, CancellationToken ct)
     {
         var conflicts = new List<string>();
+        if (pair.RequestCount > 0)
+        {
+            var primary = GetMergeContactData(pair.Primary);
+            var phone = MergeStringLists(primary.Phones, GetMergeContactData(pair.Duplicate).Phones).FirstOrDefault();
+            if (primary.Name.Length > 300 || phone?.Length > 64 || pair.RequestVersionFull)
+                conflicts.Add("Невозможно обновить данные клиента в связанных заявках. Проверьте имя, телефон и версии заявок.");
+        }
         if (pair.Primary is Client primaryClient && pair.Duplicate is Client duplicateClient)
         {
             var primaryContractIds = _db.ClientContracts.Where(x => x.ClientId == primaryClient.Id).Select(x => x.ContractId);
@@ -382,6 +408,7 @@ public partial class ContactsController
             if (protectedHistory.Bank) conflicts.Add("У организации есть банковские подключения или история подтверждений счетов. Перенос требует отдельной проверки; объединение не выполнено.");
             else if (protectedHistory.Own) conflicts.Add("Организация используется как собственная компания в подразделениях или денежных данных. Её историю нельзя перенести обычным объединением контактов.");
         }
+        if (await WouldBreakMergeHistoryAsync(pair.Duplicate, ct)) return [MergeHistoryConflict];
         return conflicts;
     }
 
@@ -691,6 +718,7 @@ public partial class ContactsController
             .SelectMany(entityType => entityType.GetForeignKeys()
                 .Where(foreignKey => foreignKey.PrincipalEntityType.ClrType == principalType
                     && foreignKey.Properties.Count == 1
+                    && !(entityType.ClrType == typeof(SalesRequest) && foreignKey.Properties[0].Name == nameof(SalesRequest.ClientId))
                     && foreignKey.PrincipalKey.Properties.Count == 1
                     && foreignKey.PrincipalKey.Properties[0].Name == "Id")
                 .Select(foreignKey =>
@@ -709,7 +737,7 @@ public partial class ContactsController
     private async Task<int> CountMergeReferencesAsync(MergePair pair, CancellationToken ct)
     {
         var references = GetMergeReferences(pair);
-        if (references.Count == 0) return 0;
+        if (references.Count == 0) return pair.RequestCount;
         var connection = _db.Database.GetDbConnection();
         var openedHere = connection.State != ConnectionState.Open;
         if (openedHere) await connection.OpenAsync(ct);
@@ -723,7 +751,7 @@ public partial class ContactsController
             parameter.ParameterName = "@duplicateId";
             parameter.Value = GetMergeId(pair.Duplicate);
             command.Parameters.Add(parameter);
-            return Convert.ToInt32(await command.ExecuteScalarAsync(ct));
+            return checked(Convert.ToInt32(await command.ExecuteScalarAsync(ct)) + pair.RequestCount);
         }
         finally
         {

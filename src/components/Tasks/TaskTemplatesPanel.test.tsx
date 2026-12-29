@@ -243,6 +243,22 @@ describe('TaskTemplatesPanel', () => {
     expect(onUseTemplate.mock.calls[0][0].dueAt).toEqual(expect.any(String));
   });
 
+  it.each([true, false])('CAL-08 preserves template reminder selection and channels, initially enabled %s', async enabled => {
+    apiMock.getTaskJournalTemplates.mockResolvedValue([createTemplate({ reminders: enabled ? ['before12h'] : [] })]);
+    const onUseTemplate = renderPanel();
+    await screen.findByText('Проверка дела');
+    fireEvent.click(screen.getByRole('button', { name: /Применить/u }));
+    expect(onUseTemplate).toHaveBeenCalledWith(expect.objectContaining({ reminders: enabled ? ['before12h'] : [] }));
+    fireEvent.click(screen.getByRole('button', { name: /Изменить/u }));
+    const form = within(screen.getByTestId('task-template-form'));
+    const halfDay = form.getByRole('checkbox', { name: 'За 12 часов' });
+    expect(halfDay).toHaveProperty('checked', enabled);
+    fireEvent.click(halfDay);
+    fireEvent.click(form.getByRole('button', { name: /Сохранить шаблон/u }));
+    await waitFor(() => expect(apiMock.updateTaskJournalTemplate).toHaveBeenCalledExactlyOnceWith(31,
+      expect.objectContaining({ reminders: enabled ? [] : ['before12h'], channels: ['inApp', 'email'] })));
+  });
+
   it('creates and edits a template with visible selected participants', async () => {
     renderPanel();
 

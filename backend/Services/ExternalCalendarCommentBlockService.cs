@@ -10,6 +10,7 @@ public static partial class ExternalCalendarCommentBlockService
     public const int DefaultMaximumDescriptionLength = 7000;
     public const string StartMarker = "--- PAYPLANNER-COMMENTS-V1 START";
     public const string EndMarker = "--- PAYPLANNER-COMMENTS-V1 END ---";
+    private const string TruncatedNotice = "Показана часть комментариев. Полная история доступна в CRM.";
 
     public static ExternalCalendarCommentBlockResult AppendToDescription(
         string baseDescription,
@@ -19,6 +20,12 @@ public static partial class ExternalCalendarCommentBlockService
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumDescriptionLength, 512);
 
         var cleanBase = StripBlock(baseDescription).TrimEnd();
+        if (cleanBase.Length > maximumDescriptionLength)
+        {
+            var end = maximumDescriptionLength;
+            if (char.IsHighSurrogate(cleanBase[end - 1]) && char.IsLowSurrogate(cleanBase[end])) end--;
+            return new ExternalCalendarCommentBlockResult(cleanBase[..end], ComputeSemanticHash(Array.Empty<TaskJournalComment>()), 0, true);
+        }
         var visibleComments = comments
             .Where(item =>
                 item.IsExternalCalendarVisible
@@ -41,9 +48,7 @@ public static partial class ExternalCalendarCommentBlockService
         if (available < 256)
         {
             return new ExternalCalendarCommentBlockResult(
-                cleanBase.Length <= maximumDescriptionLength
-                    ? cleanBase
-                    : cleanBase[..maximumDescriptionLength],
+                cleanBase,
                 ComputeSemanticHash(Array.Empty<TaskJournalComment>()),
                 0,
                 true);
@@ -148,7 +153,7 @@ public static partial class ExternalCalendarCommentBlockService
             index++;
             while (index < lines.Length - 1 && !CommentHeaderRegex().IsMatch(lines[index]))
             {
-                if (!string.Equals(lines[index], "Показана часть комментариев. Полная история доступна в CRM.", StringComparison.Ordinal))
+                if (index != lines.Length - 2 || !string.Equals(lines[index], TruncatedNotice, StringComparison.Ordinal))
                 {
                     textLines.Add(lines[index]);
                 }
@@ -175,15 +180,16 @@ public static partial class ExternalCalendarCommentBlockService
             comments,
             expectedHash,
             string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase),
-            block.Contains("Показана часть комментариев.", StringComparison.Ordinal));
+            lines.Length >= 2 && lines[^2] == TruncatedNotice);
     }
 
     public static string ComputeSemanticHash(IEnumerable<TaskJournalComment> comments)
         => ComputeHash(comments
-            .Where(item => item.IsExternalCalendarVisible && item.ExternalDeletedAt is null)
+            .Where(item => item.IsExternalCalendarVisible && item.ExternalDeletedAt is null
+                && string.Equals(item.Kind, "comment", StringComparison.OrdinalIgnoreCase))
             .OrderBy(item => item.CreatedAt)
             .ThenBy(item => item.Id)
-            .Select(item => $"{item.Id}|{Normalize(item.AuthorName)}|{item.CreatedAt.ToUniversalTime():O}|{Normalize(item.Text)}"));
+            .Select(item => $"{item.Id}|{ExportAuthor(item.AuthorName)}|{item.CreatedAt.ToUniversalTime():O}|{ExportText(item.Text)}"));
 
     private static string ComputeSemanticHash(IEnumerable<ExternalCalendarParsedComment> comments)
         => ComputeHash(comments
@@ -196,8 +202,8 @@ public static partial class ExternalCalendarCommentBlockService
 
     private static string SerializeComment(TaskJournalComment comment)
     {
-        var author = Sanitize(comment.AuthorName).Replace('\n', ' ');
-        var text = Sanitize(comment.Text);
+        var author = ExportAuthor(comment.AuthorName);
+        var text = ExportText(comment.Text);
         return $"[Комментарий #{comment.Id}; {comment.CreatedAt.ToUniversalTime():O}; {author}]\n{text}";
     }
 
@@ -212,7 +218,7 @@ public static partial class ExternalCalendarCommentBlockService
         }
         if (truncated)
         {
-            builder.AppendLine("Показана часть комментариев. Полная история доступна в CRM.");
+            builder.AppendLine(TruncatedNotice);
         }
         builder.Append(EndMarker);
         return builder.ToString();
@@ -224,7 +230,6 @@ public static partial class ExternalCalendarCommentBlockService
         const string hashPrefix = " hash=";
         const string headerSuffix = " ---";
         const string intro = "Комментарии, разрешённые для внешнего календаря:";
-        const string truncatedNotice = "Показана часть комментариев. Полная история доступна в CRM.";
         var newlineLength = Environment.NewLine.Length;
 
         return StartMarker.Length
@@ -235,12 +240,27 @@ public static partial class ExternalCalendarCommentBlockService
             + intro.Length
             + newlineLength
             + (entryCount > 0 ? entriesLength + ((entryCount - 1) * 2) + newlineLength : 0)
-            + (truncated ? truncatedNotice.Length + newlineLength : 0)
+            + (truncated ? TruncatedNotice.Length + newlineLength : 0)
             + EndMarker.Length;
+    }
+
+    internal static string ExportAuthor(string value) => Sanitize(value).Replace('\n', ' ');
+
+    internal static string ExportText(string value)
+    {
+        var lines = Sanitize(value).Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            // User text must not start a second entry or masquerade as the footer.
+            if (lines[i] == TruncatedNotice || CommentHeaderRegex().IsMatch(lines[i]))
+                lines[i] = "› " + lines[i];
+        }
+        return string.Join('\n', lines);
     }
 
     private static string Sanitize(string value)
         => Normalize(value)
+            .Replace('<', '‹').Replace('>', '›')
             .Replace(StartMarker, "PAYPLANNER COMMENTS", StringComparison.Ordinal)
             .Replace(EndMarker, "PAYPLANNER COMMENTS END", StringComparison.Ordinal);
 

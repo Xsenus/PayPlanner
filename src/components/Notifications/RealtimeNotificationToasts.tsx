@@ -15,13 +15,14 @@ import {
   TASK_JOURNAL_REALTIME_EVENT,
   type RealtimeUserNotification,
 } from '../../services/realtimeNotifications';
-import type { ToastDomain } from '../../contexts/toastContextCore';
+import { MAX_VISIBLE_TOASTS, type ToastDomain } from '../../contexts/toastContextCore';
 import { emitUserNotificationsChanged } from '../../utils/userNotifications';
 import { updateRealtimeNotificationDiagnostics } from '../../utils/realtimeNotificationDiagnostics';
 import { parseInstant } from '../../utils/timeZoneDate';
 import {
   getClientCaseDocumentIdFromNotification,
   getClientCaseIdFromNotification,
+  getInternalChatThreadId,
   parseUserNotificationMetadata,
 } from '../../utils/userNotificationMetadata';
 
@@ -40,6 +41,7 @@ type RealtimeNotificationToastsProps = {
   userId: number;
   ready?: boolean;
   onOpenTask?: (taskId: number) => void;
+  onOpenChat?: (threadId: number) => void;
   onOpenCase?: (caseId: number) => void;
   onOpenCaseDocument?: (caseId: number, documentId?: number) => void;
   onOpenPayment?: (paymentId: number, type?: 'Income' | 'Expense') => void;
@@ -102,7 +104,15 @@ function toRealtimeNotification(item: UserNotificationDto, recipientUserId: numb
   };
 }
 
+const CHAT_TOAST_TYPES = new Set(['chatMessage', 'chatMention', 'chatReply', 'chatNoReplyReminder']);
+
 function buildToastSnoozeKey(notification: RealtimeUserNotification): string {
+  if (CHAT_TOAST_TYPES.has(notification.type)) {
+    const threadId = getInternalChatThreadId(notification);
+    const target = threadId === null ? `notification:${notification.id}` : `thread:${threadId}`;
+    return `chat:${notification.recipientUserId}:${target}`;
+  }
+
   if (notification.taskJournalItemId) {
     return `task:${notification.taskJournalItemId}`;
   }
@@ -116,8 +126,8 @@ function buildToastSnoozeKey(notification: RealtimeUserNotification): string {
 
 function buildToastDedupeKey(notification: RealtimeUserNotification): string {
   const snoozeKey = buildToastSnoozeKey(notification);
-  // Different changes to the same task must not replace each other's toast.
-  return notification.taskJournalItemId
+  // Distinct messages and task changes can share a snooze target.
+  return notification.taskJournalItemId || CHAT_TOAST_TYPES.has(notification.type)
     ? `${snoozeKey}:notification:${notification.id}`
     : snoozeKey;
 }
@@ -195,6 +205,7 @@ function shouldShowRealtimeToast(notification: RealtimeUserNotification): boolea
   }
 
   return REALTIME_TOAST_TYPES.has(notification.type)
+    || CHAT_TOAST_TYPES.has(notification.type)
     || isCalendarNotification(notification)
     || isNoteNotification(notification);
 }
@@ -241,6 +252,7 @@ function resolveToastDuration(notification: RealtimeUserNotification): number {
 }
 
 function resolveToastDomain(notification: RealtimeUserNotification): ToastDomain {
+  if (CHAT_TOAST_TYPES.has(notification.type)) return 'chat';
   if (
     notification.taskJournalItemId ||
     notification.objectType === 'task' ||
@@ -306,6 +318,14 @@ function resolveToastAction(
   notification: RealtimeUserNotification,
   handlers: RealtimeToastHandlers,
 ): RealtimeToastAction {
+  if (CHAT_TOAST_TYPES.has(notification.type)) {
+    const threadId = getInternalChatThreadId(notification);
+    const openChat = handlers.onOpenChat;
+    return threadId !== null && openChat
+      ? { label: 'К чату', run: () => openChat(threadId) }
+      : { label: 'Открыть уведомления', run: handlers.onOpenNotifications };
+  }
+
   if (notification.taskJournalItemId && handlers.onOpenTask) {
     return {
       label: 'Открыть задачу',
@@ -469,6 +489,7 @@ function parseCreatedAtMs(value: string): number | null {
 export function RealtimeNotificationToasts({
   userId,
   ready = true,
+  onOpenChat,
   onOpenTask,
   onOpenCase,
   onOpenCaseDocument,
@@ -490,6 +511,7 @@ export function RealtimeNotificationToasts({
   const queuedToastNotificationsRef = useRef<RealtimeUserNotification[]>([]);
   const queuedToastTimerRef = useRef<number | null>(null);
   const handlersRef = useRef({
+    onOpenChat,
     onOpenTask,
     onOpenCase,
     onOpenCaseDocument,
@@ -504,6 +526,7 @@ export function RealtimeNotificationToasts({
 
   useEffect(() => {
     handlersRef.current = {
+      onOpenChat,
       onOpenTask,
       onOpenCase,
       onOpenCaseDocument,
@@ -515,7 +538,7 @@ export function RealtimeNotificationToasts({
       onOpenNotes,
       onOpenNotifications: onOpenNotifications ?? (() => undefined),
     };
-  }, [onOpenAct, onOpenCalendar, onOpenCase, onOpenCaseDocument, onOpenContract, onOpenInvoice, onOpenNotes, onOpenNotifications, onOpenPayment, onOpenTask]);
+  }, [onOpenAct, onOpenCalendar, onOpenCase, onOpenCaseDocument, onOpenChat, onOpenContract, onOpenInvoice, onOpenNotes, onOpenNotifications, onOpenPayment, onOpenTask]);
 
   useEffect(() => {
     if (!ready) return undefined;
@@ -531,6 +554,7 @@ export function RealtimeNotificationToasts({
     }
 
     let disposed = false;
+    const chatToastIds: string[] = [];
     let retryTimer: number | null = null;
     let fallbackTimer: number | null = null;
     let fallbackPollingActive = false;
@@ -588,8 +612,10 @@ export function RealtimeNotificationToasts({
         (notification.type === 'caseInactivityControl' || notification.type === 'caseInactivityReminder') &&
         Boolean(caseId);
       const markRead = async () => {
+        if (disposed) return;
         try {
           await apiService.markUserNotificationRead(notification.id);
+          if (disposed) return;
           emitUserNotificationsChanged({
             source: 'realtime',
             reason: 'toast-read',
@@ -597,13 +623,15 @@ export function RealtimeNotificationToasts({
             notificationId: notification.id,
           });
         } catch (error) {
+          if (disposed) return;
           console.error('Failed to mark realtime notification as read.', error);
           toast.error('Не удалось отметить уведомление прочитанным.', 'Уведомления');
         }
       };
       const openAction = () => {
+        if (disposed) return;
         void markRead();
-        return action.run();
+        return resolveToastAction(notification, handlersRef.current).run();
       };
       const isTaskCompleted = notification.type === 'taskCompleted';
       const confirmCaseActivity = async () => {
@@ -620,6 +648,7 @@ export function RealtimeNotificationToasts({
         }
       };
       const snoozeAction = async () => {
+        if (disposed) return;
         try {
           if (isCaseInactivity) {
             await apiService.snoozeUserNotification(notification.id, 30);
@@ -674,7 +703,7 @@ export function RealtimeNotificationToasts({
               variant: 'secondary',
             },
           ];
-      toast.showToast({
+      const toastId = toast.showToast({
         title: notification.title || 'Уведомление',
         description: buildToastDescription(notification),
         variant: resolveToastVariant(notification),
@@ -689,6 +718,11 @@ export function RealtimeNotificationToasts({
         dedupeKey,
         domain: resolveToastDomain(notification),
       });
+      // The toast provider outlives the signed-in user's notification connection.
+      if (CHAT_TOAST_TYPES.has(notification.type) && toastId) {
+        chatToastIds.push(toastId);
+        if (chatToastIds.length > MAX_VISIBLE_TOASTS) chatToastIds.shift();
+      }
       const createdAtMs = parseCreatedAtMs(notification.createdAt);
       if (createdAtMs !== null) {
         confirmedSeenThroughMs = Math.max(confirmedSeenThroughMs, Math.min(Date.now(), createdAtMs));
@@ -724,7 +758,7 @@ export function RealtimeNotificationToasts({
       reason: 'created' | 'fallback-poll' | 'missed-replay' | 'visibility-resume',
       delivery: 'immediate' | 'queued' = 'immediate',
     ) => {
-      if (!notification || notification.recipientUserId !== userId) {
+      if (disposed || !notification || notification.recipientUserId !== userId) {
         return;
       }
 
@@ -1100,6 +1134,7 @@ export function RealtimeNotificationToasts({
 
     return () => {
       disposed = true;
+      for (const toastId of chatToastIds) toast.dismissToast(toastId);
       persistReplayFrontier();
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);

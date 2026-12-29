@@ -60,7 +60,7 @@ function ClientSearch({ query, onQuery, onSelect }: {
             <li key={option.id}>
               <button type="button" className="flex w-full flex-wrap items-baseline gap-x-2 px-2 py-1 text-left hover:bg-slate-50 [overflow-wrap:anywhere]" onClick={() => onSelect(option)}>
                 {option.name}
-                <span className="text-xs text-slate-600">№{option.id} · {option.phone} {option.email}</span>
+                <span className="text-xs text-slate-600">{option.phone} {option.email} · №{option.id}</span>
                 <span className="text-xs text-slate-600">дел: {option.casesCount}</span>
               </button>
             </li>
@@ -130,6 +130,7 @@ function ClientCases({ client, caseId, onSelect, timeZoneId }: {
 }
 
 interface Props {
+  currentUserId: number | null;
   busy: boolean;
   assignees: TaskJournalAssignee[];
   timeZoneId: string;
@@ -137,7 +138,7 @@ interface Props {
   onCancel: () => void;
 }
 
-export function SalesRequestCreateForm({ busy, assignees, timeZoneId, onSubmit, onCancel }: Props) {
+export function SalesRequestCreateForm({ currentUserId, busy, assignees, timeZoneId, onSubmit, onCancel }: Props) {
   const toast = useToast();
   const [query, setQuery] = useState('');
   const [client, setClient] = useState<SalesRequestClientOption | null>(null);
@@ -150,6 +151,7 @@ export function SalesRequestCreateForm({ busy, assignees, timeZoneId, onSubmit, 
   const [summary, setSummary] = useState('');
   const [comment, setComment] = useState('');
   const [amount, setAmount] = useState('');
+  const currentEmployee = assignees.find(item => item.id === currentUserId)?.name;
   const ready = source && summary.trim() && (client || (adding && newClient.name.trim() && newClient.phone.trim()));
 
   const startNewClient = () => {
@@ -176,8 +178,8 @@ export function SalesRequestCreateForm({ busy, assignees, timeZoneId, onSubmit, 
       summary: summary.trim(),
       amount: value,
       comment: comment.trim() || undefined,
-      type: type || undefined,
-      responsibleUserId: responsible ? Number(responsible) : undefined,
+      ...(type ? { type } : {}),
+      ...(responsible ? { responsibleUserId: Number(responsible) } : {}),
     });
   };
 
@@ -187,7 +189,7 @@ export function SalesRequestCreateForm({ busy, assignees, timeZoneId, onSubmit, 
       {client ? (
         <div className="space-y-2">
           <p className="[overflow-wrap:anywhere]">
-            Клиент: <b>{client.name}</b> · №{client.id} · {client.phone} {client.email}{' '}
+            Клиент: <b>{client.name}</b> · {client.phone} {client.email} · №{client.id}{' '}
             <button type="button" className={link} onClick={() => { setClient(null); setCaseId(null); }}>изменить</button>
           </p>
           {client.casesCount > 0 ? <ClientCases client={client} caseId={caseId} onSelect={setCaseId} timeZoneId={timeZoneId} /> : null}
@@ -222,7 +224,7 @@ export function SalesRequestCreateForm({ busy, assignees, timeZoneId, onSubmit, 
         </label>
         <label className="flex flex-col gap-1">Ответственный
           <select aria-label="Ответственный по заявке" value={responsible} onChange={(event) => setResponsible(event.target.value)} className={field}>
-            <option value="">Я</option>
+            <option value="">Текущий сотрудник{currentEmployee ? ' · ' + currentEmployee : ''}</option>
             {assignees.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>

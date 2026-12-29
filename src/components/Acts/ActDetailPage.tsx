@@ -1,5 +1,5 @@
 import { ArrowLeft, Ban, Check, ChevronDown, Download, FilePlus2, Link2, List, Loader2, Pencil, Printer, Send, Trash2, UploadCloud, UserRound } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentMenuLayout } from '../../hooks/useDocumentMenuLayout';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
@@ -15,7 +15,7 @@ import { normalizeAct, normalizeActResponsibleArray, normalizeClientArray } from
 import { buildActDocumentFileName } from '../../utils/actDocumentFileName';
 import { toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { MessengerDocumentDeliveryModal } from '../Cases/MessengerDocumentDeliveryModal';
 import { ElectronicSignatureModal } from '../Documents/ElectronicSignatureModal';
@@ -166,6 +166,83 @@ function resolveCounterpartyLabel(type?: PaymentKind | null): string {
   return 'Контрагент';
 }
 
+function ActDocumentPreview({ act, capture }: { act: Act; capture: () => DocumentDeliveryRead | null }) {
+  const owner = useMemo(() => capture(), [capture]);
+  const [request, setRequest] = useState({ asSent: false });
+  const [response, setResponse] = useState<{ request: typeof request; html: string | null } | null>(null);
+  // A retry and a return to the same variant are new requests. Never show the previous frame while they load.
+  const current = response?.request === request ? response : null;
+
+  useEffect(() => {
+    if (!owner?.isCurrent()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = () => !signal.aborted && owner.isCurrent();
+    const load = async () => {
+      try {
+        // Omit every override for delivery. The server selects the act's saved images and handles expense acts.
+        const blob = await apiService.downloadActDocument(act.id, 'html', request.asSent
+          ? { signal }
+          : { includeLogo: false, includeSeal: false, includeSignature: false, signal });
+        if (!isCurrent()) return;
+        const html = await blob.text();
+        if (isCurrent()) setResponse({ request, html: html.trim() ? html : null });
+      } catch {
+        if (isCurrent()) setResponse({ request, html: null });
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [act.id, owner, request]);
+
+  if (!owner?.isCurrent()) {
+    return <p className="text-sm text-slate-600">Доступ к предпросмотру изменился. Откройте акт повторно.</p>;
+  }
+
+  return (
+    <>
+      <div role="group" aria-label="Изображения в предпросмотре акта" className="mb-2 flex flex-wrap gap-1.5">
+        {([false, true] as const).map(asSent => (
+          <button key={String(asSent)} type="button" aria-pressed={request.asSent === asSent}
+            onClick={() => { if (request.asSent !== asSent) setRequest({ asSent }); }}
+            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-pressed:border-blue-600 aria-pressed:bg-blue-50 aria-pressed:text-blue-800">
+            {asSent ? 'Как при отправке' : 'Без изображений'}
+          </button>
+        ))}
+      </div>
+      {request.asSent ? (
+        <p className="mb-2 text-xs text-slate-600">
+          {act.type === 'Expense'
+            ? 'В расходном акте изображения нашей компании не печатаются.'
+            : 'Изображения зависят от реквизитов, настроек и шаблона акта.'}
+        </p>
+      ) : null}
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50" aria-busy={!current}>
+        {!current ? (
+          <div aria-live="polite" className="flex min-h-[22rem] items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="h-4 w-4 animate-spin" /> Загружаем шаблон...
+          </div>
+        ) : current.html ? (
+          <iframe
+            title={`Печатный шаблон акта ${act.number || ''}`.trim()}
+            srcDoc={current.html}
+            sandbox="allow-same-origin"
+            className="h-[72rem] w-full bg-white"
+          />
+        ) : (
+          <div className="flex min-h-[22rem] flex-col items-center justify-center gap-2 p-3 text-center text-sm">
+            <p role="alert" className="text-rose-600">Не удалось загрузить печатную форму акта.</p>
+            <button type="button" className="font-medium text-blue-700 underline"
+              onClick={() => setRequest({ asSent: request.asSent })}>
+              Повторить предпросмотр
+            </button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: ActDetailPageProps) {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -219,9 +296,6 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
   ].filter(Boolean).join(' ') || null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [documentPreviewHtml, setDocumentPreviewHtml] = useState('');
-  const [documentPreviewLoading, setDocumentPreviewLoading] = useState(false);
-  const [documentPreviewError, setDocumentPreviewError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorSubmitting, setEditorSubmitting] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -244,8 +318,17 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
   const [electronicSignatureOpen, setElectronicSignatureOpen] = useState<string | null>(null);
   const [statusChangeValue, setStatusChangeValue] = useState<ActWorkflowStatus>('Draft');
   const [statusChangeReason, setStatusChangeReason] = useState('');
-  const [statusChangeSubmitting, setStatusChangeSubmitting] = useState(false);
+  const statusOwner = useDocumentDeliveryOwner(JSON.stringify([
+    actScope, loadedActId, actLoadRevisionRef.current, editorOpen, requiresFinancialActionReason,
+  ]));
+  const statusChangeSubmitting = statusOwner.kind === 'dialog';
   const [statusChangeError, setStatusChangeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setStatusChangeOpen(false);
+    setStatusChangeReason('');
+    setStatusChangeError(null);
+  }, [statusOwner.scope]);
 
   const printMenuRef = useRef<HTMLDivElement | null>(null);
   const downloadMenuRef = useRef<HTMLDivElement | null>(null);
@@ -335,45 +418,6 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
   }, [actScope, canView, loadedActId]);
 
   useEffect(() => {
-    if (!act?.id || !canExport) {
-      setDocumentPreviewHtml('');
-      setDocumentPreviewError(null);
-      setDocumentPreviewLoading(false);
-      return;
-    }
-
-    let active = true;
-    const loadPreview = async () => {
-      setDocumentPreviewLoading(true);
-      setDocumentPreviewError(null);
-      try {
-        const blob = await apiService.downloadActDocument(act.id, 'html', {
-          includeSignatureAndSeal: false,
-        });
-        const html = await blob.text();
-        if (!active) return;
-        setDocumentPreviewHtml(html);
-      } catch (previewError) {
-        if (!active) return;
-        setDocumentPreviewHtml('');
-        setDocumentPreviewError(
-          extractDisplayErrorMessage(previewError, 'Не удалось загрузить печатную форму акта.'),
-        );
-      } finally {
-        if (active) {
-          setDocumentPreviewLoading(false);
-        }
-      }
-    };
-
-    void loadPreview();
-
-    return () => {
-      active = false;
-    };
-  }, [act?.id, act?.updatedAt, act?.auditUpdatedAt, canExport]);
-
-  useEffect(() => {
     if (!printMenuOpen && !downloadMenuOpen) return undefined;
 
     const handlePointerDown = (event: MouseEvent) => {
@@ -406,7 +450,8 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
   const canSendToDisk = canView && canExport && (isAdmin || Boolean(permissions.yandexDisk?.canView && permissions.yandexDisk?.canCreate));
   const deliveryScope = JSON.stringify([printScope, act?.id, act?.clientId, selectedClient?.email, isAdmin, canSendToDisk, permissions.yandexDisk?.viewScope]);
   const delivery = useDocumentDeliveryOwner(deliveryScope);
-  useEffect(() => { setMessengerDeliveryOpen(null); setElectronicSignatureOpen(null); }, [delivery.scope]);
+  // Clear the prior document before the new delivery buttons can accept a click.
+  useLayoutEffect(() => { setMessengerDeliveryOpen(null); setElectronicSignatureOpen(null); }, [delivery.scope]);
 
   const selectedResponsibleLabel = useMemo(() => {
     if (act?.responsibleName?.trim()) {
@@ -614,13 +659,28 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
     setAct(null);
     setLoading(false);
     setError(status === 401 ? 'Сеанс истёк. Войдите снова, чтобы открыть акт.' : status === 403 ? 'Нет доступа к акту.' : 'Акт больше недоступен или не найден.');
-    setDocumentPreviewHtml('');
-    setDocumentPreviewError(null);
-    setDocumentPreviewLoading(false);
     setEditorOpen(false);
     setEditorSubmitting(false);
     setEditorError(null);
   }, [actId, actScope, editorRevision, setAct]);
+
+  const handleStatusFailure = useCallback(async (operation: DocumentDeliveryRead, failure: unknown, dialog: boolean) => {
+    if (!operation.isCurrent() || !act) return;
+    const report = dialog ? setStatusChangeError : setError;
+    report(extractDisplayErrorMessage(failure, 'Не удалось изменить статус акта.'));
+    // Another user may have cancelled the act since it was opened. Never retry the write.
+    if (act.status === 'Terminated' || !isHttpErrorStatus(failure, 409)) return;
+    try {
+      const current = normalizeAct(await apiService.getAct(act.id));
+      if (operation.isCurrent() && current?.id === act.id) setAct(current);
+    } catch (readError) {
+      if (!operation.isCurrent()) return;
+      if ([401, 403, 404].some(status => isHttpErrorStatus(readError, status))) {
+        setAct(null);
+        setError(extractDisplayErrorMessage(readError, 'Акт больше недоступен.'));
+      }
+    }
+  }, [act, setAct]);
 
   const handleStatusAction = useCallback(async (
     targetStatus: ActStatus,
@@ -630,19 +690,18 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
     confirmLabel: string,
     successMessage: string,
   ) => {
-    if (!act) return;
-
-    const accepted = await confirm({
-      title,
-      description,
-      confirmLabel,
-      cancelLabel: 'Отмена',
-      variant: 'primary',
-    });
-    if (!accepted) return;
-
-    setPageActionLoading(actionKey);
+    if (!canEdit || !act || act.status === 'Terminated' || statusChangeOpen) return;
+    const operation = statusOwner.begin(actionKey);
+    if (!operation) return;
     try {
+      const accepted = await confirm({
+        title,
+        description,
+        confirmLabel,
+        cancelLabel: 'Отмена',
+        variant: 'primary',
+      });
+      if (!accepted || !operation.isCurrent()) return;
       void targetStatus;
       const workflowStatus: ActWorkflowStatus =
         actionKey === 'transferred'
@@ -659,6 +718,7 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
             cancelLabel: 'Отмена',
           }))?.trim()
         : null;
+      if (!operation.isCurrent()) return;
       if (requiresFinancialActionReason && !reason) {
         toast.error('Причина обязательна и будет сохранена в журнале.');
         return;
@@ -667,7 +727,8 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
       const updated = normalizeAct(
         await apiService.updateActWorkflowStatus(act.id, workflowStatus, reason || null),
       );
-      if (!updated) {
+      if (!operation.isCurrent()) return;
+      if (updated?.id !== act.id) {
         throw new Error('Не удалось обновить статус акта.');
       }
 
@@ -675,11 +736,11 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
       setError(null);
       toast.success(successMessage);
     } catch (statusError) {
-      setError(extractDisplayErrorMessage(statusError, 'Не удалось обновить статус акта.'));
+      await handleStatusFailure(operation, statusError, false);
     } finally {
-      setPageActionLoading(null);
+      operation.finish();
     }
-  }, [act, confirm, prompt, requiresFinancialActionReason, setAct, toast]);
+  }, [act, canEdit, confirm, handleStatusFailure, prompt, requiresFinancialActionReason, setAct, statusChangeOpen, statusOwner, toast]);
 
   const openStatusChange = useCallback(() => {
     if (!canEdit || !act) return;
@@ -699,16 +760,18 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
   }, [statusChangeSubmitting]);
 
   const submitStatusChange = useCallback(async () => {
-    if (!canEdit || !act) return;
+    if (!canEdit || !act || !statusChangeOpen) return;
+    const operation = statusOwner.begin('dialog');
+    if (!operation) return;
 
     try {
-      setStatusChangeSubmitting(true);
       setStatusChangeError(null);
       const updated = normalizeAct(
         await apiService.updateActWorkflowStatus(act.id, statusChangeValue, statusChangeReason.trim() || null,
           ...(act.originalActId ? [act.updatedAt] : [])),
       );
-      if (!updated) {
+      if (!operation.isCurrent()) return;
+      if (updated?.id !== act.id) {
         throw new Error('Не удалось обновить статус акта.');
       }
 
@@ -718,11 +781,11 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
       setStatusChangeReason('');
       toast.success('Статус акта обновлен.');
     } catch (statusError) {
-      setStatusChangeError(extractDisplayErrorMessage(statusError, 'Не удалось изменить статус акта.'));
+      await handleStatusFailure(operation, statusError, true);
     } finally {
-      setStatusChangeSubmitting(false);
+      operation.finish();
     }
-  }, [act, canEdit, setAct, statusChangeReason, statusChangeValue, toast]);
+  }, [act, canEdit, handleStatusFailure, setAct, statusChangeOpen, statusChangeReason, statusChangeValue, statusOwner, toast]);
 
   const handleDelete = useCallback(async () => {
     if (!act) return;
@@ -871,6 +934,7 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
       <button
         type="button"
         onClick={openStatusChange}
+        disabled={statusOwner.busy}
         className="inline-flex rounded-full focus:outline-none focus:ring-2 focus:ring-blue-200"
         title="Изменить статус документа"
         aria-label={`Изменить статус документа акта №${act?.number || act?.id || ''}`.trim()}
@@ -950,7 +1014,7 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
           <div className="flex min-w-0 items-center gap-3 sm:flex-1">
             <button
               type="button"
-              onClick={() => { printOwner.invalidate(); delivery.invalidate(); onBack(); }}
+              onClick={() => { printOwner.invalidate(); delivery.invalidate(); statusOwner.invalidate(); onBack(); }}
               className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -995,36 +1059,14 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
             <section className="rounded-xl border border-slate-300 bg-white p-3">
-              <div className="mb-3 flex items-center justify-between gap-3 px-1">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900">Печатный шаблон акта</h3>
+              <h3 className="mb-2 text-sm font-semibold text-slate-900">Печатный шаблон акта</h3>
+              {canView && canExport && act.id === actId ? (
+                <ActDocumentPreview key={printScope} act={act} capture={printOwner.capture} />
+              ) : (
+                <div className="flex min-h-[22rem] items-center justify-center rounded-xl border border-slate-200 bg-slate-50 px-6 text-center text-sm text-slate-500">
+                  Нет права экспорта печатной формы.
                 </div>
-                {documentPreviewLoading ? (
-                  <span className="inline-flex items-center gap-2 text-xs text-slate-500">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Загружаем шаблон...
-                  </span>
-                ) : null}
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
-                {documentPreviewError ? (
-                  <div className="flex min-h-[22rem] items-center justify-center px-6 text-center text-sm text-rose-600">
-                    {documentPreviewError}
-                  </div>
-                ) : canExport && documentPreviewHtml ? (
-                  <iframe
-                    title={`Печатный шаблон акта ${act.number || ''}`.trim()}
-                    srcDoc={documentPreviewHtml}
-                    sandbox="allow-same-origin"
-                    className="h-[72rem] w-full bg-white"
-                  />
-                ) : (
-                  <div className="flex min-h-[22rem] items-center justify-center px-6 text-center text-sm text-slate-500">
-                    {canExport ? 'Подготовка печатного шаблона...' : 'Нет права экспорта печатной формы.'}
-                  </div>
-                )}
-              </div>
+              )}
             </section>
 
             <aside className="space-y-3">
@@ -1336,14 +1378,14 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
                 'Не подписан',
                 'Статус акта обновлен: Не подписан.',
               )}
-              disabled={notSignedDisabled || pageActionLoading === 'notSigned'}
+              disabled={notSignedDisabled || statusOwner.busy}
               className={`inline-flex items-center justify-center gap-2 rounded border bg-white px-3 py-2 text-sm transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 currentWorkflowStatus === 'NotSigned'
                   ? 'border-slate-200 bg-slate-50 text-slate-700'
                   : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
             >
-              {pageActionLoading === 'notSigned' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
+              {statusOwner.kind === 'notSigned' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
               Не подписан
             </button>
 
@@ -1357,14 +1399,14 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
                 'Передан',
                 'Статус акта обновлен: Передано.',
               )}
-              disabled={transferredDisabled || pageActionLoading === 'transferred'}
+              disabled={transferredDisabled || statusOwner.busy}
               className={`inline-flex items-center justify-center gap-2 rounded border bg-white px-3 py-2 text-sm transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 act.status === 'Transferred'
                   ? 'border-amber-200 bg-amber-50 text-amber-700'
                   : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
             >
-              {pageActionLoading === 'transferred' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              {statusOwner.kind === 'transferred' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
               Передан
             </button>
 
@@ -1378,14 +1420,14 @@ export function ActDetailPage({ actId, onBack, onOpenClient, onOpenInvoice }: Ac
                 'Подписан клиентом',
                 'Статус акта обновлен: Подписан клиентом.',
               )}
-              disabled={signedDisabled || pageActionLoading === 'signed'}
+              disabled={signedDisabled || statusOwner.busy}
               className={`inline-flex items-center justify-center gap-2 rounded border bg-white px-3 py-2 text-sm transition disabled:cursor-not-allowed disabled:opacity-60 ${
                 act.status === 'Signed'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
             >
-              {pageActionLoading === 'signed' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              {statusOwner.kind === 'signed' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
               Подписан клиентом
             </button>
 

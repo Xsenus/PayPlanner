@@ -5,6 +5,7 @@ import {
   ClipboardList,
   CreditCard,
   Info,
+  MessagesSquare,
   Scale,
   ShieldAlert,
   StickyNote,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ToastContext, type ToastAction, type ToastContextValue, type ToastDomain, type ToastOptions, type ToastVariant } from './toastContextCore';
+import { MAX_VISIBLE_TOASTS, ToastContext, type ToastAction, type ToastContextValue, type ToastDomain, type ToastOptions, type ToastVariant } from './toastContextCore';
 
 type ToastRecord = Required<Pick<ToastOptions, 'description' | 'durationMs' | 'variant'>> & {
   id: string;
@@ -25,7 +26,6 @@ type ToastRecord = Required<Pick<ToastOptions, 'description' | 'durationMs' | 'v
   domain?: ToastDomain;
 };
 
-const MAX_VISIBLE_TOASTS = 3;
 const VISUAL_AUDIT_EVENT = 'payplanner:visual-toast';
 
 function toToastOptions(options: ToastOptions | string): ToastOptions {
@@ -81,6 +81,12 @@ function toastDomainStyles(domain?: ToastDomain): {
         icon: ClipboardList,
         label: 'Задача',
         className: 'pp-toast-domain-task',
+      };
+    case 'chat':
+      return {
+        icon: MessagesSquare,
+        label: 'Чат',
+        className: 'pp-toast-domain-chat',
       };
     case 'calendar':
       return {

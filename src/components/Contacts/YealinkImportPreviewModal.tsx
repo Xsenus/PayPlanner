@@ -1,5 +1,6 @@
 import { SystemSelect } from '../ui/SystemSelect';
 import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+import { canImport, isExisting } from './yealinkImportDecisions';
 import type {
   YealinkContactImportDecisionAction,
   YealinkContactImportDetailDto,
@@ -16,18 +17,6 @@ interface YealinkImportPreviewModalProps {
   onChangeDecision: (rowId: number, action: YealinkContactImportDecisionAction) => void;
   onClose: () => void;
   onConfirm: () => void;
-}
-
-function isExisting(detail: YealinkContactImportDetailDto) {
-  return detail.action === 'Existing' || detail.action === 'SkippedExisting';
-}
-
-function canCreate(detail: YealinkContactImportDetailDto) {
-  return detail.action === 'WouldCreateExternal' || detail.action === 'WouldCreate';
-}
-
-function canImport(detail: YealinkContactImportDetailDto) {
-  return isExisting(detail) || canCreate(detail);
 }
 
 function actionLabel(action: YealinkContactImportDecisionAction, detail: YealinkContactImportDetailDto) {
@@ -170,7 +159,9 @@ export function YealinkImportPreviewModal({
                           {detail.phones.length > 0 ? detail.phones.join(', ') : '-'}
                         </td>
                         <td className="px-4 py-3 align-top">
-                          {detail.matchedSourceId ? (
+                          {disabled && isExisting(detail) ? (
+                            <span className="text-amber-700">Совпадение не подтверждено. Обновление недоступно.</span>
+                          ) : detail.matchedSourceId ? (
                             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
                               <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                                 {sourceLabel(detail.matchedSourceType)}

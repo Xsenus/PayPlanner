@@ -128,6 +128,10 @@ vi.mock('../ui/ObjectAuditModal', () => ({
   ObjectAuditLauncher: () => null,
 }));
 
+const withoutActImages = () => ({
+  includeLogo: false, includeSeal: false, includeSignature: false, signal: expect.any(AbortSignal),
+});
+
 describe('ActDetailPage', () => {
   beforeEach(() => {
     configureDocumentDeliveryTestApi('act', 0, 0, false);
@@ -157,7 +161,7 @@ describe('ActDetailPage', () => {
       workflowStatus: 'Draft',
       lineItems: [],
     });
-    downloadActDocumentMock.mockResolvedValue(new Blob(['<html><body><div>Preview</div></body></html>'], { type: 'text/html' }));
+    downloadActDocumentMock.mockReset().mockResolvedValue(new Blob(['<html><body><div>Preview</div></body></html>'], { type: 'text/html' }));
     sendActByEmailMock.mockResolvedValue({
       sent: true,
       recipient: 'client@example.com',
@@ -299,7 +303,7 @@ describe('ActDetailPage', () => {
     expect(screen.queryByText(/ИНН/i)).toBeNull();
     expect(screen.queryByText('Позиции акта')).toBeNull();
     await waitFor(() => {
-      expect(downloadActDocumentMock).toHaveBeenCalledWith(30, 'html', { includeSignatureAndSeal: false });
+      expect(downloadActDocumentMock).toHaveBeenCalledWith(30, 'html', withoutActImages());
     });
   });
 
@@ -724,7 +728,7 @@ describe('ActDetailPage', () => {
       downloadActDocumentMock.mockResolvedValue(Object.assign(new Blob(['<html>Preview</html>']), { text: async () => '<html>Preview</html>' }));
     });
     const loaded = async () => {
-      await waitFor(() => expect(downloadActDocumentMock).toHaveBeenCalledWith(35, 'html', { includeSignatureAndSeal: false }));
+      await waitFor(() => expect(downloadActDocumentMock).toHaveBeenCalledWith(35, 'html', withoutActImages()));
       downloadActDocumentMock.mockClear();
     };
     const open = (format: 'print' | 'word' | 'pdf') => {
@@ -762,7 +766,11 @@ describe('ActDetailPage', () => {
       expect(signal.aborted).toBe(true);
       await act(async () => finish({ includeLogo: true, includeSeal: true, includeSignature: true }));
       expect(screen.queryByRole('dialog', { name: 'Изображения в документе' })).toBeNull();
-      expect(downloadActDocumentMock.mock.calls.filter(call => call[2]?.signal)).toHaveLength(0);
+      if (change === 'switch') {
+        await waitFor(() => expect(downloadActDocumentMock).toHaveBeenCalledExactlyOnceWith(36, 'html', withoutActImages()));
+      } else {
+        expect(downloadActDocumentMock).not.toHaveBeenCalled();
+      }
       expect(updateActMock).not.toHaveBeenCalled();
     });
 
@@ -842,6 +850,7 @@ describe('ActDetailPage', () => {
       rolePermissionsMock.acts.canExport = false;
       render(<ActDetailPage actId={35} onBack={vi.fn()} />);
       expect((await screen.findByRole('button', { name: 'Печать' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByRole('group', { name: 'Изображения в предпросмотре акта' })).toBeNull();
       expect((screen.getByRole('button', { name: 'Скачать' }) as HTMLButtonElement).disabled).toBe(true);
       expect(downloadActDocumentMock).not.toHaveBeenCalled();
       expect(document.querySelector('iframe')).toBeNull();
@@ -891,6 +900,339 @@ describe('ActDetailPage', () => {
       updateActMock.mockReset();
     });
 
+    describe('DOC-07 act status conflicts', () => {
+      const cancelled = () => ({ ...sourceAct(), status: 'Terminated', workflowStatus: 'Cancelled' });
+      const conflict = 'Акт нельзя восстановить. По одной или нескольким позициям счёта не хватает остатка. Проверьте действующие акты.';
+      const rejection = () => new Error('HTTP 409 Conflict at /api/acts/35/workflow-status - ' + conflict);
+      const badge = async (id = 35) => (await screen.findAllByRole('button', { name: 'Изменить статус документа акта №' + id }))[0];
+      const dialog = { name: 'Смена статуса документа' };
+      const submit = async () => {
+        fireEvent.click(await badge());
+        const form = within(screen.getByRole('dialog', dialog));
+        fireEvent.click(form.getByRole('button', { name: /^На подписании/ }));
+        fireEvent.change(form.getByRole('textbox'), { target: { value: 'Сверено' } });
+        fireEvent.click(form.getByRole('button', { name: 'Изменить статус акта на «На подписании»' }));
+        return form;
+      };
+
+      it('retains the cancellation and reason, with only the server message on 409', async () => {
+        getActMock.mockResolvedValue(cancelled());
+        updateActWorkflowStatusMock.mockRejectedValueOnce(rejection());
+        render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        const form = await submit();
+        await form.findByText(conflict);
+        expect(form.queryByText(/HTTP 409|workflow-status/)).toBeNull();
+        expect(form.getByDisplayValue('Сверено')).toBeTruthy();
+        expect(updateActWorkflowStatusMock).toHaveBeenCalledExactlyOnceWith(35, 'OnSigning', 'Сверено');
+        expect(getActMock).toHaveBeenCalledOnce();
+        expect(deliveryToastSuccess).not.toHaveBeenCalled();
+        fireEvent.click(form.getByRole('button', { name: 'Отмена' }));
+        expect((await badge()).textContent).toBe('Аннулирован');
+        for (const name of ['Передан', 'Подписан клиентом', 'Не подписан']) {
+          expect(screen.getByRole('button', { name }).hasAttribute('disabled')).toBe(true);
+        }
+      });
+
+      it.each([['Передан', 'OnSigning'], ['Подписан клиентом', 'Signed'], ['Не подписан', 'NotSigned']])(
+        'refreshes a stale act after %s fails without repeating the write', async (name, status) => {
+          getActMock.mockResolvedValueOnce(sourceAct()).mockResolvedValue(cancelled());
+          updateActWorkflowStatusMock.mockRejectedValueOnce(rejection());
+          render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+          fireEvent.click(await screen.findByRole('button', { name }));
+          await screen.findByText(conflict);
+          await waitFor(() => expect(screen.getAllByRole('button', { name: 'Изменить статус документа акта №35' })[0].textContent).toBe('Аннулирован'));
+          expect(getActMock).toHaveBeenCalledTimes(2);
+          expect(updateActWorkflowStatusMock).toHaveBeenCalledExactlyOnceWith(35, status, null);
+          expect(deliveryToastSuccess).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['success', 'conflict', 'refresh'])('ignores late %s after switching acts', async outcome => {
+        const result = deferred<ReturnType<typeof sourceAct>>();
+        if (outcome === 'refresh') {
+          getActMock.mockResolvedValueOnce(sourceAct()).mockReturnValueOnce(result.promise);
+          updateActWorkflowStatusMock.mockRejectedValueOnce(rejection());
+        } else {
+          getActMock.mockResolvedValueOnce(cancelled());
+          updateActWorkflowStatusMock.mockReturnValueOnce(result.promise);
+        }
+        const { rerender } = render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await submit();
+        if (outcome === 'refresh') await waitFor(() => expect(getActMock).toHaveBeenCalledTimes(2));
+        getActMock.mockResolvedValue(sourceAct(36));
+        rerender(<ActDetailPage actId={36} onBack={vi.fn()} />);
+        const next = await badge(36);
+        expect(screen.queryByRole('dialog', dialog)).toBeNull();
+        fireEvent.click(next);
+        const form = within(screen.getByRole('dialog', dialog));
+        fireEvent.change(form.getByRole('textbox'), { target: { value: 'Новая причина' } });
+        await act(async () => {
+          if (outcome === 'conflict') result.reject(rejection());
+          else result.resolve(sourceAct());
+        });
+        expect((await badge(36)).textContent).toBe('Черновик');
+        expect(form.getByDisplayValue('Новая причина')).toBeTruthy();
+        expect(screen.queryByText(conflict)).toBeNull();
+        expect(deliveryToastSuccess).not.toHaveBeenCalled();
+      });
+
+      it('does not submit a quick action confirmed after the session changed', async () => {
+        const session = documentCopyTestSession();
+        try {
+          const accepted = deferred<boolean>();
+          dialogConfirmMock.mockReturnValueOnce(accepted.promise);
+          render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+          fireEvent.click(await screen.findByRole('button', { name: 'Передан' }));
+          expect(dialogConfirmMock).toHaveBeenCalledOnce();
+          session.replace();
+          await act(async () => { accepted.resolve(true); });
+          expect(updateActWorkflowStatusMock).not.toHaveBeenCalled();
+        } finally { session.restore(); }
+      });
+    });
+
+    describe('CMP-03 act image preview', () => {
+      const group = { name: 'Изображения в предпросмотре акта' };
+      const noImages = 'Без изображений';
+      const asSent = 'Как при отправке';
+      const retry = { name: 'Повторить предпросмотр' };
+      const current = '<p>Текущий акт</p>';
+      const branded = '<p>По настройкам отправки</p>';
+      const htmlBlob = (html: string, text = async () => html) =>
+        Object.assign(new Blob([html], { type: 'text/html' }), { text });
+      const option = (name: string) => within(screen.getByRole('group', group)).getByRole('button', { name });
+      const readSignal = (index: number) => downloadActDocumentMock.mock.calls[index][2].signal as AbortSignal;
+      const preview = async (html: string, id = 35) => {
+        const frame = await screen.findByTitle('Печатный шаблон акта ' + id);
+        expect(frame.getAttribute('srcdoc')).toBe(html);
+        expect(frame.getAttribute('sandbox')).toBe('allow-same-origin');
+      };
+      const selectAsSent = () => {
+        fireEvent.click(option(asSent));
+        expect(document.querySelector('iframe')).toBeNull();
+        expect(option(asSent).getAttribute('aria-pressed')).toBe('true');
+        expect(option(noImages).getAttribute('aria-pressed')).toBe('false');
+        expect(downloadActDocumentMock).toHaveBeenLastCalledWith(35, 'html', { signal: expect.any(AbortSignal) });
+      };
+
+      beforeEach(() => {
+        getActMock.mockImplementation(async (id: number) => sourceAct(id));
+        downloadActDocumentMock.mockReset().mockResolvedValue(htmlBlob(current));
+      });
+
+      it('switches to delivery defaults and back without writing, issuing or sending a copy', async () => {
+        const pending = deferred<Blob>();
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        try {
+          render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+          await preview(current);
+          expect(option(noImages).getAttribute('aria-pressed')).toBe('true');
+          expect(option(asSent).getAttribute('aria-pressed')).toBe('false');
+          fireEvent.click(option(noImages));
+          expect(downloadActDocumentMock).toHaveBeenCalledExactlyOnceWith(35, 'html', withoutActImages());
+          downloadActDocumentMock.mockReturnValueOnce(pending.promise);
+          selectAsSent();
+          fireEvent.click(option(asSent));
+          expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+          await act(async () => pending.resolve(htmlBlob(branded)));
+          await preview(branded);
+          fireEvent.click(option(noImages));
+          await preview(current);
+          expect(option(noImages).getAttribute('aria-pressed')).toBe('true');
+          expect(downloadActDocumentMock.mock.calls).toEqual([
+            [35, 'html', withoutActImages()],
+            [35, 'html', { signal: expect.any(AbortSignal) }],
+            [35, 'html', withoutActImages()],
+          ]);
+          expect(getActMock).toHaveBeenCalledOnce();
+          expect(apiService.getDocumentImagePrintDefaults).not.toHaveBeenCalled();
+          expect(updateActMock).not.toHaveBeenCalled();
+          expect(updateActWorkflowStatusMock).not.toHaveBeenCalled();
+          expect(sendActByEmailMock).not.toHaveBeenCalled();
+          expect(apiService.uploadActDocumentToYandexDisk).not.toHaveBeenCalled();
+          expect(apiService.prepareFinancialDocumentMessengerDelivery).not.toHaveBeenCalled();
+          expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
+          expect(apiService.prepareElectronicSignatureEnvelope).not.toHaveBeenCalled();
+          expect(window.open).not.toHaveBeenCalled();
+          expect(click).not.toHaveBeenCalled();
+        } finally {
+          click.mockRestore();
+        }
+      });
+
+      it('keeps expense images under the delivery rules without requesting our company images', async () => {
+        getActMock.mockResolvedValueOnce({ ...sourceAct(), type: 'Expense' });
+        render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await preview(current);
+        selectAsSent();
+        await preview(current);
+        expect(screen.getByText('В расходном акте изображения нашей компании не печатаются.')).toBeTruthy();
+        expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+        expect(apiService.getDocumentImagePrintDefaults).not.toHaveBeenCalled();
+      });
+
+      it.each(['view', 'export'])('immediately removes visible images after losing %s', async permission => {
+        const view = render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await preview(current);
+        downloadActDocumentMock.mockResolvedValueOnce(htmlBlob(branded));
+        selectAsSent();
+        await preview(branded);
+        if (permission === 'view') rolePermissionsMock.acts.canView = false;
+        else rolePermissionsMock.acts.canExport = false;
+        view.rerender(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        expect(screen.queryByRole('group', group)).toBeNull();
+        expect(document.querySelector('iframe')).toBeNull();
+        expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not publish the pending preview after Back when the parent keeps the page mounted', async () => {
+        const pending = deferred<Blob>();
+        const onBack = vi.fn();
+        render(<ActDetailPage actId={35} onBack={onBack} />);
+        await preview(current);
+        downloadActDocumentMock.mockReturnValueOnce(pending.promise);
+        selectAsSent();
+        fireEvent.click(screen.getByRole('button', { name: 'Назад' }));
+        expect(onBack).toHaveBeenCalledOnce();
+        await act(async () => pending.resolve(htmlBlob(branded)));
+        expect(document.querySelector('iframe')).toBeNull();
+        expect(screen.queryByRole('button', retry)).toBeNull();
+      });
+
+      it.each(['success', 'error'])('ignores late HTML decoding %s after switching away and back', async outcome => {
+        const oldText = deferred<string>();
+        const read = vi.fn(() => oldText.promise);
+        render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await preview(current);
+        downloadActDocumentMock.mockResolvedValueOnce(htmlBlob('', read));
+        selectAsSent();
+        await waitFor(() => expect(read).toHaveBeenCalledOnce());
+        fireEvent.click(option(noImages));
+        expect(readSignal(1).aborted).toBe(true);
+        await preview(current);
+        downloadActDocumentMock.mockResolvedValueOnce(htmlBlob(branded));
+        fireEvent.click(option(asSent));
+        await preview(branded);
+        await act(async () => {
+          if (outcome === 'success') oldText.resolve('<p>Прежняя версия</p>');
+          else oldText.reject(new Error('Прежний отказ'));
+        });
+        await preview(branded);
+        expect(screen.queryByRole('button', retry)).toBeNull();
+        expect(downloadActDocumentMock).toHaveBeenCalledTimes(4);
+      });
+
+      it.each(['denied', 'empty'])('reports a %s preview safely and retries only the selected variant on demand', async failure => {
+        render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await preview(current);
+        if (failure === 'empty') downloadActDocumentMock.mockResolvedValueOnce(htmlBlob('   '));
+        else downloadActDocumentMock.mockRejectedValueOnce(new Error('HTTP 403 /api/acts/35/document private-details'));
+        selectAsSent();
+        await screen.findByText('Не удалось загрузить печатную форму акта.');
+        expect(document.body.textContent).not.toContain('private-details');
+        expect(document.querySelector('iframe')).toBeNull();
+        expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+        downloadActDocumentMock.mockResolvedValueOnce(htmlBlob(branded));
+        fireEvent.click(screen.getByRole('button', retry));
+        await preview(branded);
+        expect(downloadActDocumentMock).toHaveBeenCalledTimes(3);
+        expect(downloadActDocumentMock).toHaveBeenLastCalledWith(35, 'html', { signal: expect.any(AbortSignal) });
+        expect(readSignal(2)).not.toBe(readSignal(1));
+        expect(screen.queryByRole('button', retry)).toBeNull();
+      });
+
+      it.each(['document', 'user', 'role', 'scope', 'view', 'export', 'unmount'] as const)(
+        'aborts the pending delivery preview on %s and never reuses its images',
+        async change => {
+          const pending = deferred<Blob>();
+          const view = render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+          await preview(current);
+          downloadActDocumentMock.mockReturnValueOnce(pending.promise);
+          selectAsSent();
+          const nextId = change === 'document' ? 36 : 35;
+          if (change === 'user') authState.user = { id: 8, role: { id: 1 } };
+          if (change === 'role') authState.user = { id: 1, role: { id: 2 } };
+          if (change === 'scope') rolePermissionsMock.acts.viewScope = 'own';
+          if (change === 'export') rolePermissionsMock.acts.canExport = false;
+          if (change === 'view') rolePermissionsMock.acts.canView = false;
+          if (change === 'unmount') view.unmount();
+          else view.rerender(<ActDetailPage actId={nextId} onBack={vi.fn()} />);
+          expect(readSignal(1).aborted).toBe(true);
+          if (change === 'view' || change === 'export' || change === 'unmount') {
+            expect(screen.queryByRole('group', group)).toBeNull();
+            expect(document.querySelector('iframe')).toBeNull();
+            expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+            if (change !== 'unmount') {
+              rolePermissionsMock.acts.canView = true;
+              rolePermissionsMock.acts.canExport = true;
+              view.rerender(<ActDetailPage actId={nextId} onBack={vi.fn()} />);
+            }
+          }
+          if (change !== 'unmount') {
+            await preview(current, nextId);
+            expect(option(noImages).getAttribute('aria-pressed')).toBe('true');
+            expect(downloadActDocumentMock).toHaveBeenCalledTimes(3);
+            expect(downloadActDocumentMock).toHaveBeenLastCalledWith(nextId, 'html', withoutActImages());
+          }
+          await act(async () => pending.resolve(htmlBlob(branded)));
+          if (change === 'unmount') expect(document.querySelector('iframe')).toBeNull();
+          else await preview(current, nextId);
+        },
+      );
+
+      it.each(['updatedAt', 'auditUpdatedAt'])('resets the preview when the same act changes %s', async version => {
+        const pending = deferred<Blob>();
+        render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+        await preview(current);
+        downloadActDocumentMock.mockReturnValueOnce(pending.promise);
+        selectAsSent();
+        updateActWorkflowStatusMock.mockResolvedValueOnce({
+          ...sourceAct(), [version]: '2026-10-29T11:15:00Z', status: 'Transferred', workflowStatus: 'OnSigning',
+        });
+        const revised = '<p>Новая версия</p>';
+        downloadActDocumentMock.mockResolvedValueOnce(htmlBlob(revised));
+        fireEvent.click(screen.getByRole('button', { name: 'Передан' }));
+        await preview(revised);
+        expect(updateActWorkflowStatusMock).toHaveBeenCalledExactlyOnceWith(35, 'OnSigning', null);
+        expect(readSignal(1).aborted).toBe(true);
+        expect(option(noImages).getAttribute('aria-pressed')).toBe('true');
+        expect(downloadActDocumentMock).toHaveBeenLastCalledWith(35, 'html', withoutActImages());
+        await act(async () => pending.resolve(htmlBlob(branded)));
+        await preview(revised);
+      });
+
+      it.each(['login', 'actor', 'logout', 'refresh'] as const)(
+        'checks a pending response against the live session before React rerenders on %s',
+        async change => {
+          const session = documentCopyTestSession();
+          try {
+            const pending = deferred<Blob>();
+            const view = render(<ActDetailPage actId={35} onBack={vi.fn()} />);
+            await preview(current);
+            downloadActDocumentMock.mockReturnValueOnce(pending.promise);
+            selectAsSent();
+            if (change === 'refresh') session.refresh();
+            else session.replace(change);
+            await act(async () => pending.resolve(htmlBlob(branded)));
+            if (change === 'refresh') {
+              await preview(branded);
+              expect(downloadActDocumentMock).toHaveBeenCalledTimes(2);
+            } else {
+              expect(document.querySelector('iframe')).toBeNull();
+              expect(screen.queryByRole('button', retry)).toBeNull();
+              if (change === 'login') {
+                view.rerender(<ActDetailPage actId={35} onBack={vi.fn()} />);
+                await preview(current);
+                expect(downloadActDocumentMock).toHaveBeenLastCalledWith(35, 'html', withoutActImages());
+              }
+            }
+          } finally {
+            session.restore();
+          }
+        },
+      );
+    });
+
     it('keeps invoice-linked editing and source IDs without client view or client edit rights', async () => {
       rolePermissionsMock.clients.canView = false;
       const onOpenInvoice = vi.fn();
@@ -922,7 +1264,7 @@ describe('ActDetailPage', () => {
       expect(props.lookupsLoading).toBe(false);
       expect(props.lookupsError).toContain('Недостаточно прав для выполнения действия.');
       expect(props.lookupsError).not.toContain('/api/clients');
-      expect(downloadActDocumentMock).toHaveBeenCalledWith(35, 'html', { includeSignatureAndSeal: false });
+      expect(downloadActDocumentMock).toHaveBeenCalledWith(35, 'html', withoutActImages());
     });
 
     it('opens the allowed act before a slow client catalog and retains the editor act when it arrives', async () => {

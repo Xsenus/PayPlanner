@@ -92,6 +92,13 @@ public sealed class CalendarSyncLogEntryDto
     public DateTime CreatedAt { get; set; }
 }
 
+public sealed record CalendarSyncQueuePageDto(
+    IReadOnlyList<CalendarSyncQueueEntryDto> Items, string? NextBeforeId, int Pending);
+
+public sealed record CalendarSyncQueueEntryDto(
+    string Id, int TaskId, string? Provider, string Status, int AttemptCount, DateTime UpdatedAt,
+    bool CanRetry, string Message);
+
 public sealed class CalendarSyncLogPageDto
 {
     public List<CalendarSyncLogEntryDto> Items { get; set; } = [];

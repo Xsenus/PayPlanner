@@ -94,8 +94,10 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
                     lastRunLocalDate);
                 if (settings.Enabled && schedule.ShouldRun)
                 {
-                    await RunOnceAsync(stoppingToken);
-                    lastRunLocalDate = schedule.LocalDate;
+                    var result = await RunOnceAsync(stoppingToken);
+                    // RunOnceAsync returns failures as data. Leave a failed day
+                    // eligible for the next normal tick inside the configured window.
+                    if (result.Completed) lastRunLocalDate = schedule.LocalDate;
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -633,12 +635,19 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
             .Include(task => task.ClientCase)
             .Include(task => task.Participants)
             .AsSplitQuery()
+            .WithCaseControlMarker()
+            .Where(row => row.IsControl)
+            .Select(row => row.Task)
             .Where(task =>
                 task.ClientCaseId.HasValue &&
                 task.ClientCase != null &&
-                task.TagsJson.Contains(AutomationTag) &&
                 ActiveTaskStatuses.Contains(task.Status) &&
                 !CaseInactivityControlCyclePolicy.ExcludedCaseStatuses.Contains(task.ClientCase.Status) &&
+                // A stored control can belong to a fallback or a previous assignee.
+                // Check the actual recipient before paging, without reassigning the task.
+                task.AssigneeUserId.HasValue &&
+                task.AssigneeUser != null && task.AssigneeUser.IsActive && task.AssigneeUser.IsApproved &&
+                !vacationUserIds.Contains(task.AssigneeUserId.Value) &&
                 !vacationUserIds.Contains(
                     (task.ClientCase.ResponsibleUserId ??
                      (task.ClientCase.Client != null ? task.ClientCase.Client.ResponsibleUserId : null) ??
@@ -648,6 +657,7 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
                  (task.InactivityControlNextCheckAt.HasValue &&
                   task.InactivityControlNextCheckAt <= now)))
             .OrderBy(task => task.CreatedAt)
+            .ThenBy(task => task.Id)
             .Take(settings.Limit)
             .ToListAsync(cancellationToken);
 
@@ -688,6 +698,8 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
             .Select(task => task.ClientCaseId!.Value)
             .Distinct()
             .ToArray();
+        var regularTasks = context.TaskJournalItems.IgnoreQueryFilters().WithoutCaseControls();
+        var regularComments = context.TaskJournalItems.NonControlComments();
         var signalsByCase = caseIds.Length == 0
             ? new Dictionary<int, ExistingAutomationCaseSignals>()
             : await context.ClientCases
@@ -698,16 +710,11 @@ public sealed class TaskJournalAutomationSchedulerService : BackgroundService
                     context.TaskJournalItems.Count(other =>
                         other.ClientCaseId == clientCase.Id &&
                         ActiveTaskStatuses.Contains(other.Status)),
-                    context.TaskJournalItems
-                        .IgnoreQueryFilters()
-                        .Where(other =>
-                            other.ClientCaseId == clientCase.Id &&
-                            !other.TagsJson.Contains(AutomationTag))
+                    regularTasks
+                        .Where(other => other.ClientCaseId == clientCase.Id)
                         .Max(other => (DateTime?)(other.UpdatedAt ?? other.CreatedAt)),
-                    context.TaskJournalComments
-                        .Where(comment =>
-                            comment.TaskJournalItem.ClientCaseId == clientCase.Id &&
-                            !comment.TaskJournalItem.TagsJson.Contains(AutomationTag))
+                    regularComments
+                        .Where(comment => comment.TaskJournalItem.ClientCaseId == clientCase.Id)
                         .Max(comment => (DateTime?)(comment.UpdatedAt ?? comment.CreatedAt)),
                     context.ClientCaseDocuments
                         .Where(document => document.ClientCaseId == clientCase.Id)
@@ -1109,4 +1116,5 @@ public sealed record TaskJournalAutomationSchedulerResult(
     int EscalatedCount = 0)
 {
     public static TaskJournalAutomationSchedulerResult Disabled { get; } = new(0, 0, false, null);
+    internal bool Completed => Enabled && Error is null;
 }

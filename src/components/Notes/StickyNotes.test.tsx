@@ -1818,6 +1818,116 @@ describe('StickyNotes', () => {
       expect.objectContaining({ text: 'Второй новый текст', version: 5 })));
   });
 
+  it.each(['before autosave', 'during IME composition', 'after failed autosave'] as const)(
+    'UX-02 keeps an existing draft and caret when resize completes %s', async (mode) => {
+      const original = { ...createdNote, text: 'Исходная строка' };
+      const composing = mode === 'during IME composition';
+      const failed = mode === 'after failed autosave';
+      const draft = composing ? 'Исходная строка\nに' : 'Исходная строка\nНовый текст';
+      const layout = createDeferred<StickyNoteItem>();
+      apiMock.getStickyNotes.mockResolvedValue([original]);
+      apiMock.updateStickyNoteLayout.mockReset().mockImplementationOnce(() => layout.promise);
+      apiMock.updateStickyNote.mockReset();
+      if (failed) {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        apiMock.updateStickyNote.mockRejectedValueOnce(new Error('Сеть недоступна'));
+      }
+      apiMock.updateStickyNote.mockImplementationOnce(async (_id, payload) => ({ ...original, ...payload, version: 3 }));
+      renderStickyNotes();
+      const textarea = await screen.findByDisplayValue(original.text) as HTMLTextAreaElement;
+      vi.useFakeTimers();
+      textarea.focus();
+      if (composing) fireEvent.compositionStart(textarea);
+      fireEvent.change(textarea, { target: { value: draft } });
+      textarea.setSelectionRange(4, 4);
+      if (failed) {
+        await act(() => vi.advanceTimersByTimeAsync(1300));
+        expect(apiMock.updateStickyNote).toHaveBeenCalledWith(11, expect.objectContaining({ text: draft, version: 1 }));
+      }
+
+      const handle = screen.getByRole('button', { name: 'Изменить размер' });
+      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 120, clientY: 120 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 180, clientY: 170 });
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 180, clientY: 170 });
+      const size = { width: 280, height: 230 };
+      expect(apiMock.updateStickyNoteLayout).toHaveBeenCalledTimes(1);
+      expect(apiMock.updateStickyNoteLayout).toHaveBeenCalledWith(11, expect.objectContaining({ ...size, version: 1 }));
+      expect(apiMock.updateStickyNoteLayout.mock.calls[0][1]).not.toHaveProperty('text');
+      await act(async () => layout.resolve({ ...original, ...size, version: 2 }));
+      expect(textarea.value).toBe(draft);
+      expect(document.activeElement).toBe(textarea);
+      expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([4, 4]);
+      expect(apiMock.updateStickyNote).toHaveBeenCalledTimes(failed ? 1 : 0);
+
+      if (composing || failed) {
+        await act(() => vi.advanceTimersByTimeAsync(1300));
+        expect(apiMock.updateStickyNote).toHaveBeenCalledTimes(failed ? 1 : 0);
+      }
+      const finalText = composing ? 'Исходная строка\n日本' : draft;
+      if (composing) {
+        fireEvent.change(textarea, { target: { value: finalText } });
+        fireEvent.compositionEnd(textarea, { data: '日本' });
+      }
+      if (failed) fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true });
+      await act(() => vi.advanceTimersByTimeAsync(1300));
+      expect(apiMock.updateStickyNote).toHaveBeenCalledTimes(failed ? 2 : 1);
+      expect(apiMock.updateStickyNote).toHaveBeenLastCalledWith(11, expect.objectContaining({
+        ...size, text: finalText, version: 2,
+      }));
+      expect(textarea.value).toBe(finalText);
+    },
+  );
+
+  it('UX-02 resizes a focused note by keyboard and saves once after repeated arrows', async () => {
+    apiMock.getStickyNotes.mockResolvedValue([{ ...createdNote, text: 'Границы стикера', width: 140, height: 640 }]);
+    apiMock.updateStickyNoteLayout.mockReset().mockImplementation(async (_id, payload) => ({
+      ...createdNote, text: 'Границы стикера', ...payload, version: (payload.version ?? 0) + 1,
+    }));
+    renderStickyNotes();
+    const handle = await screen.findByRole('button', { name: 'Изменить размер' });
+    handle.focus();
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    fireEvent.keyUp(handle, { key: 'ArrowLeft' });
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
+    fireEvent.keyUp(handle, { key: 'ArrowDown' });
+    expect(apiMock.updateStickyNoteLayout).not.toHaveBeenCalled();
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    fireEvent.keyDown(handle, { key: 'ArrowRight', repeat: true });
+    expect(apiMock.updateStickyNoteLayout).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.keyUp(handle, { key: 'ArrowRight' }); });
+    expect(apiMock.updateStickyNoteLayout).toHaveBeenCalledExactlyOnceWith(11, expect.objectContaining({
+      width: 160, height: 640, version: 1,
+    }));
+    expect(document.activeElement).toBe(handle);
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    await act(async () => { handle.blur(); });
+    expect(apiMock.updateStickyNoteLayout).toHaveBeenLastCalledWith(11, expect.objectContaining({
+      width: 160, height: 630, version: 2,
+    }));
+    expect(apiMock.updateStickyNoteLayout).toHaveBeenCalledTimes(2);
+    expect(apiMock.updateStickyNote).not.toHaveBeenCalled();
+  });
+
+  it('UX-02 leaves a remote update for review when it arrives between resize keydown and keyup', async () => {
+    realtimeMock.canStart = true;
+    apiMock.getStickyNotes.mockResolvedValue([{ ...createdNote, text: 'До изменения размера' }]);
+    apiMock.updateStickyNoteLayout.mockReset();
+    renderStickyNotes();
+    const handle = await screen.findByRole('button', { name: 'Изменить размер' });
+    handle.focus();
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    await act(() => realtimeMock.handlers.get('stickyNoteBoardChanged')?.({
+      type: 'noteUpdated', boardId: 7, actorUserId: 2,
+      note: { ...createdNote, text: 'Изменено коллегой', width: 320, version: 2 },
+    }));
+    fireEvent.keyUp(handle, { key: 'ArrowRight' });
+    expect(screen.getByDisplayValue('До изменения размера')).toBeTruthy();
+    expect(screen.getByText('Заметка изменена другим пользователем')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить с сервера' }));
+    expect(screen.getByDisplayValue('Изменено коллегой')).toBeTruthy();
+    expect(apiMock.updateStickyNoteLayout).not.toHaveBeenCalled();
+  });
+
   it('keeps later typed text when a pending layout save returns', async () => {
     const layoutResponse = createDeferred<StickyNoteItem>();
     apiMock.getStickyNotes.mockResolvedValue([{ ...createdNote, text: 'До перемещения' }]);

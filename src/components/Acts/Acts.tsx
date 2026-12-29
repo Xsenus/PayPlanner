@@ -1,5 +1,5 @@
 import { SystemSelect } from '../ui/SystemSelect';
-import { Ban, CalendarRange, CheckCircle2, FileCheck2, GripVertical, Loader2, Pencil, Plus, RotateCcw, Search, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Ban, CalendarRange, CheckCircle2, Download, FileCheck2, GripVertical, Loader2, Pencil, Plus, RotateCcw, Search, Send, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
@@ -7,17 +7,19 @@ import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings
 import { useToast } from '../../hooks/useToast';
 import { useTranslation } from '../../hooks/useTranslation';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
-import { useActs, type ActsSortKey } from '../../hooks/useActs';
+import { useActs, type ActsFilters, type ActsSortKey } from '../../hooks/useActs';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useDocumentStatusSettings } from '../../hooks/useDocumentStatusSettings';
-import { apiService } from '../../services/api';
+import { apiService, ApiHttpFailure } from '../../services/api';
 import { acknowledgeCreatedAct, actCreateSuccessMessage, type ActCreateOptions } from '../../services/actCreateAttempts';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
+import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
+import { downloadBlob } from '../../utils/downloadBlob';
 import type { Act, ActInput, ActResponsible, ActStatus, ActWorkflowStatus, Client, PaymentKind } from '../../types';
 import { toDateInputValue } from '../../utils/dateUtils';
 import { getDocumentStatusCodes, getDocumentStatusLabels } from '../../utils/documentStatusSettings';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { normalizeStoredPeriod, resolvePeriod, type PeriodFilter } from '../../utils/periodUtils';
 import { readSessionViewState, writeSessionViewState } from '../../utils/sessionViewState';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
@@ -49,6 +51,8 @@ function formatDate(value?: string | null): string {
 type ActColumnKey = ActsSortKey | 'workflowStatus' | 'actions';
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+const ACT_CSV_LIMIT = 5000;
+const ACT_CSV_TIMEOUT_MS = 120_000;
 const ACT_COLUMN_CONFIGS = [
   { key: 'date', defaultVisible: true, defaultWidth: 140 },
   { key: 'number', defaultVisible: true, defaultWidth: 140 },
@@ -187,17 +191,7 @@ export function Acts({
     maxPageSize: 100,
     minColumnWidth: 110,
   });
-  const {
-    acts,
-    loading,
-    refreshing,
-    error,
-    summary,
-    summaryLoading,
-    pagination,
-    refresh,
-    createAct,
-  } = useActs({
+  const listParams = {
     from: periodRange.from || undefined,
     to: periodRange.to || undefined,
     status: statusFilter === 'all' ? undefined : statusFilter,
@@ -208,7 +202,63 @@ export function Acts({
     sortDir: sortState.direction,
     page,
     pageSize,
-  });
+  } satisfies ActsFilters;
+  const listOwner = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, user?.departmentId, user?.companyIds ?? user?.companies?.map(company => company.id),
+    actsPermissions, listParams,
+  ]));
+  const {
+    acts,
+    loading,
+    refreshing,
+    error,
+    summary,
+    summaryLoading,
+    pagination,
+    refresh,
+    refreshOwned,
+    createAct,
+  } = useActs({ ...listParams, enabled: actsPermissions.canView }, listOwner);
+
+  // useActs replaces the pagination object on each successful page read, even for the same IDs.
+  const [rejectedPage, setRejectedPage] = useState<typeof pagination | null>(null);
+  const ids = acts.map(item => item.id);
+  const pageIds = ids.join(',');
+  const exportReady = Boolean(user?.id) && actsPermissions.canView && actsPermissions.canExport === true
+    && !loading && !refreshing && !summaryLoading && !error && search.trim() === debouncedSearch && rejectedPage !== pagination
+    && pagination.page === page && pagination.pageSize === pageSize && Number.isSafeInteger(pagination.total)
+    && ids.length > 0 && ids.length === Math.min(pageSize, pagination.total - (page - 1) * pageSize)
+    && ids.every(id => Number.isSafeInteger(id) && id > 0) && new Set(ids).size === ids.length;
+  const overLimit = pagination.total > ACT_CSV_LIMIT;
+  const exportOwner = useDocumentDeliveryOwner(JSON.stringify([listOwner.scope, search, exportReady, pageIds, pagination.total]));
+  const exportRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => exportRequest.current?.abort(), [exportOwner.scope]);
+
+  const exportCsv = async (scope: 'page' | 'filtered') => {
+    if (!exportReady || (scope === 'filtered' && overLimit)) return;
+    const operation = exportOwner.begin(scope);
+    if (!operation) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    try {
+      const { blob, fileName } = await awaitAbortableRequest(
+        controller, signal => apiService.exportActsCsv({
+          ...listParams, scope, ...(scope === 'page' ? { pageIds } : {}),
+        }, { signal }),
+        ACT_CSV_TIMEOUT_MS, 'Выгрузка актов заняла слишком много времени. Повторите попытку.',
+      );
+      if (operation.isCurrent()) downloadBlob(blob, fileName);
+    } catch (cause) {
+      if (!operation.isCurrent()) return;
+      if (cause instanceof ApiHttpFailure && [204, 401, 403, 409].includes(cause.status)) setRejectedPage(pagination);
+      const message = cause instanceof ApiHttpFailure || (controller.signal.aborted && cause instanceof Error)
+        ? cause.message : null;
+      toast.error(message || 'Не удалось выгрузить акты. Повторите попытку.');
+    } finally {
+      if (exportRequest.current === controller) exportRequest.current = null;
+      operation.finish();
+    }
+  };
 
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedAct, setSelectedAct] = useState<Act | null>(null);
@@ -217,10 +267,9 @@ export function Acts({
   const [responsibles, setResponsibles] = useState<ActResponsible[]>([]);
   const [lookupsLoading, setLookupsLoading] = useState(false);
   const [lookupsError, setLookupsError] = useState<string | null>(null);
-  const [statusChangeAct, setStatusChangeAct] = useState<Act | null>(null);
+  const [statusSelection, setStatusSelection] = useState<{ id: number; scope: string } | null>(null);
   const [statusChangeValue, setStatusChangeValue] = useState<ActWorkflowStatus>('Draft');
   const [statusChangeReason, setStatusChangeReason] = useState('');
-  const [statusChangeSubmitting, setStatusChangeSubmitting] = useState(false);
   const [statusChangeError, setStatusChangeError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -438,8 +487,8 @@ export function Acts({
   }, [debouncedSearch, effectiveTypeFilter, statusFilter, workflowStatusFilter, periodRange.from, periodRange.to, pageSize]);
 
   useEffect(() => {
-    setPage((prev) => Math.min(prev, totalPages));
-  }, [totalPages]);
+    if (!loading && !error) setPage((prev) => Math.min(prev, totalPages));
+  }, [totalPages, loading, error]);
 
   useEffect(() => {
     if (!error) return;
@@ -509,6 +558,22 @@ export function Acts({
   };
 
   const actWriteOwner = useDocumentDeliveryOwner(JSON.stringify([user?.id, user?.role, user?.departmentId, actsPermissions, modalOpen, selectedAct?.id]));
+  const statusScope = JSON.stringify([
+    actWriteOwner.scope, user?.requiresFinancialActionReason, effectiveTypeFilter, periodRange.from, periodRange.to,
+    statusFilter, workflowStatusFilter, debouncedSearch, sortState, page, pageSize,
+  ]);
+  const statusChangeId = statusSelection?.scope === statusScope ? statusSelection.id : null;
+  const statusChangeAct = statusChangeId === null ? null : acts.find(item => item.id === statusChangeId) ?? null;
+  const statusOwner = useDocumentDeliveryOwner(JSON.stringify([statusScope, statusChangeId]));
+  const statusChangeSubmitting = statusOwner.busy;
+  useEffect(() => {
+    if (!statusSelection || statusChangeAct || statusChangeSubmitting) return;
+    // A refresh can remove a cancelled act from an active-only filter.
+    if (statusChangeId !== null && statusChangeError && statusOwner.capture()) toast.error(statusChangeError);
+    setStatusSelection(null);
+    setStatusChangeReason('');
+    setStatusChangeError(null);
+  }, [statusSelection, statusChangeAct, statusChangeSubmitting, statusChangeError, statusChangeId, statusOwner, toast]);
   const submitting = actWriteOwner.busy;
   const handleSubmit = async (payload: ActInput, options?: ActCreateOptions) => {
     const operation = actsPermissions.canCreate ? actWriteOwner.begin('create') : null;
@@ -575,9 +640,9 @@ export function Acts({
   };
 
   const openActStatusChange = (act: Act) => {
-    if (!canEdit) return;
+    if (!canEdit || !actsPermissions.canView) return;
     const workflowStatus = resolveWorkflowStatus(act);
-    setStatusChangeAct(act);
+    setStatusSelection({ id: act.id, scope: statusScope });
     setStatusChangeValue(workflowStatus);
     setStatusChangeReason('');
     setStatusChangeError(null);
@@ -585,27 +650,39 @@ export function Acts({
 
   const closeActStatusChange = () => {
     if (statusChangeSubmitting) return;
-    setStatusChangeAct(null);
+    setStatusSelection(null);
     setStatusChangeReason('');
     setStatusChangeError(null);
   };
 
   const submitActStatusChange = async () => {
-    if (!canEdit || !statusChangeAct) return;
+    if (!canEdit || !actsPermissions.canView || !statusChangeAct) return;
+    const operation = statusOwner.begin('status');
+    if (!operation) return;
 
     try {
-      setStatusChangeSubmitting(true);
       setStatusChangeError(null);
-      await apiService.updateActWorkflowStatus(statusChangeAct.id, statusChangeValue, statusChangeReason.trim() || null,
+      const updated = await apiService.updateActWorkflowStatus(statusChangeAct.id, statusChangeValue, statusChangeReason.trim() || null,
         ...(statusChangeAct.originalActId ? [statusChangeAct.updatedAt] : []));
-      setStatusChangeAct(null);
+      if (!operation.isCurrent()) return;
+      if (updated?.id !== statusChangeAct.id) throw new Error('Не удалось изменить статус документа.');
+      await refreshOwned(operation.isCurrent);
+      if (!operation.isCurrent()) return;
+      setStatusSelection(null);
       setStatusChangeReason('');
-      await refresh();
       toast.success('Статус документа обновлен.');
     } catch (err) {
+      if (!operation.isCurrent()) return;
       setStatusChangeError(extractDisplayErrorMessage(err, 'Не удалось изменить статус документа.'));
+      if (statusChangeAct.status !== 'Terminated' && isHttpErrorStatus(err, 409)) {
+        try {
+          await refreshOwned(operation.isCurrent);
+        } catch {
+          // The hook reports read errors separately. Keep the original conflict in the dialog.
+        }
+      }
     } finally {
-      setStatusChangeSubmitting(false);
+      operation.finish();
     }
   };
 
@@ -895,6 +972,23 @@ export function Acts({
             />
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {exportReady && (
+              <div role="group" aria-label="Экспорт актов в CSV" className="mr-auto flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-sm font-medium text-slate-600">
+                  <Download className="h-4 w-4" /> CSV
+                </span>
+                {(['page', 'filtered'] as const).map(scope => (
+                  <button key={scope} type="button"
+                    onClick={() => void exportCsv(scope)}
+                    disabled={exportOwner.busy || (scope === 'filtered' && overLimit)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">
+                    {exportOwner.kind === scope && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {scope === 'page' ? 'Текущая страница' : 'Все по фильтру'}
+                  </button>
+                ))}
+                {overLimit && <span className="text-sm text-amber-800">Уточните фильтры, чтобы выгрузить не более {ACT_CSV_LIMIT} актов.</span>}
+              </div>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -1086,7 +1180,7 @@ export function Acts({
       </div>
 
       <StatusChangeModal<ActWorkflowStatus>
-        open={statusChangeAct !== null}
+        open={statusChangeAct !== null && canEdit && actsPermissions.canView}
         title="Смена статуса документа"
         subject={statusChangeSubject}
         currentLabel={workflowStatusLabels[statusChangeCurrentValue]}

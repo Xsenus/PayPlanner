@@ -8725,6 +8725,36 @@ namespace PayPlanner.Api.Migrations.PostgreSql
                     b.ToTable("InvoiceClientCases", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceCreateReceipt", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CommandSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp without time zone");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("RequestId");
+
+                    b.ToTable("InvoiceCreateReceipts", t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND length(\"CommandSha256\") = 64");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceInstallmentSuspension", b =>
                 {
                     b.Property<Guid>("Id")

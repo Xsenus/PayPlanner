@@ -1,18 +1,22 @@
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarCheck, Loader2, Play, RefreshCw, Save, Unlink2 } from 'lucide-react';
-import {
-  apiService,
-  type GoogleCalendarStatusDto,
-  type UpdateGoogleCalendarSettingsRequest,
-} from '../../services/api';
-import { useDialog } from '../../hooks/useDialog';
-import { useToast } from '../../hooks/useToast';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { apiService, type GoogleCalendarStatusDto } from '../../services/api';
+import { CalendarChangeReviews } from './CalendarChangeReviews';
+import { calendarPanelLog, calendarSyncError } from './calendarPanelDiagnostics';
+import { calendarPanelKey, useCalendarPanel, type CalendarPanelProps, type CalendarPanelProvider } from './useCalendarPanel';
 
-type Props = {
-  canUseEmployeeCalendarMode?: boolean;
+const provider: CalendarPanelProvider<GoogleCalendarStatusDto> = {
+  name: 'Google Calendar',
+  genitive: 'Google Calendar',
+  popupName: 'pp-google-calendar-link',
+  getStatus: () => apiService.getGoogleCalendarStatus(),
+  startAuth: () => apiService.startGoogleCalendarAuth('/?ppTab=profile'),
+  pollAuth: state => apiService.getGoogleCalendarAuthStatus(state),
+  save: settings => apiService.updateGoogleCalendarSettings(settings),
+  sync: () => apiService.syncGoogleCalendarNow(),
+  disconnect: () => apiService.disconnectGoogleCalendar(),
+  resolve: (id, accept, version) => apiService.resolveGoogleCalendarChange(id, accept, version),
 };
 
 const formatDateTime = (value?: string | null) => {
@@ -26,146 +30,17 @@ const formatDateTime = (value?: string | null) => {
   }).format(new Date(value));
 };
 
-const toDateInputValue = (value?: string | null) => (value ? value.slice(0, 10) : '');
+export function GoogleCalendarPanel(props: CalendarPanelProps) {
+  const key = calendarPanelKey(props);
+  return key ? <GoogleCalendarView key={key} {...props} /> : null;
+}
 
-export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Props) {
-  const toast = useToast();
-  const { confirm } = useDialog();
-  const popupRef = useRef<Window | null>(null);
-  const [status, setStatus] = useState<GoogleCalendarStatusDto | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [connecting, setConnecting] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [disconnecting, setDisconnecting] = useState(false);
-  const [form, setForm] = useState<UpdateGoogleCalendarSettingsRequest>({
-    isEnabled: true,
-    syncEnabled: true,
-    calendarMode: 'personal',
-    conflictResolutionMode: 'latestWins',
-    syncFromDate: null,
-  });
-
-  const loadStatus = useCallback(async () => {
-    const next = await apiService.getGoogleCalendarStatus();
-    setStatus(next);
-    if (next.connection) {
-      setForm({
-        isEnabled: next.connection.isEnabled,
-        syncEnabled: next.connection.syncEnabled,
-        calendarMode: next.connection.calendarMode,
-        conflictResolutionMode: next.connection.conflictResolutionMode,
-        syncFromDate: toDateInputValue(next.connection.syncFromDate) || null,
-      });
-    }
-    return next;
-  }, []);
-
-  useEffect(() => {
-    setLoading(true);
-    void loadStatus()
-      .catch((error) => toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить статус Google Calendar.')))
-      .finally(() => setLoading(false));
-  }, [loadStatus, toast]);
-
-  useEffect(() => () => {
-    if (popupRef.current && !popupRef.current.closed) {
-      popupRef.current.close();
-    }
-  }, []);
-
-  const handleConnect = async () => {
-    setConnecting(true);
-    try {
-      const started = await apiService.startGoogleCalendarAuth('/?ppTab=profile');
-      popupRef.current = window.open(started.authUrl, 'pp-google-calendar-link', 'popup=yes,width=560,height=720');
-      if (!popupRef.current) {
-        window.location.assign(started.authUrl);
-        return;
-      }
-
-      const interval = window.setInterval(async () => {
-        try {
-          const authStatus = await apiService.getGoogleCalendarAuthStatus(started.state);
-          if (!authStatus.completed) return;
-
-          window.clearInterval(interval);
-          if (popupRef.current && !popupRef.current.closed) {
-            popupRef.current.close();
-          }
-          popupRef.current = null;
-          setConnecting(false);
-
-          if (authStatus.status === 'completed') {
-            await loadStatus();
-            toast.success('Google Calendar подключён.');
-            return;
-          }
-
-          toast.error(authStatus.detail || 'Не удалось завершить подключение Google Calendar.');
-        } catch (error) {
-          window.clearInterval(interval);
-          setConnecting(false);
-          toast.error(extractDisplayErrorMessage(error, 'Не удалось проверить подключение Google Calendar.'));
-        }
-      }, started.pollIntervalMs || 2000);
-    } catch (error) {
-      setConnecting(false);
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось начать подключение Google Calendar.'));
-    }
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const next = await apiService.updateGoogleCalendarSettings(form);
-      setStatus(next);
-      toast.success('Настройки Google Calendar сохранены.');
-    } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось сохранить настройки Google Calendar.'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSync = async () => {
-    setSyncing(true);
-    try {
-      const result = await apiService.syncGoogleCalendarNow();
-      setStatus(result.status);
-      if (result.errorCount > 0) {
-        toast.error(result.message);
-      } else {
-        toast.success(result.message);
-      }
-    } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить синхронизацию Google Calendar.'));
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  const handleDisconnect = async () => {
-    const approved = await confirm({
-      title: 'Отключить Google Calendar?',
-      description: 'CRM сначала удалит созданные PayPlanner календари и события в Google Calendar. Если очистка не пройдёт, подключение останется активным.',
-      confirmLabel: 'Отключить',
-      cancelLabel: 'Отмена',
-      variant: 'danger',
-    });
-    if (!approved) return;
-
-    setDisconnecting(true);
-    try {
-      const next = await apiService.disconnectGoogleCalendar();
-      setStatus(next);
-      toast.success('Google Calendar отключён.');
-    } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось отключить Google Calendar.'));
-    } finally {
-      setDisconnecting(false);
-    }
-  };
+function GoogleCalendarView({ canEdit, canUseEmployeeCalendarMode = false }: CalendarPanelProps) {
+  const {
+    current, status, form, setForm, loadError, refreshStatus, busy, loading, connecting, saving, syncing, disconnecting,
+    handleConnect, handleSave, handleSync, handleDisconnect, handleReview,
+  } = useCalendarPanel(provider, canEdit);
+  if (!current) return null;
 
   if (loading) {
     return (
@@ -174,6 +49,17 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
           <Loader2 className="h-4 w-4 animate-spin" />
           Загружаем Google Calendar...
         </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div role="alert" className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+        <p>{loadError}</p>
+        <button type="button" onClick={() => void refreshStatus()} className="font-semibold underline">
+          Обновить статус Google Calendar
+        </button>
       </div>
     );
   }
@@ -197,7 +83,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
   }
 
   const connection = status?.connection;
-  const busy = connecting || saving || syncing || disconnecting;
+  const readOnly = !canEdit || busy;
   const manualFullSyncAvailableAt = connection?.manualFullSyncAvailableAt ?? null;
   const manualFullSyncBlocked = Boolean(
     manualFullSyncAvailableAt && new Date(manualFullSyncAvailableAt).getTime() > Date.now(),
@@ -220,7 +106,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
         </div>
         <button
           type="button"
-          onClick={() => void loadStatus()}
+          onClick={() => void refreshStatus()}
           disabled={busy}
           className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-slate-300 text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           title="Обновить статус"
@@ -230,6 +116,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
         </button>
       </div>
 
+      {!canEdit && <p className="text-sm text-slate-600">Только просмотр. Для изменений нужны права редактирования календаря.</p>}
       {!status?.googleOAuthReady ? (
         <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Google OAuth пока не настроен администратором. Callback URL: <span className="font-mono">{status?.callbackUrl}</span>
@@ -245,7 +132,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
           <button
             type="button"
             onClick={() => void handleConnect()}
-            disabled={!status?.googleOAuthReady || connecting}
+            disabled={!status?.googleOAuthReady || readOnly}
             className="inline-flex items-center gap-2 rounded-2xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarCheck className="h-4 w-4" />}
@@ -260,7 +147,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
               <div className="mt-1 truncate text-sm font-semibold text-slate-900">{connection.googleEmail || connection.displayName || 'Google'}</div>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Последняя синхронизация</div>
+              <div className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">Последняя отметка синхронизации</div>
               <div className="mt-1 text-sm font-semibold text-slate-900">{formatDateTime(connection.lastIncrementalSyncAt)}</div>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
@@ -270,12 +157,12 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
           </div>
 
           {connection.lastError ? (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">{connection.lastError}</div>
+            <div role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">{calendarSyncError}</div>
           ) : null}
 
           {manualFullSyncBlocked ? (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-              Повторная полная синхронизация будет доступна после {formatDateTime(manualFullSyncAvailableAt)}. Фоновая синхронизация продолжает работать.
+              Повторная полная синхронизация будет доступна после {formatDateTime(manualFullSyncAvailableAt)}.
             </div>
           ) : null}
 
@@ -283,6 +170,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Подключение</span>
               <SystemSelect
+                disabled={readOnly}
                 value={form.isEnabled ? 'enabled' : 'disabled'}
                 onChange={(event) => setForm((current) => ({ ...current, isEnabled: event.target.value === 'enabled' }))}
                 className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -294,6 +182,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Синхронизация</span>
               <SystemSelect
+                disabled={readOnly}
                 value={form.syncEnabled ? 'enabled' : 'disabled'}
                 onChange={(event) => setForm((current) => ({ ...current, syncEnabled: event.target.value === 'enabled' }))}
                 className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -306,6 +195,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
               <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
                 <span className="font-semibold text-slate-700">Режим календарей</span>
                 <SystemSelect
+                  disabled={readOnly}
                   value={form.calendarMode}
                   onChange={(event) => setForm((current) => ({ ...current, calendarMode: event.target.value }))}
                   className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -318,6 +208,8 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Правило конфликтов</span>
               <SystemSelect
+                aria-label="Правило конфликтов Google Calendar"
+                disabled={readOnly}
                 value={form.conflictResolutionMode}
                 onChange={(event) => setForm((current) => ({ ...current, conflictResolutionMode: event.target.value }))}
                 className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -325,11 +217,19 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
                 <option value="latestWins">Последнее изменение главное</option>
                 <option value="crmWins">CRM главная</option>
                 <option value="googleWins">Google главный</option>
+                <option value="manualConfirmation">Подтверждать изменения вручную</option>
               </SystemSelect>
+              {form.conflictResolutionMode === 'manualConfirmation' && (
+                <span className="mt-2 block text-xs text-slate-600">
+                  Изменения связанных событий из Google Calendar требуют подтверждения. Описание задачи не меняется.
+                  При подтверждении удаления синхронизация события отключится, а задача останется в CRM.
+                </span>
+              )}
             </label>
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Синхронизировать задачи с даты</span>
               <SystemDateInput
+                disabled={readOnly}
                 type="date"
                 value={form.syncFromDate ?? ''}
                 onChange={(event) => setForm((current) => ({ ...current, syncFromDate: event.target.value || null }))}
@@ -343,7 +243,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <button
               type="button"
               onClick={() => void handleDisconnect()}
-              disabled={busy}
+              disabled={readOnly}
               className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-rose-200 text-rose-600 transition hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
               title="Отключить Google Calendar"
               aria-label="Отключить Google Calendar"
@@ -353,7 +253,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <button
               type="button"
               onClick={() => void handleSync()}
-              disabled={busy || manualFullSyncBlocked}
+              disabled={readOnly || manualFullSyncBlocked}
               className="inline-flex h-10 w-10 items-center justify-center rounded-2xl border border-blue-200 text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
               title={manualFullSyncTitle}
               aria-label={manualFullSyncTitle}
@@ -363,7 +263,7 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
             <button
               type="button"
               onClick={() => void handleSave()}
-              disabled={busy}
+              disabled={readOnly}
               className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-600 text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
               title="Сохранить настройки"
               aria-label="Сохранить настройки"
@@ -382,22 +282,33 @@ export function GoogleCalendarPanel({ canUseEmployeeCalendarMode = false }: Prop
                       <div className="truncate font-semibold text-slate-800">{calendar.name}</div>
                       <div className="truncate text-xs text-slate-500">{calendar.googleCalendarId}</div>
                     </div>
-                    <div className="text-xs text-slate-500">{formatDateTime(calendar.lastSyncedAt)}</div>
+                    <div className="text-xs text-slate-500">
+                      {formatDateTime(calendar.lastSyncedAt)}
+                      {calendar.lastError && <p className="text-rose-700">Ошибка синхронизации. Проверьте доступ к этому календарю.</p>}
+                    </div>
                   </div>
                 ))}
               </div>
             </div>
           ) : null}
 
+          {connection.isEnabled && connection.syncEnabled && !!status?.pendingChanges?.length && (
+            <CalendarChangeReviews provider="google" changes={status.pendingChanges} readOnly={readOnly}
+              formatDateTime={formatDateTime} onReview={handleReview} />
+          )}
+
           {status?.recentLogs.length ? (
             <div className="overflow-hidden rounded-2xl border border-slate-200">
               <div className="border-b border-slate-200 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900">Последние события</div>
               <div className="divide-y divide-slate-100">
-                {status.recentLogs.slice(0, 8).map((log) => (
+                {status.recentLogs.slice(0, 8).map(calendarPanelLog).map((log) => (
                   <div key={log.id} className="grid gap-2 px-4 py-3 text-sm md:grid-cols-[150px_minmax(0,1fr)_120px]">
                     <div className="text-xs text-slate-500">{formatDateTime(log.createdAt)}</div>
-                    <div className="min-w-0 truncate text-slate-800">{log.message}</div>
-                    <div className={log.status === 'error' ? 'text-rose-600' : 'text-emerald-600'}>{log.status === 'error' ? 'Ошибка' : 'Успешно'}</div>
+                    <div className="min-w-0 break-words text-slate-800">
+                      {log.operation}
+                      {log.error && <p className="text-xs text-rose-700">{log.error}</p>}
+                    </div>
+                    <div className={log.color}>{log.label}</div>
                   </div>
                 ))}
               </div>

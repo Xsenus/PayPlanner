@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.Sqlite;
@@ -17,6 +18,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Clients;
 using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
@@ -28,7 +30,7 @@ namespace PayPlanner.Api.Controllers;
 [ApiController]
 [Route("api/tasks")]
 [Authorize]
-public class TasksController : ControllerBase
+public partial class TasksController : ControllerBase
 {
     private const long MaxTaskFileBytes = 25L * 1024L * 1024L;
     private const int PlanningReportTaskLimit = 5000;
@@ -49,7 +51,7 @@ public class TasksController : ControllerBase
     };
     private static readonly HashSet<string> AllowedReminders = new(StringComparer.OrdinalIgnoreCase)
     {
-        "atDue", "before15m", "before1h", "before1d", "before3d", "before7d", "dailyOverdue"
+        "atDue", "before15m", "before1h", "before12h", "before1d", "before3d", "before7d", "dailyOverdue"
     };
     private static readonly HashSet<string> AllowedChannels = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -120,7 +122,6 @@ public class TasksController : ControllerBase
     private const string CaseInactivityAutomationRunLocalTimeSettingKey = "tasks.automation.caseControl.runLocalTime";
     private const string CaseInactivityAutomationScheduleTimeZoneSettingKey = "tasks.automation.caseControl.scheduleTimeZone";
     private const string CaseInactivityAutomationTag = CaseInactivityAutomationQuery.AutomationTag;
-    private const string ContractorPaymentMarker = TaskContractorPaymentBackfillService.ContractorPaymentMarker;
     private const string CalendarSyncSettingsKey = "calendarSync.settings";
     private const string ProfileTimeZoneSettingKey = "profile.timeZoneId";
     private static readonly IReadOnlyDictionary<string, TaskStickerStyle> DefaultTaskStickerStyles =
@@ -154,6 +155,7 @@ public class TasksController : ControllerBase
     private readonly ITaskFileUploadStatusReader? _taskFileUploadStatusReader;
     private readonly ILogger<TaskDeadlineReviewerDispatchProcessor>? _reviewerDispatchLogger;
     private readonly ILogger<TaskStatusNotificationDispatchProcessor>? _statusDispatchLogger;
+    private readonly TaskScheduleGuard _scheduleGuard;
 
     public TasksController(
         PaymentContext db,
@@ -173,9 +175,11 @@ public class TasksController : ControllerBase
         ITaskFilePublicationAuthorizationService? taskFilePublicationAuthorization = null,
         ITaskFileUploadStatusReader? taskFileUploadStatusReader = null,
         ILogger<TaskDeadlineReviewerDispatchProcessor>? reviewerDispatchLogger = null,
-        ILogger<TaskStatusNotificationDispatchProcessor>? statusDispatchLogger = null)
+        ILogger<TaskStatusNotificationDispatchProcessor>? statusDispatchLogger = null,
+        IDataProtectionProvider? scheduleProtection = null)
     {
         _db = db;
+        _scheduleGuard = new TaskScheduleGuard(db, scheduleProtection);
         _productStorageReader = productStorageReader;
         _managedTaskUploads = managedTaskUploads;
         _productStorageDeletion = productStorageDeletion;
@@ -224,7 +228,8 @@ public class TasksController : ControllerBase
         [FromQuery] string? sortDir = null,
         [FromQuery] string? billingStatus = null,
         [FromQuery] bool untriaged = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        [FromQuery] int[]? assigneeUserIds = null)
     {
         var access = await GetTaskAccessAsync(ct, calendarView ? RolePermissionCatalog.Calendar : RolePermissionCatalog.Tasks);
         if (access is null)
@@ -235,6 +240,11 @@ public class TasksController : ControllerBase
         if (!access.IsAdmin && access.Permission?.CanView != true)
         {
             return Forbid();
+        }
+
+        if (!AreValidCalendarAssigneeUserIds(assigneeUserIds))
+        {
+            return BadRequest(new { message = "Выберите не более 500 сотрудников с корректными идентификаторами." });
         }
 
         var query = BuildTaskJournalListQuery(
@@ -260,6 +270,7 @@ public class TasksController : ControllerBase
             calendarView);
 
         query = ApplyTaskUntriagedFilter(query, untriaged);
+        query = ApplyCalendarAssigneeFilter(query, assigneeUserIds);
 
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
@@ -2609,7 +2620,7 @@ public class TasksController : ControllerBase
             BindingType = NormalizeEnumValue(request.BindingType, AllowedTemplateBindingTypes, "none"),
             BindingKey = NormalizeTemplateBindingKey(request.BindingType, request.BindingKey),
             IsActive = request.IsActive,
-            RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]),
+            RemindersJson = SerializeTaskReminders(request.Reminders),
             ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]),
             TagsJson = SerializeFreeList(request.Tags),
             CreatedByUserId = access.UserId,
@@ -2680,7 +2691,7 @@ public class TasksController : ControllerBase
         entity.BindingType = NormalizeEnumValue(request.BindingType, AllowedTemplateBindingTypes, "none");
         entity.BindingKey = NormalizeTemplateBindingKey(request.BindingType, request.BindingKey);
         entity.IsActive = request.IsActive;
-        entity.RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]);
+        entity.RemindersJson = SerializeTaskReminders(request.Reminders, entity.RemindersJson);
         entity.ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]);
         entity.TagsJson = SerializeFreeList(request.Tags);
         entity.UpdatedAt = DateTime.UtcNow;
@@ -2887,16 +2898,19 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
-        var entity = await BuildVisibleTasksQuery(access).FirstOrDefaultAsync(item => item.Id == id, ct);
-        if (entity is null)
-        {
-            return NotFound();
-        }
+        if (!await BuildVisibleTaskBaseQuery(access).AnyAsync(item => item.Id == id, ct)) return NotFound();
 
-        if (!CanPostTaskComment(entity, access))
-        {
+        // Both the first write and a retry must be authorized under the same task lock.
+        await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(_db, access.UserId, id, ct);
+        if (lease is null)
+            return StatusCode(423, new { message = "Задача или доступ сейчас изменяются. Повторите отправку комментария." });
+        var current = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        if (current is null || current.Visibility.UserId != access.UserId || current.Permission?.CanView != true)
             return Forbid();
-        }
+        var entity = await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(current.Visibility, _db)
+            .Include(item => item.Participants).SingleOrDefaultAsync(item => item.Id == id, ct);
+        if (entity is null) return NotFound();
+        if (!CanPostTaskComment(entity, current.Visibility, current.Permission.CanEdit)) return Forbid();
 
         var text = NormalizeOptional(request.Text);
         if (text is null)
@@ -2909,13 +2923,36 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = "Комментарий не должен превышать 4000 символов." });
         }
 
-        var comment = CreateTaskComment(entity.Id, access, "comment", text);
+        var metadata = "{}";
+        if (request.ClientRequestId is Guid requestId)
+        {
+            if (requestId == Guid.Empty)
+                return BadRequest(new { message = "Укажите корректный идентификатор отправки комментария." });
+
+            // This marker belongs only to this endpoint. External calendar identifiers
+            // have their own lifecycle. Look beyond the most recent 200 history rows.
+            metadata = JsonSerializer.Serialize(new { commentRequestId = requestId });
+            var previous = await _db.TaskJournalComments.AsNoTracking().SingleOrDefaultAsync(item =>
+                item.TaskJournalItemId == id && item.AuthorUserId == access.UserId
+                && item.Kind == "comment" && item.MetadataJson == metadata, ct);
+            if (previous is not null)
+            {
+                if (previous.Text != text || previous.IsExternalCalendarVisible != request.IsExternalCalendarVisible)
+                    return Conflict(new { message = "Этот идентификатор уже использован для другого комментария." });
+                return Ok(MapComment(previous));
+            }
+        }
+
+        var comment = CreateTaskComment(entity.Id, access, "comment", text, metadata);
         comment.IsExternalCalendarVisible = request.IsExternalCalendarVisible;
         comment.ExternalSource = request.IsExternalCalendarVisible ? "crm" : null;
         comment.ExternalAuthorTrust = request.IsExternalCalendarVisible ? "verified-crm-user" : null;
+        var task = await _db.TaskJournalItems.FindAsync([id], ct);
+        if (task is null) return NotFound();
         _db.TaskJournalComments.Add(comment);
-        entity.UpdatedAt = DateTime.UtcNow;
+        task.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
+        await lease.CommitAsync(ct);
         await _notificationService.NotifyTaskCommentAsync(entity, comment, ct);
         if (comment.IsExternalCalendarVisible)
         {
@@ -4152,7 +4189,7 @@ public class TasksController : ControllerBase
             ControlMarkedByUserId = request.IsUnderControl ? access.UserId : null,
             ControlMarkedByUserName = request.IsUnderControl ? access.DisplayName : string.Empty,
             Result = nextResult,
-            RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]),
+            RemindersJson = SerializeTaskReminders(request.Reminders),
             ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]),
             TagsJson = SerializeTaskTags(request.Tags),
             RecurrenceSequence = 0,
@@ -4673,7 +4710,20 @@ public class TasksController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    public async Task<ActionResult<TaskJournalItemDto>> UpdateTask(int id, [FromBody] UpsertTaskJournalItemRequest request, CancellationToken ct)
+    public Task<ActionResult<TaskJournalItemDto>> UpdateTask(int id, [FromBody] UpsertTaskJournalItemRequest request, CancellationToken ct)
+        => UpdateTaskCoreAsync(id, request, previewOnly: false, ct);
+
+    [HttpPost("{id:int}/schedule-preview")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<TaskSchedulePreviewDto>> PreviewTaskSchedule(
+        int id, [FromBody] UpsertTaskJournalItemRequest request, CancellationToken ct)
+    {
+        var preview = await UpdateTaskCoreAsync(id, request, previewOnly: true, ct);
+        return preview.Result ?? throw new InvalidOperationException("Ожидался предварительный просмотр расписания.");
+    }
+
+    private async Task<ActionResult<TaskJournalItemDto>> UpdateTaskCoreAsync(
+        int id, UpsertTaskJournalItemRequest request, bool previewOnly, CancellationToken ct)
     {
         var access = await GetTaskAccessAsync(ct);
         if (access is null)
@@ -4682,7 +4732,7 @@ public class TasksController : ControllerBase
         }
 
         await using var updateTransaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        if (_db.Database.IsNpgsql())
+        if (!previewOnly && _db.Database.IsNpgsql())
         {
             // Read the billing binding and task assignment after concurrent writers have finished.
             await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = {id} FOR UPDATE")
@@ -4879,13 +4929,20 @@ public class TasksController : ControllerBase
             && string.Equals(nextStatus, "done", StringComparison.OrdinalIgnoreCase);
         var becameCancelled = !string.Equals(entity.Status, "cancelled", StringComparison.OrdinalIgnoreCase)
             && string.Equals(nextStatus, "cancelled", StringComparison.OrdinalIgnoreCase);
-        var requestDueAt = NormalizeUtcInstant(request.DueAt);
+        var requestDueAt = ScheduleInstant(request.DueAt);
+        var expectedDueAt = request.ExpectedDueAt is DateTime expected ? ScheduleInstant(expected) : (DateTime?)null;
+        var nextDuration = NormalizeTaskDuration(request.PlannedDurationMinutes ?? entity.PlannedDurationMinutes);
+        var oldDuration = NormalizeTaskDuration(entity.PlannedDurationMinutes);
+        var resizing = nextDuration != oldDuration;
         var deadlinePolicy = CreateDeadlinePolicy(settings);
-        var deadlineExceptions = requestDueAt != entity.DueAt && access.IsAdmin
+        var deadlineExceptions = (requestDueAt != entity.DueAt || resizing) && access.IsAdmin
             ? await deadlinePolicy.GetJournalExceptionsAsync(_db, access.UserId, ct) : default;
         var previousDueAt = entity.DueAt;
         var move = deadlinePolicy.CheckJournalMove(entity, access.UserId, deadlineExceptions, nextAuthorUserId, requestedExecutorIds.Contains(access.UserId));
-        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt, request.ExpectedDueAt, move, nextStatus);
+        // A concurrent editor can have already moved the task onto this exact slot.
+        if (expectedDueAt.HasValue && expectedDueAt != previousDueAt)
+            return Conflict(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
+        var deadlineRejection = CheckDirectDeadlineChange(deadlinePolicy, entity, requestDueAt, expectedDueAt, move, nextStatus, resizing);
         if (deadlineRejection is not null) return deadlineRejection;
         var revisionDueAtValidation = ValidateRevisionDueAt(nextStatus, requestDueAt, DateTime.UtcNow);
         if (revisionDueAtValidation is not null)
@@ -4906,12 +4963,49 @@ public class TasksController : ControllerBase
             }
         }
 
+        // Check the proposed slot after all edit/deadline decisions and before staging any changes.
+        if ((request.ExpectedPlannedDurationMinutes is int expectedDuration && expectedDuration != oldDuration)
+            || ((resizing || requestDueAt != previousDueAt) && request.ExpectedScheduleVersion is DateTime expectedSchedule
+                && ScheduleInstant(expectedSchedule) != ScheduleInstant(entity.UpdatedAt ?? entity.CreatedAt)))
+            return StaleSchedule();
+
+        IReadOnlyList<TaskJournalItem>? checkedConflicts = null;
+        string? confirmation = null;
+        if ((requestDueAt != previousDueAt || nextDuration > oldDuration)
+            && ActiveTaskStatuses.Contains(nextStatus, StringComparer.OrdinalIgnoreCase))
+        {
+            if (requestDueAt > DateTime.MaxValue.AddMinutes(-nextDuration))
+                return BadRequest(new { message = "Проверьте дату и длительность задачи." });
+            var proposed = new TaskJournalItem
+            {
+                Id = entity.Id, DueAt = requestDueAt, PlannedDurationMinutes = nextDuration, Status = nextStatus,
+                AssigneeUserId = participants.PrimaryAssigneeUserId, AssigneeName = participants.PrimaryAssigneeName,
+                Participants = participants.Items.Where(item => item.Role == "assignee").Select(ToParticipantEntity).ToList()
+            };
+            if (!previewOnly && !await _scheduleGuard.TryReserveAsync(proposed, ct))
+                return StaleSchedule();
+            checkedConflicts = await _scheduleGuard.FindConflictsAsync(proposed, ActiveTaskStatuses, ct);
+            if (checkedConflicts.Count > 0 && (request.CalendarChange is null || request.ExpectedPlannedDurationMinutes.HasValue))
+                confirmation = _scheduleGuard.RequiredConfirmation(access.UserId, entity, proposed, checkedConflicts,
+                    previewOnly ? null : request.ScheduleConfirmationToken);
+        }
+        if (previewOnly) return Ok(new TaskSchedulePreviewDto(confirmation));
+        if (confirmation is not null)
+            return Conflict(new
+            {
+                code = "scheduleConflict", message = "В это время исполнитель занят. Подтвердите пересечение расписания.",
+                scheduleConfirmationToken = confirmation
+            });
+        if (request.ScheduleConfirmationToken is not null && checkedConflicts is not { Count: > 0 })
+            return StaleSchedule();
+
         participants = await AdmitNewObserversAsync(participants, binding, nextAuthorUserId,
             newBindingBilling?.ContractId ?? entity.BillingContractId, entity, access.UserId, ct);
         var previousAssigneeUserId = entity.AssigneeUserId;
         var previousAssigneeName = entity.AssigneeName;
         var previousContractorPaymentInputs = GetContractorPaymentInputs(entity);
-        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus).ToList();
+        var tagsJson = SerializeTaskTags(request.Tags, entity.TagsJson, entity.ClientCaseId == binding.ClientCaseId);
+        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus, tagsJson).ToList();
         var applyCancellationDefault = becameCancelled && TaskBillingDefaults.IsUndecidedWithoutLinks(entity);
         if (newBindingBilling is not null)
         {
@@ -4940,7 +5034,7 @@ public class TasksController : ControllerBase
         entity.AuthorName = nextAuthorName;
         entity.DueAt = requestDueAt;
         entity.ApprovalDueAt = approvalDueAt;
-        entity.PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        entity.PlannedDurationMinutes = nextDuration;
         entity.ContractorPaymentEnabled = request.ContractorPaymentEnabled;
         entity.ContractorPaymentAmount = NormalizeMoneyAmount(request.ContractorPaymentAmount);
         entity.ContractorPaymentDueDate = NormalizeDateOnly(request.ContractorPaymentDueDate);
@@ -4951,9 +5045,9 @@ public class TasksController : ControllerBase
         entity.Status = nextStatus;
         ApplyTaskControlState(entity, request.IsUnderControl, access);
         entity.Result = nextResult;
-        entity.RemindersJson = SerializeList(request.Reminders, AllowedReminders, ["atDue"]);
+        entity.RemindersJson = SerializeTaskReminders(request.Reminders, entity.RemindersJson);
         entity.ChannelsJson = SerializeList(request.Channels, AllowedChannels, ["inApp"]);
-        entity.TagsJson = SerializeTaskTags(request.Tags, sameCaseTags);
+        entity.TagsJson = tagsJson;
         entity.UpdatedAt = updatedAt;
         ApplyRecurrenceConfiguration(entity, request, requestDueAt > updatedAt ? requestDueAt : updatedAt);
 
@@ -5062,7 +5156,7 @@ public class TasksController : ControllerBase
             await _notificationService.NotifyTaskCommentAsync(entity, userComment, ct);
         }
 
-        await NotifyTaskScheduleConflictIfNeededAsync(entity, access, ct);
+        await NotifyTaskScheduleConflictIfNeededAsync(entity, access, ct, checkedConflicts);
         await SafeSyncExternalCalendarTaskAsync(entity.Id, ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
         if (statusNotification is not null && _notificationService is IDurableTaskStatusNotificationService durableNotifications)
@@ -5515,7 +5609,7 @@ public class TasksController : ControllerBase
     {
         // Legacy payouts can refer to tasks only through payment notes, even after archival.
         var notes = _db.Payments.IgnoreQueryFilters().AsNoTracking()
-            .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
+            .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(TaskContractorPaymentLinks.Prefix))
             .Select(payment => payment.SystemNotes);
         await foreach (var note in notes.AsAsyncEnumerable().WithCancellation(ct))
             if (ReadContractorPaymentTaskIds(note).Any(ids.Contains)) return true;
@@ -6174,7 +6268,7 @@ public class TasksController : ControllerBase
                 // decimal IDs so task 1 never matches task 11. No financial navigation is loaded.
                 var payoutFacts = _db.Payments.IgnoreQueryFilters().AsNoTracking()
                     .Where(payment => payoutIds.Contains(payment.Id)
-                        || payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
+                        || payment.SystemNotes != null && payment.SystemNotes.Contains(TaskContractorPaymentLinks.Prefix))
                     .Select(payment => new
                     {
                         payment.Id,
@@ -6192,7 +6286,7 @@ public class TasksController : ControllerBase
                             if (fact.Paid) paidContractorTasks.Add(id);
                         }
                     }
-                    foreach (var id in ReadContractorPaymentTaskIds(fact.SystemNotes))
+                    foreach (var id in TaskContractorPaymentLinks.ReadTaskIds(fact.SystemNotes))
                     {
                         if (!selectedIds.Contains(id)) continue;
                         protectedContractorTasks.Add(id);
@@ -6346,7 +6440,7 @@ public class TasksController : ControllerBase
     }
 
     private static IEnumerable<int> ReadContractorPaymentTaskIds(string? notes)
-        => TaskContractorPaymentBackfillService.ReadContractorPaymentTaskIds(notes);
+        => TaskContractorPaymentLinks.ReadTaskIds(notes);
 
     private static string BillingReasonText(string? reason, bool covered)
         => (covered ? " Работа уже учтена в договоре." : string.Empty)
@@ -7025,14 +7119,20 @@ public class TasksController : ControllerBase
         return (null, conflict);
     }
 
-    private async Task NotifyTaskScheduleConflictIfNeededAsync(TaskJournalItem entity, TaskAccess access, CancellationToken ct)
+    private ConflictObjectResult StaleSchedule() => Conflict(new
+    {
+        code = "staleSchedule", message = "Расписание изменилось. Обновите задачу и проверьте занятость ещё раз."
+    });
+
+    private async Task NotifyTaskScheduleConflictIfNeededAsync(TaskJournalItem entity, TaskAccess access, CancellationToken ct,
+        IReadOnlyList<TaskJournalItem>? checkedConflicts = null)
     {
         if (!ActiveTaskStatuses.Contains(entity.Status, StringComparer.OrdinalIgnoreCase))
         {
             return;
         }
 
-        var conflicts = await FindTaskScheduleConflictsAsync(entity, ct);
+        var conflicts = checkedConflicts ?? await _scheduleGuard.FindConflictsAsync(entity, ActiveTaskStatuses, ct);
         if (conflicts.Count == 0)
         {
             return;
@@ -7070,109 +7170,6 @@ public class TasksController : ControllerBase
             Console.Error.WriteLine($"[ExternalCalendar] Task sync failed for task {taskId}: {ex.Message}");
         }
     }
-
-    private async Task<IReadOnlyList<TaskJournalItem>> FindTaskScheduleConflictsAsync(TaskJournalItem entity, CancellationToken ct)
-    {
-        var assigneeUserIds = GetTaskAssigneeUserIds(entity);
-        var assigneeNames = GetTaskAssigneeNames(entity);
-        if (assigneeUserIds.Count == 0 && assigneeNames.Count == 0)
-        {
-            return Array.Empty<TaskJournalItem>();
-        }
-
-        var start = entity.DueAt;
-        var end = GetTaskEndAt(entity);
-        var windowStart = start.Date.AddDays(-1);
-        var windowEnd = end.Date.AddDays(1);
-
-        var candidates = await _db.TaskJournalItems
-            .Include(task => task.Participants)
-            .Where(task =>
-                task.Id != entity.Id &&
-                ActiveTaskStatuses.Contains(task.Status) &&
-                task.DueAt >= windowStart &&
-                task.DueAt < windowEnd)
-            .ToListAsync(ct);
-
-        return candidates
-            .Where(candidate =>
-                SharesTaskAssignee(candidate, assigneeUserIds, assigneeNames) &&
-                IntervalsOverlap(start, end, candidate.DueAt, GetTaskEndAt(candidate)))
-            .OrderBy(candidate => candidate.DueAt)
-            .ThenBy(candidate => candidate.Id)
-            .ToList();
-    }
-
-    private static IReadOnlyList<int> GetTaskAssigneeUserIds(TaskJournalItem entity)
-    {
-        var ids = new HashSet<int>();
-        if (entity.AssigneeUserId is { } assigneeUserId && assigneeUserId > 0)
-        {
-            ids.Add(assigneeUserId);
-        }
-
-        foreach (var participant in entity.Participants)
-        {
-            if (participant.Role == "assignee" && participant.UserId is { } userId && userId > 0)
-            {
-                ids.Add(userId);
-            }
-        }
-
-        return ids.ToList();
-    }
-
-    private static IReadOnlyList<string> GetTaskAssigneeNames(TaskJournalItem entity)
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(entity.AssigneeName))
-        {
-            names.Add(entity.AssigneeName.Trim().ToLowerInvariant());
-        }
-
-        foreach (var participant in entity.Participants)
-        {
-            if (participant.Role == "assignee" && !string.IsNullOrWhiteSpace(participant.DisplayName))
-            {
-                names.Add(participant.DisplayName.Trim().ToLowerInvariant());
-            }
-        }
-
-        return names.ToList();
-    }
-
-    private static bool SharesTaskAssignee(
-        TaskJournalItem candidate,
-        IReadOnlyCollection<int> assigneeUserIds,
-        IReadOnlyCollection<string> assigneeNames)
-    {
-        if (candidate.AssigneeUserId is { } assigneeUserId &&
-            assigneeUserId > 0 &&
-            assigneeUserIds.Contains(assigneeUserId))
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrWhiteSpace(candidate.AssigneeName) &&
-            assigneeNames.Contains(candidate.AssigneeName.Trim().ToLowerInvariant()))
-        {
-            return true;
-        }
-
-        return candidate.Participants.Any(participant =>
-            participant.Role == "assignee" &&
-            ((participant.UserId is { } participantUserId &&
-              participantUserId > 0 &&
-              assigneeUserIds.Contains(participantUserId)) ||
-             (!string.IsNullOrWhiteSpace(participant.DisplayName) &&
-              assigneeNames.Contains(participant.DisplayName.Trim().ToLowerInvariant()))));
-    }
-
-    private static DateTime GetTaskEndAt(TaskJournalItem entity)
-        => entity.DueAt.AddMinutes(NormalizeTaskDuration(entity.PlannedDurationMinutes));
-
-    private static bool IntervalsOverlap(DateTime firstStart, DateTime firstEnd, DateTime secondStart, DateTime secondEnd)
-        => firstStart < secondEnd && secondStart < firstEnd;
 
     /// <summary>
     /// Собирает единый запрос списка и сводки задач. Все ограничения применяются
@@ -8635,6 +8632,11 @@ public class TasksController : ControllerBase
     private static void ApplyTaskClientBinding(TaskJournalItem task, TaskClientBinding binding,
         TaskBillingDecision? newBindingBilling, DateTime updatedAt)
     {
+        if (task.ClientCaseId != binding.ClientCaseId)
+        {
+            task.InactivityControlCycleNumber = null;
+            task.InactivityControlNextCheckAt = null;
+        }
         task.ClientId = binding.ClientId;
         task.LegalEntityId = binding.LegalEntityId;
         task.ClientCaseId = binding.ClientCaseId;
@@ -9451,6 +9453,15 @@ public class TasksController : ControllerBase
     private static DateTime NormalizeUtcInstant(DateTime value)
         => CalendarTimeZoneHelper.NormalizeUtcInstant(value);
 
+    private DateTime ScheduleInstant(DateTime value)
+    {
+        var utc = NormalizeUtcInstant(value);
+        if (!_db.Database.IsNpgsql()) return utc;
+        // Npgsql stores whole microseconds relative to its epoch. A just-saved DTO may still have the last tick.
+        var epoch = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        return utc.AddTicks(-((utc.Ticks - epoch.Ticks) % TimeSpan.TicksPerMicrosecond));
+    }
+
     private static DateTime? NormalizeApprovalDueAt(DateTime? value)
         => value.HasValue && value.Value != default ? NormalizeUtcInstant(value.Value) : null;
 
@@ -9536,7 +9547,8 @@ public class TasksController : ControllerBase
             ?? fallback;
     }
 
-    private static int NormalizeTaskDuration(int? value) => TaskCalendarAvailability.NormalizeDuration(value);
+    private static int NormalizeTaskDuration(int? value)
+        => TaskScheduleGuard.Duration(value);
 
     private static int NormalizeTemplateDueOffsetMinutes(int? value)
     {
@@ -9567,13 +9579,22 @@ public class TasksController : ControllerBase
 
     private async Task SyncContractorPaymentAsync(TaskJournalItem entity, DateTime? resultBaseDate, CancellationToken ct)
     {
-        var (payment, ambiguous) = await ResolveContractorPaymentAsync(entity, ct);
-        if (ambiguous) return;
+        var links = await TaskContractorPaymentLinks.ResolveAsync(_db, [entity], ct);
+        if (!links.TryGetValue(entity.Id, out var link)) return;
+        var payment = link.Payment;
+        if (payment is not null)
+        {
+            if (payment.Type != PaymentType.Expense) return;
+            entity.ContractorPayment = payment;
+            entity.ContractorPaymentId = payment.Id;
+            if (!link.Editable) return;
+        }
         var shouldHavePayment = await ShouldCreateOrKeepContractorPaymentAsync(entity, ct);
 
         if (!shouldHavePayment)
         {
-            if (payment is not null && CanChangeGeneratedContractorPayment(payment))
+            if (payment is not null && payment.Status != PaymentStatus.Cancelled
+                && TaskContractorPaymentLinks.HasExactMarker(payment.SystemNotes, entity.Id))
             {
                 payment.Status = PaymentStatus.Cancelled;
                 payment.IsPaid = false;
@@ -9581,8 +9602,6 @@ public class TasksController : ControllerBase
                 payment.PaidDate = null;
                 payment.LastPaymentDate = null;
                 payment.SystemNotes = AppendContractorPaymentNote(payment.SystemNotes, "Автоматический платеж отменен из карточки задачи.");
-                entity.ContractorPayment = payment;
-                entity.ContractorPaymentId = payment.Id;
             }
 
             return;
@@ -9596,7 +9615,6 @@ public class TasksController : ControllerBase
 
         var amount = NormalizeMoneyAmount(entity.ContractorPaymentAmount)!.Value;
         var description = BuildContractorPaymentDescription(entity);
-        var systemNotes = BuildContractorPaymentSystemNotes(entity);
         var assigneeName = string.IsNullOrWhiteSpace(entity.AssigneeName) ? "Исполнитель" : entity.AssigneeName.Trim();
 
         if (payment is null)
@@ -9612,7 +9630,7 @@ public class TasksController : ControllerBase
                 Description = description,
                 CounterpartyName = assigneeName,
                 Notes = "Автоматически создано из задачи.",
-                SystemNotes = systemNotes,
+                SystemNotes = BuildContractorPaymentSystemNotes(entity),
                 ClientId = null,
                 LegalEntityId = null,
                 ExpenseClientId = entity.ClientId,
@@ -9637,8 +9655,18 @@ public class TasksController : ControllerBase
             return;
         }
 
-        if (!CanChangeGeneratedContractorPayment(payment))
+        if (!TaskContractorPaymentLinks.HasExactMarker(payment.SystemNotes, entity.Id))
         {
+            // Old accepted-result tasks can have a cancelled payout linked only by FK.
+            // Preserve its original details and never turn a manual link into an auto-payment.
+            if (entity.ContractorPaymentOnResult && resultBaseDate.HasValue
+                && payment.Status == PaymentStatus.Cancelled && payment.Amount == amount
+                && payment.Responsibles.Count == 1 && payment.Responsibles.Single().UserId == entity.AssigneeUserId)
+            {
+                payment.Status = PaymentStatus.Pending;
+                payment.Date = dueDate.Value;
+                payment.PlannedDate = dueDate.Value;
+            }
             return;
         }
 
@@ -9649,7 +9677,6 @@ public class TasksController : ControllerBase
         payment.PlannedDate = dueDate.Value;
         payment.Description = description;
         payment.CounterpartyName = assigneeName;
-        payment.SystemNotes = systemNotes;
         payment.ExpenseClientId = entity.ClientId;
         payment.ExpenseLegalEntityId = entity.LegalEntityId;
         payment.ClientId = null;
@@ -9668,65 +9695,6 @@ public class TasksController : ControllerBase
                 UserId = entity.AssigneeUserId.Value,
             });
         }
-
-        entity.ContractorPayment = payment;
-        entity.ContractorPaymentId = payment.Id;
-    }
-
-    private async Task<(Payment? Payment, bool Ambiguous)> ResolveContractorPaymentAsync(TaskJournalItem entity, CancellationToken ct)
-    {
-        var linkedId = entity.ContractorPaymentId ?? entity.ContractorPayment?.Id;
-        var paymentId = linkedId;
-        if (paymentId is null)
-        {
-            var marker = TaskContractorPaymentBackfillService.BuildContractorPaymentMarker(entity.Id);
-            var candidates = _db.Payments.AsNoTracking()
-                .Where(payment => payment.SystemNotes != null && (payment.SystemNotes.Contains(marker)
-                    || payment.SystemNotes.Contains(ContractorPaymentMarker + ":0")))
-                .Select(payment => new { payment.Id, payment.SystemNotes });
-            await foreach (var candidate in candidates.AsAsyncEnumerable().WithCancellation(ct))
-            {
-                var ids = ReadContractorPaymentTaskIds(candidate.SystemNotes).Distinct().ToArray();
-                if (!ids.Contains(entity.Id)) continue;
-                if (ids.Length > 1 || paymentId.HasValue) return (null, true);
-                paymentId = candidate.Id;
-            }
-            if (paymentId is null) return (null, false);
-        }
-
-        // A task lock does not serialize payment posting. Hold the payment through SaveChanges
-        // and refresh the entity even when it came from an earlier Include in this context.
-        if (_db.Database.IsNpgsql())
-        {
-            if (_db.Database.CurrentTransaction is null)
-                throw new InvalidOperationException("Contractor synchronization requires the task transaction.");
-            await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {paymentId.Value} FOR UPDATE")
-                .ToListAsync(ct);
-        }
-
-        var payment = _db.Payments.Local.FindEntry(paymentId.Value)?.Entity;
-        if (payment is null)
-        {
-            payment = await _db.Payments.SingleOrDefaultAsync(item => item.Id == paymentId.Value, ct);
-            if (payment is null) return (null, true);
-        }
-        else
-        {
-            var entry = _db.Entry(payment);
-            if (entry.State != EntityState.Unchanged) return (null, true);
-            await entry.ReloadAsync(ct);
-            if (entry.State == EntityState.Detached) return (null, true);
-        }
-
-        if ((!linkedId.HasValue || payment.SystemNotes?.Contains(ContractorPaymentMarker + ":", StringComparison.Ordinal) == true)
-            && !ReadContractorPaymentTaskIds(payment.SystemNotes).Distinct().SequenceEqual([entity.Id]))
-            return (null, true);
-
-        var responsibles = _db.Entry(payment).Collection(item => item.Responsibles);
-        if (!responsibles.IsLoaded) await responsibles.LoadAsync(ct);
-        entity.ContractorPayment = payment;
-        entity.ContractorPaymentId = payment.Id;
-        return (payment, false);
     }
 
     private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(TaskJournalItem entity, CancellationToken ct)
@@ -9801,15 +9769,10 @@ public class TasksController : ControllerBase
         return baseDate.AddDays(delayDays.Value);
     }
 
-    private static bool CanChangeGeneratedContractorPayment(Payment payment)
-        // A deliberately reopened task may reactivate its unpaid, cancelled draft.
-        => !InvoiceManagedPaymentRules.HasSettlementEvidence(payment)
-           && payment.Status != PaymentStatus.Processing;
-
     private static string BuildContractorPaymentSystemNotes(TaskJournalItem entity)
         => string.Join('\n', new[]
         {
-            TaskContractorPaymentBackfillService.BuildContractorPaymentMarker(entity.Id),
+            TaskContractorPaymentLinks.Marker(entity.Id),
             "Автоматический платеж исполнителю из задачи.",
         });
 
@@ -10142,6 +10105,17 @@ public class TasksController : ControllerBase
         return task;
     }
 
+    private static string SerializeTaskReminders(IReadOnlyCollection<string>? values, string? previous = null)
+    {
+        // Omitted on an older client: keep the existing selection. Only a new task defaults to atDue.
+        if (previous is not null && values is null) return previous;
+        // Refund and final act workflows manage their own reminder keys.
+        if (previous is not null && DeserializeList(previous).Any(key =>
+                TerminationRefundControl.IsManagedReminder(key) || TerminationFinalActTasks.IsSendControlReminder(key)))
+            return previous;
+        return values is { Count: 0 } ? "[]" : SerializeList(values, AllowedReminders, ["atDue"]);
+    }
+
     private static string SerializeList(IEnumerable<string>? values, HashSet<string> allowedValues, IReadOnlyCollection<string> fallback)
     {
         var normalized = (values ?? Array.Empty<string>())
@@ -10153,10 +10127,14 @@ public class TasksController : ControllerBase
         return JsonSerializer.Serialize(normalized.Count > 0 ? normalized : fallback, JsonOptions);
     }
 
-    private static string SerializeTaskTags(IEnumerable<string>? values, string? previous = null)
+    private static string SerializeTaskTags(IEnumerable<string>? values, string? previous = null, bool sameCase = true)
     {
-        var reserved = DeserializeList(previous).Where(ClientCaseDeadlineTaskSyncService.IsReservedTag);
-        var editable = (values ?? []).Where(tag => !ClientCaseDeadlineTaskSyncService.IsReservedTag(tag));
+        static bool IsCaseTag(string? tag) => ClientCaseDeadlineTaskSyncService.IsReservedTag(tag)
+            || string.Equals(tag?.Trim(), CaseInactivityAutomationTag, StringComparison.OrdinalIgnoreCase);
+        // Birthday keys belong to the original task even when the case changes.
+        var reserved = DeserializeList(previous).Where(tag =>
+            ClientBirthdayTaskSchedulerService.IsReservedTag(tag) || sameCase && IsCaseTag(tag));
+        var editable = (values ?? []).Where(tag => !IsCaseTag(tag) && !ClientBirthdayTaskSchedulerService.IsReservedTag(tag));
         return SerializeFreeList(reserved.Concat(editable));
     }
 
@@ -10540,7 +10518,9 @@ public class TasksController : ControllerBase
             IsExternalCalendarVisible = comment.IsExternalCalendarVisible,
             ExternalSource = comment.ExternalSource,
             ExternalAuthorTrust = comment.ExternalAuthorTrust,
-            MetadataJson = string.IsNullOrWhiteSpace(comment.MetadataJson) ? "{}" : comment.MetadataJson,
+            MetadataJson = string.IsNullOrWhiteSpace(comment.MetadataJson)
+                || (comment.Kind == "comment" && comment.MetadataJson.StartsWith("{\"commentRequestId\":", StringComparison.Ordinal))
+                ? "{}" : comment.MetadataJson,
             CreatedAt = ToIso(comment.CreatedAt),
             UpdatedAt = comment.UpdatedAt.HasValue ? ToIso(comment.UpdatedAt.Value) : null,
         };
@@ -10770,10 +10750,10 @@ public class TasksController : ControllerBase
         settings.DeadlineChangeReviewerUserId, settings.DeadlineChangeAdminExceptionRoleIds, settings.DeadlineChangeAdminOtherAuthorRoleIds);
 
     private static ConflictObjectResult? CheckDirectDeadlineChange(TaskDeadlinePolicy policy, TaskJournalItem task,
-        DateTime proposed, DateTime? expected, TaskDeadlinePolicy.MovePermission move, string? nextStatus)
+        DateTime proposed, DateTime? expected, TaskDeadlinePolicy.MovePermission move, string? nextStatus, bool resizing = false)
     {
         var current = task.DueAt;
-        if (proposed == current) return null;
+        if (proposed == current && !resizing) return null;
         if (expected.HasValue && NormalizeUtcInstant(expected.Value) != current)
             return new ConflictObjectResult(new { message = TaskDeadlinePolicy.StaleMessage, code = "staleDeadline" });
         if (move == TaskDeadlinePolicy.MovePermission.RequestRequired)
@@ -11416,9 +11396,12 @@ public class TasksController : ControllerBase
            && settings.AllowAdminCompleteAnyTask;
 
     private static bool CanPostTaskComment(TaskJournalItem entity, TaskAccess access)
-        => TaskCollaborationPermission.CanContribute(access.Visibility, access.Permission?.CanEdit == true,
-            entity.AuthorUserId == access.UserId, entity.AssigneeUserId == access.UserId,
-            entity.Participants.Any(participant => participant.UserId == access.UserId
+        => CanPostTaskComment(entity, access.Visibility, access.Permission?.CanEdit == true);
+
+    private static bool CanPostTaskComment(TaskJournalItem entity, DataVisibilityAccess visibility, bool canEdit)
+        => TaskCollaborationPermission.CanContribute(visibility, canEdit,
+            entity.AuthorUserId == visibility.UserId, entity.AssigneeUserId == visibility.UserId,
+            entity.Participants.Any(participant => participant.UserId == visibility.UserId
                 && !string.Equals(participant.Role, "observer", StringComparison.OrdinalIgnoreCase)));
 
     private bool ReplacePrimaryAssignee(TaskJournalItem entity, User assignee, DateTime nowUtc)
@@ -11524,7 +11507,8 @@ public class TasksController : ControllerBase
         UpsertTaskJournalItemRequest request,
         TaskClientBinding binding,
         TaskParticipantsResolution participants,
-        string nextStatus)
+        string nextStatus,
+        string tagsJson)
     {
         var changes = new List<string>();
 
@@ -11547,7 +11531,7 @@ public class TasksController : ControllerBase
         {
             changes.Add($"Срок согласования: {FormatOptionalDateTime(entity.ApprovalDueAt)} -> {FormatOptionalDateTime(nextApprovalDueAt)}");
         }
-        var nextDuration = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        var nextDuration = NormalizeTaskDuration(request.PlannedDurationMinutes ?? entity.PlannedDurationMinutes);
         if (entity.PlannedDurationMinutes != nextDuration)
         {
             changes.Add($"Длительность: {FormatDurationMinutes(entity.PlannedDurationMinutes)} -> {FormatDurationMinutes(nextDuration)}");
@@ -11558,7 +11542,7 @@ public class TasksController : ControllerBase
         AddIfChanged(changes, "Статус", TaskStatusLabel(entity.Status), TaskStatusLabel(nextStatus));
         AddIfChanged(changes, "Результат", NormalizeOptional(entity.Result), NormalizeOptional(request.Result));
         var currentReminders = DeserializeList(entity.RemindersJson);
-        var nextReminders = SerializeListForCompare(request.Reminders, AllowedReminders, ["atDue"]);
+        var nextReminders = DeserializeList(SerializeTaskReminders(request.Reminders, entity.RemindersJson));
         if (!SameStringSet(currentReminders, nextReminders))
         {
             changes.Add($"Напоминания: {FormatReminderList(currentReminders)} -> {FormatReminderList(nextReminders)}");
@@ -11572,7 +11556,7 @@ public class TasksController : ControllerBase
         }
 
         var currentTags = DeserializeList(entity.TagsJson);
-        var nextTags = SerializeFreeListForCompare(request.Tags);
+        var nextTags = DeserializeList(tagsJson);
         if (!SameStringSet(currentTags, nextTags))
         {
             changes.Add($"Теги: {FormatStringList(currentTags)} -> {FormatStringList(nextTags)}");
@@ -11725,7 +11709,7 @@ public class TasksController : ControllerBase
         => values.Count == 0 ? "не указано" : string.Join(", ", values);
 
     private static string FormatReminderList(IReadOnlyList<string> values)
-        => values.Count == 0 ? "не указано" : string.Join(", ", values.Select(TaskReminderLabel));
+        => values.Count == 0 ? "выключены" : string.Join(", ", values.Select(TaskReminderLabel));
 
     private static string FormatChannelList(IReadOnlyList<string> values)
         => values.Count == 0 ? "не указано" : string.Join(", ", values.Select(TaskChannelLabel));
@@ -11735,9 +11719,6 @@ public class TasksController : ControllerBase
         HashSet<string> allowedValues,
         IReadOnlyCollection<string> fallback)
         => DeserializeList(SerializeList(values, allowedValues, fallback));
-
-    private static IReadOnlyList<string> SerializeFreeListForCompare(IEnumerable<string>? values)
-        => DeserializeList(SerializeFreeList(values));
 
     private static bool SameStringSet(IReadOnlyList<string> current, IReadOnlyList<string> next)
         => current
@@ -11864,6 +11845,7 @@ public class TasksController : ControllerBase
             "before15m" => "за 15 минут",
             "before1h" => "за 1 час",
             "before3h" => "за 3 часа",
+            "before12h" => "за 12 часов",
             "before1d" => "за 1 день",
             "before3d" => "за 3 дня",
             "before7d" => "за 7 дней",

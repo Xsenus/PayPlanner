@@ -430,13 +430,16 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             {
                 item.UserId,
                 IsAdmin = item.User.Role != null && item.User.Role.Name == "admin",
+                // A previous assignee can still own an exported or unconfirmed copy.
+                HasLink = item.TaskLinks.Any(link => link.TaskJournalItemId == taskId
+                    && (link.SyncStatus == "active" || link.SyncStatus == "create-pending")),
             })
             .ToListAsync(cancellationToken);
 
         CalendarTaskDispatchFailureKind? failure = null;
         foreach (var item in userIds)
         {
-            if (!item.IsAdmin && !TaskBelongsToUser(task, item.UserId))
+            if (!item.IsAdmin && !item.HasLink && !TaskBelongsToUser(task, item.UserId))
             {
                 continue;
             }
@@ -563,6 +566,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             .FirstOrDefaultAsync(item => item.UserId == userId, cancellationToken);
         if (connection is null || !connection.IsEnabled || !connection.SyncEnabled)
         {
+            if (forceFull) throw new InvalidOperationException(CalendarPersonalDiagnostics.ConnectionFailure);
             return new ConnectionSyncResult(0, 0, 0);
         }
 
@@ -653,7 +657,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 {
                     if (ShouldHideCompletedTask(settings, task))
                     {
-                        await DeleteTaskLinkForCompletedTaskAsync(connection, task.Id, cancellationToken, links, logContext);
+                        await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: false, links, logContext);
                     }
                     else
                     {
@@ -730,6 +734,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         }
 
         var task = await _db.TaskJournalItems
+            .AsNoTracking()
             .Include(item => item.Participants)
             .FirstOrDefaultAsync(item => item.Id == taskId, cancellationToken);
         if (task is null)
@@ -738,6 +743,18 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         }
 
         var logContext = new CalendarSyncLogContext(connection.Id, connection.User, [task]);
+
+        var visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
+        if (!CanSyncTaskForConnection(connection, task, visibility)
+            || (task.SalesRequestId.HasValue && !await _db.TaskJournalItems.AsNoTracking()
+                .ApplySalesRequestTaskPrivacy(visibility, _db).AnyAsync(item => item.Id == taskId, cancellationToken)))
+        {
+            await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: true, logContext: logContext);
+            connection.LastIncrementalSyncAt = DateTime.UtcNow;
+            connection.UpdatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(cancellationToken);
+            return;
+        }
 
         if (await ResolveSyncFromUtcAsync(connection, cancellationToken) is { } syncFromUtc && task.DueAt < syncFromUtc)
         {
@@ -748,20 +765,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             return;
         }
 
-        var visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
-        if (!CanSyncTaskForConnection(connection, task, visibility))
-        {
-            await DeleteTaskLinkForRevokedAccessAsync(connection, task.Id, cancellationToken, logContext);
-            connection.LastIncrementalSyncAt = DateTime.UtcNow;
-            connection.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-            return;
-        }
-
         var settings = await LoadCalendarSyncSettingsAsync(cancellationToken);
         if (ShouldHideCompletedTask(settings, task))
         {
-            await DeleteTaskLinkForCompletedTaskAsync(connection, task.Id, cancellationToken, logContext: logContext);
+            await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: false, logContext: logContext);
         }
         else
         {
@@ -1328,43 +1335,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         calendar.UpdatedAt = DateTime.UtcNow;
     }
 
-    private async Task<IReadOnlyDictionary<int, IReadOnlyCollection<TaskJournalComment>>> LoadExternalCalendarCommentsAsync(
+    private Task<IReadOnlyDictionary<int, IReadOnlyCollection<TaskJournalComment>>> LoadExternalCalendarCommentsAsync(
         IEnumerable<int> taskIds,
         CancellationToken cancellationToken)
-    {
-        var ids = taskIds.Distinct().ToArray();
-        if (ids.Length == 0)
-        {
-            return new Dictionary<int, IReadOnlyCollection<TaskJournalComment>>();
-        }
-
-        var comments = await _db.TaskJournalComments
-            .AsNoTracking()
-            .Where(item =>
-                ids.Contains(item.TaskJournalItemId)
-                && item.IsExternalCalendarVisible
-                && item.ExternalDeletedAt == null
-                && item.Kind == "comment")
-            .Select(item => new TaskJournalComment
-            {
-                Id = item.Id,
-                TaskJournalItemId = item.TaskJournalItemId,
-                AuthorName = item.AuthorName,
-                Kind = item.Kind,
-                Text = item.Text,
-                IsExternalCalendarVisible = true,
-                CreatedAt = item.CreatedAt,
-            })
-            .OrderBy(item => item.CreatedAt)
-            .ThenBy(item => item.Id)
-            .ToListAsync(cancellationToken);
-
-        return comments
-            .GroupBy(item => item.TaskJournalItemId)
-            .ToDictionary(
-                group => group.Key,
-                group => (IReadOnlyCollection<TaskJournalComment>)group.ToArray());
-    }
+        => ExternalCalendarCommentBlockService.LoadForTasksAsync(_db, taskIds, cancellationToken);
 
     private IQueryable<TaskJournalItem> BuildTasksForConnectionQuery(YandexCalendarConnection connection,
         DataVisibilityAccess? visibility, DateTime? syncFromUtc)
@@ -1373,6 +1347,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var from = syncFromUtc ?? now.AddDays(-30);
         var to = now.AddDays(365);
         var query = _db.TaskJournalItems
+            .ApplySalesRequestTaskPrivacy(visibility, _db)
             .Include(item => item.Participants)
             .Where(item => item.DueAt >= from && item.DueAt <= to);
 
@@ -1610,7 +1585,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             cancellationToken, logContext);
     }
 
-    private async Task DeleteTaskLinkForCompletedTaskAsync(YandexCalendarConnection connection, int taskId, CancellationToken cancellationToken,
+    private async Task DeleteHiddenTaskLinkAsync(YandexCalendarConnection connection, int taskId, CancellationToken cancellationToken,
+        bool accessRevoked,
         IReadOnlyDictionary<int, YandexCalendarTaskLink>? knownLinks = null,
         CalendarSyncLogContext? logContext = null)
     {
@@ -1621,7 +1597,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             : knownLinks.GetValueOrDefault(taskId);
         if (link is null) return;
         var reservation = CalendarCreateReservation.Parse(link.LastError);
+        if (reservation is null && link.SyncStatus == "create-pending") throw new CalendarCreateOutcomeUnknownException();
         if (reservation is null && link.SyncStatus != "active") return;
+        // The original personal event belongs to the user, not to the CRM export.
+        if (accessRevoked && reservation is null && IsNativeYandexLink(link)) return;
 
         var deleted = false;
         if (reservation is { } intent)
@@ -1672,42 +1651,13 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             "crm-to-yandex",
             deleted ? "delete-event" : "delete-event-missing",
             "success",
-            deleted
-                ? "Событие удалено из Яндекс Календаря, потому что в настройках включено скрытие выполненных и отменённых задач."
-                : "Событие уже отсутствовало в Яндекс Календаре при скрытии выполненной или отменённой задачи.",
-            null,
-            cancellationToken, logContext);
-    }
-
-    private async Task DeleteTaskLinkForRevokedAccessAsync(YandexCalendarConnection connection, int taskId, CancellationToken cancellationToken,
-        CalendarSyncLogContext? logContext = null)
-    {
-        var link = await _db.YandexCalendarTaskLinks
-            .FirstOrDefaultAsync(item =>
-                item.ConnectionId == connection.Id &&
-                item.TaskJournalItemId == taskId &&
-                item.SyncStatus == "active",
-                cancellationToken);
-        if (link is null)
-        {
-            return;
-        }
-
-        var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
-        var deleted = string.IsNullOrWhiteSpace(link.YandexEventUrl)
-            ? false
-            : await DeleteYandexEventAsync(accessToken, link.YandexEventUrl, cancellationToken);
-        MarkYandexLinkDeleted(link);
-        await AddLogAsync(
-            connection.Id,
-            link.CalendarSyncCalendarId,
-            link.TaskJournalItemId,
-            "crm-to-yandex",
-            deleted ? "delete-event" : "delete-event-missing",
-            "success",
-            deleted
-                ? "Событие удалено из Яндекс Календаря, потому что доступ к календарю сотрудника отозван в правах роли."
-                : "Событие уже отсутствовало в Яндекс Календаре при отзыве доступа к календарю сотрудника.",
+            accessRevoked
+                ? deleted
+                    ? "Событие удалено из Яндекс Календаря, потому что у сотрудника больше нет доступа к задаче."
+                    : "Событие уже отсутствовало в Яндекс Календаре при отзыве доступа к задаче."
+                : deleted
+                    ? "Событие удалено из Яндекс Календаря, потому что в настройках включено скрытие выполненных и отменённых задач."
+                    : "Событие уже отсутствовало в Яндекс Календаре при скрытии выполненной или отменённой задачи.",
             null,
             cancellationToken, logContext);
     }
@@ -1737,11 +1687,10 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                 .Select(item => new YandexCalendarSyncLogDto
                 {
                     Id = item.Id,
-                    TaskJournalItemId = item.TaskJournalItemId,
                     Direction = item.Direction,
                     Operation = item.Operation,
-                    Status = item.Status,
-                    Message = item.Message,
+                    Status = item.Operation == "skip" && item.Status == "success" ? "skip" : item.Status,
+                    Message = CalendarPersonalDiagnostics.DescribeOperation(item.Operation, item.Status),
                     CreatedAt = item.CreatedAt,
                 })
                 .ToListAsync(cancellationToken);
@@ -1779,7 +1728,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             ManualFullSyncCooldownMinutes = settings.ManualFullSyncCooldownMinutes,
             ManualFullSyncAvailableAt = BuildManualFullSyncAvailableAt(connection.LastFullSyncAt, settings.ManualFullSyncCooldownMinutes),
             SyncFromDate = connection.SyncFromDate,
-            LastError = connection.LastError,
+            LastError = CalendarPersonalDiagnostics.DescribeError(connection.LastError),
             CreatedAt = connection.CreatedAt,
             UpdatedAt = connection.UpdatedAt,
             Calendars = connection.Calendars
@@ -1792,7 +1741,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
                     YandexCalendarId = item.YandexCalendarId,
                     Name = item.Name,
                     LastSyncedAt = item.LastSyncedAt,
-                    LastError = item.LastError,
+                    LastError = CalendarPersonalDiagnostics.DescribeError(item.LastError),
                 })
                 .ToList(),
         };
@@ -2383,7 +2332,8 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь вернул ошибку при удалении.");
+            throw new CalendarProviderHttpException(response.StatusCode,
+                ReadProviderError(payload, response.ReasonPhrase) ?? "Яндекс.Календарь вернул ошибку при удалении.");
         }
 
         return true;
@@ -2617,32 +2567,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
     private static string BuildEventDescription(
         TaskJournalItem task,
         IReadOnlyCollection<TaskJournalComment> externalComments)
-    {
-        var lines = new List<string>
-        {
-            $"PayPlanner Task #{task.Id}",
-            $"Объект: {task.ObjectName}",
-            $"Статус: {StatusLabel(task.Status)}",
-            $"Приоритет: {PriorityLabel(task.Priority)}",
-        };
-        if (!string.IsNullOrWhiteSpace(task.AssigneeName))
-        {
-            lines.Add($"Исполнитель: {task.AssigneeName}");
-        }
-        if (!string.IsNullOrWhiteSpace(task.Description))
-        {
-            lines.Add(string.Empty);
-            lines.Add(task.Description.Trim());
-        }
-        if (!string.IsNullOrWhiteSpace(task.Result))
-        {
-            lines.Add(string.Empty);
-            lines.Add($"Результат: {task.Result.Trim()}");
-        }
-        return ExternalCalendarCommentBlockService
-            .AppendToDescription(string.Join('\n', lines), externalComments)
-            .Description;
-    }
+        => ExternalCalendarCommentBlockService.BuildForTask(task, externalComments).Description;
 
     private static string BuildCrmHash(
         TaskJournalItem task,
@@ -2836,7 +2761,9 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             new Claim(ClaimTypes.NameIdentifier, userId.ToString(CultureInfo.InvariantCulture)),
         ], "calendar-sync"));
 
-        return await _db.ResolveDataVisibilityAsync(principal, RolePermissionCatalog.Calendar, cancellationToken);
+        var access = await _db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Calendar,
+            cancellationToken, requireApprovedUser: true);
+        return access?.Visibility;
     }
 
     private async Task<TimeZoneInfo> ResolveUserTimeZoneAsync(int userId, CancellationToken cancellationToken,
@@ -3192,27 +3119,7 @@ public sealed partial class YandexCalendarSyncService : IYandexCalendarSyncServi
             .Replace("\\;", ";", StringComparison.Ordinal)
             .Replace("\\\\", "\\", StringComparison.Ordinal);
 
-    private static string StatusLabel(string? status)
-        => status switch
-        {
-            "new" => "Новая",
-            "inProgress" or "in_progress" => "В работе",
-            "done" => "Готово",
-            "cancelled" => "Отменено",
-            "onApproval" or "awaiting_approval" => "На согласовании",
-            "approved" => "Согласовано",
-            "revision" => "На доработке",
-            _ => "Задача",
-        };
-
-    private static string PriorityLabel(string? priority)
-        => priority switch
-        {
-            "low" => "Низкий",
-            "high" => "Высокий",
-            "urgent" => "Срочно",
-            _ => "Обычный",
-        };
+    private static string StatusLabel(string? status) => ExternalCalendarCommentBlockService.StatusLabel(status);
 
     private static string FormatTaskStatus(string? status) => StatusLabel(status);
 

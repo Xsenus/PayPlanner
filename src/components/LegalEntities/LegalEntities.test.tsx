@@ -206,6 +206,25 @@ describe('LegalEntities permissions', () => {
     expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ canManageCompanyBranches: role.toLowerCase() === 'admin', canManageOwnCompanySettings: role.toLowerCase() === 'admin' });
   });
 
+  it('invoice view access: passes the current section rights and navigation to the active company card', async () => {
+    const onOpenInvoice = vi.fn();
+    const rights = { ...defaultRolePermissions, legalEntities: { ...defaultRolePermissions.legalEntities, canView: true, canEdit: true },
+      accounts: { ...defaultRolePermissions.accounts, canView: true, canEdit: false, canCreate: false },
+      payments: { ...defaultRolePermissions.payments, canView: false } };
+    permissionMocks.useRolePermissions.mockReturnValue(rights);
+    const page = <LegalEntities initialLegalEntityId={7} detailOnly onOpenInvoice={onOpenInvoice} />;
+    const view = render(page);
+    await waitFor(() => expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7));
+    await enterDetailEditMode();
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({
+      allowEdit: true, canViewAccounts: true, canCreateAccounts: false, canViewPayments: false, onOpenInvoice,
+      relatedRecordPermissions: { accounts: rights.accounts, payments: rights.payments, cases: rights.cases, acts: rights.acts },
+    });
+    permissionMocks.useRolePermissions.mockReturnValue({ ...rights, accounts: { ...rights.accounts, canView: false } });
+    view.rerender(<LegalEntities initialLegalEntityId={7} detailOnly onOpenInvoice={onOpenInvoice} />);
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ canViewAccounts: false, onOpenInvoice: undefined });
+  });
+
   it('detail target baseline: hides the old editor before effects load another standalone company', async () => {
     const view = render(<LegalEntities initialLegalEntityId={7} detailOnly />);
     await waitFor(() => expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7));

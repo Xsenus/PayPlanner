@@ -57,12 +57,20 @@ public partial class CasesV2Controller
             var number = string.Concat(term.Where(ch => !char.IsWhiteSpace(ch)));
             if (kind == "enforcement") number = NormalizeProceedingSearch(number);
             var aliases = kind == "enforcement" ? ProceedingAliases(number) : Array.Empty<string>();
-            // The number becomes immutable once assigned. Older untracked revisions must
-            // not match a tracking number that was supplied after the event.
-            query = query.Where(row => row.SearchText.Contains(term) ||
-                ((row.TrackingNumber != null || row.ProceedingNumber != null)
-                    && row.Entry.NumberKey != null
-                    && (row.Entry.NumberKey.Contains(number) || aliases.Contains(row.Entry.NumberKey))));
+            if (aliases.Length > 0)
+            {
+                // A full proceeding number identifies the entry. Another entry may
+                // mention it in a note or have a longer number with the same suffix.
+                query = query.Where(row => !string.IsNullOrWhiteSpace(row.ProceedingNumber)
+                    && row.Entry.NumberKey != null && aliases.Contains(row.Entry.NumberKey));
+            }
+            else
+            {
+                // Older untracked revisions must not match a tracking number supplied later.
+                query = query.Where(row => row.SearchText.Contains(term) ||
+                    ((row.TrackingNumber != null || row.ProceedingNumber != null)
+                        && row.Entry.NumberKey != null && row.Entry.NumberKey.Contains(number)));
+            }
         }
         if (kind == "postal" && status != null && PostalStatuses.Active.Contains(status))
         {

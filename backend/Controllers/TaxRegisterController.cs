@@ -26,7 +26,8 @@ public sealed record TaxRegisterEntryDto(
     int? CorrectsEntryId,
     int? CorrectedByEntryId,
     string? CorrectionReason,
-    DateTime? ApprovedAt);
+    DateTime? ApprovedAt,
+    int? DocumentId = null);
 
 public sealed record TaxRegisterEventDto(int Id, string Action, string? FromStatus, string? ToStatus, int UserId, string? Comment, DateTime CreatedAt);
 
@@ -75,7 +76,7 @@ public class TaxRegisterController : ControllerBase, IAsyncActionFilter
     [NonAction]
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        if (!await _db.IsUserAdminOrLegacyFallbackAsync(context.HttpContext.User, context.HttpContext.RequestAborted))
+        if (!await _db.IsApprovedUserAdminAsync(context.HttpContext.User, context.HttpContext.RequestAborted))
         {
             context.Result = Forbid();
             return;
@@ -232,5 +233,5 @@ public class TaxRegisterController : ControllerBase, IAsyncActionFilter
     private static TaxRegisterEntryDto Map(TaxRegisterEntry item) => new(
         item.Id, item.LegalEntityId, item.OperationDate, item.Type, item.Direction, item.Amount, item.Sign, item.Status,
         item.DocumentRef, item.Description, item.Category, item.BankStatementOperationId, item.CorrectsEntryId,
-        item.CorrectedByEntryId, item.CorrectionReason, item.ApprovedAt);
+        item.CorrectedByEntryId, item.CorrectionReason, item.ApprovedAt, item.DocumentId);
 }

@@ -173,6 +173,63 @@ public class ProfileControllerTests
             return Task.FromResult(new ManagedPhotoUploadResult(status));
         }
     }
+    [Theory]
+    [InlineData(200)]
+    [InlineData(201)]
+    public async Task GetContractorBalance_FiltersBeforeStableLimitAndIncludesBothDates(int count)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateUserAsync(db, "author@example.test", "Постановщик");
+        var contractor = await CreateUserAsync(db, "contractor@example.test", "Исполнитель", isExternalContractor: true);
+        var controller = CreateController(db, contractor);
+        await ContractorBalanceCases.VerifyPeriodAsync(db, contractor, author, count,
+            (from, to) => controller.GetContractorBalance(CancellationToken.None, from, to));
+    }
+
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("wrongMarker")]
+    [InlineData("invoice")]
+    [InlineData("deleted")]
+    public async Task GetContractorBalance_HidesDisputedDetailsButKeepsUnrelatedRows(string reason)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateUserAsync(db, "author@example.test", "Постановщик");
+        var contractor = await CreateUserAsync(db, "contractor@example.test", "Исполнитель", isExternalContractor: true);
+        var due = new DateTime(2026, 6, 12);
+        var payment = new Payment
+        {
+            Type = PaymentType.Expense, Status = PaymentStatus.Processing, Amount = 500m, PaidAmount = 200m,
+            Date = due, PlannedDate = due, Account = "Другая выплата",
+            SystemNotes = reason == "wrongMarker" ? "[PayPlanner:TaskContractorPayment]:123" : string.Empty,
+            DocumentKind = reason == "invoice" ? DocumentKind.Invoice : DocumentKind.Payment,
+        };
+        TaskJournalItem Row(int id, User assignee, Payment? linked) => new()
+        {
+            Id = id, Title = "Задача " + id, AuthorUserId = author.Id, AuthorName = author.FullName,
+            AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName, DueAt = due, Status = "done",
+            ContractorPaymentEnabled = true, ContractorPayment = linked, ContractorPaymentAmount = 500m,
+            ContractorPaymentDueDate = id == 123 ? due.AddDays(-10) : due,
+        };
+        db.TaskJournalItems.AddRange(Row(12, contractor, payment), Row(13, contractor, null));
+        if (reason == "shared") db.TaskJournalItems.Add(Row(123, author, payment));
+        await db.SaveChangesAsync();
+        if (reason == "deleted")
+        {
+            db.Entry(payment).Property<bool>("IsDeleted").CurrentValue = true;
+            await db.SaveChangesAsync();
+        }
+        db.ChangeTracker.Clear();
+        var result = await CreateController(db, contractor).GetContractorBalance(CancellationToken.None,
+            DateOnly.FromDateTime(due), DateOnly.FromDateTime(due));
+        var balance = AssertBalance(result);
+        Assert.True(balance.RequiresReview);
+        Assert.Equal(13, Assert.Single(balance.Queue).TaskId);
+        Assert.Empty(balance.Paid);
+        Assert.Equal(500m, balance.OwedToMe);
+        Assert.Equal(0m, balance.PaidToMe);
+    }
+
     [Fact]
     public async Task GetContractorBalance_ShowsOnlyCurrentUserExecutorPayments()
     {

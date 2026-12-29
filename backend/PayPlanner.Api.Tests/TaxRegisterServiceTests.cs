@@ -103,6 +103,92 @@ public class TaxRegisterServiceTests
     }
 
     [Theory]
+    [InlineData("unchanged")]
+    [InlineData("account")]
+    [InlineData("company")]
+    [InlineData("amount")]
+    [InlineData("unbooked")]
+    [InlineData("date")]
+    [InlineData("direction")]
+    public async Task BankDraft_ApprovalRequiresTheSameBookedSourceAndFinancialFacts(string change)
+    {
+        var (db, service, company) = await CreateAsync();
+        await using var _ = db;
+        var other = new LegalEntity { ShortName = "Другая компания" };
+        var connection = new BankConnection { LegalEntityId = company, Provider = "sber" };
+        var account = new BankConnectionAccount { BankConnection = connection, ExternalAccountId = "source" };
+        var second = new BankConnectionAccount { BankConnection = connection, ExternalAccountId = "same-company-other-account" };
+        var date = new DateTime(2025, 5, 2, 16, 45, 0, DateTimeKind.Utc);
+        var operation = new BankStatementOperation
+        {
+            BankConnectionAccount = account, ExternalOperationId = "approval-source",
+            OperationDate = date, Amount = 250.25m, IsIncome = false, IsBooked = true,
+        };
+        db.LegalEntities.Add(other);
+        db.BankConnectionAccounts.Add(second);
+        db.BankStatementOperations.Add(operation);
+        await db.SaveChangesAsync();
+        var created = await service.CreateAsync(Input(company, bankOp: operation.Id), 1, default);
+        Assert.True(created.Ok, created.Error);
+        var draftId = created.Value!.Id;
+
+        // Change persisted data without refreshing the tracked bank objects.
+        var rows = db.BankStatementOperations.Where(item => item.Id == operation.Id);
+        if (change != "unchanged")
+        {
+            var count = change switch
+            {
+                "account" => await rows.ExecuteUpdateAsync(set => set.SetProperty(item => item.BankConnectionAccountId, second.Id)),
+                "company" => await db.BankConnections.Where(item => item.Id == connection.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(item => item.LegalEntityId, other.Id)),
+                "amount" => await rows.ExecuteUpdateAsync(set => set.SetProperty(item => item.Amount, 250.26m)),
+                "unbooked" => await rows.ExecuteUpdateAsync(set => set.SetProperty(item => item.IsBooked, false)),
+                "date" => await rows.ExecuteUpdateAsync(set => set.SetProperty(item => item.OperationDate, date.AddDays(1))),
+                "direction" => await rows.ExecuteUpdateAsync(set => set.SetProperty(item => item.IsIncome, true)),
+                _ => throw new ArgumentOutOfRangeException(nameof(change)),
+            };
+            Assert.Equal(1, count);
+        }
+        var source = rows.AsNoTracking().Select(item => new
+        {
+            item.BankConnectionAccountId, item.BankConnectionAccount.BankConnection.LegalEntityId,
+            item.OperationDate, item.Amount, item.IsIncome, item.IsBooked,
+        });
+        var beforeApproval = await source.SingleAsync();
+
+        var result = await service.ApproveAsync(draftId, 7, default);
+
+        Assert.Equal(beforeApproval, await source.SingleAsync());
+        var stored = await db.TaxRegisterEntries.AsNoTracking().SingleAsync();
+        Assert.Equal(draftId, stored.Id);
+        Assert.Equal(company, stored.LegalEntityId);
+        Assert.Equal(account.Id, stored.BankConnectionAccountId);
+        Assert.Equal(operation.Id, stored.BankStatementOperationId);
+        Assert.Equal(250.25m, stored.Amount);
+        Assert.Equal(date.Date, stored.OperationDate);
+        Assert.Equal(TaxRegisterTypes.Expense, stored.Type);
+        Assert.Equal(TaxRegisterTypes.Expense, stored.Direction);
+        var history = await db.TaxRegisterEvents.AsNoTracking().OrderBy(item => item.Id).Select(item => item.Action).ToArrayAsync();
+        if (change == "unchanged")
+        {
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal(TaxRegisterStatuses.Approved, stored.Status);
+            Assert.Equal(7, stored.ApprovedByUserId);
+            Assert.NotNull(stored.ApprovedAt);
+            Assert.Equal(new[] { TaxRegisterActions.Created, TaxRegisterActions.Approved }, history);
+        }
+        else
+        {
+            Assert.False(result.Ok);
+            Assert.InRange(result.Status, 400, 499);
+            Assert.Equal(TaxRegisterStatuses.Draft, stored.Status);
+            Assert.Null(stored.ApprovedByUserId);
+            Assert.Null(stored.ApprovedAt);
+            Assert.Equal(new[] { TaxRegisterActions.Created }, history);
+        }
+    }
+
+    [Theory]
     [InlineData("0.001")]
     [InlineData("0.004")]
     public async Task RoundedZeroAmount_IsRejected(string amount)

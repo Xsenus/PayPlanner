@@ -340,7 +340,7 @@ public class BankConnectionsController : ControllerBase, IAsyncActionFilter
             .ToList();
         var succeeded = items.Count(item => item.Error is null);
         // Итог по ТЗ: «Успешно / Частично (N из M) / Ошибка».
-        var status = items.Count == 0 || succeeded == items.Count ? "Success" : succeeded == 0 ? "Error" : "Partial";
+        var status = succeeded == 0 ? "Error" : succeeded == items.Count ? "Success" : "Partial";
         return new BankStatementRunDto(status, succeeded, items.Count, items);
     }
 

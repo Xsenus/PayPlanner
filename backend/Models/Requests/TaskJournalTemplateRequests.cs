@@ -15,7 +15,7 @@ public class UpsertTaskJournalTemplateRequest
     public string BindingType { get; set; } = "none";
     public string? BindingKey { get; set; }
     public bool IsActive { get; set; } = true;
-    public List<string> Reminders { get; set; } = [];
+    public List<string>? Reminders { get; set; }
     public List<string> Channels { get; set; } = [];
     public List<string> Tags { get; set; } = [];
     public List<TaskJournalTemplateParticipantRequest> Participants { get; set; } = [];

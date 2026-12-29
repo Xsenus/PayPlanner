@@ -1477,7 +1477,8 @@ public partial class LegalEntitiesControllerTests
         PaymentContext db,
         ILegalEntityEnrichmentService enrichmentService,
         int userId,
-        bool isAdmin = true)
+        bool isAdmin = true,
+        IFormRequirementsService? formRequirements = null)
     {
         var claims = new List<Claim>
         {
@@ -1490,7 +1491,7 @@ public partial class LegalEntitiesControllerTests
             claims.Add(new Claim(ClaimTypes.Role, "admin"));
         }
 
-        var controller = new LegalEntitiesController(db, enrichmentService, new NoopFormRequirementsService());
+        var controller = new LegalEntitiesController(db, enrichmentService, formRequirements ?? new NoopFormRequirementsService());
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext

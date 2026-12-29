@@ -19,6 +19,7 @@ const apiMock = vi.hoisted(() => ({
   getFeatureFlags: vi.fn(),
   getUserSetting: vi.fn(),
   upsertUserSetting: vi.fn(),
+  initializeUserSetting: vi.fn(),
   updateTaskJournalSettings: vi.fn(),
   getTaskJournalCaseAutomationCandidates: vi.fn(),
   getTaskJournalCaseAutomationSummary: vi.fn(),
@@ -39,6 +40,7 @@ const apiMock = vi.hoisted(() => ({
   linkTaskBillingInvoice: vi.fn(),
   bulkLinkTaskBillingInvoice: vi.fn(),
   createTaskJournalItem: vi.fn(),
+  previewTaskSchedule: vi.fn(),
   updateTaskJournalItem: vi.fn(),
   updateTaskJournalStatus: vi.fn(),
   getTaskCompletionRoute: vi.fn(),
@@ -56,6 +58,8 @@ const apiMock = vi.hoisted(() => ({
   stopTaskTimer: vi.fn(),
   correctTaskTimer: vi.fn(),
   getTaskJournalComments: vi.fn(),
+  getTaskCalendarCommentPreview: vi.fn(),
+  revokeTaskCalendarComment: vi.fn(),
   createTaskJournalComment: vi.fn(),
   createTaskJournalDeadlineChangeRequest: vi.fn(),
   getTaskJournalDeadlineChangeRequests: vi.fn(),
@@ -144,7 +148,8 @@ vi.mock('../../services/api', () => ({
 vi.mock('../../services/offlineCalendarStore', () => ({ ...offlineCalendarMock, OFFLINE_CALENDAR_DENIED_KEY_PREFIX: 'payplanner-offline-calendar-denied:', OFFLINE_CALENDAR_OWNER_KEY: 'payplanner-offline-calendar-owner' }));
 
 vi.mock('../Messenger/InternalMessenger', () => ({
-  TaskChatPanel: ({ taskId }: { taskId: number }) => <div data-testid="task-chat-panel">Чат задачи {taskId}</div>,
+  TaskChatPanel: ({ taskId, initialMessageId }: { taskId: number; initialMessageId?: number }) =>
+    <div data-testid="task-chat-panel" data-message-id={initialMessageId}>Чат задачи {taskId}</div>,
 }));
 
 vi.mock('../../hooks/useToast', () => ({
@@ -348,9 +353,10 @@ function filterTaskJournalMockItems(tasks: TaskJournalItem[], params: Record<str
           : params.metric === 'highPriority'
             ? active && (task.priority === 'high' || task.priority === 'urgent')
             : true;
-    const assigneeMatches = typeof params.assigneeUserId !== 'number'
-      || task.assigneeUserId === params.assigneeUserId
-      || task.participants?.some((participant) => participant.role === 'assignee' && participant.userId === params.assigneeUserId);
+    const assignedTo = (id: number) => task.assigneeUserId === id
+      || task.participants?.some(participant => participant.role === 'assignee' && participant.userId === id);
+    const assigneeMatches = (typeof params.assigneeUserId !== 'number' || assignedTo(params.assigneeUserId))
+      && (!Array.isArray(params.assigneeUserIds) || !params.assigneeUserIds.length || params.assigneeUserIds.some(assignedTo));
     const participantRoleMatches = typeof params.participantRole !== 'string'
       || task.participants?.some((participant) => participant.role === params.participantRole && participant.userId === 7);
     const searchMatches = !search || [task.objectName, task.clientName, task.legalEntityName, task.clientCaseTitle, task.title]
@@ -393,6 +399,8 @@ async function renderJournal(
     withRoleRerender?: boolean;
     unmountOnTaskClose?: boolean;
     nextRouteTaskId?: number;
+    initialChatTaskId?: number;
+    initialChatMessageId?: number;
     waitForTitle?: string | null;
     periodMode?: 'day' | 'week' | 'month' | 'all';
     embedded?: boolean;
@@ -502,7 +510,7 @@ async function renderJournal(
   }
 
   function RoutedJournal() {
-    const [routeTaskId, setRouteTaskId] = useState<number | null>(null);
+    const [routeTaskId, setRouteTaskId] = useState<number | null>(options.initialChatTaskId ?? null);
     const [returned, setReturned] = useState(false);
     const [, setRoleRevision] = useState(0);
     if (returned) return <div data-testid="returned-to-case">Возврат в дело</div>;
@@ -517,6 +525,8 @@ async function renderJournal(
         embedded={options.embedded}
         contextFilter={options.contextFilter}
         routeTaskId={routeTaskId}
+        openRouteTaskChat={routeTaskId !== null && routeTaskId === options.initialChatTaskId}
+        routeTaskChatMessageId={options.initialChatMessageId}
         onRouteTaskChange={(id) => { setRouteTaskId(id); if (id === null && routeTaskId !== null && options.unmountOnTaskClose) setReturned(true); }}
         onOpenClient={options.onOpenClient}
         onOpenCase={options.onOpenCase}
@@ -546,7 +556,9 @@ async function renderJournal(
       overdueFilterSignal={options.overdueFilterSignal}
     />
   ));
-  if (options.waitForTitle === null) {
+  if (options.initialChatTaskId && options.withRoute) {
+    await screen.findByTestId('task-chat-panel');
+  } else if (options.waitForTitle === null) {
     await screen.findByTestId('task-view-controls');
   } else {
     await screen.findAllByText(
@@ -583,6 +595,12 @@ async function continueTaskWizardForClient(options: { legalEntity?: boolean; cla
   await screen.findByRole('heading', { name: 'Определите учёт задачи' });
   fireEvent.click(screen.getByRole('button', { name: new RegExp(options.classification === 'internal' ? 'Внутренняя задача' : 'Платная задача') }));
   await screen.findByRole('heading', { name: 'Новая задача' });
+}
+
+export function taskScheduleFailure({ status = 409, code = 'scheduleConflict', token = 'server-token' } = {}) {
+  return Object.assign(new Error(`HTTP ${status} - Название скрытой задачи`), {
+    status, details: { code, scheduleConfirmationToken: token },
+  });
 }
 
 export function setupTaskJournalTests() {
@@ -631,6 +649,7 @@ export function setupTaskJournalTests() {
     apiMock.getUserSetting.mockReset();
     apiMock.getUserSetting.mockRejectedValue(new Error('not found'));
     apiMock.upsertUserSetting.mockResolvedValue(undefined);
+    apiMock.initializeUserSetting.mockImplementation(async (key: string, value: string) => ({ key, value }));
     apiMock.getCalendarSyncSettings.mockReset();
     apiMock.getCalendarSyncSettings.mockResolvedValue({
       externalCalendarSyncEnabled: false,
@@ -716,6 +735,7 @@ export function setupTaskJournalTests() {
       nearestEvent: null,
     });
     apiMock.createTaskJournalItem.mockResolvedValue(createTask());
+    apiMock.previewTaskSchedule.mockReset().mockResolvedValue({ scheduleConfirmationToken: 'preview-token' });
     apiMock.updateTaskJournalItem.mockResolvedValue(createTask());
     apiMock.updateTaskJournalStatus.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
     apiMock.getTaskCompletionRoute.mockReset().mockResolvedValue({
@@ -732,6 +752,8 @@ export function setupTaskJournalTests() {
     apiMock.getCurrentTaskTimer.mockResolvedValue(null);
     apiMock.getTaskTimerHistory.mockResolvedValue({ items: [], hasMore: false, nextCursor: null });
     apiMock.getTaskJournalComments.mockResolvedValue([]);
+    apiMock.getTaskCalendarCommentPreview.mockReset().mockResolvedValue({ comments: [], truncated: false });
+    apiMock.revokeTaskCalendarComment.mockReset();
     apiMock.createTaskJournalComment.mockResolvedValue({
       id: 501,
       taskJournalItemId: 101,

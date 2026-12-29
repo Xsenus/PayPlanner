@@ -521,32 +521,68 @@ public sealed partial class BankStatementImportService(PaymentContext db)
     private async Task<List<BankStatementInvoiceCandidate>> LoadInvoiceCandidatesAsync(
         BankStatementImportContext context, IReadOnlyCollection<BankStatementImportItem> items, CancellationToken ct)
     {
-        if (items.Count == 0) return [];
+        if (items.Count == 0 || !string.Equals(context.Account.Currency, "RUB", StringComparison.OrdinalIgnoreCase)) return [];
         if (context.Access is null || context.User is null || !context.Access.Permission.CanEdit) return [];
         var accounts = await db.ResolveSectionAccessAsync(context.User, RolePermissionCatalog.Accounts, ct, requireApprovedUser: true);
         if (accounts?.Permission is not { CanView: true, CanEdit: true }) return [];
         var tokens = items.SelectMany(item => ExtractInvoiceNumberTokens(item.Purpose)).Distinct(StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var types = items.Select(item => item.Direction == MoneyOperationDirection.Expense ? PaymentType.Expense : PaymentType.Income).Distinct().ToArray();
-        var candidates = await InvoicePaymentAccess.ScopeHeaders(db, accounts, context.CompanyId)
-            .Where(payment => payment.SellerCompanyId == context.CompanyId && payment.DocumentKind == DocumentKind.Invoice
-                && types.Contains(payment.Type) && payment.Status != PaymentStatus.Cancelled && payment.InvoiceId.HasValue)
-            .Include(payment => payment.Invoice).Include(payment => payment.Client).Include(payment => payment.ExpenseClient)
-            .Include(payment => payment.ExpenseLegalEntity).Include(payment => payment.Contract).ToListAsync(ct);
-        var invoiceIds = candidates.Select(payment => payment.InvoiceId!.Value).Distinct().ToArray();
-        var postedInvoiceIds = await PostedInvoiceAccrualReversal.InvoiceIds(db)
-            .Where(invoiceId => invoiceIds.Contains(invoiceId)).ToHashSetAsync(ct);
-        return candidates.Select(payment => new BankStatementInvoiceCandidate(
-            payment.Id, payment.InvoiceId!.Value, payment.Invoice?.Number ?? payment.Account ?? string.Empty, payment.Account,
-            payment.Amount, payment.PaidAmount, payment.Status, payment.Type,
-            payment.Type == PaymentType.Expense ? payment.ExpenseClientId ?? payment.ClientId : payment.ClientId,
-            ResolveInvoiceCandidateCounterpartyName(payment), payment.CounterpartyName,
-            BuildInvoiceNumberTokenSet(payment.Invoice?.Number, payment.Account, payment.LegacyAccountNumber), BuildInvoiceNumberTokenSet(payment.Contract?.Number))
+        const int pageSize = 100;
+        var headers = InvoicePaymentAccess.ScopeHeaders(db, accounts, context.CompanyId)
+            .TagWith("BankImport.InvoiceCandidatePage")
+            .Where(payment => types.Contains(payment.Type));
+        var posted = PostedInvoiceAccrualReversal.InvoiceIds(db);
+        var candidates = new List<BankStatementInvoiceCandidate>();
+        int? lastPaymentId = null;
+        while (true)
         {
-            HasPostedReversal = postedInvoiceIds.Contains(payment.InvoiceId.Value),
-        })
-            .Where(candidate => tokens.Count == 0 || candidate.MatchingNumberTokens.Any(tokens.Contains)
-                || items.Any(item => item.Direction == MoneyOperationDirection.Income
-                    && Math.Abs(candidate.OutstandingBeforeReversal - item.Amount) <= 0.009m && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName))).ToList();
+            var remaining = lastPaymentId.HasValue
+                ? headers.Where(payment => payment.Id > lastPaymentId.Value)
+                : headers;
+            var page = await remaining.OrderBy(payment => payment.Id).Take(pageSize)
+                .Select(payment => new
+                {
+                    payment.Id,
+                    InvoiceId = payment.InvoiceId!.Value,
+                    InvoiceNumber = payment.Invoice!.Number,
+                    ContractNumber = payment.Contract!.Number,
+                    payment.Account, payment.LegacyAccountNumber, payment.Amount, payment.PaidAmount,
+                    payment.Status, payment.Type, payment.ClientId, payment.ExpenseClientId, payment.CounterpartyName,
+                    ClientName = payment.Client!.Name,
+                    ClientCompany = payment.Client!.Company,
+                    ExpenseName = payment.ExpenseClient!.Name,
+                    ExpenseCompany = payment.ExpenseClient!.Company,
+                    EntityShortName = payment.ExpenseLegalEntity!.ShortName,
+                    EntityFullName = payment.ExpenseLegalEntity!.FullName,
+                    HasPostedReversal = posted.Contains(payment.InvoiceId!.Value),
+                })
+                .ToListAsync(ct);
+
+            foreach (var row in page)
+            {
+                var candidate = new BankStatementInvoiceCandidate(
+                    row.Id, row.InvoiceId, row.InvoiceNumber ?? row.Account ?? string.Empty, row.Account,
+                    row.Amount, row.PaidAmount, row.Status, row.Type,
+                    row.Type == PaymentType.Expense ? row.ExpenseClientId ?? row.ClientId : row.ClientId,
+                    ResolveInvoiceCandidateCounterpartyName(row.Type, row.CounterpartyName, row.ClientName,
+                        row.ClientCompany, row.ExpenseName, row.ExpenseCompany, row.EntityShortName, row.EntityFullName),
+                    row.CounterpartyName,
+                    BuildInvoiceNumberTokenSet(row.InvoiceNumber, row.Account, row.LegacyAccountNumber),
+                    BuildInvoiceNumberTokenSet(row.ContractNumber))
+                {
+                    HasPostedReversal = row.HasPostedReversal,
+                };
+                if (tokens.Count == 0 || candidate.MatchingNumberTokens.Any(tokens.Contains)
+                    || items.Any(item => item.Direction == MoneyOperationDirection.Income
+                        && Math.Abs(candidate.OutstandingBeforeReversal - item.Amount) <= 0.009m
+                        && NamesLookRelated(item.CounterpartyName, candidate.ClientName ?? candidate.CounterpartyName)))
+                    candidates.Add(candidate);
+            }
+
+            // A later page may contain a second match or a reversal. Resolve only after all pages.
+            if (page.Count < pageSize) return candidates;
+            lastPaymentId = page[^1].Id;
+        }
     }
 
     private async Task<HashSet<string>> FindAmbiguousFactsAsync(

@@ -17,12 +17,22 @@ public static class LegacyExpensePaymentRecipientBackfillService
             return 0;
         }
 
-        var payments = await db.Payments
+        // A name guessed from free text must not override a task's recipient or reopen a disputed link.
+        var payments = await TaskContractorPaymentLinks.WithoutPostedHistory(db)
             .Include(payment => payment.Responsibles)
             .Where(payment => payment.Type == PaymentType.Expense)
+            .Where(payment => payment.SystemNotes == null || !payment.SystemNotes.Contains(TaskContractorPaymentLinks.Prefix))
             .Where(payment => string.IsNullOrWhiteSpace(payment.CounterpartyName)
                 || !payment.Responsibles.Any())
             .ToListAsync(ct);
+
+        if (payments.Count == 0) return 0;
+        // Keep IgnoreQueryFilters scoped to the task query so deleted expenses are never loaded above.
+        var candidateIds = payments.Select(payment => payment.Id).ToArray();
+        var linkedIds = await db.TaskJournalItems.IgnoreQueryFilters().AsNoTracking()
+            .Where(task => task.ContractorPaymentId.HasValue && candidateIds.Contains(task.ContractorPaymentId.Value))
+            .Select(task => task.ContractorPaymentId!.Value)
+            .ToHashSetAsync(ct);
 
         var changed = 0;
         foreach (var payment in payments)
@@ -32,6 +42,7 @@ public static class LegacyExpensePaymentRecipientBackfillService
                 continue;
             }
 
+            if (linkedIds.Contains(payment.Id) || !TaskContractorPaymentLinks.CanChange(payment)) continue;
             var recipient = ResolveRecipient(payment, recipients);
             if (recipient is null)
             {

@@ -18,7 +18,7 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public class AppFeatureFlagsTests
+public partial class AppFeatureFlagsTests
 {
     [Fact]
     public void FromOptions_MapsLegalFeatureFlags()

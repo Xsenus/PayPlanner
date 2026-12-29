@@ -4,6 +4,27 @@ import { apiService } from './api';
 describe('bank statement request identity', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it('BANK-05 separates the uncached queue, claim and receipt without starting a financial operation', async () => {
+    const claimId = '00112233445566778899aabbccddeeff';
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ batchIds: [7] }))
+      .mockResolvedValueOnce(Response.json({ claimId, expiresAt: '2026-12-27T16:02:00Z' }))
+      .mockResolvedValueOnce(Response.json({ seen: true }));
+    vi.stubGlobal('fetch', request);
+    const controller = new AbortController();
+    const { batchIds } = await apiService.getPendingBankStatementImports(controller.signal);
+    const lease = await apiService.claimBankStatementImport(batchIds[0], controller.signal);
+    await expect(apiService.markBankStatementImportSeen(7, lease.claimId, controller.signal)).resolves.toEqual({ seen: true });
+    expect(request.mock.calls.map(([url, options]) => [
+      String(url).split('/bank-statement/imports/').at(-1), options?.method ?? 'GET', options?.body,
+    ])).toEqual([
+      ['pending', 'GET', undefined], ['7/claim', 'POST', undefined], ['7/seen', 'POST', JSON.stringify({ claimId })],
+    ]);
+    expect(request.mock.calls[0][1]?.cache).toBe('no-store');
+    controller.abort();
+    for (const [, options] of request.mock.calls) expect(options?.signal?.aborted).toBe(true);
+  });
+
   it('sends the selected company and exact money account as multipart fields with the file', async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ rowsRead: 0, created: 0, skipped: 0, errors: [] }));
     vi.stubGlobal('fetch', request);

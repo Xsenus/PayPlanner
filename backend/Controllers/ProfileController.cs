@@ -57,7 +57,8 @@ public class ProfileController : ControllerBase
     }
 
     [HttpGet("contractor-balance")]
-    public async Task<ActionResult<ContractorBalanceDto>> GetContractorBalance(CancellationToken cancellationToken)
+    public async Task<ActionResult<ContractorBalanceDto>> GetContractorBalance(
+        CancellationToken cancellationToken, [FromQuery] DateOnly? from = null, [FromQuery] DateOnly? to = null)
     {
         var userId = User.GetUserId();
         if (!userId.HasValue)
@@ -65,48 +66,12 @@ public class ProfileController : ControllerBase
             return Unauthorized();
         }
 
-        var tasks = await _db.TaskJournalItems
-            .AsNoTracking()
-            .Include(task => task.ContractorPayment)
-                .ThenInclude(payment => payment!.PaymentSource)
-            .Include(task => task.Client)
-            .Include(task => task.LegalEntity)
-            .Include(task => task.ClientCase)
-            .Where(task => task.ContractorPaymentEnabled)
-            .Where(task => task.AssigneeUserId == userId.Value)
-            .OrderByDescending(task => task.ContractorPaymentDueDate ?? task.UpdatedAt ?? task.CreatedAt)
-            .Take(200)
-            .ToListAsync(cancellationToken);
-
-        var items = tasks
-            .Select(task => MapContractorBalanceItem(task, userId.Value))
-            .Where(item => item is not null)
-            .Cast<ContractorBalanceItemDto>()
-            .ToList();
-
-        return Ok(new ContractorBalanceDto
+        if (from > to)
         {
-            OwedToMe = items
-                .Where(item => item.Direction == "toMe")
-                .Sum(item => item.OutstandingAmount),
-            OwedByMe = items
-                .Where(item => item.Direction == "byMe")
-                .Sum(item => item.OutstandingAmount),
-            PaidToMe = items
-                .Where(item => item.Direction == "toMe")
-                .Sum(item => item.PaidAmount),
-            PaidByMe = items
-                .Where(item => item.Direction == "byMe")
-                .Sum(item => item.PaidAmount),
-            Queue = items
-                .Where(item => item.OutstandingAmount > 0m && item.PaymentStatus != PaymentStatus.Cancelled.ToString())
-                .OrderBy(item => item.PaymentDueDate ?? string.Empty)
-                .ToList(),
-            Paid = items
-                .Where(item => item.PaidAmount > 0m || item.PaymentStatus == PaymentStatus.Completed.ToString())
-                .OrderByDescending(item => item.PaidDate ?? item.PaymentDueDate ?? string.Empty)
-                .ToList(),
-        });
+            return BadRequest(new { message = "Дата начала периода не может быть позже даты окончания." });
+        }
+
+        return Ok(await ContractorBalanceQuery.ReadAsync(_db, userId.Value, from, to, cancellationToken));
     }
 
     [HttpPut]
@@ -314,55 +279,6 @@ public class ProfileController : ControllerBase
         var scheme = string.IsNullOrWhiteSpace(forwardedProto) ? Request.Scheme : forwardedProto;
         var host = string.IsNullOrWhiteSpace(forwardedHost) ? Request.Host.Value : forwardedHost;
         return $"{scheme}://{host}";
-    }
-
-    private static ContractorBalanceItemDto? MapContractorBalanceItem(TaskJournalItem task, int currentUserId)
-    {
-        if (!task.AssigneeUserId.HasValue || !task.ContractorPaymentAmount.HasValue)
-        {
-            return null;
-        }
-
-        var payment = task.ContractorPayment;
-        var amount = Math.Round(task.ContractorPaymentAmount.Value, 2);
-        var paidAmount = payment is null
-            ? 0m
-            : payment.Status == PaymentStatus.Completed && payment.PaidAmount <= 0m
-                ? amount
-                : Math.Min(Math.Round(payment.PaidAmount, 2), amount);
-        var status = payment?.Status.ToString() ?? (task.ContractorPaymentOnResult && task.Status != "done" ? "WaitingForResult" : PaymentStatus.Pending.ToString());
-        var outstandingAmount = status == PaymentStatus.Cancelled.ToString()
-            ? 0m
-            : Math.Max(amount - paidAmount, 0m);
-
-        return new ContractorBalanceItemDto
-        {
-            TaskId = task.Id,
-            TaskTitle = task.Title,
-            PaymentId = payment?.Id,
-            Direction = task.AssigneeUserId == currentUserId ? "toMe" : "byMe",
-            AssigneeName = task.AssigneeName,
-            AuthorName = task.AuthorName,
-            ClientId = task.ClientId,
-            ClientName = !string.IsNullOrWhiteSpace(task.Client?.Name) ? task.Client.Name : task.LegalEntity is null ? task.ObjectName : null,
-            LegalEntityId = task.LegalEntityId,
-            LegalEntityName = !string.IsNullOrWhiteSpace(task.LegalEntity?.ShortName) ? task.LegalEntity.ShortName : task.LegalEntity?.FullName,
-            ClientCaseId = task.ClientCaseId,
-            ClientCaseTitle = task.ClientCase?.Title,
-            Amount = amount,
-            PaidAmount = paidAmount,
-            OutstandingAmount = outstandingAmount,
-            PaymentStatus = status,
-            TaskStatus = task.Status,
-            PaymentDueDate = task.ContractorPaymentDueDate?.ToString("O"),
-            PaymentDate = payment?.Date.ToString("O"),
-            PaidDate = payment?.PaidDate?.ToString("O"),
-            PaymentSourceName = payment?.PaymentSource?.Name,
-            PaymentAccount = payment?.Account,
-            PaymentAccountDate = payment?.AccountDate?.ToString("O"),
-            PaymentOrderNumber = payment?.PaymentOrderNumber,
-            PaymentDocumentDate = payment?.PaymentDocumentDate?.ToString("O"),
-        };
     }
 
     private static void DeletePreviousUploadedPhoto(string? previousPhotoUrl, string currentPhotoUrl, string photoStorageRoot)

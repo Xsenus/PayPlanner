@@ -34,3 +34,41 @@ export function resolveCalendarSelection(selection: CalendarSelection, assignees
     || (!assignee.departmentId && departmentNames.has(assignee.department?.trim().toLocaleLowerCase('ru') || '')))
     .map((assignee) => assignee.id);
 }
+
+const employeeNameKey = (name: string) => name.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru').normalize('NFC');
+
+export function labelCalendarEmployees<T extends { name: string }>(assignees: readonly T[], getUserId: (employee: T) => number | null) {
+  const qualifiedEmployeeLabel = (employee: T) => {
+    const id = getUserId(employee);
+    return `${employee.name} (${id ? `№${id}` : 'без учётной записи'})`;
+  };
+  const byName = new Map<string, T[]>();
+  for (const employee of assignees) {
+    const key = employeeNameKey(employee.name);
+    const group = byName.get(key);
+    if (group) group.push(employee);
+    else byName.set(key, [employee]);
+  }
+
+  const qualified = new Set<T>();
+  const queue: T[] = [];
+  const add = (employee: T) => {
+    if (qualified.has(employee)) return;
+    qualified.add(employee);
+    queue.push(employee);
+  };
+
+  for (const group of byName.values()) {
+    if (group.length > 1) group.forEach(add);
+  }
+
+  // A literal name can match another employee's generated label. Qualify that
+  // name too, following any further collisions; each employee is queued once.
+  for (let index = 0; index < queue.length; index += 1) {
+    const labelKey = employeeNameKey(qualifiedEmployeeLabel(queue[index]));
+    byName.get(labelKey)?.forEach(add);
+  }
+  return assignees.map(employee => ({
+    ...employee, label: qualified.has(employee) ? qualifiedEmployeeLabel(employee) : employee.name,
+  }));
+}

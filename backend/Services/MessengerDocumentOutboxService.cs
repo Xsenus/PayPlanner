@@ -191,16 +191,56 @@ public sealed class MessengerDocumentOutboxProcessor : IMessengerDocumentOutboxP
             return 0;
         }
 
-        foreach (var item in items)
+        // Контакт может измениться, пока обрабатывается предыдущая строка той же партии.
+        var claims = items.Select(item => new DeliveryClaim(item, item.UpdatedAt, item.CreatedByUserId,
+            item.RecipientBindingId, item.RecipientBinding.ClientPortalAccountId, item.RecipientBinding.ProviderRecipientId,
+            item.RecipientBinding.AddressHash, item.RecipientBinding.ProtectedAddress)).ToArray();
+        foreach (var claim in claims)
         {
-            await ProcessItemAsync(item, publicBaseUrl, ct);
+            await ProcessItemAsync(claim, publicBaseUrl, ct);
         }
         return items.Count;
     }
 
-    private async Task ProcessItemAsync(MessengerDocumentDelivery item, string baseUrl, CancellationToken ct)
+    private sealed record DeliveryClaim(MessengerDocumentDelivery Item, DateTime? UpdatedAt, int CreatorId,
+        int BindingId, int? PortalAccountId, string? ProviderRecipientId, string AddressHash, string ProtectedAddress);
+
+    private async Task ProcessItemAsync(DeliveryClaim claim, string baseUrl, CancellationToken ct)
     {
+        var item = claim.Item;
         var now = DateTime.UtcNow;
+        // Не используем состояние пользователя и привязки из ChangeTracker. Проверяем и повторы.
+        var current = await _db.MessengerDocumentDeliveries.AsNoTracking()
+            .Where(row => row.Id == item.Id && row.Status == MessengerDocumentDeliveryStatuses.Processing
+                && row.UpdatedAt == claim.UpdatedAt)
+            .Select(row => new
+            {
+                SenderRole = row.CreatedByUserId == claim.CreatorId && row.CreatedByUser.IsActive
+                    && row.CreatedByUser.IsApproved && row.CreatedByUser.Role != null ? row.CreatedByUser.Role.Name : null,
+                RecipientAvailable = row.RecipientBindingId == claim.BindingId
+                    && row.ClientId.HasValue && row.ClientId == item.ClientId && row.Client != null && row.Client.IsActive
+                    && row.RecipientBinding.ClientId == row.ClientId
+                    && row.Channel == item.Channel && row.RecipientBinding.Channel == row.Channel
+                    && row.Provider == item.Provider && row.RecipientBinding.Provider == row.Provider
+                    && row.RecipientBinding.IsActive && row.RecipientBinding.VerifiedAt.HasValue
+                    && row.RecipientBinding.VerificationStatus == "verified"
+                    && row.RecipientBinding.ClientPortalAccountId == claim.PortalAccountId
+                    && (row.RecipientBinding.ClientPortalAccountId == null
+                        || (row.RecipientBinding.ClientPortalAccount != null && row.RecipientBinding.ClientPortalAccount.IsActive
+                            && row.RecipientBinding.ClientPortalAccount.ClientId == row.ClientId)),
+                row.RecipientBinding.ProviderRecipientId,
+                row.RecipientBinding.AddressHash,
+                row.RecipientBinding.ProtectedAddress,
+                Usable = row.DownloadCount == 0 && row.LinkExpiresAt > now,
+            })
+            .SingleOrDefaultAsync(ct);
+        if (current is null)
+        {
+            // Этот цикл уже завершён или заменён. Не перезаписываем его результат.
+            _db.Entry(item).State = EntityState.Detached;
+            return;
+        }
+
         item.AttemptCount++;
         try
         {
@@ -208,18 +248,22 @@ public sealed class MessengerDocumentOutboxProcessor : IMessengerDocumentOutboxP
             {
                 throw new PermanentDeliveryException("Канал доставки не зарегистрирован.");
             }
-            if (!item.RecipientBinding.IsActive
-                || item.RecipientBinding.VerifiedAt is null
-                || item.RecipientBinding.VerificationStatus != "verified")
-            {
-                throw new PermanentDeliveryException("Контакт получателя отключён или не подтверждён.");
-            }
+            if (!string.Equals(current.SenderRole, "admin", StringComparison.OrdinalIgnoreCase))
+                throw new PermanentDeliveryException("Создатель отправки больше не может отправлять документы.");
+            if (!current.RecipientAvailable || current.ProviderRecipientId != claim.ProviderRecipientId
+                || current.AddressHash != claim.AddressHash)
+                throw new PermanentDeliveryException("Контакт получателя изменился, отключён или не подтверждён.");
+            if (!current.Usable)
+                throw new PermanentDeliveryException("Ссылка уже использована или срок её действия истёк.");
             if (string.IsNullOrWhiteSpace(item.ProtectedLinkToken))
             {
                 throw new PermanentDeliveryException("Защищённый токен ссылки отсутствует.");
             }
 
-            var address = _protector.Unprotect(item.RecipientBinding.ProtectedAddress);
+            var address = _protector.Unprotect(current.ProtectedAddress);
+            // Повторное подтверждение того же адреса меняет его защищённое представление.
+            if (current.ProtectedAddress != claim.ProtectedAddress && address != _protector.Unprotect(claim.ProtectedAddress))
+                throw new PermanentDeliveryException("Изменился адрес получателя. Подготовьте отправку повторно.");
             var token = _protector.Unprotect(item.ProtectedLinkToken);
             // Токен помещается после # и поэтому не отправляется nginx, приложению
             // или внешнему сайту. Публичная frontend-страница передаст его API в POST.
@@ -230,7 +274,7 @@ public sealed class MessengerDocumentOutboxProcessor : IMessengerDocumentOutboxP
                 item.MessagePreview ?? string.Empty,
                 link,
                 item.IdempotencyKey,
-                item.RecipientBinding.ClientPortalAccountId), ct);
+                claim.PortalAccountId), ct);
             if (!result.Accepted)
             {
                 if (!result.IsTransient)

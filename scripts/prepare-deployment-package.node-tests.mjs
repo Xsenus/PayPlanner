@@ -13,7 +13,7 @@ function fixture(t) {
   mkdirSync(join(root, 'fe/assets'), { recursive: true });
   const files = {
     'be/PayPlanner.Api.dll': 'qualified api', 'be/PayPlanner.Api.Migrations.dll': 'qualified migrations',
-    'be/AppReleases/releases.json': '[{"releaseId":"existing"}]',
+    'be/AppReleases/releases.json': '[{"releaseId":"existing","version":"1.14.9"}]',
     'fe/index.html': '<html>qualified</html>', 'fe/assets/русский файл.js': 'nested asset',
     'fe/payplanner-app-cache.js': 'cache', 'fe/payplanner-worker.js': 'worker',
     'fe/payplanner-push-worker.js': 'push', 'fe/deploy-revision.txt': revision + '\n',
@@ -49,8 +49,42 @@ test('rejects a stale frontend revision before creating deployment metadata', t 
 
 test('rejects duplicate release identities', t => {
   const { root } = fixture(t);
-  writeFileSync(join(root, 'be/AppReleases/releases.json'), '[{"releaseId":"x"},{"releaseId":"x"}]');
+  writeFileSync(join(root, 'be/AppReleases/releases.json'), '[{"releaseId":"x","version":"1.0.0"},{"releaseId":"x","version":"1.0.1"}]');
   assert.throws(() => preparePackage(root, revision), /Duplicate release identity/);
+});
+
+for (const [name, row, expected] of [
+  ['missing identity', { version: '1.14.10' }, /Missing release identity/],
+  ['blank identity', { releaseId: ' ', version: '1.14.10' }, /Missing release identity/],
+  ['trimmed duplicate identity', { releaseId: ' x ', version: '1.14.10' }, /Duplicate release identity/],
+  ['missing version', { releaseId: 'y' }, /Missing release version/],
+  ['non-string version', { releaseId: 'y', version: 10 }, /Missing release version/],
+  ['duplicate version', { releaseId: 'y', version: ' 1.14.9 ' }, /Duplicate release version/],
+  ['invalid version', { releaseId: 'y', version: '1.14.1e1' }, /Invalid release version/],
+  ['version overflow', { releaseId: 'y', version: '1.14.2147483648' }, /Invalid release version/],
+  ['patch gap', { releaseId: 'y', version: '1.14.11' }, /must be continuous/],
+  ['minor without patch reset', { releaseId: 'y', version: '1.15.1' }, /must be continuous/],
+  ['major without minor reset', { releaseId: 'y', version: '2.1.0' }, /must be continuous/],
+]) test('REL-02 rejects ' + name + ' before preparing metadata', t => {
+  const { root } = fixture(t);
+  writeFileSync(join(root, 'be/AppReleases/releases.json'), JSON.stringify([{ releaseId: 'x', version: '1.14.9' }, row]));
+  assert.throws(() => preparePackage(root, revision), expected);
+  for (const file of ['deployment-manifest.json', 'SHA256SUMS', 'deployment-files.nul']) {
+    assert.throws(() => readFileSync(join(root, file)), { code: 'ENOENT' });
+  }
+});
+
+test('REL-02 checks numeric version succession without rewriting catalog order or case-sensitive identities', t => {
+  const { root } = fixture(t);
+  const catalog = JSON.stringify([
+    { releaseId: 'X', version: ' 1.14.1000 ' },
+    { releaseId: 'x', version: '1.14.999' },
+    { releaseId: 'major', version: '2.0.0' },
+    { ReleaseId: 'minor', Version: '1.15.0' },
+  ]);
+  writeFileSync(join(root, 'be/AppReleases/releases.json'), catalog);
+  const { files } = preparePackage(root, revision);
+  assert.equal(files.find(file => file.path === 'be/AppReleases/releases.json').sha256, sha256(Buffer.from(catalog)));
 });
 
 test('rejects unexpected links without following a junction into another directory', t => {

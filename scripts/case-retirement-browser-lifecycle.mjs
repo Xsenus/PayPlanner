@@ -18,6 +18,25 @@ export function createSessionActivityCheck(page, api) {
     && !request.postDataBuffer()?.length;
 }
 
+// Chromium can hand a fetch directly to blob() and leave DevTools with an
+// empty POST body. Tee just this response before the app reads it. Cancel only
+// the unused branch, without waiting for the app to finish the original one.
+export function observeInvoicePrintPdf(printUrl) {
+  const fetch = window.fetch.bind(window);
+  window.fetch = (...args) => {
+    const pending = fetch(...args);
+    if ((args[1]?.method ?? args[0]?.method) !== 'POST') return pending;
+    const url = args[0]?.url ?? String(args[0]);
+    if (!url.startsWith(printUrl + '?') || new URL(url).searchParams.get('format') !== 'pdf') return pending;
+    return pending.then(response => {
+      if (response.status === 200 && response.url === url && response.body) {
+        void response.clone().body.cancel();
+      }
+      return response;
+    });
+  };
+}
+
 // Serialized into the isolated CLI session. Chrome exposes its built-in PDF
 // viewer to context-wide routing. These packaged files have no network origin.
 export function isNativePdfViewerAsset(request, printing) {

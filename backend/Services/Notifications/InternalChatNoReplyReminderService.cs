@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
+using PayPlanner.Api.Extensions;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services.Notifications;
@@ -42,32 +43,32 @@ public sealed class InternalChatNoReplyReminderService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<PaymentContext>();
         var notifications = scope.ServiceProvider.GetRequiredService<INotificationService>();
         var now = DateTime.UtcNow;
+        // Pause personal reminders while hidden, before taking a batch, so a restore can resume them.
+        var hidden = InternalChatAccess.ActiveAuthorizedMembers(db)
+            .Where(member => member.HistoryHiddenThroughMessageId > 0 && member.User.IsActive && !member.Thread.IsArchived);
         var due = await db.InternalChatMessages
             .Where(message => message.NextNoReplyReminderAt != null
                 && message.NextNoReplyReminderAt <= now
                 && message.DeletedAt == null
-                && message.Kind == InternalChatMessageKinds.User)
+                && message.Kind == InternalChatMessageKinds.User
+                && !hidden.Any(member => member.ThreadId == message.ThreadId && member.UserId == message.AuthorUserId
+                    && message.Id <= member.HistoryHiddenThroughMessageId))
             .OrderBy(message => message.NextNoReplyReminderAt)
             .ThenBy(message => message.Id)
             .Take(100)
+            .AsTracking()
             .ToListAsync(ct);
         if (due.Count == 0) return 0;
 
         var messageIds = due.Select(message => message.Id).ToArray();
         var threadIds = due.Select(message => message.ThreadId).Distinct().ToArray();
-        var answeredIds = (await db.InternalChatMessages.AsNoTracking()
-            .Where(reply => reply.ReplyToMessageId.HasValue && messageIds.Contains(reply.ReplyToMessageId.Value)
-                && reply.DeletedAt == null && reply.AuthorUserId != reply.ReplyToMessage!.AuthorUserId)
+        var answeredIds = (await db.InternalChatMessages.AsNoTracking().DirectRepliesFromOthers()
+            .Where(reply => messageIds.Contains(reply.ReplyToMessageId!.Value))
             .Select(reply => reply.ReplyToMessageId!.Value)
             .Distinct()
             .ToListAsync(ct)).ToHashSet();
-        var authorizedMembers = (await db.InternalChatMembers.AsNoTracking()
-            .Where(item => threadIds.Contains(item.ThreadId) && item.IsActive && item.User.IsActive
-                && !item.Thread.IsArchived
-                && (item.Thread.Kind != InternalChatThreadKinds.Task || item.Role == "guest"
-                    || item.Thread.TaskJournalItem!.AuthorUserId == item.UserId
-                    || item.Thread.TaskJournalItem.AssigneeUserId == item.UserId
-                    || item.Thread.TaskJournalItem.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId == item.UserId)))
+        var authorizedMembers = (await InternalChatAccess.ActiveAuthorizedMembers(db)
+            .Where(item => threadIds.Contains(item.ThreadId) && item.User.IsActive && !item.Thread.IsArchived)
             .Select(item => new { item.ThreadId, item.UserId })
             .ToListAsync(ct)).Select(item => (item.ThreadId, item.UserId)).ToHashSet();
         var threads = await db.InternalChatThreads.AsNoTracking()

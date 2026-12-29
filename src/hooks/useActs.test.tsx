@@ -60,6 +60,29 @@ describe('useActs', () => {
     getActsSummaryMock.mockReset();
   });
 
+  it('DOC-10 updates both queries when only clientIds change and keeps paging out of the summary', async () => {
+    getActsMock.mockReturnValue(new Promise(() => undefined));
+    getActsSummaryMock.mockReturnValue(new Promise(() => undefined));
+    const { rerender } = renderHook(
+      ({ clientIds, page }) => useActs({ clientIds, page, pageSize: 25, search: 'договор', sortBy: 'amount' }),
+      { initialProps: { clientIds: '4,8', page: 1 } },
+    );
+    await waitFor(() => expect(getActsSummaryMock).toHaveBeenCalledTimes(1));
+    rerender({ clientIds: '8,9', page: 1 });
+    await waitFor(() => expect(getActsSummaryMock).toHaveBeenCalledTimes(2));
+    for (const mock of [getActsMock, getActsSummaryMock]) {
+      expect(mock.mock.calls[0][0]).toMatchObject({ clientIds: '4,8', search: 'договор' });
+      expect(mock.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(mock.mock.calls[1][0]).toMatchObject({ clientIds: '8,9', search: 'договор' });
+    }
+    rerender({ clientIds: '8,9', page: 2 });
+    await waitFor(() => expect(getActsMock).toHaveBeenCalledTimes(3));
+    expect(getActsMock.mock.calls[2][0]).toMatchObject({ clientIds: '8,9', page: 2, pageSize: 25, sortBy: 'amount' });
+    expect(getActsSummaryMock).toHaveBeenCalledTimes(2);
+    expect(getActsSummaryMock.mock.calls[1][0]).not.toHaveProperty('page');
+    expect(getActsSummaryMock.mock.calls[1][0]).not.toHaveProperty('sortBy');
+  });
+
   it('aborts obsolete list and summary requests and keeps the latest responses', async () => {
     const oldList = deferred<ActsResponse>();
     const newList = deferred<ActsResponse>();

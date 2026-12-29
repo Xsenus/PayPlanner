@@ -146,9 +146,9 @@ public sealed class YandexCalendarController : ControllerBase
             Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling((ex.AvailableAt - DateTime.UtcNow).TotalSeconds)).ToString();
             return Problem(title: "YandexCalendarManualSyncCooldown", detail: ex.Message, statusCode: 429);
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Problem(title: "YandexCalendarSyncFailed", detail: ex.Message, statusCode: 400);
+            return Problem(title: "YandexCalendarSyncFailed", detail: CalendarPersonalDiagnostics.ConnectionFailure, statusCode: 400);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -204,9 +204,9 @@ public sealed class YandexCalendarController : ControllerBase
         {
             return Ok(await _yandexCalendarSyncService.DisconnectAsync(userId.Value, Request, ct));
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Problem(title: "YandexCalendarDisconnectFailed", detail: ex.Message, statusCode: 409);
+            return Problem(title: "YandexCalendarDisconnectFailed", detail: CalendarPersonalDiagnostics.DisconnectFailure, statusCode: 409);
         }
         catch (UnauthorizedAccessException ex)
         {

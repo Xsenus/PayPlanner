@@ -202,6 +202,7 @@ public partial class NotificationInboxController : ControllerBase
 
         var items = await query
             .Where(item => !item.IsRead)
+            .AsTracking()
             .ToListAsync(ct);
 
         foreach (var item in items)
@@ -420,7 +421,7 @@ public partial class NotificationInboxController : ControllerBase
         var preferences = await LoadNotificationPreferencesAsync(userId.Value, ct);
         query = ApplyDisabledTypeFilter(query, preferences.DisabledTypes);
         query = WhereNotificationTargetVisible(query, _context, visibility);
-        var item = await query.FirstOrDefaultAsync(ct);
+        var item = await query.AsTracking().FirstOrDefaultAsync(ct);
         return item is null ? null : new OwnedNotification(item, preferences);
     }
 
@@ -483,7 +484,7 @@ public partial class NotificationInboxController : ControllerBase
 
         query = ApplyDisabledTypeFilter(query, preferences.DisabledTypes);
         query = WhereNotificationTargetVisible(query, _context, visibility);
-        return await query.ToListAsync(ct);
+        return await query.AsTracking().ToListAsync(ct);
     }
 
     private async Task<NotificationTargetVisibility> ResolveNotificationTargetVisibilityAsync(CancellationToken ct)
@@ -853,6 +854,40 @@ public partial class NotificationInboxController : ControllerBase
         // Postal updates are for current responsible users, including when they can see all cases.
         // Require an explicit grant here too: the general visibility fallback for an empty role is Own.
         var userId = visibility.UserId;
+        var broadAccess = visibility.SeesAllTargets;
+        var recipientSuffix = FormattableString.Invariant($":{userId}:");
+        var readableChats = InternalChatAccess.ActiveAuthorizedMembers(context)
+            .Where(member => member.UserId == userId)
+            .Select(member => new
+            {
+                member.ThreadId,
+                Cutoff = member.HistoryHiddenThroughMessageId ?? 0,
+                Standalone = member.User.IsActive && member.User.IsApproved && !member.Thread.TaskJournalItemId.HasValue
+                    && (member.Thread.Kind == InternalChatThreadKinds.Direct || member.Thread.Kind == InternalChatThreadKinds.Channel)
+            });
+        var sources = context.InternalChatMessages.Where(source => source.DeletedAt == null)
+            .Select(source => new
+            {
+                source.Id, source.ThreadId, source.AuthorUserId,
+                EventPrefix = "chat:" + source.Id.ToString() + recipientSuffix,
+                ReminderPrefix = "chat:" + source.Id.ToString() + ":no-reply:"
+            });
+        // A positive cutoff requires a live source. Standalone chat messages for scoped readers
+        // also need a verified source because they do not carry a separately visible task.
+        query = query.Where(item => item.ObjectType != "internalChat"
+            || item.RecipientUserId == userId && item.ObjectId.HasValue && readableChats.Any(member =>
+                member.ThreadId == item.ObjectId.Value
+                && (broadAccess || item.TaskJournalItemId.HasValue || member.Standalone && !item.ObserverTaskId.HasValue)
+                && (member.Cutoff == 0 && (broadAccess || item.TaskJournalItemId.HasValue)
+                    || sources.Any(source => source.ThreadId == member.ThreadId && source.Id > member.Cutoff
+                        && ((item.Type == UserNotificationTypes.ChatNoReplyReminder && source.AuthorUserId == userId
+                                && item.EventKey.StartsWith(source.ReminderPrefix)
+                                && Regex.IsMatch(item.EventKey, "^chat:[0-9]+:no-reply:[0-9]{12}$"))
+                            || (item.Type == UserNotificationTypes.ChatTaskCreated && item.TaskJournalItemId.HasValue
+                                && item.EventKey == source.EventPrefix + "task-created")
+                            || ((item.Type == UserNotificationTypes.ChatMessage || item.Type == UserNotificationTypes.ChatMention
+                                    || item.Type == UserNotificationTypes.ChatReply)
+                                && item.EventKey == source.EventPrefix + item.Type))))));
         var postalReaders = context.Users.Where(user => user.Id == userId && user.IsActive && user.IsApproved
             && user.Role != null && (user.Role.Name == "admin" || user.Role.Permissions.Any(permission =>
                 permission.Section == RolePermissionCatalog.Cases && permission.CanView)));
@@ -875,6 +910,16 @@ public partial class NotificationInboxController : ControllerBase
 
         if (visibility.SeesAllTargets)
         {
+            // The general inbox sections do not include Requests.
+            if (visibility.Tasks?.IsAdmin != true)
+            {
+                var readers = context.SalesRequestReaders().Where(reader => reader.UserId == userId);
+                var hiddenTaskIds = context.TaskJournalItems.IgnoreQueryFilters()
+                    .Where(task => task.SalesRequestId.HasValue && !readers.Any(reader => reader.RequestId == task.SalesRequestId))
+                    .Select(task => task.Id);
+                query = query.Where(item => (!item.TaskJournalItemId.HasValue || !hiddenTaskIds.Contains(item.TaskJournalItemId.Value))
+                    && (item.ObjectType != "task" || !item.ObjectId.HasValue || !hiddenTaskIds.Contains(item.ObjectId.Value)));
+            }
             return query.Where(item =>
                 item.ObjectType != "note"
                 || (item.ObjectId.HasValue && visibleNoteIds.Contains(item.ObjectId.Value)));
@@ -896,8 +941,8 @@ public partial class NotificationInboxController : ControllerBase
         {
             return query.Where(item =>
                 !item.TaskJournalItemId.HasValue
-                && !item.ObjectId.HasValue
-                && (item.ObjectType == string.Empty || item.ObjectType == "system"));
+                && (item.ObjectType == "internalChat"
+                    || !item.ObjectId.HasValue && (item.ObjectType == string.Empty || item.ObjectType == "system")));
         }
 
         var visibleTaskIds = context.TaskJournalItems
@@ -927,6 +972,7 @@ public partial class NotificationInboxController : ControllerBase
             (!item.TaskJournalItemId.HasValue
                 && !item.ObjectId.HasValue
                 && (item.ObjectType == string.Empty || item.ObjectType == "system"))
+            || (item.ObjectType == "internalChat" && !item.TaskJournalItemId.HasValue)
             || (item.TaskJournalItemId.HasValue
                 && visibleTaskIds.Contains(item.TaskJournalItemId.Value))
             || (!item.TaskJournalItemId.HasValue

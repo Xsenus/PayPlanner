@@ -6,6 +6,7 @@ export const TASK_REMINDER_DEFAULT_OPTIONS: Array<{ value: TaskJournalReminder; 
   { value: 'before7d', label: 'За 7 дней' },
   { value: 'before3d', label: 'За 3 дня' },
   { value: 'before1d', label: 'За день' },
+  { value: 'before12h', label: 'За 12 часов' },
   { value: 'before1h', label: 'За час' },
   { value: 'before15m', label: 'За 15 минут' },
   { value: 'atDue', label: 'В срок' },

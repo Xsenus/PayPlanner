@@ -9,6 +9,46 @@ namespace PayPlanner.Api.Controllers.V2;
 
 public partial class CasesV2Controller
 {
+    private sealed record CourtEventSource(int CaseId, string Instance, int? CourtId, string? Name,
+        string? Number, string? Room, string? Url);
+
+    private async Task<ILookup<int, CourtEventSource>> LoadCourtEventSourcesAsync(int[] caseIds, CancellationToken ct)
+    {
+        if (caseIds.Length == 0) return Enumerable.Empty<CourtEventSource>().ToLookup(row => row.CaseId);
+        var rows = await _db.ClientCaseCourtInstances.AsNoTracking()
+            .Where(row => caseIds.Contains(row.ClientCaseId))
+            .Select(row => new CourtEventSource(row.ClientCaseId, row.Instance, row.CourtId,
+                row.CourtName, row.CourtCaseNumber, row.Courtroom, row.CourtUrl))
+            .ToListAsync(ct);
+        return rows.ToLookup(row => row.CaseId);
+    }
+
+    private static (string? Name, string? Number, string? Room) ResolveCourtEventFields(
+        ClientCase clientCase, IEnumerable<CourtEventSource> sources, string instance, int? courtId)
+    {
+        CourtEventSource? selected = null;
+        var caseUrl = NormalizeOptional(clientCase.CourtUrl);
+        var matchingUrls = 0;
+        var legacyFirst = instance == "first";
+        foreach (var source in sources)
+        {
+            legacyFirst = false;
+            if (caseUrl is not null && NormalizeOptional(source.Url) == caseUrl) matchingUrls++;
+            if (NormalizeCourtInstance(source.Instance) != instance) continue;
+            if (selected is not null) return default;
+            selected = source;
+        }
+        if (courtId.HasValue && selected?.CourtId != courtId) return default;
+
+        // A case can be linked directly to an appeal or share an old URL
+        // across two instances. Only a unique matching link identifies it.
+        var inherit = legacyFirst || (matchingUrls == 1 && selected is not null && NormalizeOptional(selected.Url) == caseUrl);
+        return (
+            NormalizeOptional(selected?.Name) ?? (inherit ? NormalizeOptional(clientCase.CourtName) : null),
+            NormalizeOptional(selected?.Number) ?? (inherit ? NormalizeOptional(clientCase.CourtCaseNumber) : null),
+            NormalizeOptional(selected?.Room) ?? (inherit ? NormalizeOptional(clientCase.Courtroom) : null));
+    }
+
     private Task<IActionResult> WithCurrentCourtWriteAsync(int id, Func<ClientCase, Task<IActionResult>> write, CancellationToken ct)
         => CaseEditTransaction.RunRelatedAsync(_db, User, id, async (clientCase, _) =>
         {

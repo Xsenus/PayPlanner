@@ -386,6 +386,74 @@ public partial class CasesV2ControllerTests
         Assert.Empty(await db.Payments.ToArrayAsync());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaseJournal_ExactProceedingNumberFiltersBeforeCountingAndPaging(bool legacy)
+    {
+        await using var db = await CreateContextAsync();
+        var (owner, id) = await JournalCaseAsync(db);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, canEdit: false);
+        var controller = CreateController(db, owner);
+        const string number = "123/26/54001-ИП";
+        const string pasted = "№ 123 / 26 / 54001–ип";
+        var longer = SavedRevision(await controller.SaveCaseJournal(id, "enforcement",
+            EnforcementCommand() with { ProceedingNumber = "9123/26/54001-ИП" }));
+        var mention = SavedRevision(await controller.SaveCaseJournal(id, "enforcement",
+            EnforcementCommand() with { ProceedingNumber = "456/26/54001-ИП", Note = $"Смежное производство {number}" }));
+        foreach (var term in new[] { number, pasted })
+        {
+            var none = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: term));
+            Assert.Equal(0, none.Total);
+            Assert.Empty(none.Items);
+        }
+
+        var command = EnforcementCommand() with { ProceedingNumber = pasted };
+        var opened = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", command));
+        if (legacy)
+        {
+            var entry = await db.CaseJournalEntries.SingleAsync(row => row.Id == opened.EntryId);
+            entry.NumberKey = "№123/26/54001–ИП";
+            await db.SaveChangesAsync();
+        }
+        var partial = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", command with
+        {
+            OperationId = Guid.NewGuid(), EntryId = opened.EntryId, ExpectedVersion = 1,
+            Status = "partial", Action = "Частичное исполнение", Balance = 950.70m,
+        }));
+        var closed = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", command with
+        {
+            OperationId = Guid.NewGuid(), EntryId = opened.EntryId, ExpectedVersion = 2,
+            Status = "terminated", Action = "Прекращение", Balance = 125.40m,
+        }));
+
+        Assert.Equal(closed, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number)).Items));
+        var page = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: pasted, pageSize: 2, allEvents: true));
+        Assert.Equal(3, page.Total);
+        Assert.Equal(new[] { closed, partial }, page.Items);
+        var next = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number, page: 2, pageSize: 2, allEvents: true));
+        Assert.Equal(3, next.Total);
+        Assert.Equal(opened, Assert.Single(next.Items));
+        var ascending = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "123/26/54001‑ИП", order: "asc", allEvents: true));
+        Assert.Equal(new decimal?[] { 2500.15m, 950.70m, 125.40m }, ascending.Items.Select(row => row.Balance));
+        var byStatus = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number, status: "partial", allEvents: true));
+        Assert.Equal(partial, Assert.Single(byStatus.Items));
+        Assert.Empty(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number, status: "partial")).Items);
+
+        var fragment = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "123 / 26 / 54001"));
+        Assert.Equal(new[] { closed, longer }, fragment.Items);
+        Assert.Equal(mention, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: "смежное")).Items));
+        var letter = SavedRevision(await controller.SaveCaseJournal(id, "postal", PostalCommand() with { Subject = number }));
+        Assert.Equal(letter, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "postal", search: number)).Items));
+
+        // Simulate a historical snapshot without its own number, despite the entry's present key.
+        var incomplete = await db.CaseJournalRevisions.SingleAsync(row => row.Id == opened.Id);
+        incomplete.ProceedingNumber = null;
+        await db.SaveChangesAsync();
+        var history = ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number, entryId: opened.EntryId));
+        Assert.Equal(new[] { closed, partial }, history.Items);
+    }
+
     [Fact]
     public async Task CaseJournal_FinancialAccessAndSeveralProceedingsDoNotPostPayments()
     {

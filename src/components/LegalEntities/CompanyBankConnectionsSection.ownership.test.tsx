@@ -22,6 +22,79 @@ describe('bank connection owner', () => {
   });
   afterEach(() => session.restore());
 
+  it.each(['journal', 'settings', 'accounts', 'statements', 'list'] as const)(
+    'BANK-08 clears the account list, statement result and logs after denial from %s', async action => {
+      vi.mocked(apiService.syncBankConnectionStatements).mockResolvedValueOnce({
+        status: 'Success', succeeded: 1, total: 1, accounts: [{ accountId: 50, inserted: 1, updated: 0, batchId: 12 }],
+      });
+      const view = render(<CompanyBankConnectionsSection {...props} />);
+      const statements = await screen.findByRole('button', { name: 'Загрузить выписки по всем счетам' });
+      fireEvent.click(statements);
+      await screen.findByTestId('bank-statement-run');
+      const journal = screen.getByRole('button', { name: 'Журнал' });
+      await waitFor(() => expect(journal).toHaveProperty('disabled', false));
+      fireEvent.click(journal);
+      await screen.findByTestId('bank-sync-log');
+      const account = screen.getByLabelText('Скрыть счёт 40702810200000000005');
+      await waitFor(() => expect(account).toHaveProperty('disabled', false));
+      const denied = Object.assign(new Error('Private bank details'), { status: 403 });
+      if (action === 'journal') {
+        vi.mocked(apiService.getBankSyncLogs).mockRejectedValueOnce(new Error('HTTP 401 Unauthorized'));
+        fireEvent.click(journal);
+      } else if (action === 'settings') {
+        vi.mocked(apiService.updateBankAccountSettings).mockRejectedValueOnce(denied);
+        fireEvent.click(account);
+      } else if (action === 'accounts') {
+        vi.mocked(apiService.syncBankConnectionAccounts).mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить счета' }));
+      } else if (action === 'statements') {
+        vi.mocked(apiService.syncBankConnectionStatements).mockRejectedValueOnce(denied);
+        fireEvent.click(statements);
+      } else {
+        vi.mocked(apiService.getBankConnections).mockRejectedValueOnce(denied);
+        fireEvent.click(screen.getByRole('button', { name: 'Перезагрузить данные подключений' }));
+      }
+      expect((await screen.findByRole('alert')).textContent).toContain('Доступ к банковским подключениям отозван');
+      expect(screen.queryByText(/40702810200000000005|Private bank details/)).toBeNull();
+      expect(screen.queryByTestId('bank-statement-run')).toBeNull();
+      expect(screen.queryByTestId('bank-sync-log')).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(toast.error).not.toHaveBeenCalled();
+      fireEvent.click(account);
+      expect(apiService.updateBankAccountSettings).toHaveBeenCalledTimes(action === 'settings' ? 1 : 0);
+      view.rerender(<CompanyBankConnectionsSection {...props} ownerScope="new-permissions" />);
+      await screen.findByText('40702810200000000005');
+      expect(screen.queryByTestId('bank-statement-run')).toBeNull();
+      expect(screen.queryByTestId('bank-sync-log')).toBeNull();
+    });
+
+  it('BANK-08 leaves the journal retry available after a technical error', async () => {
+    vi.mocked(apiService.getBankSyncLogs).mockRejectedValueOnce(Object.assign(new Error('HTTP 500 Server Error'), { status: 500 }));
+    render(<CompanyBankConnectionsSection {...props} />);
+    const journal = await screen.findByRole('button', { name: 'Журнал' });
+    fireEvent.click(journal);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+    expect(screen.getByText('40702810200000000005')).toBeTruthy();
+    fireEvent.click(journal);
+    await screen.findByTestId('bank-sync-log');
+    expect(apiService.getBankSyncLogs).toHaveBeenCalledTimes(2);
+    expect(apiService.getBankConnections).toHaveBeenCalledOnce();
+  });
+
+  it('BANK-08 does not carry a late denial from an old company into the new list', async () => {
+    const pending = deferred<BankSyncLogPage>();
+    vi.mocked(apiService.getBankSyncLogs).mockReturnValueOnce(pending.promise);
+    const view = render(<CompanyBankConnectionsSection {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Журнал' }));
+    view.rerender(<CompanyBankConnectionsSection {...props} companyId={6} />);
+    await screen.findByText('40702810200000000006');
+    await act(async () => pending.reject(new Error('HTTP 403 Forbidden')));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('40702810200000000006')).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('bank owner: readonly default permits journal but denies settings, synchronisation and statements', async () => {
     render(<CompanyBankConnectionsSection companyId={5} />); await screen.findByTestId('company-bank-connections');
     for (const input of screen.getAllByRole('checkbox')) { expect(input).toHaveProperty('disabled', true); fireEvent.click(input); }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'vitest';
-import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, createSessionActivityCheck, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, createSessionActivityCheck, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, observeInvoicePrintPdf, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
 
 describe('case browser session activity', () => {
   const api = 'http://127.0.0.1:5148';
@@ -54,6 +54,42 @@ describe('case browser session activity', () => {
 });
 
 describe('native invoice print viewer', () => {
+  it('tees only the invoice PDF POST once, leaving the original response and bytes for blob()', async () => {
+    const endpoint = 'http://127.0.0.1:5148/api/invoices/7/print';
+    const pdf = endpoint + '?includeLogo=true&format=pdf';
+    for (const [url, method, status, observed] of [
+      [pdf, 'POST', 200, true], [pdf, 'GET', 200, false], [pdf, 'POST', 503, false],
+      [pdf.replace('5148', '5149'), 'POST', 200, false], [pdf.replace('/7/', '/8/'), 'POST', 200, false],
+      [endpoint + '?format=html', 'POST', 200, false], [endpoint + '-other?format=pdf', 'POST', 200, false],
+    ]) {
+      const bytes = Uint8Array.of(37, 80, 68, 70, 45, 0, 255);
+      const response = new Response(bytes, { status });
+      Object.defineProperty(response, 'url', { value: url });
+      const copies = [];
+      response.clone = () => {
+        const copy = Response.prototype.clone.call(response);
+        copies.push(copy);
+        return copy;
+      };
+      const init = { method, cache: 'no-store' };
+      let requests = 0;
+      const window = { async fetch(input, options) {
+        requests++;
+        assert.equal(input, url);
+        assert.equal(options, init);
+        return response;
+      } };
+      runInNewContext(`(${observeInvoicePrintPdf})`, { window, URL })(endpoint);
+      const received = await window.fetch(url, init);
+      assert.equal(requests, 1);
+      assert.equal(received, response);
+      assert.equal(copies.length, observed ? 1 : 0);
+      if (observed) assert.equal(copies[0].bodyUsed, true);
+      assert.equal(received.bodyUsed, false);
+      assert.deepEqual(new Uint8Array(await (await received.blob()).arrayBuffer()), bytes);
+    }
+  });
+
   it('only allows packaged viewer assets while printing', () => {
     const resource = (url, type = 'stylesheet', method = 'GET') =>
       ({ url: () => url, resourceType: () => type, method: () => method });

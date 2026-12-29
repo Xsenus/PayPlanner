@@ -1,4 +1,4 @@
-import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, dialogMock, toastMock, authState, permissionsState, todayAt, createTask, renderJournal, openFirstTaskForEdit } from './TaskJournal.test-support';
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { TaskJournal } from './TaskJournal';
@@ -311,6 +311,136 @@ describe('TaskJournal', () => {
       priority: 'urgent',
     });
     expect(toastMock.success).toHaveBeenCalledWith(expect.stringContaining('Обновлено задач: 1'), 'Журнал задач');
+  });
+
+  describe('ordinary bulk edits', () => {
+    const dueAt = '2031-05-25T14:20';
+    const assignees = [
+      { id: 7, name: 'Администратор', email: 'admin@example.com' },
+      { id: 9, name: 'Юрист отдела', email: 'lawyer@example.com' },
+    ];
+    const row = (id: number) => screen.getByLabelText(`Выбрать задачу Группа ${id}`);
+    const all = () => screen.getByLabelText('Выбрать все задачи на странице');
+    const action = (name: string) => within(screen.getByTestId('task-bulk-actions')).getByRole('button', { name });
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    const fillChanges = () => {
+      change('Массово назначить исполнителя', '9');
+      change('Массово изменить статус', 'inProgress');
+      change('Массово изменить приоритет', 'urgent');
+      change('Массово изменить срок', dueAt);
+    };
+    const renderGroup = async () => {
+      const tasks = [
+        createTask({ id: 101, title: 'Группа 101', dueAt: todayAt(10) }),
+        createTask({ id: 102, title: 'Группа 102', dueAt: todayAt(13), priority: 'high' }),
+        createTask({ id: 103, title: 'Группа 103', dueAt: todayAt(17) }),
+      ];
+      await renderJournal(tasks, { waitForTitle: tasks[0].title, assignees });
+      return tasks;
+    };
+
+    it.each(['last row', 'clear button', 'header', 'filter'])('TSK-10 drops all unsent fields after clearing via %s', async how => {
+      await renderGroup();
+      fireEvent.click(how === 'header' ? all() : row(101));
+      fillChanges();
+      if (how === 'filter') {
+        fireEvent.change(screen.getByTestId('task-priority-filter'), { target: { value: 'high' } });
+        await waitFor(() => expect(screen.queryByLabelText('Выбрать задачу Группа 101')).toBeNull());
+        await screen.findByText('Группа 102');
+      } else if (how === 'clear button') fireEvent.click(action('Снять выбор'));
+      else fireEvent.click(how === 'header' ? all() : row(101));
+      expect(screen.queryByTestId('task-bulk-actions')).toBeNull();
+      fireEvent.click(row(102));
+      expect(screen.getByLabelText('Массово изменить приоритет')).toHaveProperty('value', '');
+      change('Массово изменить приоритет', 'low');
+      fireEvent.click(action('Применить'));
+      await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+        ids: [102], priority: 'low',
+      }));
+    });
+
+    it('TSK-10 starts the last page of 51 tasks without the changes drafted for the first page', async () => {
+      const tasks = Array.from({ length: 51 }, (_, index) => createTask({ id: index + 1, title: `Группа ${index + 1}` }));
+      await renderJournal(tasks, { waitForTitle: tasks[0].title, assignees });
+      fireEvent.click(all());
+      fireEvent.click(row(5));
+      expect(all()).toHaveProperty('indeterminate', true);
+      fillChanges();
+      for (const firstId of [26, 51]) {
+        fireEvent.click(screen.getByTestId('pagination-next'));
+        await screen.findByText(`Группа ${firstId}`);
+        expect(screen.queryByTestId('task-bulk-actions')).toBeNull();
+        expect(all()).toHaveProperty('checked', false);
+      }
+      fireEvent.click(all());
+      change('Массово изменить срок', dueAt);
+      fireEvent.click(action('Применить'));
+      await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+        ids: [51], dueAt: new Date(dueAt).toISOString(), expectedDueAtById: { '51': tasks[50].dueAt },
+      }));
+    });
+
+    it('TSK-10 keeps the unfinished edit for a partial selection and retries only that group after an error', async () => {
+      const tasks = await renderGroup();
+      fireEvent.click(all());
+      fillChanges();
+      fireEvent.click(row(102));
+      expect(all()).toHaveProperty('indeterminate', true);
+      const payload = {
+        ids: [101, 103], assigneeUserId: 9, priority: 'urgent', status: 'inProgress',
+        dueAt: new Date(dueAt).toISOString(), expectedDueAtById: { '101': tasks[0].dueAt, '103': tasks[2].dueAt },
+      };
+      apiMock.bulkUpdateTaskJournalItems.mockRejectedValueOnce(new Error('HTTP 409 - Задачи изменились'))
+        .mockResolvedValueOnce({ requested: 2, updated: 2, skipped: 0 });
+      fireEvent.click(action('Применить'));
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('Задачи изменились', 'Журнал задач'));
+      expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith(payload);
+      expect(row(101)).toHaveProperty('checked', true);
+      expect(row(102)).toHaveProperty('checked', false);
+      expect(row(103)).toHaveProperty('checked', true);
+      fireEvent.click(action('Применить'));
+      await waitFor(() => expect(screen.queryByTestId('task-bulk-actions')).toBeNull());
+      expect(apiMock.bulkUpdateTaskJournalItems.mock.calls).toEqual([[payload], [payload]]);
+    });
+
+    it.each(['update', 'delete'])('TSK-10 ignores the late %s result for a previous selection', async kind => {
+      await renderGroup();
+      let finish!: (value: { requested: number; updated: number; skipped: number }) => void;
+      const mutation = kind === 'update' ? apiMock.bulkUpdateTaskJournalItems : apiMock.bulkDeleteTaskJournalItems;
+      mutation.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      fireEvent.click(row(101));
+      if (kind === 'update') change('Массово изменить приоритет', 'urgent');
+      fireEvent.click(action(kind === 'update' ? 'Применить' : 'Удалить выбранные'));
+      await waitFor(() => expect(mutation).toHaveBeenCalledExactlyOnceWith(
+        kind === 'update' ? { ids: [101], priority: 'urgent' } : [101],
+      ));
+      fireEvent.change(screen.getByTestId('task-priority-filter'), { target: { value: 'high' } });
+      await waitFor(() => expect(screen.queryByLabelText('Выбрать задачу Группа 101')).toBeNull());
+      await screen.findByText('Группа 102');
+      fireEvent.click(row(102));
+      change('Массово изменить приоритет', 'low');
+      await act(async () => finish({ requested: 1, updated: 1, skipped: 0 }));
+      expect(row(102)).toHaveProperty('checked', true);
+      expect(screen.getByLabelText('Массово изменить приоритет')).toHaveProperty('value', 'low');
+      fireEvent.click(action('Применить'));
+      await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenLastCalledWith({ ids: [102], priority: 'low' }));
+    });
+
+    it('TSK-10 cancels deletion if the selection changes while confirmation is open', async () => {
+      await renderGroup();
+      let confirm!: (accepted: boolean) => void;
+      dialogMock.confirm.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+      fireEvent.click(row(101));
+      fireEvent.click(action('Удалить выбранные'));
+      expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Удалить выбранные задачи?' }));
+      fireEvent.click(row(102));
+      fireEvent.click(row(101));
+      await act(async () => confirm(true));
+      expect(apiMock.bulkDeleteTaskJournalItems).not.toHaveBeenCalled();
+      expect(row(102)).toHaveProperty('checked', true);
+      fireEvent.click(action('Удалить выбранные'));
+      await waitFor(() => expect(apiMock.bulkDeleteTaskJournalItems).toHaveBeenCalledExactlyOnceWith([102]));
+    });
   });
 
   it('shows partial page selection in the header and selects only the displayed tasks', async () => {

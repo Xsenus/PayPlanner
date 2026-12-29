@@ -1,14 +1,21 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
+import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SalesRequestsPage } from './SalesRequestsPage';
 import { apiService } from '../../services/api';
 import type { SalesRequestItem, SalesRequestStatusItem } from '../../types';
 import { formatLocalYMD } from '../../utils/dateUtils';
+import { documentCopyTestSession } from '../../test/documentCopySession';
 
 const confirm = vi.fn().mockResolvedValue(true);
 const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+
+vi.mock('../../hooks/useUserTimeZone', () => ({
+  useUserTimeZone: vi.fn(),
+}));
 
 vi.mock('../../hooks/useToast', () => ({
   useToast: () => toast,
@@ -41,13 +48,6 @@ vi.mock('../../services/api', () => ({
   },
 }));
 
-vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'Europe/Samara' }));
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((finish) => { resolve = finish; });
-  return { promise, resolve };
-}
 
 const statuses: SalesRequestStatusItem[] = [
   { id: 1, key: 'new', title: 'Новая', sortOrder: 1, finalKind: 'None', rules: [] },
@@ -75,14 +75,144 @@ const request = (overrides: Partial<SalesRequestItem> = {}): SalesRequestItem =>
 
 const detail = (item = request()) => ({ request: item, tasks: [], events: [] });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { resolve, reject, promise };
+}
+
 describe('SalesRequestsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(useUserTimeZone).mockReturnValue('Europe/Samara');
+    vi.mocked(apiService.searchSalesRequestClients).mockReset();
+    vi.mocked(apiService.getSalesRequestClientCases).mockReset();
+    vi.mocked(apiService.createSalesRequest).mockReset();
     confirm.mockResolvedValue(true);
     vi.mocked(apiService.getSalesRequestStatuses).mockResolvedValue(statuses);
     vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValue([{ id: 1, name: 'Аня', email: 'a@x' }]);
     vi.mocked(apiService.getSalesRequests).mockResolvedValue({ total: 1, page: 1, pageSize: 50, items: [request()] });
     vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail());
+  });
+
+  describe('REQ-01 request access', () => {
+    const props = { currentUserId: 1, allowCreate: true, allowEdit: true, allowAnalytics: true };
+    const report = { total: 7, succeeded: 2, failed: 1, inProgress: 4, conversionPercent: 29,
+      wonAmount: 55000, lostAmount: 100, bySource: [], lossByStage: [] };
+
+    it('opens the deep link after the StrictMode remount', async () => {
+      render(<StrictMode><SalesRequestsPage {...props} initialRequestId={7} /></StrictMode>);
+      expect(await screen.findByTestId('sales-request-detail')).toBeTruthy();
+    });
+
+    it('removes the entire workspace when the server denies the list and retries with clean state', async () => {
+      render(<SalesRequestsPage {...props} initialRequestId={7} />);
+      await screen.findByTestId('sales-request-detail');
+      await userEvent.click(screen.getByText('Новая заявка'));
+      fireEvent.change(screen.getByLabelText('Суть запроса'), { target: { value: 'Черновик до запрета' } });
+      vi.mocked(apiService.getSalesRequests).mockRejectedValueOnce(new Error('HTTP 403'));
+      fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: 'Поиск до запрета' } });
+      const retry = await screen.findByRole('button', { name: 'Повторить проверку доступа' });
+      expect(screen.queryByTestId('sales-request-detail')).toBeNull();
+      expect(screen.queryByLabelText('Суть запроса')).toBeNull();
+      expect(screen.queryByText('Иванов Иван')).toBeNull();
+      await userEvent.click(retry);
+      await screen.findByTestId('sales-request-detail');
+      expect(screen.queryByDisplayValue('Черновик до запрета')).toBeNull();
+      expect(screen.getByLabelText('Поиск')).toHaveProperty('value', '');
+    });
+
+    it.each(['employee', 'scope', 'login'] as const)('isolates the list, report and draft after changing %s', async change => {
+      const session = documentCopyTestSession();
+      try {
+        const late = deferred<Awaited<ReturnType<typeof apiService.getSalesRequests>>>();
+        vi.mocked(apiService.getSalesRequestReport).mockResolvedValue(report);
+        const view = render(<SalesRequestsPage {...props} requestAccessKey="all" />);
+        await screen.findByText('Иванов Иван');
+        await userEvent.click(screen.getByText('Отчёт за месяц'));
+        await screen.findByTestId('sales-requests-report');
+        await userEvent.click(screen.getByText('Новая заявка'));
+        fireEvent.change(screen.getByLabelText('Суть запроса'), { target: { value: 'Предыдущий черновик' } });
+        vi.mocked(apiService.getSalesRequests).mockReturnValueOnce(late.promise)
+          .mockResolvedValue({ total: 1, page: 1, pageSize: 50, items: [request({ id: 9, clientName: 'Доступная запись' })] });
+        fireEvent.change(screen.getByLabelText('Поиск'), { target: { value: 'Старый поиск' } });
+        await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenCalledTimes(2));
+        if (change === 'login') session.replace();
+        view.rerender(<SalesRequestsPage {...props} requestAccessKey={change === 'scope' ? 'own' : 'all'}
+          currentUserId={change === 'employee' ? 2 : 1} />);
+        expect(screen.queryByText('Иванов Иван')).toBeNull();
+        expect(screen.queryByTestId('sales-requests-report')).toBeNull();
+        expect(screen.queryByDisplayValue('Предыдущий черновик')).toBeNull();
+        expect(screen.getByLabelText('Поиск')).toHaveProperty('value', '');
+        await screen.findByText('Доступная запись');
+        await act(async () => late.resolve({ total: 1, page: 1, pageSize: 50, items: [request()] }));
+        expect(screen.queryByText('Иванов Иван')).toBeNull();
+        expect(screen.getByText('Доступная запись')).toBeTruthy();
+      } finally {
+        session.restore();
+      }
+    });
+
+    it('drops a report arriving after analytics access is withdrawn and restored', async () => {
+      const late = deferred<typeof report>();
+      vi.mocked(apiService.getSalesRequestReport).mockReturnValueOnce(late.promise);
+      const view = render(<SalesRequestsPage {...props} />);
+      await userEvent.click(await screen.findByText('Отчёт за месяц'));
+      view.rerender(<SalesRequestsPage {...props} allowAnalytics={false} />);
+      view.rerender(<SalesRequestsPage {...props} />);
+      await act(async () => late.resolve(report));
+      expect(screen.queryByTestId('sales-requests-report')).toBeNull();
+    });
+
+    it.each(['access', 'login', 'refresh'] as const)('rechecks the original approval for case navigation after %s', async change => {
+      const session = documentCopyTestSession();
+      try {
+        const pending = deferred<boolean>();
+        const onOpenCaseTasks = vi.fn();
+        confirm.mockReturnValueOnce(pending.promise);
+        vi.mocked(apiService.getSalesRequest).mockResolvedValue(detail(request({ clientCaseId: 45 })));
+        const original = <SalesRequestsPage {...props} initialRequestId={7} onOpenCaseTasks={onOpenCaseTasks} />;
+        const view = render(original);
+        await userEvent.click(await screen.findByText('Изменить данные заявки'));
+        await userEvent.click(screen.getByText('Открыть задачи дела'));
+        if (change === 'access') {
+          view.rerender(<SalesRequestsPage {...props} initialRequestId={7} />);
+          view.rerender(original);
+        } else if (change === 'login') session.replace();
+        else session.refresh();
+        await act(async () => pending.resolve(true));
+        expect(onOpenCaseTasks).toHaveBeenCalledTimes(change === 'refresh' ? 1 : 0);
+        expect(apiService.createSalesRequestTask).not.toHaveBeenCalled();
+      } finally {
+        session.restore();
+      }
+    });
+
+    it.each([403, 404])('UX-01 clears the route and the previously loaded card after HTTP %i', async status => {
+      const onDetailClose = vi.fn();
+      vi.mocked(apiService.getSalesRequest).mockResolvedValueOnce(detail(request({ clientCaseId: 45 })))
+        .mockRejectedValueOnce(new Error(`HTTP ${status}`));
+      render(<SalesRequestsPage {...props} initialRequestId={7} onOpenCaseTasks={vi.fn()} onDetailClose={onDetailClose} />);
+      await screen.findByText('Открыть задачи дела');
+      await userEvent.click(screen.getByText('Иванов Иван'));
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
+      expect(onDetailClose).toHaveBeenCalledOnce();
+      expect(screen.queryByTestId('sales-request-detail')).toBeNull();
+      expect(screen.queryByText('Иванов Иван')).toBeNull();
+    });
+
+    it('does not force a transition after the request was closed during confirmation', async () => {
+      const pending = deferred<boolean>();
+      confirm.mockReturnValueOnce(pending.promise);
+      vi.mocked(apiService.transitionSalesRequest).mockRejectedValueOnce(new Error('Есть незакрытые задачи.'));
+      render(<SalesRequestsPage {...props} initialRequestId={7} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Брошен' }));
+      expect(confirm).toHaveBeenCalledOnce();
+      await userEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+      await act(async () => pending.resolve(true));
+      expect(apiService.transitionSalesRequest).toHaveBeenCalledOnce();
+    });
   });
 
   it('lists requests with status and responsible names', async () => {
@@ -102,6 +232,16 @@ describe('SalesRequestsPage', () => {
     await waitFor(() => expect(apiService.getSalesRequests).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, source: 'Call' })));
   });
 
+  it('UX-01 protects an unfinished request and clears its deep link on close', async () => {
+    const onDetailClose = vi.fn();
+    render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} initialRequestId={7} onDetailClose={onDetailClose} />);
+    await userEvent.click(await screen.findByText('Изменить данные заявки'));
+    expect(screen.getByTestId('sales-requests-page').getAttribute('data-unsaved')).toBe('true');
+    await userEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+    expect(screen.getByTestId('sales-requests-page').getAttribute('data-unsaved')).toBe('false');
+    expect(onDetailClose).toHaveBeenCalledOnce();
+  });
+
   it('opens the request from a task link', async () => {
     render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} initialRequestId={7} />);
 
@@ -112,7 +252,7 @@ describe('SalesRequestsPage', () => {
   it.each([true, false])('shows a task link only with task access: %s', async (canOpenTasks) => {
     vi.mocked(apiService.getSalesRequest).mockResolvedValue({
       ...detail(),
-      tasks: [{ id: 91, title: 'Уточнить сведения', status: 'new', assigneeName: 'Аня', dueAt: '2026-10-27T09:00:00Z' }],
+      tasks: [{ id: 91, title: 'Уточнить сведения', status: 'new', assigneeName: 'Аня', dueAt: '2026-10-27T09:00:00Z', canOpen: true }],
     });
     render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} initialRequestId={7} canOpenTasks={canOpenTasks} />);
     expect((await screen.findByTestId('sales-request-tasks')).textContent).toContain('Уточнить сведения');
@@ -124,6 +264,89 @@ describe('SalesRequestsPage', () => {
     } else {
       expect(link).toBeNull();
     }
+  });
+
+  describe('REQ-06 request tasks', () => {
+    const props = { initialRequestId: 7, currentUserId: 1, canOpenTasks: true, allowCreate: false, allowEdit: false, allowAnalytics: false };
+    const task = { id: 91, title: 'Проверить договор', status: 'new' as const, assigneeUserId: 1, assigneeName: 'Аня', dueAt: '2026-10-27T17:00:00' };
+
+    it('counts only accessible active assignments and preserves the entire request history', async () => {
+      vi.mocked(apiService.getSalesRequest).mockResolvedValue({
+        ...detail(),
+        tasks: [
+          { ...task, status: 'onApproval', canOpen: true },
+          { ...task, id: 92, title: 'Доработать', status: 'revision', canOpen: true },
+          { ...task, id: 93, title: 'Задача коллеги', assigneeUserId: 2, assigneeName: 'Борис', canOpen: true },
+          { ...task, id: 94, title: 'Закрыт доступ', canOpen: false },
+          { ...task, id: 95, title: 'Без признака доступа' },
+          { ...task, id: 0, title: 'Неверный номер', canOpen: true },
+          { ...task, id: 96, title: 'Выполненная', status: 'done', canOpen: true },
+          { ...task, id: 97, title: 'Отменённая', status: 'cancelled', canOpen: false },
+        ],
+      });
+      const view = render(<SalesRequestsPage {...props} />);
+      const section = within(await screen.findByTestId('sales-request-tasks'));
+      expect(section.getByText('Мои активные (2)')).toBeTruthy();
+      expect(section.getByRole('heading', { name: 'Активные (6)' })).toBeTruthy();
+      expect(section.getByRole('heading', { name: 'Закрытые (2)' })).toBeTruthy();
+      const active = within(section.getByRole('list', { name: 'Активные' }));
+      const closed = within(section.getByRole('list', { name: 'Закрытые' }));
+      expect(active.getAllByRole('link').map(link => link.textContent)).toEqual([task.title, 'Доработать', 'Задача коллеги']);
+      for (const title of ['Закрыт доступ', 'Без признака доступа', 'Неверный номер']) {
+        expect(active.getByText(new RegExp(title))).toBeTruthy();
+      }
+      expect(closed.getByRole('link', { name: 'Выполненная' }).getAttribute('href')).toBe('/tasks/96');
+      expect(closed.getByText(/Отменённая/)).toBeTruthy();
+      expect(closed.queryByRole('link', { name: 'Отменённая' })).toBeNull();
+
+      view.rerender(<SalesRequestsPage {...props} canOpenTasks={false} />);
+      expect(screen.queryByRole('link', { name: task.title })).toBeNull();
+      expect(screen.queryByText(/Мои активные/)).toBeNull();
+      expect(screen.getByText(/Проверить договор/)).toBeTruthy();
+    });
+
+    it('discards previous links and recounts after task scope is narrowed', async () => {
+      vi.mocked(apiService.getSalesRequest).mockResolvedValueOnce({ ...detail(), tasks: [{ ...task, canOpen: true }] });
+      const view = render(<SalesRequestsPage {...props} requestAccessKey="tasks-all" />);
+      await screen.findByRole('link', { name: task.title });
+      expect(screen.getByText('Мои активные (1)')).toBeTruthy();
+      const next = deferred<Awaited<ReturnType<typeof apiService.getSalesRequest>>>();
+      vi.mocked(apiService.getSalesRequest).mockReturnValueOnce(next.promise);
+      view.rerender(<SalesRequestsPage {...props} requestAccessKey="tasks-own" />);
+      expect(screen.queryByRole('link', { name: task.title })).toBeNull();
+      expect(screen.queryByText(/Мои активные/)).toBeNull();
+      await act(async () => next.resolve({ ...detail(), tasks: [{ ...task, canOpen: false }] }));
+      expect(await screen.findByText('Мои активные (0)')).toBeTruthy();
+      expect(screen.getByText(/Проверить договор/)).toBeTruthy();
+      expect(screen.queryByRole('link', { name: task.title })).toBeNull();
+    });
+
+    it('uses the profile date and UTC deadline instant and never flags closed tasks', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+      try {
+        vi.mocked(useUserTimeZone).mockReturnValue('Asia/Novosibirsk');
+        vi.setSystemTime(new Date('2026-10-27T16:59:45Z'));
+        vi.mocked(apiService.getSalesRequest).mockResolvedValue({
+          ...detail(),
+          tasks: [
+            { ...task, canOpen: true },
+            { ...task, id: 92, title: 'Согласовано', status: 'approved', dueAt: '2026-10-27T17:30:00Z', canOpen: true },
+            { ...task, id: 93, title: 'Выполнено', status: 'done', dueAt: '2026-10-26T12:30:00Z', canOpen: true },
+          ],
+        });
+        const view = render(<SalesRequestsPage {...props} />);
+        const section = within(await screen.findByTestId('sales-request-tasks'));
+        expect(section.getByText(/до 28\.10\.2026.*00:00/)).toBeTruthy();
+        expect(section.queryByText(/Сегодня|Просрочена/)).toBeNull();
+        act(() => { vi.advanceTimersByTime(30_000); });
+        expect(section.getByText(/Просрочена.*00:00/).className).toContain('text-rose-');
+        expect(section.getByText(/Сегодня.*00:30/).className).toContain('text-amber-');
+        expect(within(section.getByRole('list', { name: 'Закрытые' })).queryByText(/Сегодня|Просрочена/)).toBeNull();
+        view.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('does not overwrite a request changed by someone else and reloads on demand', async () => {
@@ -191,6 +414,213 @@ describe('SalesRequestsPage', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Отчёт за месяц' }));
 
     expect(apiService.getSalesRequestReport).toHaveBeenCalledWith(formatLocalYMD(new Date(today.getFullYear(), today.getMonth(), 1)), formatLocalYMD(today));
+  });
+
+  describe('REQ-04 quick creation', () => {
+    const props = { allowCreate: true, allowEdit: false, allowAnalytics: false, currentUserId: 1 };
+    const client = { id: 3, name: 'Петров Пётр', phone: '+7 (900) 111-22-33', email: 'petrov@example.test', casesCount: 0 };
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+    async function fillNewClient() {
+      await userEvent.click(await screen.findByRole('button', { name: 'Новая заявка' }));
+      change('Источник заявки', 'Call');
+      change('Суть запроса', ' Консультация ');
+      await userEvent.click(screen.getByRole('button', { name: '+ Добавить нового' }));
+      change('ФИО нового клиента', client.name);
+      change('Телефон нового клиента', '89001112233');
+      change('Email нового клиента', client.email);
+    }
+
+    it('keeps the draft after 409, finds namesakes by phone and submits only the chosen client ID', async () => {
+      vi.mocked(apiService.getTaskJournalAssignees).mockResolvedValueOnce([
+        { id: 1, name: 'Аня', email: 'a@x' }, { id: 2, name: 'Лев', email: 'l@x' },
+      ]);
+      const duplicate = 'Клиент с таким телефоном уже есть. Выберите его из списка.';
+      vi.mocked(apiService.createSalesRequest)
+        .mockRejectedValueOnce(new Error(`HTTP 409 - ${JSON.stringify({ message: duplicate })}`))
+        .mockResolvedValueOnce(request({ clientId: client.id }));
+      vi.mocked(apiService.searchSalesRequestClients).mockResolvedValue([
+        { ...client, id: 2, email: 'other@example.test' }, client,
+      ]);
+      vi.mocked(apiService.getSalesRequestClientCases).mockResolvedValueOnce({ items: [], hasMore: false });
+      render(<SalesRequestsPage {...props} />);
+      await fillNewClient();
+      change('Тип заявки', 'PerCase');
+      change('Ответственный по заявке', '2');
+      change('Комментарий к заявке', ' Перезвонить ');
+      change('Сумма заявки', '123,45');
+      const fields = { source: 'Call', type: 'PerCase', responsibleUserId: 2, summary: 'Консультация', comment: 'Перезвонить', amount: 123.45 };
+      await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(toast.error).toHaveBeenCalledWith(duplicate, 'Заявки'));
+      expect(apiService.createSalesRequest).toHaveBeenCalledWith({
+        ...fields, newClientName: client.name, newClientPhone: '89001112233', newClientEmail: client.email,
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Вернуться к поиску клиента' }));
+      expect(screen.getByLabelText('Поиск клиента')).toHaveProperty('value', '89001112233');
+      expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', true);
+      await userEvent.click(screen.getByRole('button', { name: '+ Добавить нового' }));
+      expect(screen.getByLabelText('ФИО нового клиента')).toHaveProperty('value', client.name);
+      expect(screen.getByLabelText('Телефон нового клиента')).toHaveProperty('value', '89001112233');
+      expect(screen.getByLabelText('Email нового клиента')).toHaveProperty('value', client.email);
+      await userEvent.click(screen.getByRole('button', { name: 'Вернуться к поиску клиента' }));
+      const chosen = await screen.findByRole('button', { name: /Петров Пётр.*petrov@example\.test.*№3/ });
+      expect(screen.getByRole('button', { name: /Петров Пётр.*other@example\.test.*№2/ })).toBeTruthy();
+      expect(apiService.searchSalesRequestClients).toHaveBeenLastCalledWith('89001112233');
+      await userEvent.click(chosen);
+      expect(screen.getByTestId('sales-request-create').textContent).toContain('petrov@example.test · №3');
+      expect(apiService.createSalesRequest).toHaveBeenCalledOnce();
+      await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+      await screen.findByTestId('sales-request-detail');
+      expect(apiService.createSalesRequest).toHaveBeenCalledTimes(2);
+      expect(apiService.createSalesRequest).toHaveBeenLastCalledWith({ ...fields, clientId: client.id });
+      expect(screen.queryByTestId('sales-request-create')).toBeNull();
+    });
+
+    it('leaves automatic type and current employee to the server and blocks repeated clicks', async () => {
+      const pending = deferred<SalesRequestItem>();
+      vi.mocked(apiService.createSalesRequest).mockReturnValueOnce(pending.promise);
+      render(<SalesRequestsPage {...props} />);
+      await fillNewClient();
+      expect(screen.getByLabelText('Тип заявки')).toHaveProperty('value', '');
+      expect(screen.getByLabelText('Ответственный по заявке')).toHaveProperty('value', '');
+      expect(screen.getByRole('option', { name: 'Текущий сотрудник · Аня' })).toBeTruthy();
+      const save = screen.getByRole('button', { name: 'Сохранить' });
+      act(() => { save.click(); save.click(); });
+      expect(apiService.createSalesRequest).toHaveBeenCalledOnce();
+      const [payload] = vi.mocked(apiService.createSalesRequest).mock.calls[0];
+      expect(payload).not.toHaveProperty('type');
+      expect(payload).not.toHaveProperty('responsibleUserId');
+      expect(screen.getByTestId('sales-request-create')).toHaveProperty('disabled', true);
+      await act(async () => pending.resolve(request()));
+      await screen.findByTestId('sales-request-detail');
+      expect(apiService.createSalesRequest).toHaveBeenCalledOnce();
+    });
+
+    it('hides obsolete results immediately, retries a failed search and ignores a late response', async () => {
+      const late = deferred<typeof client[]>();
+      vi.mocked(apiService.searchSalesRequestClients)
+        .mockResolvedValueOnce([client])
+        .mockReturnValueOnce(late.promise)
+        .mockRejectedValueOnce(new Error('Failed to fetch'))
+        .mockResolvedValueOnce([{ ...client, id: 5, name: 'Актуальный клиент' }]);
+      render(<SalesRequestsPage {...props} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Новая заявка' }));
+      change('Поиск клиента', 'Пет');
+      await screen.findByRole('button', { name: /Петров Пётр/ });
+      change('Поиск клиента', 'задержка');
+      expect(screen.queryByRole('button', { name: /Петров Пётр/ })).toBeNull();
+      await waitFor(() => expect(apiService.searchSalesRequestClients).toHaveBeenCalledWith('задержка'));
+      change('Поиск клиента', 'клиент');
+      const retry = await screen.findByRole('button', { name: 'Повторить поиск' });
+      expect(screen.queryByText('Клиенты не найдены.')).toBeNull();
+      await userEvent.click(retry);
+      await screen.findByRole('button', { name: /Актуальный клиент/ });
+      expect(apiService.searchSalesRequestClients).toHaveBeenCalledTimes(4);
+      expect(apiService.searchSalesRequestClients).toHaveBeenLastCalledWith('клиент');
+      await act(async () => late.resolve([client]));
+      expect(screen.queryByRole('button', { name: /Петров Пётр/ })).toBeNull();
+      expect(screen.getByRole('button', { name: /Актуальный клиент/ })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Повторить поиск' })).toBeNull();
+    });
+
+    it('does not carry a late result into a reopened form with the same search', async () => {
+      const late = deferred<typeof client[]>();
+      vi.mocked(apiService.searchSalesRequestClients).mockReturnValueOnce(late.promise).mockResolvedValueOnce([]);
+      render(<SalesRequestsPage {...props} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Новая заявка' }));
+      change('Поиск клиента', 'Петров');
+      await waitFor(() => expect(apiService.searchSalesRequestClients).toHaveBeenCalledWith('Петров'));
+      await userEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Новая заявка' }));
+      change('Поиск клиента', 'Петров');
+      await screen.findByText('Клиенты не найдены.');
+      await act(async () => late.resolve([client]));
+      expect(screen.getByText('Клиенты не найдены.')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Петров Пётр/ })).toBeNull();
+    });
+
+    it('ignores a completed save after a change of employee', async () => {
+      const pending = deferred<SalesRequestItem>();
+      vi.mocked(apiService.createSalesRequest).mockReturnValueOnce(pending.promise);
+      const view = render(<SalesRequestsPage {...props} />);
+      await fillNewClient();
+      await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+      expect(apiService.createSalesRequest).toHaveBeenCalledOnce();
+      view.rerender(<SalesRequestsPage {...props} currentUserId={2} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Новая заявка' }));
+      change('Суть запроса', 'Другой черновик');
+      await act(async () => pending.resolve(request()));
+      expect(screen.getByLabelText('Суть запроса')).toHaveProperty('value', 'Другой черновик');
+      expect(apiService.getSalesRequests).toHaveBeenCalledTimes(2);
+      expect(apiService.getSalesRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('REQ-04 case pages', () => {
+    const clients = [
+      { id: 3, name: 'Петров А', phone: '+7 111', email: '', casesCount: 51 },
+      { id: 4, name: 'Петров Б', phone: '+7 222', email: '', casesCount: 1 },
+    ];
+    function cases(first: number, count: number, hasMore: boolean) {
+      return { items: Array.from({ length: count }, (_, index) => ({
+        id: first + index, caseNumber: String(first + index), title: 'Дело клиента ' + (first + index),
+        status: index === 0 ? 'Closed' : 'Open', contractMode: 'Fixed' as const,
+      })), hasMore };
+    }
+
+    async function openFirstClient() {
+      vi.mocked(apiService.searchSalesRequestClients).mockResolvedValue(clients);
+      const view = render(<SalesRequestsPage allowCreate allowEdit allowAnalytics={false} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Новая заявка' }));
+      await userEvent.type(screen.getByLabelText('Поиск клиента'), 'Петров');
+      await userEvent.click(await screen.findByRole('button', { name: /Петров А/ }));
+      return view;
+    }
+
+    it('retries the failed page, keeps the chosen case and can submit the 51st case', async () => {
+      const pages = vi.mocked(apiService.getSalesRequestClientCases)
+        .mockRejectedValueOnce(new Error('Недоступно'))
+        .mockResolvedValueOnce(cases(1, 20, true))
+        .mockRejectedValueOnce(new Error('Недоступно'))
+        .mockResolvedValueOnce(cases(21, 20, true))
+        .mockResolvedValueOnce(cases(41, 11, false));
+      vi.mocked(apiService.createSalesRequest).mockResolvedValue(request({ id: 9 }));
+      await openFirstClient();
+      const retry = () => screen.findByRole('button', { name: 'Повторить загрузку дел' });
+      const more = () => screen.findByRole('button', { name: 'Показать ещё дела' });
+      await userEvent.click(await retry());
+      await userEvent.click(await screen.findByLabelText(/Дело клиента 20/));
+      await userEvent.click(await more());
+      await userEvent.click(await retry());
+      await userEvent.click(await more());
+      const last = await screen.findByLabelText(/Дело клиента 51/);
+      expect((screen.getByLabelText(/Дело клиента 20/) as HTMLInputElement).checked).toBe(true);
+      expect(pages.mock.calls).toEqual([0, 0, 20, 20, 40].map(skip => [3, skip, 20]));
+      expect(screen.getAllByRole('radio')).toHaveLength(52);
+      expect(screen.queryByRole('button', { name: 'Показать ещё дела' })).toBeNull();
+      await userEvent.click(last);
+      await userEvent.selectOptions(screen.getByLabelText('Источник заявки'), 'Call');
+      await userEvent.type(screen.getByLabelText('Суть запроса'), 'Повторное обращение');
+      await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+      expect(apiService.createSalesRequest).toHaveBeenCalledWith(expect.objectContaining({ clientId: 3, clientCaseId: 51 }));
+    });
+
+    it.each(['client', 'cancel', 'unmount'])('drops the late page after %s', async change => {
+      const late = deferred<ReturnType<typeof cases>>();
+      vi.mocked(apiService.getSalesRequestClientCases).mockReturnValueOnce(late.promise).mockResolvedValueOnce(cases(81, 1, false));
+      const view = await openFirstClient();
+      if (change === 'unmount') view.unmount();
+      else if (change === 'cancel') await userEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+      else {
+        await userEvent.click(screen.getByRole('button', { name: 'изменить' }));
+        await userEvent.click(await screen.findByRole('button', { name: /Петров Б/ }));
+        await screen.findByLabelText(/Дело клиента 81/);
+      }
+      await act(async () => late.resolve(cases(21, 20, true)));
+      expect(screen.queryByLabelText(/Дело клиента 21/)).toBeNull();
+      if (change === 'client') expect(screen.getByLabelText(/Дело клиента 81/)).toBeTruthy();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
   });
 
   it('creates a request for a found client and offers existing cases', async () => {
@@ -634,7 +1064,7 @@ describe('SalesRequestsPage', () => {
     expect(screen.queryByText(/Старое дело/)).toBeNull();
   });
   it('counts only personal new tasks, distinguishes cancellation and shows overdue only for open tasks', async () => {
-    const task = { assigneeName: 'Аня', assigneeUserId: 1, dueAt: '2021-05-01T21:30:00' };
+    const task = { canOpen: true, assigneeName: 'Аня', assigneeUserId: 1, dueAt: '2021-05-01T21:30:00' };
     vi.mocked(apiService.getSalesRequest).mockResolvedValueOnce({
       ...detail(),
       tasks: [
@@ -652,7 +1082,7 @@ describe('SalesRequestsPage', () => {
     await userEvent.click(screen.getByText('Мои новые (1)'));
     expect(tasks.getAllByRole('link')).toHaveLength(1);
     expect(tasks.getByText(/02.05.2021, 01:30/)).toBeTruthy();
-    await userEvent.click(screen.getByText('Закрытые (2)'));
+    await userEvent.click(screen.getByRole('button', { name: 'Закрытые (2)' }));
     expect(tasks.getByText(/Завершена/)).toBeTruthy();
     expect(tasks.getByText(/Отменена/)).toBeTruthy();
     expect(tasks.queryByText(/Просрочена/)).toBeNull();

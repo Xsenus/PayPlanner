@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.IO.Compression;
+using System.Xml.Linq;
 using PayPlanner.Api.Controllers;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Services.Documents;
@@ -9,6 +10,45 @@ namespace PayPlanner.Api.Tests;
 
 public class CashOrderWordDocumentRendererTests
 {
+    [Theory]
+    [InlineData(CashOrderType.Incoming, 2)]
+    [InlineData(CashOrderType.Outgoing, 1)]
+    public void Render_PreservesLiteralEntityTextInPrintedFields(CashOrderType type, int basisCopies)
+    {
+        const string basis = "Акт &amp; 12, &#8470; 17, <образец> & «копия»";
+        const string name = "ООО «А &amp; Б»";
+        const string appendix = "Опись &lt;1&gt; и &#10; лист";
+        var incoming = type == CashOrderType.Incoming;
+        var order = new CashOrder
+        {
+            Type = type,
+            Number = "002",
+            Date = new DateTime(2026, 12, 1),
+            Amount = 50m,
+            PayerName = incoming ? name : null,
+            ReceiverName = incoming ? null : name,
+            Basis = basis,
+            Appendix = appendix,
+        };
+        var template = typeof(CashOrdersController).GetMethod(
+            incoming ? "BuildIncomingCashOrderPrintHtml" : "BuildOutgoingCashOrderPrintHtml",
+            BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(template);
+        var context = CreatePrintContext("ООО «Пример»", "Директор", "Иванова А. А.", "Петров Б. Б.", "Сидоров В. В.", "Без НДС");
+        var html = Assert.IsType<string>(template.Invoke(null, [order, context]));
+        Assert.Contains(System.Net.WebUtility.HtmlEncode(basis), html, StringComparison.Ordinal);
+        var document = incoming ? CashOrderWordDocumentRenderer.RenderIncoming(html)
+            : CashOrderWordDocumentRenderer.RenderOutgoing(html);
+
+        using var archive = new ZipArchive(new MemoryStream(document), ZipArchiveMode.Read);
+        using var part = archive.GetEntry("word/document.xml")!.Open();
+        XNamespace word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        var fields = XDocument.Load(part).Descendants(word + "t").Select(node => node.Value).ToList();
+        Assert.Equal(basisCopies, fields.Count(value => value == basis));
+        Assert.Contains(name, fields);
+        Assert.Contains(appendix, fields);
+    }
+
     [Fact]
     public void RenderIncoming_AcceptsCurrentPrintTemplateWithCompositeClasses()
     {

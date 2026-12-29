@@ -3,6 +3,7 @@ import { SystemSelect } from '../ui/SystemSelect';
 import { CalendarDays, CreditCard, Loader2, ReceiptText, Trash2, UserRoundSearch, Wallet } from 'lucide-react';
 import { useId, useMemo, useRef, useState } from 'react';
 import { useClientCases } from '../../hooks/useClientCases';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
@@ -206,7 +207,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const [planDraft, setPlanDraft] = useState<InstallmentPlanInput | null>(() =>
     props.initialPlan?.isManual ? null : cloneInstallmentPlan(props.initialPlan));
   const [calculationDirty, setCalculationDirty] = useState(false);
-  const [calculating, setCalculating] = useState(false);
+  const [calculationRevision, setCalculationRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<number | undefined>(
     props.mode === 'calculator' ? props.initialClientId : undefined,
@@ -273,18 +274,28 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   const scheduledTotal = planDraft ? installmentScheduleTotal(planDraft) : 0;
   const inconsistentSchedule = planDraft && (scheduledTotal !== planDraft.toPay
     || planDraft.items.some(item => item.payment < item.interest));
-  const needsRecalculation = calculationDirty || (isInvoiceMode && planDraft !== null && planDraft.total !== currentTotal);
+  const needsRecalculation = calculationDirty || (planDraft !== null && planDraft.total !== currentTotal);
   const currentDownPayment = parseMoneyInput(requestForm.downPayment);
   const currentLoanAmount = Math.max(currentTotal - currentDownPayment, 0);
 
+  // A calculation or confirmation belongs to one version of the displayed schedule.
+  const actions = useDocumentDeliveryOwner(JSON.stringify([
+    props.mode, props.initialInvoiceNumber, props.initialClientId, props.initialCaseId,
+    scheduleMode, currentTotal, calculationRevision, manual ? manualRows : recurring ? terms : null,
+    selectedClientId, selectedLegalEntityId, selectedCaseId,
+    canSavePayments, canSelectCase, canSelectCounterparty, allowedCounterpartyScopes,
+  ]));
+  const calculating = actions.kind === 'calculate';
+  const canSaveForCounterparty = canSelectCounterparty && (
+    selectedClientId ? allowedCounterpartyScopes.includes('client')
+      : Boolean(selectedLegalEntityId) && allowedCounterpartyScopes.includes('legalEntity')
+  );
   const saveDisabled =
     !activePlan
-    || calculating
+    || actions.busy
     || submitting
     || (automatic && (needsRecalculation || Boolean(inconsistentSchedule)))
-    || (!isInvoiceMode && !canSavePayments)
-    || (!isInvoiceMode && !canSelectCounterparty)
-    || (!isInvoiceMode && !selectedClientId && !selectedLegalEntityId);
+    || (!isInvoiceMode && (!canSavePayments || !canSaveForCounterparty));
 
   const calculateButtonLabel = planDraft ? 'Пересчитать график' : 'Рассчитать график';
 
@@ -341,6 +352,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   };
 
   const handleDirtyChange = () => {
+    setCalculationRevision(current => current + 1);
     setCalculationDirty(true);
   };
 
@@ -481,6 +493,8 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
   };
 
   const handleScheduleDateChange = (sequence: number, value: string) => {
+    // A date edit can be saved directly, but must supersede an earlier recalculation.
+    setCalculationRevision(current => current + 1);
     setPlanDraft((prev) => {
       if (!prev) return prev;
 
@@ -567,14 +581,17 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
     const request = buildInstallmentRequest();
     if (!request) return;
 
-    setCalculating(true);
+    const operation = actions.begin('calculate');
+    if (!operation) return;
 
     try {
       const response = await apiService.calculateInstallment(request) as InstallmentResponse;
+      if (!operation.isCurrent()) return;
       const nextPlan = createInstallmentPlanInput(request, response);
       setPlanDraft(nextPlan);
       setCalculationDirty(false);
     } catch (error) {
+      if (!operation.isCurrent()) return;
       showInstallmentError(
         sanitizeInstallmentErrorMessage(
           extractDisplayErrorMessage(error, 'Не удалось рассчитать график рассрочки.'),
@@ -582,18 +599,27 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
         'Ошибка расчета',
       );
     } finally {
-      setCalculating(false);
+      operation.finish();
     }
   };
 
   const editRecurringRows = async () => {
     if (!recurring?.plan) return;
-    if (manualRows.some(row => row.amount) && !await confirm({
-      title: 'Заменить ручной график в форме?',
-      description: 'Строки ручного графика заменятся расчётом на два платежа в месяц. Сохранённый счёт пока не изменится.',
-      confirmLabel: 'Заменить',
-      cancelLabel: 'Отмена',
-    })) return;
+    if (manualRows.some(row => row.amount)) {
+      const operation = actions.begin('replace');
+      if (!operation) return;
+      try {
+        const approved = await confirm({
+          title: 'Заменить ручной график в форме?',
+          description: 'Строки ручного графика заменятся расчётом на два платежа в месяц. Сохранённый счёт пока не изменится.',
+          confirmLabel: 'Заменить',
+          cancelLabel: 'Отмена',
+        });
+        if (!approved || !operation.isCurrent()) return;
+      } finally {
+        operation.finish();
+      }
+    }
     setManualRows(recurring.plan.items.map(item => ({
       id: nextManualRowId.current++, date: item.date, amount: formatFixedAmount(item.payment),
     })));
@@ -623,29 +649,22 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
       return;
     }
 
-    const approved = await confirm(
-      isInvoiceMode
-        ? {
-            title: 'Сохранить график рассрочки',
-            description: `Платежей в графике: ${activePlan.items.length}. В существующем счёте график обновится сразу. Для нового счёта сохраните сам счёт.`,
-            confirmLabel: 'Сохранить',
-            cancelLabel: 'Отмена',
-          }
-        : {
-            title: 'Сохранить график рассрочки',
-            description: `Будет создано платежей: ${activePlan.items.length}. Продолжить?`,
-            confirmLabel: 'Сохранить',
-            cancelLabel: 'Отмена',
-          },
-    );
-
-    if (!approved) {
-      return;
-    }
-
-    setSubmitting(true);
-
+    if (saveDisabled) return;
+    const operation = actions.begin('save');
+    if (!operation) return;
+    let sent = false;
     try {
+      const approved = await confirm({
+        title: 'Сохранить график рассрочки',
+        description: isInvoiceMode
+          ? `Платежей в графике: ${activePlan.items.length}. В существующем счёте график обновится сразу. Для нового счёта сохраните сам счёт.`
+          : `Будет создано платежей: ${activePlan.items.length}. Продолжить?`,
+        confirmLabel: 'Сохранить',
+        cancelLabel: 'Отмена',
+      });
+      if (!approved || !operation.isCurrent()) return;
+      sent = true;
+      setSubmitting(true);
       if (isInvoiceMode) {
         await props.onApplyPlan(cloneInstallmentPlan(activePlan));
         return;
@@ -660,13 +679,15 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
         clientName: selectedClient?.name ?? selectedCounterpartyName ?? props.initialClientName ?? null,
       });
     } catch (error) {
+      if (!operation.isCurrent()) return;
       showInstallmentError(
         sanitizeInstallmentErrorMessage(
           extractDisplayErrorMessage(error, 'Не удалось сохранить график рассрочки.'),
         ),
       );
     } finally {
-      setSubmitting(false);
+      if (sent) setSubmitting(false);
+      operation.finish();
     }
   };
 
@@ -928,7 +949,7 @@ export function InstallmentPlanner(props: InstallmentPlannerProps) {
             <button
               type="button"
               onClick={() => void handleCalculate()}
-              disabled={calculating || currentTotal <= 0}
+              disabled={actions.busy || submitting || currentTotal <= 0}
               className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {calculating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

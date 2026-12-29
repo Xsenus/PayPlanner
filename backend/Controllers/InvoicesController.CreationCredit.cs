@@ -38,6 +38,8 @@ public partial class InvoicesController
     {
         if (!ModelState.IsValid) return ValidationProblem(ModelState);
         if (User.GetUserId() is not int actor || actor <= 0) return Unauthorized();
+        if (request.ClientRequestId.HasValue)
+            return BadRequest(new { message = "Для счёта с зачётом укажите только идентификатор попытки зачёта." });
         if (!HasSingleCounterpartyOwner(request.ClientId, request.LegalEntityId) || request.Type != PaymentType.Income
             || request.Status is not (PaymentStatus.Pending or PaymentStatus.Overdue) || request.PaidDate.HasValue
             || credit.RequestId == Guid.Empty || credit.SellerCompanyId <= 0 || credit.Amount <= 0m

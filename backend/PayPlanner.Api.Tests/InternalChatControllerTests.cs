@@ -1029,6 +1029,277 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         Assert.Equal(1, await winnerDb.InternalChatThreads.CountAsync(item => item.TaskJournalItemId == task.Id));
     }
 
+    [Theory]
+    [InlineData("all", true)]
+    [InlineData("responsible", true)]
+    [InlineData("creator", true)]
+    [InlineData("department", true)]
+    [InlineData("own-other", false)]
+    [InlineData("other-department", false)]
+    [InlineData("revoked", false)]
+    [InlineData("inactive", false)]
+    [InlineData("unapproved", false)]
+    public async Task RequestTaskChat_ListAndSearchRespectTheCurrentRequestScope(string change, bool allowed)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (author, reader, request, task, threadId) = await SeedRequestTaskChatAsync(fixture);
+        var chat = fixture.Controller(reader);
+        var permission = await fixture.Db.RolePermissions.SingleAsync(p =>
+            p.RoleId == reader.RoleId && p.Section == RolePermissionCatalog.Requests);
+        permission.ViewScope = change switch
+        {
+            "responsible" or "creator" or "own-other" => DataVisibilityScope.Own,
+            "department" or "other-department" => DataVisibilityScope.Department,
+            _ => DataVisibilityScope.All
+        };
+        if (change == "responsible") request.ResponsibleUserId = reader.Id;
+        if (change == "creator") request.CreatedByUserId = reader.Id;
+        if (change == "revoked") permission.CanView = false;
+        if (change == "inactive") reader.IsActive = false;
+        if (change == "unapproved") reader.IsApproved = false;
+        reader.Department = change == "department" ? author.Department : "Legal";
+        await fixture.Db.SaveChangesAsync();
+
+        var list = Assert.IsAssignableFrom<IReadOnlyList<InternalChatThreadDto>>(
+            Assert.IsType<OkObjectResult>((await chat.GetThreads(default)).Result).Value);
+        if (allowed)
+        {
+            var visible = Assert.Single(list);
+            Assert.Equal(threadId, visible.Id);
+            Assert.Equal(task.Id, visible.TaskJournalItemId);
+        }
+        else
+        {
+            Assert.Empty(list);
+        }
+        var search = await chat.GetMessages(threadId, null, "PRIVATE", null, null, null, ct: default);
+        if (allowed)
+        {
+            var page = Assert.IsType<InternalChatMessagePageDto>(Assert.IsType<OkObjectResult>(search.Result).Value);
+            Assert.Equal("PRIVATE request discussion", Assert.Single(page.Items).Text);
+            Assert.IsType<OkObjectResult>((await chat.OpenTaskChat(task.Id, default)).Result);
+        }
+        else
+        {
+            AssertRequestChatDenied(search.Result);
+            AssertRequestChatDenied((await chat.OpenTaskChat(task.Id, default)).Result);
+        }
+    }
+
+    [Theory]
+    [InlineData("assignee")]
+    [InlineData("observer")]
+    [InlineData("guest")]
+    public async Task RequestTaskChat_ChangingRoleAccessRevokesOnlyRequestThreads(string membership)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (author, reader, request, task, threadId) = await SeedRequestTaskChatAsync(fixture);
+        if (membership == "observer")
+        {
+            var observerId = Assert.Single(task.Participants).UserId;
+            reader = await fixture.Db.Users.SingleAsync(user => user.Id == observerId);
+        }
+        if (membership == "guest")
+        {
+            reader = await fixture.AddUserAsync("request-guest@example.test", "Guest");
+            Assert.IsType<NoContentResult>(await fixture.Controller(author).UpdateTaskGuests(threadId,
+                new UpdateInternalChatGuestsRequest { GuestUserIds = [reader.Id] }, default));
+        }
+        var chat = fixture.Controller(reader);
+        Assert.IsType<OkObjectResult>((await chat.OpenTaskChat(task.Id, default)).Result);
+        var ordinary = await fixture.AddTaskAsync(author.Id, reader.Id, author.Id);
+        ordinary.ClientCaseId = task.ClientCaseId;
+        ordinary.ClientId = task.ClientId;
+        ordinary.Title = "Ordinary case task";
+        await fixture.Db.SaveChangesAsync();
+        var ordinaryThread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
+            (await chat.OpenTaskChat(ordinary.Id, default)).Result).Value);
+
+        // Change the live permission without refreshing tracked users or the controller.
+        var permissions = fixture.Db.RolePermissions.Where(p =>
+            p.RoleId == reader.RoleId && p.Section == RolePermissionCatalog.Requests);
+        Assert.Equal(1, await permissions.ExecuteUpdateAsync(set => set.SetProperty(p => p.CanView, false)));
+
+        var list = Assert.IsAssignableFrom<IReadOnlyList<InternalChatThreadDto>>(
+            Assert.IsType<OkObjectResult>((await chat.GetThreads(default)).Result).Value);
+        Assert.Equal(ordinaryThread.Id, Assert.Single(list).Id);
+        Assert.IsType<OkObjectResult>((await chat.OpenTaskChat(ordinary.Id, default)).Result);
+        AssertRequestChatDenied((await chat.OpenTaskChat(task.Id, default)).Result);
+        AssertRequestChatDenied((await chat.GetMessages(threadId, null, "PRIVATE", null, null, null, ct: default)).Result);
+        AssertRequestChatDenied((await chat.SendMessage(threadId,
+            new SendInternalChatMessageRequest { Text = "After revocation" }, default)).Result);
+        AssertRequestChatDenied(await chat.MarkRead(threadId, new MarkInternalChatReadRequest(), default));
+        AssertRequestChatDenied(await chat.SetPersonalState(threadId,
+            new UpdateInternalChatPersonalStateRequest { State = "archived" }, default));
+        AssertRequestChatDenied(await chat.SetNotificationMode(threadId,
+            new UpdateInternalChatNotificationModeRequest { Mode = InternalChatNotificationModes.Muted }, default));
+        var member = await fixture.Db.InternalChatMembers.AsNoTracking().SingleAsync(row =>
+            row.UserId == reader.Id && row.ThreadId == threadId);
+        Assert.Null(member.LastReadMessageId);
+        Assert.False(member.IsArchived);
+        Assert.Equal(InternalChatNotificationModes.All, member.NotificationMode);
+        Assert.Equal(1, await fixture.Db.InternalChatMessages.CountAsync(message => message.ThreadId == threadId));
+        Assert.Equal(request.Id, (await fixture.Db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id)).SalesRequestId);
+
+        Assert.Equal(1, await permissions.ExecuteUpdateAsync(set => set.SetProperty(p => p.CanView, true)));
+        Assert.IsType<OkObjectResult>((await chat.OpenTaskChat(task.Id, default)).Result);
+    }
+
+    [Fact]
+    public async Task RequestTaskChat_BroadInboxAccessStillRequiresRequestAndSourceThread()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (author, reader, _, task, threadId) = await SeedRequestTaskChatAsync(fixture);
+        var db = fixture.Db;
+        foreach (var section in new[] { RolePermissionCatalog.Cases, RolePermissionCatalog.Accounts,
+            RolePermissionCatalog.Payments, RolePermissionCatalog.Acts, RolePermissionCatalog.Contracts })
+        {
+            db.RolePermissions.Add(new RolePermission { RoleId = reader.RoleId, Section = section,
+                CanView = true, ViewScope = DataVisibilityScope.All });
+        }
+        var ordinary = await fixture.AddTaskAsync(author.Id, reader.Id, Assert.Single(task.Participants).UserId!.Value);
+        db.UserNotifications.AddRange(
+            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.ChatTaskCreated,
+                ObjectType = "internalChat", ObjectId = threadId, TaskJournalItemId = ordinary.Id, EventKey = "request-chat" },
+            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id, EventKey = "request-task" },
+            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task", ObjectId = task.Id, EventKey = "request-task-by-id" },
+            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task", ObjectId = ordinary.Id, TaskJournalItemId = ordinary.Id, EventKey = "ordinary-task" });
+        await db.SaveChangesAsync();
+        var inbox = new NotificationInboxController(db) { ControllerContext = fixture.Controller(reader).ControllerContext };
+        async Task<int> Unread() => Assert.IsType<int>(Assert.IsType<OkObjectResult>((await inbox.GetUnreadCount(default)).Result).Value);
+        Assert.Equal(4, await Unread());
+        var permission = await db.RolePermissions.SingleAsync(p => p.RoleId == reader.RoleId && p.Section == RolePermissionCatalog.Requests);
+        permission.CanView = false;
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await Unread());
+    }
+
+    [Fact]
+    public async Task RequestTaskChat_GuestInvitationAndRetryCannotBypassScope()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (author, reader, _, task, threadId) = await SeedRequestTaskChatAsync(fixture);
+        var guest = await fixture.AddUserAsync("other-guest@example.test", "Guest");
+        var chat = fixture.Controller(author);
+        var invite = new UpdateInternalChatGuestsRequest { GuestUserIds = [guest.Id] };
+        var permission = await fixture.Db.RolePermissions.SingleAsync(p =>
+            p.RoleId == reader.RoleId && p.Section == RolePermissionCatalog.Requests);
+        permission.ViewScope = DataVisibilityScope.Own;
+        var message = await fixture.Db.InternalChatMessages.SingleAsync(m => m.ThreadId == threadId);
+        message.NotificationDispatchPending = true;
+        await fixture.Db.SaveChangesAsync();
+
+        Assert.IsType<BadRequestObjectResult>(await chat.UpdateTaskGuests(threadId, invite, default));
+        Assert.False(await fixture.Db.InternalChatMembers.AnyAsync(m => m.ThreadId == threadId && m.UserId == guest.Id));
+        var opened = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
+            (await chat.OpenTaskChat(task.Id, default)).Result).Value);
+        Assert.Equal(author.Id, Assert.Single(opened.MemberUserIds));
+        var notifications = DispatchProxy.Create<INotificationService, NotificationProxy>();
+        Assert.True(await InternalChatNotificationRecoveryService.DispatchMessageAsync(fixture.Db, notifications, message.Id, default));
+        Assert.Empty(((NotificationProxy)(object)notifications).Events);
+
+        permission.ViewScope = DataVisibilityScope.All;
+        await fixture.Db.SaveChangesAsync();
+        Assert.IsType<NoContentResult>(await chat.UpdateTaskGuests(threadId, invite, default));
+        permission.CanView = false;
+        await fixture.Db.SaveChangesAsync();
+        opened = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
+            (await chat.OpenTaskChat(task.Id, default)).Result).Value);
+        Assert.Empty(opened.GuestUserIds);
+        Assert.IsType<NoContentResult>(await chat.UpdateTaskGuests(threadId, new UpdateInternalChatGuestsRequest(), default));
+        Assert.False(await fixture.Db.InternalChatMembers.AnyAsync(m => m.ThreadId == threadId && m.UserId == guest.Id && m.IsActive));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestTaskChat_TaskFromMessagePreservesRequestAndChecksAssignee(bool allowed)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (author, reader, request, original, threadId) = await SeedRequestTaskChatAsync(fixture);
+        var message = await fixture.Db.InternalChatMessages.SingleAsync(m => m.ThreadId == threadId);
+        var permission = await fixture.Db.RolePermissions.SingleAsync(p =>
+            p.RoleId == reader.RoleId && p.Section == RolePermissionCatalog.Requests);
+        permission.CanView = allowed;
+        await fixture.Db.SaveChangesAsync();
+        var result = await fixture.Controller(author).CreateTaskFromMessage(message.Id,
+            new CreateTaskFromInternalChatMessageRequest
+            {
+                Title = "Follow up", AssigneeUserId = reader.Id, DueAt = DateTime.UtcNow.AddDays(2)
+            }, default);
+        var created = await fixture.Db.TaskJournalItems.AsNoTracking().SingleOrDefaultAsync(t => t.Id != original.Id);
+        if (allowed)
+        {
+            Assert.IsType<OkObjectResult>(result.Result);
+            Assert.NotNull(created);
+            Assert.Equal(request.Id, created.SalesRequestId);
+            Assert.Equal(message.Text, created.Description);
+        }
+        else
+        {
+            AssertRequestChatDenied(result.Result);
+            Assert.Null(created);
+            Assert.Equal(1, await fixture.Db.InternalChatMessages.CountAsync());
+        }
+    }
+
+    [Fact]
+    public async Task RequestTaskChat_ObserverSubscriptionDoesNotGrantAccessEvenWithRequestPermission()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var (_, _, _, task, threadId) = await SeedRequestTaskChatAsync(fixture);
+        var participant = Assert.Single(task.Participants);
+        participant.IsObserverSubscription = true;
+        await fixture.Db.SaveChangesAsync();
+        var observer = await fixture.Db.Users.SingleAsync(user => user.Id == participant.UserId);
+        var chat = fixture.Controller(observer);
+        AssertRequestChatDenied((await chat.OpenTaskChat(task.Id, default)).Result);
+        AssertRequestChatDenied((await chat.GetMessages(threadId, null, null, null, null, null)).Result);
+    }
+
+    private static void AssertRequestChatDenied(IActionResult? result)
+        => Assert.True(result is ForbidResult or NotFoundResult or NotFoundObjectResult, $"Expected denied chat access, got {result?.GetType().Name}.");
+
+    private static async Task<(User Author, User Reader, SalesRequest Request, TaskJournalItem Task, int ThreadId)>
+        SeedRequestTaskChatAsync(Fixture fixture)
+    {
+        var db = fixture.Db;
+        var author = await fixture.AddUserAsync("request-author@example.test", "Manager");
+        var reader = await fixture.AddUserAsync("request-reader@example.test", "Assignee");
+        var observer = await fixture.AddUserAsync("request-observer@example.test", "Observer");
+        author.Role = new Role { Name = "admin", Description = "Admin" };
+        author.Department = "Sales";
+        db.RolePermissions.AddRange(
+            new RolePermission { RoleId = reader.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.All },
+            new RolePermission { RoleId = reader.RoleId, Section = RolePermissionCatalog.Requests, CanView = true, ViewScope = DataVisibilityScope.All });
+        var status = new SalesRequestStatus { Key = "chat-privacy", Title = "Privacy" };
+        var clientCase = new ClientCase { Client = new Client { Name = "Client" }, Title = "Existing case" };
+        db.SalesRequestStatuses.Add(status);
+        db.ClientCases.Add(clientCase);
+        await db.SaveChangesAsync();
+        var request = new SalesRequest
+        {
+            ClientId = clientCase.ClientId!.Value, ClientCaseId = clientCase.Id, StatusId = status.Id,
+            CreatedByUserId = author.Id, ResponsibleUserId = author.Id, Summary = "Private request"
+        };
+        db.SalesRequests.Add(request);
+        await db.SaveChangesAsync();
+        var task = await fixture.AddTaskAsync(author.Id, reader.Id, observer.Id);
+        task.ClientCaseId = clientCase.Id;
+        task.ClientId = clientCase.ClientId;
+        task.SalesRequestId = request.Id;
+        await db.SaveChangesAsync();
+        var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
+            (await fixture.Controller(author).OpenTaskChat(task.Id, default)).Result).Value);
+        db.InternalChatMessages.Add(new InternalChatMessage { ThreadId = thread.Id,
+            AuthorUserId = author.Id, Text = "PRIVATE request discussion" });
+        await db.SaveChangesAsync();
+        return (author, reader, request, task, thread.Id);
+    }
+
     [Fact]
     public async Task TaskGuest_CanReadOnlyWhileInvited_AndCannotBeAddedByExecutor()
     {

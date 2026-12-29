@@ -2560,8 +2560,10 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(new[] { "Bank main", "Bank payment account" }, accounts);
     }
 
-    [Fact]
-    public async Task ManualCashOperation_CreatesAndSyncsCashOrder()
+    [Theory]
+    [InlineData("Основание кассира №33")]
+    [InlineData(null)]
+    public async Task ManualCashOperation_CreatesAndSyncsCashOrder(string? savedBasis)
     {
         await using var db = await CreateContextAsync();
         var companyId = await RegisterAccountCompanyAsync(db);
@@ -2609,6 +2611,13 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
         Assert.Equal(createdOrder.Id, item.CashOrderId);
         Assert.Equal(createdOrder.Date, item.CashOrderDate);
 
+        Assert.Equal("Прием наличных в кассу. Оплата по счету №33", createdOrder.Basis);
+        var cash = new CashOrdersController(db) { ControllerContext = controller.ControllerContext };
+        var edited = await db.CashOrders.AsNoTracking().SingleAsync();
+        edited.Basis = savedBasis;
+        Assert.IsType<OkObjectResult>(await cash.Update(edited.Id, edited, CancellationToken.None));
+        db.ChangeTracker.Clear();
+
         var updateAction = await controller.Update(operation.Id, new MoneyOperation
         {
             MoneyAccountId = nextMoneyAccount.Id,
@@ -2621,16 +2630,58 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             Amount = 30_000m,
             Currency = "RUB",
             Date = new DateTime(2026, 4, 30),
-            Purpose = "Оплата по счету №33",
+            Purpose = "Уточнённое назначение",
         });
         Assert.IsType<OkObjectResult>(updateAction);
 
-        var syncedOrder = await db.CashOrders.SingleAsync();
+        var syncedOrder = await db.CashOrders.AsNoTracking().SingleAsync();
+        Assert.Equal(createdOrder.Id, syncedOrder.Id);
+        Assert.Equal(savedBasis, syncedOrder.Basis);
         Assert.Equal(30_000m, syncedOrder.Amount);
         Assert.Equal(new DateTime(2026, 4, 30), syncedOrder.Date);
         Assert.Equal("Основная касса", syncedOrder.Account);
         Assert.Equal(nextMoneyAccount.Id, syncedOrder.MoneyAccountId);
         Assert.Equal(companyId, syncedOrder.CompanyId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualCashOperation_DoesNotCopyBasisAcrossCompanyOrDirection(bool changeCompany)
+    {
+        await using var db = await CreateContextAsync();
+        var scope = await SeedAccountScopeAsync(db, admin: true);
+        var controller = await CreateAuthorizedJournalControllerAsync(db);
+        var first = await CreateRegisteredMoneyAccountAsync(db, scope.Company.Id, MoneyOperationSource.Cash, "Касса 1");
+        var next = changeCompany
+            ? await CreateRegisteredMoneyAccountAsync(db, scope.Other.Id, MoneyOperationSource.Cash, "Касса 2")
+            : first;
+        static MoneyOperation Operation(MoneyAccount account, MoneyOperationDirection direction) => new()
+        {
+            MoneyAccountId = account.Id, AccountName = account.Name,
+            Source = MoneyOperationSource.Cash, Direction = direction, AccountingType = MoneyOperationAccountingType.Fact,
+            Currency = "RUB", Amount = 200m, Date = new DateTime(2026, 4, 30), Purpose = "Новое назначение",
+        };
+        var result = Assert.IsType<CreatedResult>(await controller.Create(Operation(first, MoneyOperationDirection.Income)));
+        var operation = Assert.IsType<MoneyOperation>(result.Value);
+        var previous = await db.CashOrders.SingleAsync();
+        previous.Basis = "Основание первого ордера";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var direction = changeCompany ? MoneyOperationDirection.Income : MoneyOperationDirection.Expense;
+        Assert.IsType<OkObjectResult>(await controller.Update(operation.Id, Operation(next, direction)));
+
+        var orders = await db.CashOrders.AsNoTracking().ToListAsync();
+        var current = Assert.Single(orders, order => order.Status == CashOrderStatus.Posted);
+        Assert.Equal(next.CompanyId, current.CompanyId);
+        Assert.Equal(changeCompany ? "Прием наличных в кассу. Новое назначение" : "Выдача из кассы. Новое назначение", current.Basis);
+        if (!changeCompany)
+        {
+            var cancelled = Assert.Single(orders, order => order.Status == CashOrderStatus.Cancelled);
+            Assert.Equal(previous.Id, cancelled.Id);
+            Assert.Equal(previous.Basis, cancelled.Basis);
+        }
     }
 
     [Fact]

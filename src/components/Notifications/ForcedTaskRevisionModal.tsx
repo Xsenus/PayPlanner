@@ -21,10 +21,12 @@ import type {
 } from '../../utils/taskJournalStore';
 import {
   FORCED_TASK_SNOOZE_OPTIONS,
+  FORCED_TASK_SNOOZES_EVENT,
   getForcedTaskApprovalSnoozeKey,
   getForcedTaskDeadlineChangeSnoozeKey,
   getForcedTaskNotificationSnoozeKey,
-  isForcedTaskActionSnoozed,
+  getForcedTaskSnoozeStorageKey,
+  readForcedTaskSnoozes,
   shareForcedTaskSnooze,
   snoozeForcedTaskActions,
 } from '../../utils/forcedTaskActionSnoozes';
@@ -284,6 +286,14 @@ function getQueueItemActionSnoozeKey(item: ForcedTaskQueueItem): string | null {
   }
 
   return null;
+}
+
+function excludeSnoozedItems(items: ForcedTaskQueueItem[], active: Record<string, number>) {
+  const remaining = items.filter((item) => {
+    const actionKey = getQueueItemActionSnoozeKey(item);
+    return !active[getForcedTaskNotificationSnoozeKey(item.notification.id)] && !(actionKey && active[actionKey]);
+  });
+  return remaining.length === items.length ? items : remaining;
 }
 
 function getRevisionText(notification: UserNotificationDto): string {
@@ -560,6 +570,7 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
           }
 
           const nextItems = new Map<number, ForcedTaskQueueItem>();
+          const activeSnoozes = readForcedTaskSnoozes(userId);
           pages.forEach((page, index) => {
             const rule = FORCED_TASK_NOTIFICATION_RULES[index];
             page.items.forEach((notification) => {
@@ -574,19 +585,16 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
 
               const notificationKey = getForcedTaskNotificationSnoozeKey(notification.id);
               const actionKey = getQueueItemActionSnoozeKey(queueItem);
-              const notificationSnoozed = isForcedTaskActionSnoozed(userId, notificationKey);
-              if (notificationSnoozed) {
-                shareForcedTaskSnooze(userId, notificationKey, actionKey);
-              }
-              if (notificationSnoozed || (actionKey && isForcedTaskActionSnoozed(userId, actionKey))) {
-                return;
+              if (actionKey && activeSnoozes[notificationKey] > (activeSnoozes[actionKey] ?? 0)
+                && shareForcedTaskSnooze(userId, notificationKey, actionKey)) {
+                activeSnoozes[actionKey] = activeSnoozes[notificationKey];
               }
 
               nextItems.set(notification.id, queueItem);
             });
           });
 
-          setItems([...nextItems.values()].sort(sortQueueItems));
+          setItems(excludeSnoozedItems([...nextItems.values()], activeSnoozes).sort(sortQueueItems));
         } catch (error) {
           if (!isCurrent()) return;
           if (isExpectedRealtimeStartupError(error)) {
@@ -638,6 +646,28 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
     };
   }, [loadItems]);
 
+  useEffect(() => {
+    const storageKey = getForcedTaskSnoozeStorageKey(userId);
+    if (!storageKey) return;
+    const refreshSnoozes = () => {
+      const active = readForcedTaskSnoozes(userId);
+      setItems((previous) => excludeSnoozedItems(previous, active));
+    };
+    const handleSnoozesChanged = (event: Event) => {
+      if ((event as CustomEvent<{ userId?: number }>).detail?.userId === userId) refreshSnoozes();
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === storageKey) refreshSnoozes();
+    };
+
+    window.addEventListener(FORCED_TASK_SNOOZES_EVENT, handleSnoozesChanged);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(FORCED_TASK_SNOOZES_EVENT, handleSnoozesChanged);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [userId]);
+
   const currentItem = items[0] ?? null;
   const current = currentItem?.notification ?? null;
   const currentNotificationIdRef = useRef<number | null>(null);
@@ -649,6 +679,14 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
   const currentMetadata = useMemo(() => current ? getNotificationMetadata(current) : {}, [current]);
   const currentApprovalParticipantId = readPositiveInteger(currentMetadata.currentApproverId);
   const currentDeadlineChangeRequestId = readPositiveInteger(currentMetadata.deadlineChangeRequestId);
+  const decisionOwner = useAsyncOperationOwner(JSON.stringify([
+    current?.id, current?.taskId, currentApprovalParticipantId, currentDeadlineChangeRequestId,
+  ]));
+  const captureDecision = () => {
+    const owner = captureNotificationAction();
+    const epoch = decisionOwner.capture();
+    return owner && (() => owner.isCurrent() && decisionOwner.isCurrent(epoch));
+  };
   const currentDeadlineReviewerId = readPositiveInteger(currentMetadata.reviewerUserId);
   const currentDeadlineChangeTaskId = current?.taskId ?? null;
   const notificationRequestedDueAt = readString(currentMetadata.requestedDueAt);
@@ -1046,11 +1084,11 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
     }
   };
 
-  const finishReassignedDeadlineOnForbidden = async (error: unknown, taskId: number, requestId: number): Promise<boolean> => {
+  const finishReassignedDeadlineOnForbidden = async (error: unknown, taskId: number, requestId: number, isCurrent: () => boolean): Promise<boolean> => {
     if (!current || !isHttpErrorStatus(error, 403)) return false;
     try {
       const latestRequest = await apiService.getTaskJournalDeadlineChangeRequest(taskId, requestId);
-      if (latestRequest && isFormerDeadlineReviewer(currentDeadlineReviewerId, latestRequest, userId)) {
+      if (isCurrent() && latestRequest && isFormerDeadlineReviewer(currentDeadlineReviewerId, latestRequest, userId)) {
         await finishCurrentNotification('forced-task-deadline-reviewer-changed');
         return true;
       }
@@ -1101,6 +1139,8 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
       return;
     }
 
+    const isCurrent = captureDecision();
+    if (!isCurrent) return;
     setDeadlineChangeSaving('approve');
     setDeadlineChangeError(null);
     try {
@@ -1108,13 +1148,12 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
         approvedDueAt: fromTimeZoneDateTimeInput(deadlineChangeDueAt, timeZoneId),
         comment: deadlineChangeComment.trim() || null,
       });
-      await finishCurrentNotification('forced-task-deadline-change-approved');
+      if (isCurrent()) await finishCurrentNotification('forced-task-deadline-change-approved');
     } catch (error) {
-      if (!await finishReassignedDeadlineOnForbidden(error, taskId, requestId)) {
-        setDeadlineChangeError(extractDisplayErrorMessage(error, 'Не удалось согласовать перенос срока.'));
-      }
+      if (!isCurrent() || await finishReassignedDeadlineOnForbidden(error, taskId, requestId, isCurrent)) return;
+      if (isCurrent()) setDeadlineChangeError(extractDisplayErrorMessage(error, 'Не удалось согласовать перенос срока.'));
     } finally {
-      setDeadlineChangeSaving(null);
+      if (isCurrent()) setDeadlineChangeSaving(null);
     }
   };
 
@@ -1134,17 +1173,18 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
       return;
     }
 
+    const isCurrent = captureDecision();
+    if (!isCurrent) return;
     setDeadlineChangeSaving('reject');
     setDeadlineChangeError(null);
     try {
       await apiService.rejectTaskJournalDeadlineChangeRequest(taskId, requestId, { comment });
-      await finishCurrentNotification('forced-task-deadline-change-rejected');
+      if (isCurrent()) await finishCurrentNotification('forced-task-deadline-change-rejected');
     } catch (error) {
-      if (!await finishReassignedDeadlineOnForbidden(error, taskId, requestId)) {
-        setDeadlineChangeError(extractDisplayErrorMessage(error, 'Не удалось отклонить перенос срока.'));
-      }
+      if (!isCurrent() || await finishReassignedDeadlineOnForbidden(error, taskId, requestId, isCurrent)) return;
+      if (isCurrent()) setDeadlineChangeError(extractDisplayErrorMessage(error, 'Не удалось отклонить перенос срока.'));
     } finally {
-      setDeadlineChangeSaving(null);
+      if (isCurrent()) setDeadlineChangeSaving(null);
     }
   };
 
@@ -1176,6 +1216,8 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
       : finalAction === 'returnToAssignee'
         ? 'approveReturn'
         : 'approve';
+    const isCurrent = captureDecision();
+    if (!isCurrent) return;
     setApprovalSaving(savingKey);
     setApprovalError(null);
     try {
@@ -1188,12 +1230,13 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
         undefined,
         approvalTask.updatedAt ?? null,
       );
-      await finishCurrentNotification('forced-task-approval-approved');
+      if (isCurrent()) await finishCurrentNotification('forced-task-approval-approved');
     } catch (error) {
+      if (!isCurrent()) return;
       if (isHttpErrorStatus(error, 409)) setApprovalConflict(true);
       else setApprovalError(extractDisplayErrorMessage(error, 'Не удалось согласовать задачу.'));
     } finally {
-      setApprovalSaving(null);
+      if (isCurrent()) setApprovalSaving(null);
     }
   };
 
@@ -1213,6 +1256,8 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
     }
 
     const revisionDueAt = approvalRevisionDueAt ? fromTimeZoneDateTimeInput(approvalRevisionDueAt, timeZoneId) : undefined;
+    const isCurrent = captureDecision();
+    if (!isCurrent) return;
     setApprovalSaving('revision');
     setApprovalError(null);
     try {
@@ -1225,12 +1270,13 @@ function UserForcedTaskRevisionModal({ userId, permissions, onOpenTask, onOpenCa
         revisionDueAt,
         approvalTask.updatedAt ?? null,
       );
-      await finishCurrentNotification('forced-task-approval-revision');
+      if (isCurrent()) await finishCurrentNotification('forced-task-approval-revision');
     } catch (error) {
+      if (!isCurrent()) return;
       if (isHttpErrorStatus(error, 409)) setApprovalConflict(true);
       else setApprovalError(extractDisplayErrorMessage(error, 'Не удалось вернуть задачу на доработку.'));
     } finally {
-      setApprovalSaving(null);
+      if (isCurrent()) setApprovalSaving(null);
     }
   };
 

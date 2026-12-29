@@ -1,23 +1,29 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiService } from '../services/api';
 import { usePersistedTableSettings } from './usePersistedTableSettings';
 
 vi.mock('../services/api', () => ({
   apiService: {
     getUserSetting: vi.fn(),
+    initializeUserSetting: vi.fn(),
     upsertUserSetting: vi.fn(),
   },
 }));
 
 type TestColumnKey = 'number' | 'title' | 'date' | 'hidden';
 
-function TableSettingsProbe({ userId = 0, enabled = true, persistLocally = true }: { userId?: number; enabled?: boolean; persistLocally?: boolean }) {
-  const { visibleColumns, orderedVisibleColumns, getColumnWidth, getTableWidth, handleResizeStart, toggleColumn, moveColumn } = usePersistedTableSettings<TestColumnKey>({
+function TableSettingsProbe({ userId = 0, enabled = true, persistLocally = true, settingsKey }: {
+  userId?: number; enabled?: boolean; persistLocally?: boolean; settingsKey?: string;
+}) {
+  const {
+    visibleColumns, orderedVisibleColumns, getColumnWidth, getTableWidth, handleResizeStart,
+    toggleColumn, moveColumn, pageSize, setPageSize, resetTableSettings,
+  } = usePersistedTableSettings<TestColumnKey>({
     enabled,
     persistLocally,
     storageKey: userId ? `pp.test_table_settings.${userId}` : 'pp.test_table_settings',
-    settingsKey: userId ? `test_table_settings.${userId}` : 'test_table_settings',
+    settingsKey: settingsKey ?? (userId ? `test_table_settings.${userId}` : 'test_table_settings'),
     columns: [
       { key: 'number', defaultVisible: true, defaultWidth: 120 },
       { key: 'title', defaultVisible: true, defaultWidth: 220 },
@@ -33,6 +39,9 @@ function TableSettingsProbe({ userId = 0, enabled = true, persistLocally = true 
       <div data-testid="ordered-visible-columns">{orderedVisibleColumns.join(',')}</div>
       <div data-testid="title-width">{getColumnWidth('title')}</div>
       <div data-testid="table-width">{getTableWidth(52)}</div>
+      <div data-testid="page-size">{pageSize}</div>
+      <button data-testid="larger-page" onClick={() => setPageSize(50)} />
+      <button data-testid="reset" onClick={resetTableSettings} />
       <button data-testid="hide-number" onClick={() => toggleColumn('number')} />
       <button data-testid="hide-title" onClick={() => toggleColumn('title')} />
       <button data-testid="hide-date" onClick={() => toggleColumn('date')} />
@@ -47,9 +56,134 @@ describe('usePersistedTableSettings', () => {
     localStorage.clear();
     vi.clearAllMocks();
     vi.mocked(apiService.getUserSetting).mockResolvedValue(null);
+    vi.mocked(apiService.initializeUserSetting).mockImplementation(async (key, value) => ({ key, value }));
     vi.mocked(apiService.upsertUserSetting).mockResolvedValue({
       key: 'test_table_settings',
       value: '{}',
+    });
+  });
+
+  describe('VIS-01 personal column settings', () => {
+    const key = 'test_table_settings';
+    const storageKey = 'pp.test_table_settings';
+    const order = ['number', 'title', 'date', 'hidden'];
+    const response = (settings: object) => ({ key, value: JSON.stringify(settings) });
+    const flush = async (ms = 0) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    function deferRead() {
+      let finish!: (result: Awaited<ReturnType<typeof apiService.getUserSetting>>) => void;
+      vi.mocked(apiService.getUserSetting).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      return finish;
+    }
+
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it.each(['network error', 'invalid JSON'])('keeps the local view without overwriting the server after %s', async failure => {
+      localStorage.setItem(storageKey, JSON.stringify({ visibleColumns: ['date'], columnOrder: order, pageSize: 30 }));
+      if (failure === 'network error') vi.mocked(apiService.getUserSetting).mockRejectedValueOnce(new Error('Failed to fetch'));
+      else vi.mocked(apiService.getUserSetting).mockResolvedValueOnce({ key, value: '{"visibleColumns":[' });
+
+      render(<TableSettingsProbe />);
+      await flush();
+      await flush(700);
+      expect(apiService.getUserSetting).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('date');
+      expect(JSON.parse(localStorage.getItem(storageKey)!)).toMatchObject({ visibleColumns: ['date'], pageSize: 30 });
+      expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+    });
+
+    it('keeps edits made during the initial read and saves the edited layout only after that read succeeds', async () => {
+      const finish = deferRead();
+      render(<TableSettingsProbe />);
+      fireEvent.click(screen.getByTestId('hide-number'));
+      fireEvent.click(screen.getByTestId('move-date-up'));
+      fireEvent.mouseDown(screen.getByTestId('resize-title'), { clientX: 120 });
+      fireEvent.mouseMove(window, { clientX: 180 });
+      fireEvent.mouseUp(window);
+      fireEvent.click(screen.getByTestId('larger-page'));
+      await flush(700);
+      expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      const edited = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(edited).toMatchObject({
+        visibleColumns: ['title', 'date'], columnOrder: ['number', 'date', 'title', 'hidden'],
+        columnWidths: { title: 280 }, pageSize: 50,
+      });
+
+      await act(async () => { finish(response({
+        visibleColumns: ['number', 'title', 'date'], columnOrder: order, columnWidths: { title: 180, date: 305 }, pageSize: 15,
+      })); });
+      await flush(700);
+      expect.soft(screen.getByTestId('ordered-visible-columns').textContent).toBe('date,title');
+      const merged = { ...edited, columnWidths: { ...edited.columnWidths, date: 305 } };
+      expect.soft(JSON.parse(localStorage.getItem(storageKey)!)).toEqual(merged);
+      expect(apiService.upsertUserSetting).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(vi.mocked(apiService.upsertUserSetting).mock.calls[0][1])).toEqual(merged);
+    });
+
+    it('applies a deliberate reset even if the server returns a saved width afterwards', async () => {
+      const finish = deferRead();
+      render(<TableSettingsProbe />);
+      fireEvent.click(screen.getByTestId('reset'));
+      await act(async () => finish(response({ columnWidths: { date: 305 }, pageSize: 50 })));
+      await flush(700);
+      expect(JSON.parse(vi.mocked(apiService.upsertUserSetting).mock.calls[0][1])).toMatchObject({
+        columnWidths: { date: 160 }, pageSize: 10,
+      });
+    });
+
+    it('isolates both local caches and a late response when only the employee storage key changes', async () => {
+      const first = { visibleColumns: ['title'], columnOrder: order, columnWidths: { title: 260 }, pageSize: 15 };
+      const second = { visibleColumns: ['date'], columnOrder: order, columnWidths: { title: 340 }, pageSize: 40 };
+      localStorage.setItem(`${storageKey}.1`, JSON.stringify(first));
+      localStorage.setItem(`${storageKey}.2`, JSON.stringify(second));
+      const finishFirst = deferRead();
+      const finishSecond = deferRead();
+      const view = render(<TableSettingsProbe userId={1} settingsKey={key} />);
+      expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('title');
+
+      const writes = vi.spyOn(Storage.prototype, 'setItem');
+      try {
+        view.rerender(<TableSettingsProbe userId={2} settingsKey={key} />);
+        expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('date');
+        await act(async () => { finishSecond(null); });
+        await act(async () => { finishFirst(response({ visibleColumns: ['number'], columnOrder: order })); });
+        await flush(700);
+        expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('date');
+        expect(JSON.parse(localStorage.getItem(`${storageKey}.1`)!)).toMatchObject(first);
+        expect(JSON.parse(localStorage.getItem(`${storageKey}.2`)!)).toMatchObject(second);
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+        expect(apiService.initializeUserSetting).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(vi.mocked(apiService.initializeUserSetting).mock.calls[0][1])).toMatchObject(second);
+        // Even a transient cross-account write is visible to other tabs.
+        for (const [target, value] of writes.mock.calls) {
+          if (target === `${storageKey}.2`) expect(JSON.parse(value)).toMatchObject(second);
+        }
+      } finally {
+        writes.mockRestore();
+      }
+    });
+
+    it('loads the saved layout and persists an explicit reset of all personal options', async () => {
+      vi.mocked(apiService.getUserSetting).mockResolvedValueOnce(response({
+        visibleColumns: ['date', 'title'], columnOrder: ['date', 'title', 'number', 'hidden'],
+        columnWidths: { title: 340 }, pageSize: 40,
+      }));
+      render(<TableSettingsProbe />);
+      await flush();
+      expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('date,title');
+      expect(screen.getByTestId('title-width').textContent).toBe('340');
+      expect(screen.getByTestId('page-size').textContent).toBe('40');
+      fireEvent.click(screen.getByTestId('reset'));
+      await flush(700);
+      expect(screen.getByTestId('ordered-visible-columns').textContent).toBe('number,title,date');
+      const defaults = JSON.parse(localStorage.getItem(storageKey)!);
+      expect(defaults).toMatchObject({
+        visibleColumns: ['number', 'title', 'date'], columnOrder: order, columnWidths: { title: 220 }, pageSize: 10,
+      });
+      expect(apiService.upsertUserSetting).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(vi.mocked(apiService.upsertUserSetting).mock.calls[0][1])).toEqual(defaults);
     });
   });
 

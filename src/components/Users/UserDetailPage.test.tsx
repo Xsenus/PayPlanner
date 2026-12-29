@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildUpdatePayload, UserDetailPage } from './UserDetailPage';
-import { authService } from '../../services/authService';
+import { documentCopyTestSession } from '../../test/documentCopySession';
+import { authService, type ContractorBalance, type User } from '../../services/authService';
 import { apiService } from '../../services/api';
 
 const { toastMock } = vi.hoisted(() => ({
@@ -22,7 +23,8 @@ vi.mock('../../hooks/useToast', () => ({
   useToast: () => toastMock,
 }));
 
-vi.mock('../../services/authService', () => ({
+vi.mock('../../services/authService', async importOriginal => ({
+  ...await importOriginal<typeof import('../../services/authService')>(),
   authService: {
     getRoles: vi.fn(),
     getUser: vi.fn(),
@@ -36,6 +38,7 @@ vi.mock('../../services/api', () => ({
     getMainCompanySettings: vi.fn(),
     getDict: vi.fn(),
     getUserSettingForUser: vi.fn(),
+    upsertUserSettingForUser: vi.fn(),
   },
 }));
 
@@ -43,10 +46,23 @@ vi.mock('../ui/ObjectAuditModal', () => ({
   ObjectAuditLauncher: () => null,
 }));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 describe('UserDetailPage', () => {
+  let employee: User;
+  let balance: ContractorBalance;
+  let testSession: ReturnType<typeof documentCopyTestSession>;
+
+  afterEach(() => testSession.restore());
   beforeEach(() => {
+    vi.clearAllMocks();
+    testSession = documentCopyTestSession();
     vi.mocked(authService.getRoles).mockResolvedValue([{ id: 1, name: 'admin', description: 'Admin' }]);
-    vi.mocked(authService.getUser).mockResolvedValue({
+    employee = {
       id: 10,
       email: 'sergey@example.test',
       fullName: 'Гордик Сергей',
@@ -57,8 +73,9 @@ describe('UserDetailPage', () => {
       isEmployee: false,
       isExternalContractor: true,
       externalIdentities: [],
-    });
-    vi.mocked(authService.getUserContractorBalance).mockResolvedValue({
+    };
+    vi.mocked(authService.getUser).mockResolvedValue(employee);
+    balance = {
       owedToMe: 2500,
       owedByMe: 0,
       paidToMe: 0,
@@ -91,7 +108,8 @@ describe('UserDetailPage', () => {
         },
       ],
       paid: [],
-    });
+    };
+    vi.mocked(authService.getUserContractorBalance).mockResolvedValue(balance);
     vi.mocked(apiService.getMainCompanySettings).mockResolvedValue({ companies: [] });
     vi.mocked(apiService.getDict).mockResolvedValue([]);
     vi.mocked(apiService.getUserSettingForUser).mockResolvedValue(null);
@@ -134,6 +152,128 @@ describe('UserDetailPage', () => {
       clearEmploymentStartDate: true,
       clearEmploymentEndDate: true,
     });
+  });
+
+  const props = () => ({
+    userId: 10, onBack: vi.fn(), onSaved: vi.fn(), initialSection: 'contractorBalance' as const,
+    onOpenContractorPayment: vi.fn(), canOpenContractorPaymentLinks: true,
+  });
+
+  it('SAL-02 preserves the period passed on return and sends the applied dates when opening a payment', async () => {
+    const view = props();
+    const read = vi.mocked(authService.getUserContractorBalance);
+    render(<UserDetailPage {...view} initialBalancePeriod={{ from: '2026-06-15' }} />);
+    expect(await screen.findByText('Платеж #2069')).toBeTruthy();
+    expect(read).toHaveBeenCalledWith(10, expect.objectContaining({ from: '2026-06-15' }));
+    const end = screen.getByLabelText('Плановая дата по');
+    fireEvent.change(end, { target: { value: '2026-06-14' } });
+    expect(screen.getByRole('alert').textContent).toMatch(/позже окончания/);
+    expect(screen.queryByText('Платеж #2069')).toBeNull();
+    fireEvent.click(screen.getByText('Применить период'));
+    expect(read).toHaveBeenCalledOnce();
+    fireEvent.change(end, { target: { value: '2026-06-30' } });
+    fireEvent.click(screen.getByText('Применить период'));
+    fireEvent.click(await screen.findByText('Платеж #2069'));
+    const period = { from: '2026-06-15', to: '2026-06-30' };
+    expect(read).toHaveBeenLastCalledWith(10, expect.objectContaining(period));
+    expect(view.onOpenContractorPayment).toHaveBeenCalledWith(2069, period);
+    expect(authService.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('SAL-02 ignores a late employee form and only opens payments for the confirmed employee', async () => {
+    const late = deferred<User>();
+    vi.mocked(authService.getUser).mockReturnValueOnce(late.promise).mockResolvedValueOnce({ ...employee, id: 11, fullName: 'Новый сотрудник' });
+    const page = props();
+    const view = render(<UserDetailPage {...page} />);
+    view.rerender(<UserDetailPage {...page} userId={11} />);
+    const payment = await screen.findByRole('button', { name: 'Платеж #2069' });
+    await act(async () => late.resolve(employee));
+    expect(screen.getByRole('heading', { name: 'Новый сотрудник' })).toBeTruthy();
+    expect(authService.getUserContractorBalance).toHaveBeenCalledTimes(1);
+    expect(authService.getUserContractorBalance).toHaveBeenCalledWith(11, { signal: expect.any(AbortSignal) });
+    fireEvent.click(payment);
+    expect(page.onOpenContractorPayment).toHaveBeenCalledWith(2069);
+  });
+
+  it('SAL-03 reports unresolved payment links instead of claiming there are no tasks', async () => {
+    vi.mocked(authService.getUserContractorBalance).mockResolvedValueOnce({
+      ...balance, queue: [], paid: [], owedToMe: 0, requiresReview: true,
+    });
+    render(<UserDetailPage {...props()} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Часть выплат требует сверки');
+    expect(screen.getByText('Нет выплат с подтверждённой связью с задачей.')).toBeTruthy();
+    expect(screen.queryByText(/По этому пользователю пока нет/)).toBeNull();
+    expect(screen.queryByText(/Платеж #/)).toBeNull();
+  });
+
+  it('SAL-02 blocks a mismatched employee and allows a fresh read', async () => {
+    vi.mocked(authService.getUser).mockResolvedValueOnce({ ...employee, id: 12 });
+    render(<UserDetailPage {...props()} />);
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку карточки' });
+    expect(authService.getUserContractorBalance).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText('Платеж #2069')).toBeTruthy();
+  });
+
+  it.each(['employee', 'permission'])('SAL-02 cancels old payments on a change of %s', async change => {
+    const late = deferred<ContractorBalance>();
+    vi.mocked(authService.getUser).mockImplementation(async id => ({ ...employee, id }));
+    const read = vi.mocked(authService.getUserContractorBalance);
+    read.mockReturnValueOnce(late.promise).mockResolvedValueOnce({
+      ...balance, queue: [{ ...balance.queue[0], taskTitle: 'Другая задача', paymentId: 301 }],
+    });
+    const page = props();
+    const view = render(<UserDetailPage {...page} />);
+    await screen.findByText('Загружаем расчёты по задачам…');
+    const signal = read.mock.calls[0][1]?.signal;
+    const allowed = change === 'employee';
+    view.rerender(<UserDetailPage {...page} userId={allowed ? 11 : 10} canOpenContractorPaymentLinks={allowed} />);
+    expect(await screen.findByText('Другая задача')).toBeTruthy();
+    expect(signal?.aborted).toBe(true);
+    await act(async () => late.resolve(balance));
+    expect(screen.queryByText('Платеж #2069')).toBeNull();
+    fireEvent.click(screen.getByText('Платеж #301'));
+    if (allowed) expect(page.onOpenContractorPayment).toHaveBeenCalledWith(301);
+    else {
+      expect(screen.queryByRole('button', { name: 'Платеж #301' })).toBeNull();
+      expect(page.onOpenContractorPayment).not.toHaveBeenCalled();
+    }
+  });
+
+  it('SAL-02 ignores payment clicks and a pending save after login replacement', async () => {
+    const late = deferred<User>();
+    vi.mocked(authService.updateUser).mockReturnValueOnce(late.promise);
+    const page = props();
+    render(<UserDetailPage {...page} />);
+    const payment = await screen.findByRole('button', { name: 'Платеж #2069' });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(authService.updateUser).toHaveBeenCalledOnce();
+    testSession.replace();
+    fireEvent.click(payment);
+    await act(async () => late.resolve(employee));
+    expect(page.onOpenContractorPayment).not.toHaveBeenCalled();
+    expect(apiService.upsertUserSettingForUser).not.toHaveBeenCalled();
+    expect(page.onSaved).not.toHaveBeenCalled();
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
+
+  it('SAL-02 retries only the failed balance without losing the draft or saving it', async () => {
+    const read = vi.mocked(authService.getUserContractorBalance);
+    read.mockRejectedValueOnce(new Error('diagnostic-403')).mockResolvedValueOnce({ ...balance, truncated: true });
+    render(<UserDetailPage {...props()} initialSection="main" />);
+    fireEvent.change(await screen.findByDisplayValue(employee.email), { target: { value: 'draft@example.test' } });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Расчеты'));
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку расчётов' });
+    expect(screen.queryByText(/diagnostic-403|По этому пользователю пока нет задач/)).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText(/Показаны последние 200 задач/)).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(authService.getUser).toHaveBeenCalledOnce();
+    expect(authService.updateUser).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Основное'));
+    expect(screen.getByDisplayValue('draft@example.test')).toBeTruthy();
   });
 
   it('shows contractor task, client, case and payment as regular links', async () => {

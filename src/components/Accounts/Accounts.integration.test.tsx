@@ -3,12 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Accounts } from './Accounts';
+import { Installments } from './Installments';
 import type { Act, AccountRegistryRow, AccountsSummary, Client, Contract, Invoice, Payment } from '../../types';
 import { clearInvoiceEditorDraft, peekInvoiceEditorDraft, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 
 const {
   createPaymentMock,
   createInvoiceMock,
+  updateInvoiceMock,
   getActResponsiblesMock,
   getAccountsRegistryResultMock,
   getInvoiceRegistryMock,
@@ -36,6 +38,7 @@ const {
 } = vi.hoisted(() => ({
   createPaymentMock: vi.fn(),
   createInvoiceMock: vi.fn(),
+  updateInvoiceMock: vi.fn(),
   getActResponsiblesMock: vi.fn(),
   getAccountsRegistryResultMock: vi.fn(),
   getInvoiceRegistryMock: vi.fn(),
@@ -301,6 +304,10 @@ vi.mock('../../hooks/useAccountsRegistry', () => ({
   useAccountsRegistry: (params: unknown) => getAccountsRegistryResultMock(params),
 }));
 
+vi.mock('../../hooks/useInvoices', () => ({
+  useInvoices: () => ({ invoices: [createInvoice()], pagination: { total: 1, pageSize: 25 }, refresh: refreshAccountsMock }),
+}));
+
 vi.mock('../../hooks/usePayablesDashboard', () => ({
   usePayablesDashboard: (params: unknown) => getPayablesDashboardResultMock(params),
 }));
@@ -308,6 +315,7 @@ vi.mock('../../hooks/usePayablesDashboard', () => ({
 vi.mock('../../services/api', () => ({
   apiService: {
     createInvoice: createInvoiceMock,
+    updateInvoice: updateInvoiceMock,
     createPayment: createPaymentMock,
     getInvoice: getInvoiceMock,
     getAccountsRegistry: getInvoiceRegistryMock,
@@ -573,6 +581,7 @@ describe('Accounts integration', () => {
 
   beforeEach(() => {
     createInvoiceMock.mockReset();
+    updateInvoiceMock.mockReset();
     Object.assign(rolePermissionsResult.clients, { canView: false, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.legalEntities, { canView: false, canCreate: false, canEdit: false, canDelete: false });
     Object.assign(rolePermissionsResult.accounts, { canView: true, canCreate: true, canEdit: true, canDelete: false });
@@ -730,6 +739,87 @@ describe('Accounts integration', () => {
     } finally {
       window.removeEventListener('pp.task_journal.changed', listener);
     }
+  });
+
+  describe.each([
+    { name: 'accounts', List: Accounts },
+    { name: 'installments', List: Installments },
+  ])('DOC-05 invoice submission from $name', ({ List }) => {
+    const requestId = 'ca647bd1-f030-4a0a-9770-5fa78ac47590';
+    const open = async () => {
+      getActResponsiblesMock.mockResolvedValue([{ id: 7, name: 'Сотрудник' }]);
+      render(<List defaultType="Income" lockType />);
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить счёт' }));
+      await screen.findByTestId('invoice-modal');
+      return invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+    };
+
+    it.each([
+      { clientRequestId: requestId },
+      { creationCredit: { requestId, sellerCompanyId: 3, amount: 100 } },
+    ])('passes the original error to the editor for replay of %j', async (key) => {
+      const failure = new Error('Связь прервана');
+      createInvoiceMock.mockRejectedValueOnce(failure);
+      const editor = await open();
+      await act(async () => { await expect(editor.onSubmit(key)).rejects.toBe(failure); });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, submitting: false });
+      expect(refreshAccountsMock).not.toHaveBeenCalled();
+      expect(createInvoiceMock).toHaveBeenCalledExactlyOnceWith(key);
+    });
+
+    it('keeps unkeyed failures local to the editor', async () => {
+      createInvoiceMock.mockRejectedValueOnce(new Error('Ошибка записи'));
+      const editor = await open();
+      await act(async () => { await editor.onSubmit({ type: 'Income' }); });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, errorMessage: 'Ошибка записи' });
+      expect(createInvoiceMock).toHaveBeenCalledOnce();
+    });
+
+    it('keeps update failures in the existing editor without starting a creation', async () => {
+      getActResponsiblesMock.mockResolvedValue([{ id: 7, name: 'Сотрудник' }]);
+      updateInvoiceMock.mockRejectedValueOnce(new Error('Ошибка обновления'));
+      if (List === Accounts) render(<Accounts routeInvoiceId={528} />);
+      else {
+        render(<Installments />);
+        fireEvent.click(screen.getByRole('button', { name: 'Редактировать' }));
+      }
+      await screen.findByTestId('invoice-modal');
+      const editor = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+      const payload = { type: 'Income' };
+      await act(async () => { await editor.onSubmit(payload); });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, errorMessage: 'Ошибка обновления' });
+      expect(updateInvoiceMock).toHaveBeenCalledExactlyOnceWith(528, payload);
+      expect(createInvoiceMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newer invoice draft open when the previous request finishes', async () => {
+      const editor = await open();
+      let finish!: (invoice: Invoice) => void;
+      createInvoiceMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      let pending!: Promise<void>;
+      act(() => { pending = editor.onSubmit({ clientRequestId: requestId }); });
+      fireEvent.click(screen.getByRole('button', { name: 'invoice-close' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить счёт' }));
+      await act(async () => { finish(createInvoice()); await pending; });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, submitting: false, errorMessage: null });
+      expect(createInvoiceMock).toHaveBeenCalledOnce();
+    });
+
+    it.each([true, false])('closes a confirmed invoice once, refresh successful: %s', async (success) => {
+      createInvoiceMock.mockResolvedValueOnce(createInvoice());
+      if (!success) refreshAccountsMock.mockRejectedValueOnce(new Error('Список недоступен'));
+      const editor = await open();
+      const payload = { clientRequestId: requestId };
+      await act(async () => {
+        await editor.onSubmit(payload);
+        await editor.onSubmit(payload);
+      });
+      expect(screen.queryByTestId('invoice-modal')).toBeNull();
+      await act(async () => { await editor.onSubmit(payload); });
+      expect(createInvoiceMock).toHaveBeenCalledExactlyOnceWith(payload);
+      expect(refreshAccountsMock).toHaveBeenCalledOnce();
+      if (!success) expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('Счёт создан'));
+    });
   });
 
   it('does not refresh task queues when a new invoice has no linked tasks', async () => {

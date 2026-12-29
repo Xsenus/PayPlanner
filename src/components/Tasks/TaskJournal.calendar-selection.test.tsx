@@ -1,6 +1,6 @@
-import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, createTask, renderJournal } from './TaskJournal.test-support';
+import { setupTaskJournalTests, apiMock, toastMock, authState, offlineCalendarMock, permissionsState, createTask, renderJournal } from './TaskJournal.test-support';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -24,6 +24,117 @@ const event = (title: string): CaseCalendarEvent => ({ id: title, kind: 'court',
 
 describe('TaskJournal calendar selection', () => {
   setupTaskJournalTests();
+
+  describe.each(['calendar', 'timeline'] as const)('CAL-02 %s workload', initialView => {
+    const options = { initialView, periodMode: 'day' as const, assignees, waitForTitle: null };
+    const dueAt = '2026-06-03T08:00:00.000Z';
+    const shared = () => createTask({
+      dueAt, assigneeUserId: 9, assigneeName: 'Второй юрист',
+      participants: [
+        { role: 'assignee', userId: 9, displayName: 'Второй юрист' },
+        { role: 'assignee', userId: 8, displayName: 'Первый юрист' },
+        { role: 'assignee', userId: null, displayName: 'Без номера' },
+      ],
+    });
+    const total = (name: string) => `${name}: ${initialView === 'timeline' ? 'активных ' : ''}1 · 1 ч`;
+    const taskId = `task-${initialView}-task-101`;
+    beforeEach(() => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date(dueAt));
+    });
+
+    it('recounts the same task once for each selected executor when the selection changes', async () => {
+      await renderJournal([shared()], options);
+      expect(await screen.findByText(total('Второй юрист'))).toBeTruthy();
+      expect(screen.getByText(total('Первый юрист'))).toBeTruthy();
+      openSelection();
+      fireEvent.click(await selection().findByRole('checkbox', { name: 'Второй юрист' }));
+      await waitFor(() => expect(screen.queryByText(total('Второй юрист'))).toBeNull());
+      expect(screen.getByText(total('Первый юрист'))).toBeTruthy();
+      expect(screen.queryByText(total('Без номера'))).toBeNull();
+      expect(screen.getAllByTestId(taskId)).toHaveLength(1);
+      fireEvent.click(selection().getByRole('button', { name: 'Снять выбор календарей' }));
+      expect(screen.queryByTestId(taskId)).toBeNull();
+      expect(screen.queryByText(total('Первый юрист'))).toBeNull();
+      fireEvent.click(selection().getByRole('checkbox', { name: 'Второй юрист' }));
+      expect(await screen.findByText(total('Второй юрист'))).toBeTruthy();
+      expect(screen.queryByText(total('Первый юрист'))).toBeNull();
+      expect(screen.getAllByTestId(taskId)).toHaveLength(1);
+    });
+
+    it('restricts totals to permitted IDs and never expands them through the assignee filter', async () => {
+      authState.isAdmin = false;
+      permissionsState.calendarViewScope = 'specific';
+      permissionsState.calendarVisibleUserIds = [8];
+      await renderJournal([shared()], options);
+      expect(await screen.findByText(total('Первый юрист'))).toBeTruthy();
+      expect(screen.queryByText(total('Второй юрист'))).toBeNull();
+      expect(screen.queryByText(total('Без номера'))).toBeNull();
+      const filter = screen.getByLabelText('Исполнитель');
+      fireEvent.change(filter, { target: { value: '9' } });
+      expect(screen.queryByText(total('Первый юрист'))).toBeNull();
+      expect(screen.queryByText(total('Второй юрист'))).toBeNull();
+      fireEvent.change(filter, { target: { value: '8' } });
+      expect(await screen.findByText(total('Первый юрист'))).toBeTruthy();
+      expect(screen.queryByText(total('Второй юрист'))).toBeNull();
+    });
+
+    it('distinguishes equivalent names and literal suffixes in totals and the assignee filter', async () => {
+      const people = ['Андрей', 'Андреи\u0306', 'Андрей (№7)'].map((name, i) => ({ id: i + 7, name, email: '' }));
+      const rows = people.map(({ id, name }, i) => createTask({ id: 101 + i, dueAt, assigneeUserId: id, assigneeName: name }));
+      await renderJournal(rows, { ...options, assignees: people });
+      const filter = screen.getByLabelText('Исполнитель') as HTMLSelectElement;
+      for (const { id, name } of people) {
+        const label = `${name} (№${id})`;
+        expect(await screen.findByText(total(label))).toBeTruthy();
+        await waitFor(() => expect(Array.from(filter.options).find(option => option.value === String(id))?.textContent).toBe(label));
+      }
+      fireEvent.change(filter, { target: { value: '8' } });
+      expect(await screen.findByText(total(people[1].name))).toBeTruthy();
+      expect(screen.getByTestId(`task-${initialView}-task-102`)).toBeTruthy();
+      expect(screen.queryByTestId(taskId)).toBeNull();
+    });
+
+    it('does not widen the saved employee selection when the directory goes offline', async () => {
+      authState.user.role = { id: 42 };
+      apiMock.getFeatureFlags.mockResolvedValue({ legal: { offlineCalendarReadOnly: true } });
+      localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+        viewMode: initialView, periodMode: 'day', calendarSelection: { all: false, userIds: [8] },
+      }));
+      const rows = tasks().map(task => ({ ...task, dueAt, participants: [] }));
+      offlineCalendarMock.loadOfflineCalendarSnapshot.mockResolvedValue({
+        schemaVersion: 1, userId: 7, trustedDevice: true, items: rows, syncedAt: dueAt, expiresAt: '2026-06-10T08:00:00.000Z',
+      });
+      await renderJournal(rows, options);
+      await screen.findByText(total('Первый юрист'));
+      apiMock.getTaskJournalItems.mockRejectedValue(new Error('Network unavailable'));
+      fireEvent(window, new CustomEvent('pp.permissions.changed', { detail: { roleId: 42 } }));
+      await screen.findByText('Офлайн-календарь · только просмотр');
+      expect(screen.getByText(total('Первый юрист'))).toBeTruthy();
+      expect(screen.queryByText(total('Второй юрист'))).toBeNull();
+      expect(screen.queryByText(total('Администратор'))).toBeNull();
+    });
+  });
+
+  it('CAL-02 keeps both tasks and their shared executor conflict when only the other executors are selected', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-06-03T08:00:00.000Z'));
+    localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      viewMode: 'calendar', periodMode: 'day', quickFilter: 'all', calendarSelection: { all: false, userIds: [7, 8] },
+    }));
+    const rows = tasks().slice(0, 2).map(task => createTask({
+      ...task, dueAt: '2026-06-03T08:00:00.000Z',
+      participants: [...(task.participants ?? []), { role: 'assignee', userId: 9, displayName: 'Второй юрист' }],
+    }));
+    await renderJournal(rows, { initialView: 'calendar', assignees, waitForTitle: null });
+    for (const task of rows) {
+      const card = await screen.findByTestId(`task-calendar-task-${task.id}`);
+      expect(card.getAttribute('title')).toContain('Конфликт: задача пересекается');
+    }
+    expect(screen.getByText('Администратор: 1 · 1 ч')).toBeTruthy();
+    expect(screen.getByText('Первый юрист: 1 · 1 ч')).toBeTruthy();
+    expect(screen.queryByText(/^Второй юрист: 2 ·/)).toBeNull();
+  });
 
   it('combines selected roles and departments and applies the same user IDs to calendar requests', async () => {
     await renderJournal(tasks(), { initialView: 'calendar', assignees });

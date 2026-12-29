@@ -35,7 +35,7 @@ import { toDateInputValue, fromInputToApiDate, todayYMDInTimeZone, toRuDate } fr
 import { buildOptionsWithSelected } from '../../utils/formOptions';
 import { ClientStatusBadge } from '../Clients/ClientStatusBadge';
 import { useDialog } from '../../hooks/useDialog';
-import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import type { ConfirmOptions } from '../../contexts/dialogContextCore';
 import { useFormRequirements } from '../../hooks/useFormRequirements';
 import { useToast } from '../../hooks/useToast';
@@ -678,8 +678,11 @@ export function PaymentModal({
   const [invoicePickerError, setInvoicePickerError] = useState<string | null>(null);
   const [invoiceOptions, setInvoiceOptions] = useState<Invoice[]>([]);
   const [invoiceSearch, setInvoiceSearch] = useState('');
-  const [invoiceCreateOpen, setInvoiceCreateOpen] = useState(false);
-  const [invoiceCreateSubmitting, setInvoiceCreateSubmitting] = useState(false);
+  const [invoiceCreateContext, setInvoiceCreateContext] = useState<DocumentDeliveryRead | null>(null);
+  const invoiceCreateOpen = invoiceCreateContext?.isCurrent() ?? false;
+  const { begin: beginInvoiceCreate, invalidate: invalidateInvoiceCreate, busy: invoiceCreateSubmitting } = useDocumentDeliveryOwner(JSON.stringify([
+    financialWriteOwner.scope, invoiceCreateOpen, permissions.accounts,
+  ]));
   const [invoiceCreateError, setInvoiceCreateError] = useState<string | null>(null);
   const [invoiceCreateSeedContractId, setInvoiceCreateSeedContractId] = useState('');
   const [invoiceCreateResponsibles, setInvoiceCreateResponsibles] = useState<ActResponsible[]>([]);
@@ -2391,6 +2394,8 @@ export function PaymentModal({
 
   const handleCreateInvoiceFromPayment = async () => {
     if (hasLockedBinding || !canViewLinkedInvoices || !canCreateLinkedInvoices) return;
+    const context = financialWriteOwner.capture();
+    if (!context) return;
 
     const clientId = formData.clientId ? parseInt(formData.clientId, 10) : undefined;
     const legalEntityId = formData.legalEntityId ? parseInt(formData.legalEntityId, 10) : undefined;
@@ -2419,47 +2424,46 @@ export function PaymentModal({
       }
     }
 
+    if (!context.isCurrent()) return;
     setInvoiceCreateSeedContractId(seedContractId);
     setInvoiceCreateError(null);
     setInvoicePickerOpen(false);
-    setInvoiceCreateOpen(true);
+    setInvoiceCreateContext(context);
+  };
+
+  const closeInvoiceCreation = () => {
+    invalidateInvoiceCreate();
+    setInvoiceCreateContext(null);
+    setInvoiceCreateError(null);
+    setInvoiceCreateSeedContractId('');
   };
 
   const handleSubmitCreatedInvoice = async (payload: InvoiceInput) => {
+    const operation = beginInvoiceCreate('create');
+    if (!operation) return;
+    setInvoiceCreateError(null);
+    let created: Invoice;
     try {
-      setInvoiceCreateSubmitting(true);
-      setInvoiceCreateError(null);
-
-      const created = await apiService.createInvoice(payload);
+      created = await apiService.createInvoice(payload);
+      if (!operation.isCurrent()) return;
       const canonicalInvoiceId = created.invoiceEntityId;
-      if (!canonicalInvoiceId || canonicalInvoiceId <= 0) {
-        throw new Error('Backend не вернул идентификатор созданного счета. Обновите страницу и попробуйте еще раз.');
+      if (!canonicalInvoiceId || !Number.isSafeInteger(canonicalInvoiceId) || canonicalInvoiceId <= 0) {
+        throw new Error('Не удалось подтвердить связь с созданным счётом. Проверьте журнал счетов.');
       }
-
-      const normalizedCreated: Invoice = {
-        ...created,
-        invoiceEntityId: canonicalInvoiceId,
-      };
-
-      setInvoiceOptions((prev) => {
-        const next = prev.filter((item) => item.invoiceEntityId !== normalizedCreated.invoiceEntityId);
-        return [normalizedCreated, ...next];
-      });
-
-      applyInvoiceSelection(normalizedCreated);
-      setInvoiceCreateOpen(false);
-      setInvoiceCreateError(null);
-      setInvoicePickerOpen(false);
-      setInvoiceCreateSeedContractId('');
-      toast.success('Счет создан и привязан к платежу.', 'Создание счета');
-
-      return;
     } catch (error) {
+      if (!operation.isCurrent()) return;
       const message = error instanceof Error ? error.message : 'Не удалось создать счет.';
       setInvoiceCreateError(message);
+      if (payload.clientRequestId || payload.creationCredit) throw error;
+      return;
     } finally {
-      setInvoiceCreateSubmitting(false);
+      operation.finish();
     }
+
+    closeInvoiceCreation();
+    setInvoiceOptions((prev) => [created, ...prev.filter((item) => item.invoiceEntityId !== created.invoiceEntityId)]);
+    applyInvoiceSelection(created);
+    toast.success('Счет создан и привязан к платежу.', 'Создание счета');
   };
 
   const handleChange = (
@@ -2651,7 +2655,10 @@ export function PaymentModal({
   const canCancelPayment = !sourceRefreshBlocked && !remainderPending && canEditPayment && !!payment && !isProtectedTransferredRemainder && !isProtectedRemainderSource && payment.status !== 'Cancelled';
   const canMovePayment = !sourceRefreshBlocked && !remainderPending && canEditPayment && !!payment && !isProtectedTransferredRemainder && !isProtectedRemainderSource && payment.status !== 'Cancelled';
   const canPrintPayment = !sourceRefreshBlocked && !!payment;
-  const protectedService = !!payment && !remainderPending && hasProtectedPaymentService(payment);
+  const firstReceipt = payment?.status === 'Processing' && !payment.isPaid && !(payment.paidAmount > 0)
+    && !payment.paidDate && !payment.lastPaymentDate && !payment.serviceCorrection
+    && formData.status !== 'Cancelled' && parseDecimal(formData.paidAmount) > 0;
+  const protectedService = !!payment && !remainderPending && !firstReceipt && hasProtectedPaymentService(payment);
   const postedService = protectedService && payment.status !== 'Cancelled' && payment.advanceReviewStatus !== 'Refunded'
     && (payment.isPaid || payment.paidAmount > 0 || payment.status === 'Completed');
   const serviceDecision = protectedService && payment.serviceCorrection?.paymentId === payment.id
@@ -2776,24 +2783,27 @@ export function PaymentModal({
 
   const handlePrintPayment = async (format: 'legacy' | 'cashOrder' = 'legacy') => {
     if (sourceRefreshBlocked) return;
-    if (format === 'cashOrder' && transferredPayment) {
+    setPrintMenuOpen(false);
+    if (format === 'cashOrder' && payment) {
+      // The official form is rendered from saved data. Match the server's fallback order for the document day.
       const savedOrderDate = toDateInputValue(
-        transferredPayment.paymentDocumentDate ?? transferredPayment.lastPaymentDate ?? transferredPayment.paidDate ?? transferredPayment.date,
+        payment.paymentDocumentDate ?? payment.lastPaymentDate ?? payment.paidDate ?? payment.date,
       );
       const draftOrderDate = formData.paymentDocumentDate || formData.lastPaymentDate || formData.paidDate || formData.date;
-      const hasUnsavedReceipt = draftOrderDate !== savedOrderDate
-        || formData.isPaid !== transferredPayment.isPaid
+      const hasUnsavedTransfer = transferredPayment && (
+        formData.isPaid !== transferredPayment.isPaid
         || Math.abs(parseDecimal(formData.paidAmount) - transferredPayment.paidAmount) > 0.009
         || formData.paymentSourceId !== (transferredPayment.paymentSourceId?.toString() ?? '')
-        || formData.paymentOrderNumber.trim() !== (transferredPayment.paymentOrderNumber?.trim() ?? '');
-      if (hasUnsavedReceipt) {
-        toast.error('Сначала сохраните оплату и дату ПКО, затем откройте печать.', 'Платежи');
+        || formData.paymentOrderNumber.trim() !== (transferredPayment.paymentOrderNumber?.trim() ?? '')
+      );
+      if (draftOrderDate !== savedOrderDate || hasUnsavedTransfer) {
+        const order = cashOrderType === 'Outgoing' ? 'РКО' : 'ПКО';
+        toast.error(`Сначала сохраните оплату и дату ${order}, затем откройте печать.`, 'Платежи');
         return;
       }
     }
     let printWindow: Window | null = null;
     try {
-      setPrintMenuOpen(false);
       printWindow = createPaymentPrintWindow();
       setPaymentPrinting(true);
       const html = format === 'cashOrder' && payment
@@ -4739,11 +4749,7 @@ export function PaymentModal({
       mode="create"
       invoice={null}
       resumeDraft={invoiceCreateDraft}
-      onClose={() => {
-        setInvoiceCreateOpen(false);
-        setInvoiceCreateError(null);
-        setInvoiceCreateSeedContractId('');
-      }}
+      onClose={closeInvoiceCreation}
       onSubmit={handleSubmitCreatedInvoice}
       submitting={invoiceCreateSubmitting}
       errorMessage={invoiceCreateError}

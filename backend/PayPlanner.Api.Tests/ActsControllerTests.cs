@@ -1363,6 +1363,117 @@ public class ActsControllerTests
         Assert.False(await db.Acts.AsNoTracking().AnyAsync());
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(3, false)]
+    [InlineData(1, true)]
+    public async Task FullActSelection_RejectsChangedRemainderAndAcceptsReviewedQuantity(int used, bool cancel)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-REVIEW", new DateTime(2026, 4, 15), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Quantity = 3m, Unit = "шт", Price = 500m }]);
+        var key = $"db:{await db.InvoiceLineItems.Select(item => item.Id).SingleAsync()}";
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var previous = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(new UpsertActRequest
+        {
+            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Partial,
+            LineItems = [new ActLineItemRequest { SourceKey = key, Quantity = used }],
+        }, default)).Result).Value);
+        var request = new UpsertActRequest
+        {
+            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+            LineItems = [new ActLineItemRequest { SourceKey = key, Quantity = cancel ? 3m - used : 3m }],
+        };
+        if (cancel)
+        {
+            var cancelled = await controller.UpdateWorkflowStatus(previous.Id,
+                new UpdateNamedStatusRequest { Status = ActWorkflowStatus.Cancelled, Reason = "Проверка остатка" }, default);
+            Assert.IsType<OkObjectResult>(cancelled.Result);
+        }
+
+        var conflict = Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        Assert.Equal("actInvoiceRemainderChanged", JsonSerializer.SerializeToElement(conflict.Value).GetProperty("code").GetString());
+        Assert.Equal(previous.Id, await db.Acts.AsNoTracking().Select(item => item.Id).SingleAsync());
+        Assert.Equal((decimal)used, await db.Set<ActLineItem>().AsNoTracking().Select(item => item.Quantity).SingleAsync());
+        Assert.False(await db.ActCreateReceipts.AnyAsync());
+
+        var available = cancel ? 3m : 3m - used;
+        if (available == 0m) return;
+        request.LineItems[0].Quantity = available;
+        var saved = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        Assert.Equal(available, Assert.Single(saved.LineItems).Quantity);
+        Assert.Equal(available * 500m, saved.Amount);
+    }
+
+    [Fact]
+    public async Task FullActSelection_RejectsRemovedSourceInsteadOfSwitchingToManual()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-REMOVED", new DateTime(2026, 4, 15), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Quantity = 1m, Unit = "шт", Price = 500m }]);
+        var source = await db.InvoiceLineItems.SingleAsync();
+        db.InvoiceLineItems.Remove(source);
+        await db.SaveChangesAsync();
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var result = await controller.Create(new UpsertActRequest
+        {
+            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+            LineItems = [new ActLineItemRequest { SourceKey = $"db:{source.Id}", Name = "Услуга", Quantity = 1m, Unit = "шт", Price = 500m }],
+        }, default);
+
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        Assert.False(await db.Acts.AnyAsync());
+    }
+
+    [Fact]
+    public async Task FullActSelection_EditChecksEachKeyWithoutConsumingItsOwnQuantity()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-EDIT", new DateTime(2026, 4, 15), client.Id,
+        [
+            new InvoiceLineItem { Name = "Первая", Quantity = 2m, Unit = "шт", Price = 500m, SortOrder = 0 },
+            new InvoiceLineItem { Name = "Вторая", Quantity = 1m, Unit = "шт", Price = 500m, SortOrder = 1 },
+        ]);
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+        };
+        var original = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
+        var keys = original.LineItems.OrderBy(item => item.SourceSortOrder).Select(item => item.SourceKey).ToArray();
+        request.Number = original.Number;
+        request.Title = "Обновлённый акт";
+        request.Amount = original.Amount;
+        request.LineItems =
+        [
+            new ActLineItemRequest { SourceKey = keys[0], Quantity = 1m },
+            new ActLineItemRequest { SourceKey = keys[1], Quantity = 2m },
+        ];
+        Assert.IsType<ConflictObjectResult>((await controller.Update(original.Id, request, default)).Result);
+        request.LineItems.RemoveAt(1);
+        request.LineItems[0].Quantity = 2m;
+        Assert.IsType<ConflictObjectResult>((await controller.Update(original.Id, request, default)).Result);
+        var unchanged = await db.Acts.AsNoTracking().Include(item => item.LineItems).SingleAsync();
+        Assert.Equal(original.Title, unchanged.Title);
+        Assert.Equal(original.UpdatedAt, unchanged.UpdatedAt);
+        Assert.Equal(original.LineItems.Select(item => item.Id).Order(), unchanged.LineItems.Select(item => (int?)item.Id).Order());
+
+        request.LineItems =
+        [
+            new ActLineItemRequest { SourceKey = keys[1], Quantity = 1m },
+            new ActLineItemRequest { SourceKey = $" {keys[0].ToUpperInvariant()} ", Quantity = 1.25m },
+            new ActLineItemRequest { SourceKey = keys[0], Quantity = 0.75m },
+        ];
+        var updated = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await controller.Update(original.Id, request, default)).Result).Value);
+        Assert.Equal(request.Title, updated.Title);
+        Assert.Equal(original.Amount, updated.Amount);
+        Assert.Equal(2, updated.LineItems.Count);
+        Assert.Equal(2m, updated.LineItems.Single(item => item.SourceKey == keys[0]).Quantity);
+    }
+
     [Fact]
     public async Task Create_FullAct_UsesAllRemainingInvoiceLineItems()
     {
@@ -1588,6 +1699,206 @@ public class ActsControllerTests
                 Assert.Equal("Выезд в суд", second.Name);
                 Assert.Equal(1m, second.Quantity);
             });
+    }
+
+    [Theory]
+    [InlineData("workflow-status", 2, ActWorkflowStatus.Approved)]
+    [InlineData("send-to-signing", 2, ActWorkflowStatus.OnSigning)]
+    [InlineData("mark-signed", 2, ActWorkflowStatus.Signed)]
+    [InlineData("mark-not-signed", 2, ActWorkflowStatus.NotSigned)]
+    [InlineData("workflow-status", 1, ActWorkflowStatus.Approved)]
+    [InlineData("send-to-signing", 1, ActWorkflowStatus.OnSigning)]
+    [InlineData("mark-signed", 1, ActWorkflowStatus.Signed)]
+    [InlineData("mark-not-signed", 1, ActWorkflowStatus.NotSigned)]
+    public async Task RestoreTerminatedInvoiceAct_RequiresTheWholeSnapshotAndRetriesAfterCancellation(
+        string command, int occupied, string expectedWorkflow)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "Автор акта", "restore-actor@example.test");
+        var recipient = await CreateAdminUserAsync(db, "Ответственный", "restore-recipient@example.test");
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-620", new DateTime(2026, 4, 20), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Unit = "шт", Quantity = 2m, Price = 5_000m }]);
+        var source = await db.InvoiceLineItems.AsNoTracking().SingleAsync(item => item.PaymentId == invoice.Id);
+        var notifications = DispatchProxy.Create<INotificationService, RecordingNotificationServiceProxy>();
+        var recorder = (RecordingNotificationServiceProxy)(object)notifications;
+        var controller = new ActsController(db, new NoopFormRequirementsService(), notificationService: notifications)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(BuildUserClaims(actor.Id, includeAdminRoleClaim: true), "Test")),
+                },
+            },
+        };
+
+        async Task<ActDto> CreateAsync(string number, int quantity)
+        {
+            var result = await controller.Create(new UpsertActRequest
+            {
+                Number = number,
+                Date = invoice.Date.AddDays(1),
+                InvoiceId = invoice.Id,
+                InvoiceNumber = invoice.Account,
+                ClientId = client.Id,
+                ResponsibleId = recipient.Id,
+                Status = ActStatus.Created,
+                CreationMode = quantity == 2 ? ActCreationMode.Full : ActCreationMode.Partial,
+                LineItems = [new ActLineItemRequest { SourceKey = $"db:{source.Id}", Quantity = quantity }],
+            }, CancellationToken.None);
+            return Assert.IsType<ActDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+        }
+
+        var original = await CreateAsync("ACT-620-1", 2);
+        var snapshot = Assert.Single(original.LineItems);
+        var cancelled = await controller.Cancel(original.Id, new CancelActRequest { Reason = "Замена акта" }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(cancelled.Result);
+        var replacement = await CreateAsync("ACT-620-2", occupied);
+        Assert.Equal((decimal)occupied, Assert.Single(replacement.LineItems).Quantity);
+        var before = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == original.Id);
+        recorder.Calls.Clear();
+
+        Task<ActionResult<ActDto>> RestoreAsync() => command switch
+        {
+            "workflow-status" => controller.UpdateWorkflowStatus(original.Id,
+                new UpdateNamedStatusRequest { Status = ActWorkflowStatus.Approved, Reason = "Восстановление" }, CancellationToken.None),
+            "send-to-signing" => controller.SendToSigning(original.Id, CancellationToken.None),
+            "mark-signed" => controller.MarkSigned(original.Id, CancellationToken.None),
+            "mark-not-signed" => controller.MarkNotSigned(original.Id, CancellationToken.None),
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+
+        var conflict = Assert.IsType<ConflictObjectResult>((await RestoreAsync()).Result);
+        Assert.Contains("остатка", JsonSerializer.SerializeToElement(conflict.Value).GetProperty("message").GetString());
+        Assert.Empty(recorder.Calls);
+        var stored = await db.Acts.AsNoTracking().Include(act => act.LineItems).SingleAsync(act => act.Id == original.Id);
+        Assert.Equal(ActStatus.Terminated, stored.Status);
+        Assert.Equal(ActWorkflowStatus.Cancelled, stored.WorkflowStatus);
+        Assert.Equal(before.UpdatedAt, stored.UpdatedAt);
+        Assert.Equal(before.CancelledAt, stored.CancelledAt);
+        Assert.Equal(actor.Id, stored.CancelledByUserId);
+        Assert.Equal("Замена акта", stored.CancelledReason);
+        Assert.Equal(before.Comment, stored.Comment);
+        Assert.Null(stored.SignedAt);
+        Assert.Null(stored.SentForSigningAt);
+        Assert.Equal(10_000m, stored.Amount);
+        var rejectedLine = Assert.Single(stored.LineItems);
+        Assert.Equal(snapshot.Id, rejectedLine.Id);
+        Assert.Equal(2m, rejectedLine.Quantity);
+        Assert.Equal(5_000m, rejectedLine.Price);
+        Assert.Equal(ActStatus.Created, (await db.Acts.AsNoTracking().SingleAsync(act => act.Id == replacement.Id)).Status);
+
+        var release = await controller.Cancel(replacement.Id, new CancelActRequest { Reason = "Отмена замены" }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(release.Result);
+        (await db.InvoiceLineItems.SingleAsync(item => item.Id == source.Id)).Price = 6_000m;
+        await db.SaveChangesAsync();
+        recorder.Calls.Clear();
+
+        var restored = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>((await RestoreAsync()).Result).Value);
+        Assert.Equal(expectedWorkflow, restored.WorkflowStatus);
+        Assert.NotEqual(ActStatus.Terminated, restored.Status);
+        Assert.Null(restored.CancelledAt);
+        Assert.Null(restored.CancelledByUserId);
+        Assert.Null(restored.CancelledReason);
+        Assert.Equal(before.Comment, restored.Comment);
+        Assert.Equal(10_000m, restored.Amount);
+        var restoredLine = Assert.Single(restored.LineItems);
+        Assert.Equal(snapshot.Id, restoredLine.Id);
+        Assert.Equal(snapshot.SourceKey, restoredLine.SourceKey);
+        Assert.Equal(2m, restoredLine.Quantity);
+        Assert.Equal(5_000m, restoredLine.Price);
+        Assert.Equal(nameof(INotificationService.NotifyActChangedAsync), Assert.Single(recorder.Calls).MethodName);
+        Assert.Equal(restored.Status, (await db.Acts.AsNoTracking().SingleAsync(act => act.Id == original.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RestoreTerminatedInvoiceAct_PartialFitsNextToAnotherActAndActiveTransitionsKeepHistory()
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-621", new DateTime(2026, 4, 20), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Unit = "шт", Quantity = 2m, Price = 5_000m }]);
+        var source = await db.InvoiceLineItems.AsNoTracking().SingleAsync(item => item.PaymentId == invoice.Id);
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var request = new UpsertActRequest
+        {
+            Number = "ACT-621-1",
+            Date = invoice.Date,
+            InvoiceId = invoice.Id,
+            ClientId = client.Id,
+            Status = ActStatus.Terminated,
+            CreationMode = ActCreationMode.Partial,
+            LineItems = [new ActLineItemRequest { SourceKey = $"db:{source.Id}", Quantity = 1m }],
+        };
+        var created = Assert.IsType<CreatedResult>((await controller.Create(request, CancellationToken.None)).Result);
+        var original = Assert.IsType<ActDto>(created.Value);
+        request.Number = "ACT-621-2";
+        request.Status = ActStatus.Created;
+        Assert.IsType<CreatedResult>((await controller.Create(request, CancellationToken.None)).Result);
+
+        var restored = await controller.SendToSigning(original.Id, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(restored.Result);
+        var currentSource = await db.InvoiceLineItems.SingleAsync(item => item.Id == source.Id);
+        currentSource.Quantity = 0.5m;
+        currentSource.Price = 6_000m;
+        await db.SaveChangesAsync();
+
+        var signed = await controller.MarkSigned(original.Id, CancellationToken.None);
+        var dto = Assert.IsType<ActDto>(Assert.IsType<OkObjectResult>(signed.Result).Value);
+        Assert.Equal(ActStatus.Signed, dto.Status);
+        Assert.Equal(5_000m, dto.Amount);
+        var line = Assert.Single(dto.LineItems);
+        Assert.Equal(Assert.Single(original.LineItems).Id, line.Id);
+        Assert.Equal(1m, line.Quantity);
+        Assert.Equal(5_000m, line.Price);
+    }
+
+    [Theory]
+    [InlineData("missing-source")]
+    [InlineData("split-key")]
+    [InlineData("copied-key")]
+    [InlineData("manual-line")]
+    public async Task RestoreTerminatedInvoiceAct_ChecksSourceIdentityAndAggregatesCopiedLines(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var client = await CreateClientAsync(db);
+        var invoice = await CreateInvoiceAsync(db, "INV-622", new DateTime(2026, 4, 20), client.Id,
+            [new InvoiceLineItem { Name = "Услуга", Unit = "шт", Quantity = 2m, Price = 5_000m }]);
+        var source = await db.InvoiceLineItems.AsNoTracking().SingleAsync(item => item.PaymentId == invoice.Id);
+        var original = await CreateManualActAsync(db, client.Id, "ACT-622-1", 10_000m, ActStatus.Terminated, invoice.Id);
+        original.WorkflowStatus = ActWorkflowStatus.Cancelled;
+        if (scenario == "missing-source") original.CreationMode = ActCreationMode.Full;
+        var key = scenario switch
+        {
+            "missing-source" => $"db:{source.Id + 1}",
+            "manual-line" => "manual:service",
+            _ => $"db:{source.Id}",
+        };
+        original.LineItems.Add(new ActLineItem
+        {
+            SourceKey = key, Name = source.Name, Price = source.Price, Quantity = scenario == "split-key" ? 1m : 2m,
+        });
+        if (scenario == "split-key")
+            original.LineItems.Add(new ActLineItem
+            {
+                SortOrder = 1, SourceKey = $"DB:{source.Id}", Name = source.Name, Price = source.Price, Quantity = 1m,
+            });
+        var other = await CreateManualActAsync(db, client.Id, "ACT-622-2", 5_000m, ActStatus.Created, invoice.Id);
+        other.LineItems.Add(new ActLineItem
+        {
+            SourceKey = $"DB:{source.Id}", Name = source.Name, Price = source.Price, Quantity = 1m,
+        });
+        await db.SaveChangesAsync();
+
+        var controller = new ActsController(db, new NoopFormRequirementsService());
+        var response = await controller.MarkSigned(original.Id, CancellationToken.None);
+        if (scenario == "manual-line")
+            Assert.IsType<OkObjectResult>(response.Result);
+        else
+            Assert.IsType<ConflictObjectResult>(response.Result);
+        var stored = await db.Acts.AsNoTracking().SingleAsync(act => act.Id == original.Id);
+        Assert.Equal(scenario == "manual-line" ? ActStatus.Signed : ActStatus.Terminated, stored.Status);
     }
 
     [Fact]

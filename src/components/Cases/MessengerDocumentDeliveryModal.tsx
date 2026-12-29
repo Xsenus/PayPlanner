@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Send, ShieldCheck, UserPlus, X } from 'lucide-react';
 
 import {
@@ -9,7 +9,7 @@ import {
 } from '../../services/api';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
+import { useDocumentDeliveryOwner, type DocumentDeliveryOperation } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -46,6 +46,11 @@ function resolveMessengerDeliverySourceType(sourceType?: string | null): Messeng
     : undefined;
 }
 
+function verifiedRecipient(recipient: MessengerRecipientBindingDto, clientId: number) {
+  return Number.isSafeInteger(recipient.id) && recipient.id > 0 && recipient.clientId === clientId
+    && recipient.verificationStatus === 'verified' && recipient.verifiedAt !== null;
+}
+
 type Props = {
   ownerScope?: string;
   document: MessengerDeliveryDocumentDescriptor;
@@ -57,7 +62,8 @@ type Props = {
 
 export function MessengerDocumentDeliveryModal(props: Props) {
   const key = JSON.stringify([props.ownerScope, props.document.id, props.document.sourceType, props.document.version,
-    props.document.originalFileName, props.document.sizeBytes, props.clientId, captureAuthSessionIdentity()]);
+    props.document.documentType, props.document.originalFileName, props.document.sizeBytes, props.clientId,
+    props.clientOptions?.map((client) => client.id), captureAuthSessionIdentity()]);
   return <MessengerDeliveryForm key={key} {...props} />;
 }
 
@@ -76,9 +82,13 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
   const history = loadedScope === scope ? storedHistory : [];
   const [recipientId, setRecipientId] = useState('');
   const [message, setMessage] = useState(`Направляем документ «${document.originalFileName}».`);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ scope: string; recipient: MessengerRecipientBindingDto } | null>(null);
+  const preparing = useRef<DocumentDeliveryOperation | null>(null);
+  const [queuePending, setQueuePending] = useState(false);
+  const [queueUncertain, setQueueUncertain] = useState(false);
   const [loading, setLoading] = useState(true);
   const submitting = delivery.busy;
+  const recipientLocked = queuePending || delivery.kind === 'recipient';
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [showRecipientForm, setShowRecipientForm] = useState(false);
@@ -93,6 +103,7 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
     const owner = captureDelivery();
     if (!owner) return;
     setLoadedScope(null);
+    setConfirmation(null);
     setLoading(true);
     setError('');
     try {
@@ -110,10 +121,12 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
         apiService.getMessengerDocumentDeliveryHistory(selectedClientId),
       ]);
       if (!owner.isCurrent()) return;
-      setRecipients(nextRecipients);
+      const available = nextRecipients.filter((item) => item.clientId === selectedClientId);
+      setRecipients(available);
       const expectedType = sourceType ?? 'case-document';
       setHistory(nextHistory.filter((item) => item.documentId === document.id && item.documentType === expectedType));
-      setRecipientId((current) => current || String(nextRecipients[0]?.id ?? ''));
+      setRecipientId((current) => available.some((item) => String(item.id) === current)
+        ? current : String(available.find((item) => verifiedRecipient(item, selectedClientId))?.id ?? ''));
       setLoadedScope(scope);
     } catch (cause) {
       if (!owner.isCurrent()) return;
@@ -135,6 +148,24 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
   const selectedRecipient = recipients.find((item) => String(item.id) === recipientId);
   const selectedProviderEnabled = enabledProviders.some((item) => item.channel === selectedRecipient?.channel);
 
+  const verified = selectedRecipient && verifiedRecipient(selectedRecipient, selectedClientId);
+  const confirmed = Boolean(verified && confirmation?.scope === scope && confirmation.recipient === selectedRecipient);
+
+  const clearConfirmation = () => {
+    // Разрешаем передумать до постановки в очередь. Даже при возврате к прежнему контакту
+    // результат старой подготовки не должен продвинуться на следующий шаг.
+    preparing.current?.finish();
+    preparing.current = null;
+    setConfirmation(null);
+    setError('');
+    setSuccess('');
+  };
+
+  const close = () => {
+    delivery.invalidate();
+    onClose();
+  };
+
   const createRecipient = async () => {
     if (loadedScope !== scope || !configuration?.enabled) return;
     if (!newRecipient.displayName.trim() || !newRecipient.address.trim() || !newRecipient.ownershipConfirmed) {
@@ -143,7 +174,7 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
     }
     const operation = delivery.begin('recipient');
     if (!operation) return;
-    setError('');
+    clearConfirmation();
     try {
       const created = await apiService.createMessengerRecipient({
         clientId: selectedClientId,
@@ -155,6 +186,10 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
         confirmContactOwnership: true,
       });
       if (!operation.isCurrent()) return;
+      if (!verifiedRecipient(created, selectedClientId) || created.channel !== newRecipient.channel) {
+        setError('Не удалось подтвердить выбранный контакт. Проверьте получателя.');
+        return;
+      }
       setRecipients((items) => [created, ...items.filter((item) => item.id !== created.id)]);
       setRecipientId(String(created.id));
       setShowRecipientForm(false);
@@ -168,8 +203,8 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
   };
 
   const prepareAndQueue = async () => {
-    if (loadedScope !== scope || loading) return;
-    if (!recipientId || !confirmed) {
+    if (loadedScope !== scope || loading || !configuration?.enabled) return;
+    if (!selectedRecipient || !confirmed) {
       setError('Выберите получателя и подтвердите документ, версию и контакт.');
       return;
     }
@@ -179,11 +214,14 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
     }
     const operation = delivery.begin('send');
     if (!operation) return;
+    preparing.current = operation;
+    let requestedQueue = false;
     setError('');
     setSuccess('');
+    setQueueUncertain(false);
     try {
       const deliveryPayload = {
-        recipientBindingId: Number(recipientId),
+        recipientBindingId: selectedRecipient.id,
         message: message.trim() || undefined,
         confirmRecipientAndDocument: true,
       };
@@ -198,15 +236,38 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
           )
         : await apiService.prepareCaseDocumentMessengerDelivery(document.id, deliveryPayload);
       if (!operation.isCurrent()) return;
-      await apiService.queueMessengerDocumentDelivery(prepared.id);
+      if (!Number.isSafeInteger(prepared?.id) || prepared.id <= 0 || prepared.status !== 'prepared'
+        || prepared.recipientBindingId !== selectedRecipient.id
+        || prepared.documentType !== (sourceType ?? 'case-document') || prepared.documentId !== document.id
+        || prepared.documentVersion !== document.version || prepared.channel !== selectedRecipient.channel
+        || prepared.provider !== selectedRecipient.provider) {
+        setConfirmation(null);
+        setError('Не удалось подтвердить версию документа и канал доставки. Проверьте документ и получателя.');
+        return;
+      }
+      preparing.current = null;
+      requestedQueue = true;
+      setQueuePending(true);
+      const queued = await apiService.queueMessengerDocumentDelivery(prepared.id);
       if (!operation.isCurrent()) return;
+      setConfirmation(null);
+      if (queued?.id !== prepared.id || queued.status !== 'queued') {
+        setQueueUncertain(true);
+        return;
+      }
       setSuccess('Документ поставлен в безопасную очередь отправки.');
-      setConfirmed(false);
       await load();
     } catch (cause) {
       if (!operation.isCurrent()) return;
-      setError(cause instanceof Error ? cause.message : 'Не удалось подготовить отправку.');
+      if (requestedQueue) {
+        setConfirmation(null);
+        setQueueUncertain(true);
+      } else {
+        setError(cause instanceof Error ? cause.message : 'Не удалось подготовить отправку.');
+      }
     } finally {
+      if (preparing.current === operation) preparing.current = null;
+      if (operation.isCurrent()) setQueuePending(false);
       operation.finish();
     }
   };
@@ -230,7 +291,7 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
             <div className="text-xs font-semibold uppercase tracking-[0.14em] text-blue-600">Защищённая доставка</div>
             <h2 className="mt-1 text-lg font-semibold text-slate-900">Отправить документ</h2>
           </div>
-          <button type="button" onClick={() => { delivery.invalidate(); onClose(); }} aria-label="Закрыть мастер отправки" className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50">
+          <button type="button" onClick={close} aria-label="Закрыть мастер отправки" className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50">
             <X className="h-4 w-4" />
           </button>
         </header>
@@ -241,11 +302,14 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
               Получатель по договору
               <SystemSelect
                 value={String(selectedClientId)}
+                disabled={queuePending}
                 onChange={(event) => {
+                  if (queuePending) return;
+                  clearConfirmation();
+                  setQueueUncertain(false);
                   setSelectedClientId(Number(event.target.value));
                   setRecipientId('');
-                  setConfirmed(false);
-                  setSuccess(''); setShowRecipientForm(false);
+                  setShowRecipientForm(false);
                   setNewRecipient({ displayName: '', channel: 'telegram', address: '', ownershipConfirmed: false });
                 }}
                 className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal"
@@ -277,15 +341,22 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
               <section className="rounded-xl border border-slate-200 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900">Получатель</h3>
-                  <button type="button" onClick={() => setShowRecipientForm((value) => !value)} className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-700">
+                  <button type="button" disabled={submitting} onClick={() => { clearConfirmation(); setShowRecipientForm((value) => !value); }} className="inline-flex items-center gap-1.5 text-sm font-medium text-blue-700">
                     <UserPlus className="h-4 w-4" /> Добавить подтверждённый контакт
                   </button>
                 </div>
-                <SystemSelect value={recipientId} onChange={(event) => setRecipientId(event.target.value)} className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                <SystemSelect aria-label="Получатель документа" value={recipientId} disabled={recipientLocked}
+                  onChange={(event) => {
+                    if (recipientLocked) return;
+                    clearConfirmation();
+                    setRecipientId(event.target.value);
+                  }}
+                  className="mt-3 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
                   <option value="">Выберите получателя</option>
                   {recipients.map((recipient) => (
-                    <option key={recipient.id} value={recipient.id}>
+                    <option key={recipient.id} value={recipient.id} disabled={!verifiedRecipient(recipient, selectedClientId)}>
                       {recipient.displayName} · {CHANNEL_LABELS[recipient.channel] ?? recipient.channel} · {recipient.maskedAddress}
+                      {!verifiedRecipient(recipient, selectedClientId) ? ' · не подтверждён' : ''}
                     </option>
                   ))}
                 </SystemSelect>
@@ -295,13 +366,13 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
 
                 {showRecipientForm ? (
                   <div className="mt-3 grid gap-2 rounded-lg border border-blue-100 bg-blue-50 p-3 sm:grid-cols-2">
-                    <input aria-label="Имя получателя" value={newRecipient.displayName} onChange={(event) => setNewRecipient((old) => ({ ...old, displayName: event.target.value }))} placeholder="ФИО клиента или представителя" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
-                    <SystemSelect value={newRecipient.channel} onChange={(event) => setNewRecipient((old) => ({ ...old, channel: event.target.value }))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
+                    <input aria-label="Имя получателя" disabled={submitting} value={newRecipient.displayName} onChange={(event) => setNewRecipient((old) => ({ ...old, displayName: event.target.value, ownershipConfirmed: false }))} placeholder="ФИО клиента или представителя" className="rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+                    <SystemSelect disabled={submitting} value={newRecipient.channel} onChange={(event) => setNewRecipient((old) => ({ ...old, channel: event.target.value, ownershipConfirmed: false }))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm">
                       {configuration.providers.map((provider) => <option key={provider.channel} value={provider.channel}>{CHANNEL_LABELS[provider.channel] ?? provider.channel}{provider.enabled ? '' : ' — выключен'}</option>)}
                     </SystemSelect>
-                    <input aria-label="Контакт получателя" value={newRecipient.address} onChange={(event) => setNewRecipient((old) => ({ ...old, address: event.target.value }))} placeholder="ID/номер официального канала" className="rounded-lg border border-slate-200 px-3 py-2 text-sm sm:col-span-2" />
+                    <input aria-label="Контакт получателя" disabled={submitting} value={newRecipient.address} onChange={(event) => setNewRecipient((old) => ({ ...old, address: event.target.value, ownershipConfirmed: false }))} placeholder="ID/номер официального канала" className="rounded-lg border border-slate-200 px-3 py-2 text-sm sm:col-span-2" />
                     <label className="flex items-start gap-2 text-sm text-slate-700 sm:col-span-2">
-                      <SystemCheckbox checked={newRecipient.ownershipConfirmed} onChange={(event) => setNewRecipient((old) => ({ ...old, ownershipConfirmed: event.target.checked }))} className="mt-0.5 h-4 w-4" />
+                      <SystemCheckbox disabled={submitting} checked={newRecipient.ownershipConfirmed} onChange={(event) => setNewRecipient((old) => ({ ...old, ownershipConfirmed: event.target.checked }))} className="mt-0.5 h-4 w-4" />
                       Контакт проверен и принадлежит выбранному клиенту или явно назначенному представителю.
                     </label>
                     <button type="button" onClick={() => void createRecipient()} disabled={submitting} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50 sm:col-span-2">Сохранить подтверждённый контакт</button>
@@ -311,10 +382,16 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
 
               <section className="rounded-xl border border-slate-200 p-3">
                 <label className="text-sm font-semibold text-slate-900">Текст сообщения
-                  <textarea value={message} onChange={(event) => setMessage(event.target.value)} maxLength={1000} rows={3} className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal" />
+                  <textarea disabled={submitting} value={message} onChange={(event) => setMessage(event.target.value)} maxLength={1000} rows={3} className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-normal" />
                 </label>
                 <label className="mt-3 flex items-start gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-                  <SystemCheckbox checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 h-4 w-4" />
+                  <SystemCheckbox checked={confirmed} disabled={recipientLocked || !verified || !selectedProviderEnabled}
+                    onChange={(event) => {
+                      if (recipientLocked || !selectedRecipient || !verified || !selectedProviderEnabled) return;
+                      if (event.target.checked) setConfirmation({ scope, recipient: selectedRecipient });
+                      else clearConfirmation();
+                    }}
+                    className="mt-0.5 h-4 w-4" />
                   Подтверждаю выбранный документ, его версию и получателя. Статусы доставки не являются согласием или электронной подписью.
                 </label>
               </section>
@@ -335,12 +412,20 @@ function MessengerDeliveryForm({ document, clientId, clientOptions, preparePdf, 
             </>
           ) : null}
 
+          {queueUncertain ? (
+            <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              Не удалось подтвердить постановку в очередь. Проверьте историю документа перед повторной отправкой.
+              <button type="button" disabled={loading || submitting} onClick={() => void load()} className="ml-2 font-semibold underline">
+                Обновить историю
+              </button>
+            </div>
+          ) : null}
           {error ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div> : null}
           {success ? <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700"><CheckCircle2 className="h-4 w-4" /> {success}</div> : null}
         </div>
 
         <footer className="sticky bottom-0 flex justify-end gap-2 border-t border-slate-200 bg-white px-4 py-3">
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">Закрыть</button>
+          <button type="button" onClick={close} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">Закрыть</button>
           <button type="button" onClick={() => void prepareAndQueue()} disabled={submitting || !configuration?.enabled || !recipientId || !confirmed || !selectedProviderEnabled} className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />} Подготовить и отправить
           </button>

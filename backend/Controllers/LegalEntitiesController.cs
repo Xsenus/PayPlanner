@@ -1147,7 +1147,9 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
         var requirementsSection = string.Equals(request.FormRequirementsSection, "clients-modal-legal", StringComparison.OrdinalIgnoreCase)
             ? "clients-modal-legal"
             : "legal-entities";
-        var missingCreate = await _formRequirements.GetMissingFieldsAsync(requirementsSection, request, ct);
+        var responsibleUserId = access.IsAdmin ? request.ResponsibleUserId : access.UserId;
+        var missingCreate = await _formRequirements.GetMissingFieldsAsync(
+            requirementsSection, request.ForValidation(responsibleUserId), ct);
         if (requirementsSection == "clients-modal-legal")
         {
             missingCreate = missingCreate
@@ -1160,10 +1162,6 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
         {
             return BadRequest("Необходимо указать краткое название");
         }
-
-        var responsibleUserId = access.IsAdmin
-            ? request.ResponsibleUserId
-            : access.UserId;
 
         if (!await ResponsibleUserExistsAsync(responsibleUserId, ct))
         {
@@ -2314,17 +2312,19 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
         if (request.DocumentImagePrintDefaults is { } requestedDefaults && !requestedDefaults.TryToValue(out printDefaults))
             return BadRequest("Для каждого выбранного вида документа укажите логотип, печать и подпись.");
 
-        var missingUpdate = await _formRequirements.GetMissingFieldsAsync("legal-entities", request, ct);
+        var responsibleUserId = access.IsAdmin ? request.ResponsibleUserId : entity.ResponsibleUserId;
+        var effective = request.ForValidation(responsibleUserId);
+        effective.LogoDataUrl = ResolveUpdatedAssetValue(entity.LogoDataUrl, request.LogoDataUrl, request.LogoChanged);
+        effective.SealDataUrl = ResolveUpdatedAssetValue(entity.SealDataUrl, request.SealDataUrl, request.SealChanged);
+        effective.DirectorSignatureDataUrl = ResolveUpdatedAssetValue(
+            entity.DirectorSignatureDataUrl, request.DirectorSignatureDataUrl, request.DirectorSignatureChanged);
+        var missingUpdate = await _formRequirements.GetMissingFieldsAsync("legal-entities", effective, ct);
         if (missingUpdate.Count > 0) return BadRequest(new { message = "Не заполнены обязательные поля", missingFields = missingUpdate });
 
         if (string.IsNullOrWhiteSpace(request.ShortName))
         {
             return BadRequest("Необходимо указать краткое название");
         }
-
-        var responsibleUserId = access.IsAdmin
-            ? request.ResponsibleUserId
-            : entity.ResponsibleUserId;
 
         if (!await ResponsibleUserExistsAsync(responsibleUserId, ct))
         {
@@ -2449,9 +2449,9 @@ public class LegalEntitiesController : ControllerBase, IAsyncActionFilter
             entity.CashRegistersJson = NormalizeOptional(request.CashRegistersJson);
             entity.CardsJson = NormalizeOptional(request.CardsJson);
             entity.RequisitesEnglishJson = NormalizeOptional(request.RequisitesEnglishJson);
-            entity.LogoDataUrl = ResolveUpdatedAssetValue(entity.LogoDataUrl, request.LogoDataUrl, request.LogoChanged);
-            entity.SealDataUrl = ResolveUpdatedAssetValue(entity.SealDataUrl, request.SealDataUrl, request.SealChanged);
-            entity.DirectorSignatureDataUrl = ResolveUpdatedAssetValue(entity.DirectorSignatureDataUrl, request.DirectorSignatureDataUrl, request.DirectorSignatureChanged);
+            entity.LogoDataUrl = effective.LogoDataUrl;
+            entity.SealDataUrl = effective.SealDataUrl;
+            entity.DirectorSignatureDataUrl = effective.DirectorSignatureDataUrl;
             entity.DocumentDirectorJson = NormalizeOptional(request.DocumentDirectorJson);
             entity.ChiefAccountantJson = NormalizeOptional(request.ChiefAccountantJson);
             entity.ContactPhonesJson = NormalizeOptional(request.ContactPhonesJson);

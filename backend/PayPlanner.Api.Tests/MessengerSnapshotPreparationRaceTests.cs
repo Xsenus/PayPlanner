@@ -58,8 +58,7 @@ public sealed partial class MessengerSnapshotPreparationRaceTests : IClassFixtur
                 normal.UseSqlite(connection);
                 racing.UseSqlite(connection);
             }
-            normal.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
-            racing.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)).AddInterceptors(barrier);
+            racing.AddInterceptors(barrier);
             PaymentContext Create(DbContextOptions options) => postgres
                 ? new PostgreSqlPaymentContext((DbContextOptions<PostgreSqlPaymentContext>)options, useObjectAuditModel: false)
                 : new PaymentContext(options, useObjectAuditModel: false);

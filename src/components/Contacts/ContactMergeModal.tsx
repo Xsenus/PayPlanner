@@ -21,25 +21,58 @@ function keyOf(contact: ContactDirectoryItemDto) {
   return `${contact.sourceType}:${contact.sourceId}`;
 }
 
-function phoneDigits(value: string) {
-  return value.replace(/\D/g, '').replace(/^8(?=\d{10}$)/, '7');
-}
+const pageSize = 50;
 
-function filterContacts(contacts: ContactDirectoryItemDto[], search: string) {
-  const query = search.trim().toLocaleLowerCase('ru');
-  if (!query) return contacts;
-  const digits = /^[+\d() .-]+$/.test(query) ? phoneDigits(query) : '';
-  return contacts.filter((item) => {
-    if (query.startsWith('#')) return query === `#${item.sourceId}`;
-    if (item.fullName.toLocaleLowerCase('ru').includes(query) || contactKindLabel(item).toLocaleLowerCase('ru').includes(query)) return true;
-    if (item.email?.toLowerCase().includes(query) || item.emails.some(email => email.toLowerCase().includes(query))) return true;
-    return [item.phone, ...item.phones].some(phone => phone && (phone.includes(query) || (digits && phoneDigits(phone).includes(digits))));
-  });
-}
-
-function contactOption(contact: ContactDirectoryItemDto) {
-  const detail = contact.phone ?? contact.phones[0] ?? contact.email ?? contact.emails[0];
+function contactOption(contact: ContactDirectoryItemDto, matchedDetail?: string) {
+  const detail = matchedDetail ?? (contact.phone || contact.phones[0] || contact.email || contact.emails[0]);
   return `${contact.fullName} · ${contactKindLabel(contact)} #${contact.sourceId}${detail ? ` · ${detail}` : ''}`;
+}
+
+function indexContact(contact: ContactDirectoryItemDto) {
+  const label = contactOption(contact);
+  const phones = [...new Set([contact.phone ?? '', ...contact.phones])].filter(Boolean).map(value => {
+    const digits = value.replace(/\D/g, '');
+    const alternate = digits.replace(/^[78](?=\d{10}$)/, prefix => prefix === '8' ? '7' : '8');
+    return { value, digits, alternate };
+  });
+  const emails = [...new Set([contact.email ?? '', ...contact.emails])].filter(Boolean)
+    .map(value => ({ value, text: value.toLocaleLowerCase('ru') }));
+  return { key: keyOf(contact), contact, label, text: label.toLocaleLowerCase('ru'), phones, emails };
+}
+
+function useContactPicker(index: ReturnType<typeof indexContact>[], selected?: ContactDirectoryItemDto) {
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const matches = useMemo<{ key: string; label: string }[]>(() => {
+    const query = search.trim().toLocaleLowerCase('ru');
+    if (!query) return index;
+    const digits = /^[+\d().\s-]+$/.test(query) ? query.replace(/\D/g, '') : '';
+    const found: { key: string; label: string }[] = [];
+    for (const row of index) {
+      if (query.startsWith('#') ? query === `#${row.contact.sourceId}` : row.text.includes(query)) {
+        found.push(row);
+        continue;
+      }
+      if (query.startsWith('#')) continue;
+      const phone = digits ? row.phones.find(item => item.digits.includes(digits) || item.alternate.includes(digits)) : undefined;
+      const detail = phone?.value ?? row.emails.find(item => item.text.includes(query))?.value;
+      if (detail) found.push({ key: row.key, label: contactOption(row.contact, detail) });
+    }
+    return found;
+  }, [index, search]);
+
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matches.length / pageSize) - 1));
+  const start = currentPage * pageSize;
+  const end = Math.min(start + pageSize, matches.length);
+  const options = matches.slice(start, end);
+  const pinned = selected && !options.some(option => option.key === keyOf(selected));
+  if (selected && pinned) options.unshift({ key: keyOf(selected), label: contactOption(selected) });
+  return {
+    options, pinned, start, end, total: matches.length, search,
+    changeSearch(value: string) { setSearch(value); setPage(0); },
+    previous() { if (start > 0) setPage(currentPage - 1); },
+    next() { if (end < matches.length) setPage(currentPage + 1); },
+  };
 }
 
 function mergeRequest(primary: ContactDirectoryItemDto, duplicate: ContactDirectoryItemDto): ContactMergeRequestDto {
@@ -80,8 +113,6 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
   const [error, setError] = useState<string | null>(null);
   const [primaryKey, setPrimaryKey] = useState('');
   const [duplicateKey, setDuplicateKey] = useState('');
-  const [primarySearch, setPrimarySearch] = useState('');
-  const [duplicateSearch, setDuplicateSearch] = useState('');
   const [previewState, setPreview] = useState<{ scope: string; value: ContactMergePreviewDto } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [rechecking, setRechecking] = useState(false);
@@ -114,10 +145,11 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
   }, [enabled, closed, captureDialog, captureParent, readRetry]);
 
   const byKey = useMemo(() => new Map(contacts.map((item) => [keyOf(item), item])), [contacts]);
-  const primaryOptions = useMemo(() => filterContacts(contacts, primarySearch), [contacts, primarySearch]);
-  const duplicateOptions = useMemo(() => filterContacts(contacts, duplicateSearch), [contacts, duplicateSearch]);
   const primary = byKey.get(primaryKey);
   const duplicate = byKey.get(duplicateKey);
+  const searchIndex = useMemo(() => contacts.map(indexContact), [contacts]);
+  const primaryPicker = useContactPicker(searchIndex, primary);
+  const duplicatePicker = useContactPicker(searchIndex, duplicate);
   const differentKinds = Boolean(primary && duplicate && primary.contactType !== duplicate.contactType);
   const differentSources = Boolean(primary && duplicate && primary.sourceType !== duplicate.sourceType);
   const reverseMixedPair = primary?.sourceType === 'external'
@@ -147,14 +179,14 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
     if (!captureCurrent() || merging) return;
     if (onlyPair && (!primary || !duplicate || contactDuplicatePairKey(primary, duplicate) !== onlyPair)) return;
     setPrimaryKey(''); setDuplicateKey('');
-    setPrimarySearch(''); setDuplicateSearch('');
+    primaryPicker.changeSearch(''); duplicatePicker.changeSearch('');
     setPreview(null); setError(null);
   };
 
   const choosePair = (main: ContactDirectoryItemDto, other: ContactDirectoryItemDto) => {
     if (!captureCurrent() || merging || byKey.get(keyOf(main)) !== main || byKey.get(keyOf(other)) !== other) return;
     setPrimaryKey(keyOf(main)); setDuplicateKey(keyOf(other));
-    setPrimarySearch(main.fullName); setDuplicateSearch(other.fullName);
+    primaryPicker.changeSearch(main.fullName); duplicatePicker.changeSearch(other.fullName);
   };
 
   const refreshDirectory = () => {
@@ -163,13 +195,6 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
     setContacts([]);
     setDirectoryState('loading');
     setReadRetry(value => value + 1);
-  };
-
-  const filteredOptions = (options: ContactDirectoryItemDto[], selectedKey: string) => {
-    const result = options.slice(0, 50);
-    const selected = byKey.get(selectedKey);
-    if (selected && !result.some((item) => keyOf(item) === selectedKey)) result.unshift(selected);
-    return result;
   };
 
   const handleClose = () => {
@@ -260,30 +285,41 @@ function ContactMergeScreen({ onClose, onMerged, ownerScope, readOwner, enabled 
           {directoryState === 'ready' && (
             <div className="grid gap-3 sm:grid-cols-2">
               {([
-                { label: 'Основная карточка', value: primaryKey, setValue: setPrimaryKey, search: primarySearch, setSearch: setPrimarySearch, options: primaryOptions },
-                { label: 'Дубль в архив', value: duplicateKey, setValue: setDuplicateKey, search: duplicateSearch, setSearch: setDuplicateSearch, options: duplicateOptions },
-              ] as const).map((field) => (
-                <div key={field.label} className="min-w-0 text-sm font-semibold text-slate-700">
-                  {field.label}
-                  <label className="mt-1 flex items-center gap-2 rounded-lg border border-slate-300 px-2">
+                { label: 'Основная карточка', value: primaryKey, setValue: setPrimaryKey, picker: primaryPicker },
+                { label: 'Дубль в архив', value: duplicateKey, setValue: setDuplicateKey, picker: duplicatePicker },
+              ] as const).map(({ label, value, setValue, picker }) => (
+                <div key={label} className="min-w-0 text-sm font-semibold text-slate-700">
+                  {label}
+                  <span className="mt-1 flex items-center gap-2 rounded-lg border border-slate-300 px-2">
                     <Search className="h-4 w-4 text-slate-400" />
-                    <input type="search" aria-label={`Поиск: ${field.label}`} value={field.search} disabled={merging}
-                      onChange={(event) => {
-                        if (!captureCurrent() || merging) return;
-                        field.setSearch(event.target.value);
-                        field.setValue('');
-                      }}
+                    <input type="search" aria-label={`Поиск. ${label}`} value={picker.search} disabled={merging}
+                      onChange={event => { if (captureCurrent() && !merging) picker.changeSearch(event.target.value); }}
                       placeholder="Имя, телефон, email или #номер" className="min-w-0 flex-1 py-2 outline-none" />
-                  </label>
-                  <select aria-label={field.label} value={field.value} disabled={merging}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (captureCurrent() && !merging && (!value || byKey.has(value))) field.setValue(value);
+                  </span>
+                  <select aria-label={label} value={value} disabled={merging}
+                    onChange={event => {
+                      const key = event.target.value;
+                      if (captureCurrent() && !merging && (!key || byKey.has(key))) setValue(key);
                     }} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm">
                     <option value="">Выберите контакт</option>
-                    {filteredOptions(field.options, field.value).map((item) => <option key={keyOf(item)} value={keyOf(item)}>{contactOption(item)}</option>)}
+                    {picker.options.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
                   </select>
-                  {field.options.length > 50 && <p className="mt-1 text-xs font-normal text-slate-600">Показаны первые 50 из {field.options.length}. Уточните поиск.</p>}
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-normal">
+                      <span aria-live="polite">
+                        {picker.total ? `${picker.start + 1}–${picker.end} из ${picker.total}` : 'Контакты не найдены.'}
+                        {picker.pinned && ' Выбранная карточка показана отдельно.'}
+                      </span>
+                      {picker.total > pageSize && (
+                        <>
+                          <button type="button" aria-label={`Предыдущая страница. ${label}`} disabled={merging || picker.start === 0}
+                            onClick={() => { if (captureCurrent() && !merging) picker.previous(); }}
+                            className="rounded border border-slate-300 px-2 py-1 disabled:opacity-50">Назад</button>
+                          <button type="button" aria-label={`Следующая страница. ${label}`} disabled={merging || picker.end === picker.total}
+                            onClick={() => { if (captureCurrent() && !merging) picker.next(); }}
+                            className="rounded border border-slate-300 px-2 py-1 disabled:opacity-50">Далее</button>
+                        </>
+                      )}
+                    </div>
                 </div>
               ))}
             </div>

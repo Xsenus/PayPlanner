@@ -231,6 +231,9 @@ public class PaymentsV2Controller : ControllerBase
                         },
                 },
                 StoredName = payment.CounterpartyName,
+                MultipleRecipients = _db.TaskJournalItems
+                    .Where(task => task.ContractorPaymentId == payment.Id && task.AssigneeUserId.HasValue)
+                    .Select(task => task.AssigneeUserId).Distinct().Count() > 1,
                 Contractor = contractorLinks
                     .Where(link => link.PaymentId == payment.Id)
                     .OrderByDescending(link => link.UserId.HasValue)
@@ -240,7 +243,7 @@ public class PaymentsV2Controller : ControllerBase
             .ToListAsync(ct);
         var items = pageRows.Select(row => row.Item).ToList();
         FillPaymentListCounterpartyNames(items);
-        foreach (var row in pageRows.Where(row => row.Contractor is not null))
+        foreach (var row in pageRows.Where(row => !row.MultipleRecipients && row.Contractor is not null))
         {
             var item = row.Item;
             var preserve = item.Type == PaymentType.Expense && InvoiceManagedPaymentRules.HasProtectedActivity(
@@ -518,8 +521,8 @@ public class PaymentsV2Controller : ControllerBase
         var actor = User.GetDisplayName();
         var paymentTimeZone = await ResolvePaymentTimeZoneAsync(ct);
 
-        var keepOriginalService = InvoiceManagedPaymentRules.KeepsOriginalService(entity);
         var originalDueDate = entity.Date.Date;
+        var preserveService = await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, entity, model.ServiceId, ct, model);
         var originalPlannedDate = (entity.PlannedDate == default ? entity.Date : entity.PlannedDate).Date;
         var originalPaidAmount = entity.PaidAmount;
         var originalStatus = entity.Status;
@@ -553,7 +556,10 @@ public class PaymentsV2Controller : ControllerBase
         entity.DealTypeId = model.DealTypeId;
         entity.IncomeTypeId = model.IncomeTypeId;
         entity.PaymentSourceId = model.PaymentSourceId;
-        if (!keepOriginalService) entity.ServiceId = model.ServiceId;
+        if (!preserveService)
+        {
+            entity.ServiceId = model.ServiceId;
+        }
         entity.PaymentStatusId = model.PaymentStatusId;
         entity.InvoiceId = model.InvoiceId;
         entity.Account = string.IsNullOrWhiteSpace(model.Account) ? null : model.Account.Trim();

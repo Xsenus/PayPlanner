@@ -12,7 +12,6 @@ import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
-import { captureAuthSessionIdentity } from '../../services/authService';
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 
 type Props = {
@@ -30,6 +29,8 @@ const signatureArchiveTimeoutMs = 120_000;
 const signaturePdfTimeoutMs = 120_000;
 const signaturePreparationTimeoutMs = 120_000;
 const signatureCancelTimeoutMs = 15_000;
+const maxSigners = 20;
+const loadTimeoutMessage = 'Загрузка данных подписи заняла слишком много времени.';
 
 type SignaturePreparation = {
   pdf: Blob;
@@ -41,13 +42,84 @@ const statusLabels: Record<string, string> = {
   declined: 'Отказ', expired: 'Истекло', cancelled: 'Отменено', failed: 'Ошибка', 'verification-failed': 'Ошибка проверки',
 };
 
-export function ElectronicSignatureModal(props: Props) {
-  return <ElectronicSignatureForm key={JSON.stringify([props.ownerScope, props.documentType, props.documentId, props.documentName, props.clientId, captureAuthSessionIdentity()])} {...props} />;
+const statusLabel = (status: string) => Object.hasOwn(statusLabels, status) ? statusLabels[status] : 'Неизвестный статус';
+const positiveId = (value: number) => Number.isSafeInteger(value) && value > 0;
+const hasText = (value: string) => typeof value === 'string' && value.trim().length > 0;
+
+function validSnapshot(item: ElectronicSignatureEnvelopeDto, type: Props['documentType'], id: number) {
+  return positiveId(item?.id) && item.documentType === type && item.documentId === id && positiveId(id)
+    && positiveId(item.documentVersion) && positiveId(item.sizeBytes)
+    && hasText(item.publicId) && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(item.publicId)
+    && item.publicId !== '00000000-0000-0000-0000-000000000000'
+    && hasText(item.originalFileName) && /\.pdf$/i.test(item.originalFileName)
+    && hasText(item.checksumSha256) && /^[a-f0-9]{64}$/i.test(item.checksumSha256)
+    && hasText(item.provider) && hasText(item.status)
+    && Array.isArray(item.signers) && item.signers.length > 0 && item.signers.length <= maxSigners
+    && item.signers.every((signer, index) => positiveId(signer?.id) && signer.order === index + 1
+      && hasText(signer.displayName) && hasText(signer.status))
+    && new Set(item.signers.map(signer => signer.id)).size === item.signers.length;
 }
 
-function ElectronicSignatureForm({ documentType, documentId, documentName, clientId, preparePdf, onClose, ownerScope }: Props) {
-  const delivery = useDocumentDeliveryOwner(JSON.stringify([ownerScope, documentType, documentId, clientId]));
+function validHistory(rows: ElectronicSignatureEnvelopeDto[], type: Props['documentType'], id: number) {
+  return Array.isArray(rows) && rows.every(row => validSnapshot(row, type, id))
+    && new Set(rows.map(row => row.id)).size === rows.length
+    && new Set(rows.map(row => row.publicId.toLowerCase())).size === rows.length;
+}
+
+// Match the server's MaskContact format. Signer row IDs are different from recipient account IDs.
+function maskedRecipient(email: string) {
+  const value = email.trim();
+  const at = value.indexOf('@');
+  if (at > 1) return `${value[0]}***${value.slice(at - 1)}`;
+  const digits = value.replace(/[^\p{Nd}]/gu, '');
+  return digits.length >= 4 ? `***${digits.slice(-4)}` : '***';
+}
+
+function matchesPreparation(row: ElectronicSignatureEnvelopeDto, { pdf, payload }: SignaturePreparation,
+  recipients: ElectronicSignatureRecipientDto[]) {
+  return row.sizeBytes === pdf.size && row.provider === payload.provider
+    && row.signatureType === payload.signatureType && row.signingOrder === payload.signingOrder
+    && row.archiveRetentionYears === payload.archiveRetentionYears
+    && row.requiresMachineReadablePowerOfAttorney === payload.requiresMachineReadablePowerOfAttorney
+    && row.signers.length === payload.signerAccountIds.length && row.signers.every((signer, index) => {
+      const recipient = recipients.find(item => item.id === payload.signerAccountIds[index]);
+      return recipient && signer.displayName === recipient.displayName.trim()
+        && signer.partyType === recipient.accountType.trim().toLowerCase()
+        && signer.maskedContact === maskedRecipient(recipient.email)
+        && signer.requiresMachineReadablePowerOfAttorney === payload.requiresMachineReadablePowerOfAttorney
+        && (signer.powerOfAttorneyReference ?? '') === (payload.powerOfAttorneyReference ?? '');
+    });
+}
+
+// The server may update status and event history, but a snapshot cannot change its PDF or signer order.
+function sameSnapshot(row: ElectronicSignatureEnvelopeDto, other: ElectronicSignatureEnvelopeDto) {
+  return row.id === other.id && row.publicId.toLowerCase() === other.publicId.toLowerCase()
+    && row.documentType === other.documentType && row.documentId === other.documentId
+    && row.documentVersion === other.documentVersion && row.originalFileName === other.originalFileName
+    && row.sizeBytes === other.sizeBytes && row.checksumSha256.toLowerCase() === other.checksumSha256.toLowerCase()
+    && row.provider === other.provider && row.signatureType === other.signatureType && row.signingOrder === other.signingOrder
+    && row.archiveRetentionYears === other.archiveRetentionYears
+    && row.requiresMachineReadablePowerOfAttorney === other.requiresMachineReadablePowerOfAttorney
+    && row.signers.length === other.signers.length && row.signers.every((signer, i) => {
+      const next = other.signers[i];
+      return signer.id === next.id && signer.displayName === next.displayName && signer.partyType === next.partyType
+        && signer.maskedContact === next.maskedContact
+        && signer.requiresMachineReadablePowerOfAttorney === next.requiresMachineReadablePowerOfAttorney
+        && (signer.powerOfAttorneyReference ?? '') === (next.powerOfAttorneyReference ?? '');
+    });
+}
+
+export function ElectronicSignatureModal(props: Props) {
+  const delivery = useDocumentDeliveryOwner(JSON.stringify([
+    props.ownerScope, props.documentType, props.documentId, props.documentName, props.clientId,
+  ]));
+  return <ElectronicSignatureForm key={delivery.scope} {...props} delivery={delivery} />;
+}
+
+function ElectronicSignatureForm({ documentType, documentId, documentName, clientId, preparePdf, onClose, delivery }:
+  Props & { delivery: ReturnType<typeof useDocumentDeliveryOwner> }) {
   const { capture: captureDelivery } = delivery;
+  const [expired, setExpired] = useState(false);
   const [configuration, setConfiguration] = useState<ElectronicSignatureConfigurationDto | null>(null);
   const [recipients, setRecipients] = useState<ElectronicSignatureRecipientDto[]>([]);
   const [history, setHistory] = useState<ElectronicSignatureEnvelopeDto[]>([]);
@@ -73,6 +145,25 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const stopRequests = useCallback(() => {
+    pendingLoad.current?.abort();
+    pendingArchive.current?.abort();
+    pendingPreparation.current?.abort();
+    pendingCancellation.current?.abort();
+  }, []);
+
+  const checkOwner = useCallback(() => {
+    if (captureDelivery()) return true;
+    stopRequests();
+    setExpired(true);
+    return false;
+  }, [captureDelivery, stopRequests]);
+
+  useEffect(() => {
+    window.addEventListener('storage', checkOwner);
+    return () => window.removeEventListener('storage', checkOwner);
+  }, [checkOwner]);
+
   const load = useCallback(async () => {
     const owner = captureDelivery();
     if (!owner || pendingLoad.current) return;
@@ -90,19 +181,34 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           apiService.getElectronicSignatureHistory(documentType, documentId, signal),
         ]),
         signatureLoadTimeoutMs,
-        'Загрузка данных подписи заняла слишком много времени.',
+        loadTimeoutMessage,
       );
       if (!isCurrent()) return;
+      if (!validHistory(nextHistory, documentType, documentId)
+        || !Array.isArray(nextRecipients) || !nextRecipients.every(item => positiveId(item?.id)
+          && hasText(item.displayName) && typeof item.email === 'string')
+        || new Set(nextRecipients.map(item => item.id)).size !== nextRecipients.length
+        || !Array.isArray(config?.providers) || !config.providers.every(item => hasText(item?.name))) {
+        throw new Error('Данные электронной подписи не подтверждены.');
+      }
       setConfiguration(config);
       setRecipients(nextRecipients);
       setHistory(nextHistory);
+      setSignerIds([]);
       setConfirmed(false);
       setSignatureType(config.defaultSignatureType);
       setSigningOrder(config.defaultSigningOrder);
       setArchiveYears(config.defaultArchiveRetentionYears);
       setProvider(config.providers[0]?.name ?? 'KonturDiadoc');
-    } catch (cause) {
-      if (isCurrent()) setLoadError(cause instanceof Error ? cause.message : 'Не удалось загрузить контур электронной подписи.');
+    } catch {
+      if (isCurrent()) {
+        setConfiguration(null);
+        setHistory([]);
+        setRecipients([]);
+        setSignerIds([]);
+        setConfirmed(false);
+        setLoadError(controller.signal.aborted ? loadTimeoutMessage : 'Не удалось подтвердить данные электронной подписи для этого документа.');
+      }
     } finally {
       controller.abort();
       if (isCurrent()) setLoading(false);
@@ -119,11 +225,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
     };
   }, [load]);
 
-  useEffect(() => () => {
-    pendingArchive.current?.abort();
-    pendingPreparation.current?.abort();
-    pendingCancellation.current?.abort();
-  }, []);
+  useEffect(() => stopRequests, [stopRequests]);
 
   const selectedProvider = useMemo(
     () => configuration?.providers.find((item) => item.name === provider),
@@ -131,23 +233,27 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   );
 
   const toggleSigner = (id: number) => {
+    if (!checkOwner() || submitting || unconfirmedPreparation) return;
     setConfirmed(false);
     setSignerIds((current) => current.includes(id)
       ? current.filter((item) => item !== id)
-      : [...current, id]);
+      : current.length < maxSigners ? [...current, id] : current);
   };
 
   const changePreparationSetting = <T,>(current: T, next: T, update: (value: T) => void) => {
-    if (submitting || unconfirmedPreparation || next === current) return;
+    if (!checkOwner() || submitting || unconfirmedPreparation || next === current) return;
     update(next);
     setConfirmed(false);
   };
 
   const prepare = async () => {
-    if (loading) return;
+    if (!checkOwner() || loading || loadError) return;
     if (!configuration?.preparationEnabled) return setError('Подготовка электронной подписи выключена администратором.');
     if (!unconfirmedPreparation) {
-      if (signerIds.length === 0 || !confirmed) return setError('Выберите подписантов и подтвердите версию PDF и параметры подписания.');
+      if (!confirmed || !signerIds.length || signerIds.length > maxSigners
+        || !signerIds.every(id => recipients.some(recipient => recipient.id === id))) {
+        return setError('Выберите подписантов и подтвердите версию PDF и параметры подписания.');
+      }
       if (requiresMchd && !mchdReference.trim()) return setError('Укажите ссылку или номер МЧД.');
     }
     const operation = delivery.begin('prepare');
@@ -194,10 +300,10 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
         throw cause;
       }
       if (!operation.isCurrent()) return;
-      if (!snapshot || !Number.isSafeInteger(snapshot.id) || snapshot.id <= 0
-        || snapshot.documentType !== documentType || snapshot.documentId !== documentId
-        || typeof snapshot.publicId !== 'string' || !snapshot.publicId.trim()
-        || !Object.hasOwn(statusLabels, snapshot.status) || !Array.isArray(snapshot.signers)) {
+      if (!validSnapshot(snapshot, documentType, documentId) || !Object.hasOwn(statusLabels, snapshot.status)
+        || !matchesPreparation(snapshot, attempt, recipients)
+        || history.some(row => (row.id === snapshot.id || row.publicId.toLowerCase() === snapshot.publicId.toLowerCase())
+          && !sameSnapshot(row, snapshot))) {
         outcomeUnknown = true;
         throw new Error('Ответ не подтверждает снимок PDF.');
       }
@@ -224,15 +330,13 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   };
 
   const cancelPrepared = async (item: ElectronicSignatureEnvelopeDto, checkOnly = false) => {
-    if (!checkOnly && unconfirmedCancellation) return;
+    if (!checkOwner() || (!checkOnly && unconfirmedCancellation)) return;
     const operation = delivery.begin('cancel');
     if (!operation) return;
     const controller = new AbortController();
     pendingCancellation.current = controller;
     const isCurrent = () => !controller.signal.aborted && operation.isCurrent();
-    const matchesSnapshot = (result: ElectronicSignatureEnvelopeDto) => result.id === item.id
-      && result.publicId?.toLowerCase() === item.publicId.toLowerCase()
-      && result.documentType === documentType && result.documentId === documentId;
+    const matchesSnapshot = (result: ElectronicSignatureEnvelopeDto) => sameSnapshot(result, item);
     setError('');
     setSuccess('');
     let checking = checkOnly;
@@ -245,7 +349,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
             signal => apiService.cancelElectronicSignatureEnvelope(item.publicId, undefined, signal),
             signatureCancelTimeoutMs, 'Сервер долго не отвечает.', controller.signal);
           if (!isCurrent()) return;
-          if (result && matchesSnapshot(result) && result.status === 'cancelled') latest = result;
+          if (validSnapshot(result, documentType, documentId) && matchesSnapshot(result) && result.status === 'cancelled') latest = result;
           else checking = true;
         } catch (cause) {
           if (!isCurrent()) return;
@@ -260,6 +364,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
           signal => apiService.getElectronicSignatureHistory(documentType, documentId, signal),
           signatureLoadTimeoutMs, 'История подписи долго не отвечает.', controller.signal);
         if (!isCurrent()) return;
+        if (!validHistory(history, documentType, documentId)) throw new Error('История подписи не подтверждена.');
         const matches = history.filter(matchesSnapshot);
         if (matches.length !== 1) throw new Error('Не удалось найти снимок в истории подписи.');
         [latest] = matches;
@@ -281,6 +386,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
   };
 
   const downloadEvidence = async (item: ElectronicSignatureEnvelopeDto) => {
+    if (!checkOwner()) return;
     const operation = delivery.begin('archive');
     if (!operation) return;
     const controller = new AbortController();
@@ -311,18 +417,19 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
     }
   };
 
+  if (expired) return null;
   return (
     <div className="fixed inset-0 z-[2600] flex items-center justify-center bg-slate-950/55 p-3" role="dialog" aria-modal="true" aria-label="Электронная подпись">
       <div className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <div><h2 className="flex items-center gap-2 font-semibold text-slate-900"><FileSignature className="h-5 w-5 text-blue-600" /> Электронная подпись</h2><p className="mt-1 text-xs text-slate-500">{documentName}</p></div>
-          <button type="button" onClick={() => { delivery.invalidate(); pendingLoad.current?.abort(); pendingArchive.current?.abort(); pendingPreparation.current?.abort(); pendingCancellation.current?.abort(); onClose(); }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
+          <button type="button" onClick={() => { if (checkOwner()) { delivery.invalidate(); stopRequests(); onClose(); } }} aria-label="Закрыть" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
         </header>
         <div className="space-y-3 p-4">
           {loading ? <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Загрузка…</div> : null}
           {loadError ? <div className="space-y-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
             <p role="alert">{loadError}</p>
-            <button type="button" onClick={() => void load()} className="font-semibold underline">Повторить загрузку</button>
+            <button type="button" onClick={() => { if (checkOwner()) void load(); }} className="font-semibold underline">Повторить загрузку</button>
           </div> : null}
           {unconfirmedCancellation && !history.some((item) => item.publicId === unconfirmedCancellation.publicId) ? (
             <button type="button" disabled={submitting} onClick={() => void cancelPrepared(unconfirmedCancellation, true)}
@@ -331,8 +438,31 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
             </button>
           ) : null}
           {!loading && !loadError && recipients.length === 0 ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Сначала выдайте клиенту или представителю явный доступ к делу в клиентском кабинете.</div> : null}
-          <fieldset className="min-w-0 space-y-3" disabled={submitting || loading || !!unconfirmedPreparation}>
-            {recipients.length > 0 ? <section className="rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold text-slate-800">Подписанты</h3><div className="mt-2 grid gap-2 sm:grid-cols-2">{recipients.map((item) => <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm"><SystemCheckbox checked={signerIds.includes(item.id)} onChange={() => toggleSigner(item.id)} /><span><strong className="block text-slate-800">{item.displayName}</strong><span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span></span></label>)}</div></section> : null}
+          <fieldset className="min-w-0 space-y-3" disabled={submitting || loading || !!loadError || !!unconfirmedPreparation}>
+            {recipients.length > 0 ? (
+              <section className="rounded-xl border border-slate-200 p-3">
+                <h3 className="text-sm font-semibold text-slate-800">Подписанты</h3>
+                <p className="mt-1 text-xs text-slate-600" aria-live="polite">
+                  Выбрано {signerIds.length} из {maxSigners}.
+                  {signingOrder === 'sequential' ? ' Порядок подписания совпадает с порядком выбора.' : ' Все подписанты могут подписать одновременно.'}
+                </p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {recipients.map(item => {
+                    const order = signerIds.indexOf(item.id) + 1;
+                    return (
+                      <label key={item.id} className="flex items-start gap-2 rounded-lg bg-slate-50 p-2 text-sm">
+                        <SystemCheckbox checked={order > 0} disabled={!order && signerIds.length >= maxSigners} onChange={() => toggleSigner(item.id)} />
+                        <span className="min-w-0 break-words">
+                          <strong className="block text-slate-800">{item.displayName}</strong>
+                          <span className="text-xs text-slate-500">{item.email} · {item.isRepresentative ? 'представитель' : 'клиент'}</span>
+                          {order > 0 && signingOrder === 'sequential' && <span className="block text-xs font-semibold text-blue-700">В очереди №{order}</span>}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
             <section className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
               <label className="text-xs font-semibold text-slate-600">
                 Вид подписи
@@ -378,7 +508,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                 />
               ) : null}
             </section>
-            <label className="flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900"><SystemCheckbox checked={confirmed} onChange={() => setConfirmed((value) => !value)} /><span>Подтверждаю выбранную неизменяемую PDF-версию, подписантов и параметры подписания. Статус «Подписано» требует проверки криптографических артефактов.</span></label>
+            <label className="flex items-start gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900"><SystemCheckbox checked={confirmed} onChange={() => { if (checkOwner()) setConfirmed(value => !value); }} /><span>Подтверждаю выбранную неизменяемую PDF-версию, подписантов и параметры подписания. Статус «Подписано» требует проверки криптографических артефактов.</span></label>
           </fieldset>
           {configuration && !configuration.enabled ? <div className="flex gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600"><ShieldCheck className="h-4 w-4 shrink-0" />Внешняя отправка безопасно выключена. Можно подготовить снимок, но он не покинет CRM до подключения официального провайдера.</div> : null}
           {error ? <div className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</div> : null}{success ? <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{success}</div> : null}
@@ -393,12 +523,12 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                     <article key={item.id} aria-label={snapshotLabel} className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <h4 className="font-semibold text-slate-800">
-                          {snapshotLabel} · {Object.hasOwn(statusLabels, item.status) ? statusLabels[item.status] : 'Неизвестный статус'}
+                          {snapshotLabel} · {statusLabel(item.status)}
                         </h4>
                         <div className="flex gap-1">
                           <button
                             type="button"
-                            disabled={downloadingId === item.id}
+                            disabled={submitting}
                             onClick={() => void downloadEvidence(item)}
                             className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700 disabled:opacity-50"
                           >
@@ -414,7 +544,7 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                             <button
                               type="button"
                               disabled={submitting || !!unconfirmedCancellation}
-                              onClick={() => setCancelCandidate(item)}
+                              onClick={() => { if (checkOwner()) setCancelCandidate(item); }}
                               className="rounded-md border border-rose-200 bg-white px-2 py-1 font-semibold text-rose-700 disabled:opacity-50"
                             >
                               Отменить
@@ -422,7 +552,8 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
                           ) : null}
                         </div>
                       </div>
-                      <div>{item.provider} · {item.signers.map((signer) => `${signer.displayName} — ${statusLabels[signer.status] ?? signer.status}`).join(', ')}</div>
+                      <div className="break-words font-medium">Версия {item.documentVersion} · {item.originalFileName}</div>
+                      <div>{item.provider} · {item.signers.map((signer) => `${signer.displayName} — ${statusLabel(signer.status)}`).join(', ')}</div>
                       <div className="break-all font-mono text-[10px]">SHA-256 {item.checksumSha256}</div>
                     </article>
                   );
@@ -441,8 +572,9 @@ function ElectronicSignatureForm({ documentType, documentId, documentName, clien
         confirmLabel="Отменить версию"
         cancelLabel="Оставить"
         variant="danger"
-        onCancel={() => setCancelCandidate(null)}
+        onCancel={() => { if (checkOwner()) setCancelCandidate(null); }}
         onConfirm={() => {
+          if (!checkOwner()) return;
           const item = cancelCandidate;
           setCancelCandidate(null);
           if (item) void cancelPrepared(item);

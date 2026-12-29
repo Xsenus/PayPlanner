@@ -31,7 +31,7 @@ public class BatchOperationAuditCoverageTests
             .OrderBy(item => item, StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(250, operations.Count);
+        Assert.Equal(254, operations.Count);
         // Match a complete code reference. For example, line 47 must not match line 470.
         var missing = operations.Where(operation => !document.Contains($"`{operation}`", StringComparison.Ordinal)).ToArray();
         Assert.True(missing.Length == 0, "В карте аудита отсутствуют ссылки на пакетные операции:"

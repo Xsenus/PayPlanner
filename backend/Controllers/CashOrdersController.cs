@@ -905,7 +905,7 @@ public class CashOrdersController : ControllerBase
             Account = operation.AccountName,
             PayerName = operation.CounterpartyName,
             ReceiverName = operation.Direction == MoneyOperationDirection.Expense ? operation.CounterpartyName : null,
-            Basis = BuildBasis(operation),
+            Basis = CashOrderBasis.ForOperation(operation),
             Comment = operation.CategoryName,
             CreatedAt = DateTime.UtcNow,
             CreatedByUserId = User.GetUserId(),
@@ -1489,8 +1489,6 @@ public class CashOrdersController : ControllerBase
                 ?? payment.LegalEntity?.ShortName
                 ?? payment.LegalEntity?.FullName
                 ?? payment.CounterpartyName;
-        var basis = BuildBasis(payment);
-
         return new CashOrder
         {
             Number = Normalize(payment.PaymentOrderNumber)
@@ -1512,7 +1510,7 @@ public class CashOrdersController : ControllerBase
             Account = payment.Account,
             PayerName = type == CashOrderType.Incoming ? counterpartyName : null,
             ReceiverName = type == CashOrderType.Outgoing ? counterpartyName : null,
-            Basis = basis,
+            Basis = CashOrderBasis.ForPayment(payment),
             Comment = Normalize(payment.Notes),
             CancelledAt = payment.Status == PaymentStatus.Cancelled ? payment.AuditUpdatedAt ?? DateTime.UtcNow : null,
             CancelledReason = payment.Status == PaymentStatus.Cancelled ? "Платеж отменен." : null,
@@ -2015,22 +2013,6 @@ public class CashOrdersController : ControllerBase
         var yearPrefix = $"ИНВК-{date:yyyy}-";
         var count = await _db.CashInventories.CountAsync(item => item.Number.StartsWith(yearPrefix), ct);
         return $"{yearPrefix}{count + 1:0000}";
-    }
-
-    private static string BuildBasis(Payment payment)
-    {
-        var account = string.IsNullOrWhiteSpace(payment.Account) ? null : $"счет №{payment.Account.Trim()}";
-        var description = string.IsNullOrWhiteSpace(payment.Description) ? null : payment.Description.Trim();
-        var action = payment.Type == PaymentType.Expense ? "Выдача наличных" : "Оплата от клиента";
-        return string.Join(". ", new[] { action, account, description }.Where(item => !string.IsNullOrWhiteSpace(item)));
-    }
-
-    private static string BuildBasis(MoneyOperation operation)
-    {
-        var source = operation.Direction == MoneyOperationDirection.Expense
-            ? "Выдача из кассы"
-            : "Прием наличных в кассу";
-        return string.Join(". ", new[] { source, operation.Purpose, operation.PaidInvoiceNumber }.Where(item => !string.IsNullOrWhiteSpace(item)));
     }
 
     private static string? Normalize(string? value)

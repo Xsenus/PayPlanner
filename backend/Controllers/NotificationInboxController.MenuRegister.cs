@@ -33,7 +33,7 @@ public partial class NotificationInboxController
             cutoff ??= await messages.Select(item => (int?)item.Id).MaxAsync(ct) ?? 0;
             var snapshot = messages.Where(item => item.Id <= cutoff);
             var members = CountedChatMemberships(userId.Value);
-            var others = _context.InternalChatMembers.WhereAuthorizedChatMembership()
+            var others = _context.InternalChatMembers.WhereAuthorizedChatMembership(_context)
                 .Where(item => item.UserId != userId && item.User.IsActive && item.User.IsApproved);
             var chats = members.Where(member => snapshot.Any(item => item.ThreadId == member.ThreadId));
             if (before.HasValue) chats = chats.Where(member => member.ThreadId < before);
@@ -173,7 +173,7 @@ public partial class NotificationInboxController
     }
 
     private IQueryable<InternalChatMember> CountedChatMemberships(int userId) =>
-        _context.InternalChatMembers.WhereAuthorizedChatMembership().VisibleChatThreadsFor(userId)
+        _context.InternalChatMembers.WhereAuthorizedChatMembership(_context).VisibleChatThreadsFor(userId)
             .Where(member => !member.IsArchived && member.User.IsActive && member.User.IsApproved);
 
     private IQueryable<InternalChatMessage> CountedChatMessages(int userId)

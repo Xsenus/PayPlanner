@@ -39,6 +39,42 @@ describe('bank import row search requests', () => {
     expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/money-operations\/44\/invoice-candidates$/);
   });
 
+  it('BANK-12 reads the complete scoped money account directory without cache and forwards cancellation', async () => {
+    localStorage.setItem('pp_token', 'synthetic-token');
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const cancellation = new AbortController();
+    await apiService.getMoneyAccounts({ source: 'Cash', activeOnly: false, companyId: 24 }, cancellation.signal);
+    const request = new URL(String(fetchMock.mock.calls[0][0]), 'http://fixture.local');
+    expect(request.pathname).toMatch(/\/money-accounts$/);
+    expect(Object.fromEntries(request.searchParams)).toEqual({ source: 'Cash', activeOnly: 'false', companyId: '24' });
+    expect(fetchMock.mock.calls[0][1]?.signal).toBe(cancellation.signal);
+    expect(fetchMock.mock.calls[0][1]?.cache).toBe('no-store');
+  });
+
+  it('BANK-04 keeps bank import protection on reads and strips it from update and creation requests', async () => {
+    localStorage.setItem('pp_token', 'synthetic-token');
+    const operation = {
+      id: 44, source: 'Bank', moneyAccountId: 101, direction: 'Expense', accountingType: 'Fact',
+      amount: 1000, currency: 'RUB', paymentOrderNumber: '000321', date: '2026-04-20', isAdvancePayment: false,
+      createdAt: '2026-04-20T09:15:01Z', isBankImportProtected: true,
+    };
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify(operation), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const original = await apiService.getMoneyOperation(44);
+    const saved = await apiService.updateMoneyOperation(44, original);
+    await apiService.createMoneyOperation({ ...original, id: 0, isBankImportProtected: false });
+    expect(original.isBankImportProtected).toBe(true);
+    expect(saved.isBankImportProtected).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, request] of fetchMock.mock.calls.slice(1)) {
+      const body = JSON.parse(request.body);
+      expect(body).not.toHaveProperty('isBankImportProtected');
+      expect(body.paymentOrderNumber).toBe('000321');
+    }
+  });
+
   it('loads a fresh imported operation read with cancellation and without browser caching', async () => {
     localStorage.setItem('pp_token', 'synthetic-token');
     const payload = { id: 44, source: 'Bank', moneyAccountId: 101 };
@@ -1321,6 +1357,34 @@ describe('apiService auth handling', () => {
     expect(String(url)).toContain('/calendar-sync/readiness');
   });
 
+  it.each(['google', 'yandex'])('CAL-07 identifies %s workflow refusals without exposing provider details', async provider => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(
+      { title: 'TaskDeadlineRequestUnavailable', detail: 'synthetic-private' }, { status: 409 },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = provider === 'google'
+      ? apiService.resolveGoogleCalendarChange(41, true, '2026-12-03T06:30:00Z')
+      : apiService.resolveYandexCalendarChange(41, true, '2026-12-03T06:30:00Z');
+    await expect(request).rejects.toMatchObject({
+      status: 409, message: 'Проверьте срок и статус в карточке задачи.', details: { code: 'calendarTaskPolicy' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('CAL-07 sends the Google conflict decision (%s) with the exact reviewed version', async accept => {
+    const crmVersion = '2026-12-03T06:30:00.123456Z';
+    const status = { isAvailable: true, googleOAuthReady: true, callbackUrl: '', recentLogs: [], pendingChanges: [] };
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(status));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await apiService.resolveGoogleCalendarChange(41, accept, crmVersion)).toEqual(status);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/google-calendar\/changes\/41\/decision$/);
+    expect(options?.method).toBe('POST');
+    expect(JSON.parse(String(options?.body))).toEqual({ accept, crmVersion });
+  });
+
   it.each([true, false])('sends the Yandex conflict decision (%s) with the reviewed CRM version', async (accept) => {
     const crmVersion = '2026-12-03T06:30:00Z';
     const status = { isAvailable: true, yandexOAuthReady: true, callbackUrl: '', recentLogs: [], pendingChanges: [] };
@@ -2538,6 +2602,35 @@ describe('apiService case calendar', () => {
     const query = new URL(String(url), 'http://local.invalid').searchParams;
     expect(query.get('clientId')).toBe('10'); expect(query.get('clientCaseId')).toBe('100');
     expect(options?.signal).toBe(controller.signal); expect(options?.cache).toBe('no-store');
+  });
+
+  it('CRT-05 passes the opaque hearing cursor and requests fresh pages with cancellation', async () => {
+    const first = { items: [{ caseId: 35 }], nextCursor: 'next+page/&day=2', date: '2026-12-28' };
+    const last = { items: [{ caseId: 36 }], nextCursor: null, date: first.date };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(last));
+    vi.stubGlobal('fetch', fetchMock);
+    const { signal } = new AbortController();
+    const page = await apiService.getTomorrowCourtHearingsPage({ signal });
+    expect(page).toEqual(first);
+    expect(await apiService.getTomorrowCourtHearingsPage({ cursor: page.nextCursor!, signal })).toEqual(last);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/court-hearings\/tomorrow\/page$/);
+    const next = new URL(String(fetchMock.mock.calls[1][0]), 'https://example.test');
+    expect([...next.searchParams]).toEqual([['cursor', first.nextCursor]]);
+    for (const [, options] of fetchMock.mock.calls) {
+      expect(options?.signal).toBe(signal);
+      expect(options?.cache).toBe('no-store');
+      expect(options?.method ?? 'GET').toBe('GET');
+    }
+  });
+
+  it('CRT-05 preserves the original tomorrow array endpoint', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json([{ caseId: 35 }]));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await apiService.getTomorrowCourtHearings()).toEqual([{ caseId: 35 }]);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/court-hearings\/tomorrow$/);
   });
 
   it('bypasses the browser cache for case references while preserving cancellation and filters', async () => {

@@ -277,6 +277,122 @@ describe('Contact merge operation owner', () => {
     expect(apiService.mergeContacts).not.toHaveBeenCalled();
   });
 
+  it('CNT-01 searches all active phones and emails on either side without selecting a match', async () => {
+    const first = {
+      ...contact(4), sourceType: 'client' as const, hasFullProfile: true, phone: '8 915 351-90-50',
+      phones: ['+7 (912) 345-67-89'], email: 'first@contacts.test', emails: ['Extra@contacts.test'],
+    };
+    const second = {
+      ...contact(4), phone: '+7 913 345 67 88', phones: ['8 914 345 67 90'],
+      email: 'second@contacts.test', emails: ['other@contacts.test'],
+    };
+    vi.mocked(apiService.getContacts).mockResolvedValueOnce([
+      first, second, { ...first, sourceId: 5, isActive: false }, { ...second, sourceId: 6, auditIsDeleted: true },
+    ]);
+    render(<ContactMergeModal {...props()} />);
+    await screen.findByText(/Совпадений не найдено/);
+    const main = screen.getByRole('combobox', { name: 'Основная карточка' }) as HTMLSelectElement;
+    const other = screen.getByRole('combobox', { name: 'Дубль в архив' }) as HTMLSelectElement;
+    const search = (label: string, value: string) => fireEvent.change(screen.getByRole('searchbox', { name: `Поиск. ${label}` }), { target: { value } });
+    const values = (select: HTMLSelectElement) => Array.from(select.options, option => option.value);
+
+    search('Основная карточка', '8 (912) 345-67-89');
+    expect(values(main)).toEqual(['', 'client:4']);
+    expect(main.options[1].textContent).toContain('+7 (912) 345-67-89');
+    expect(values(other)).toEqual(['', 'client:4', 'external:4']);
+    search('Дубль в архив', '+7 914 345-67-90');
+    expect(values(other)).toEqual(['', 'external:4']);
+    expect(other.options[1].textContent).toContain('8 914 345 67 90');
+    search('Основная карточка', ' EXTRA@CONTACTS.TEST ');
+    search('Дубль в архив', 'other@');
+    expect(values(main)).toEqual(['', 'client:4']);
+    expect(main.options[1].textContent).toContain('Extra@contacts.test');
+    expect(values(other)).toEqual(['', 'external:4']);
+    expect(other.options[1].textContent).toContain('other@contacts.test');
+    search('Основная карточка', '915-351');
+    search('Дубль в архив', 'SECOND@');
+    expect(values(main)).toEqual(['', 'client:4']);
+    expect(values(other)).toEqual(['', 'external:4']);
+    expect(main.value).toBe('');
+    expect(other.value).toBe('');
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('CNT-01 pages equal names independently and keeps exactly one preview when the selected pair is off-page', async () => {
+    const items = Array.from({ length: 52 }, (_, i) => ({ ...contact(i + 1), fullName: 'Тёзка' }));
+    vi.mocked(apiService.getContacts).mockResolvedValueOnce(items);
+    const pending = deferred<ContactMergePreviewDto>();
+    vi.mocked(apiService.previewContactMerge).mockReturnValueOnce(pending.promise);
+    render(<ContactMergeModal {...props()} />);
+    await screen.findByText(/Совпадений не найдено/);
+    const main = screen.getByRole('combobox', { name: 'Основная карточка' }) as HTMLSelectElement;
+    const other = screen.getByRole('combobox', { name: 'Дубль в архив' }) as HTMLSelectElement;
+    const next = (label: string) => screen.getByRole('button', { name: `Следующая страница. ${label}` });
+    const previous = (label: string) => screen.getByRole('button', { name: `Предыдущая страница. ${label}` });
+    const values = (select: HTMLSelectElement) => Array.from(select.options, option => option.value);
+
+    expect(main.options).toHaveLength(51);
+    expect(previous('Основная карточка')).toHaveProperty('disabled', true);
+    fireEvent.click(next('Основная карточка'));
+    expect(values(main)).toEqual(['', 'external:51', 'external:52']);
+    expect(main.options[1].textContent).toContain('#51');
+    expect(next('Основная карточка')).toHaveProperty('disabled', true);
+    expect(other.options).toHaveLength(51);
+    expect(previous('Дубль в архив')).toHaveProperty('disabled', true);
+    fireEvent.change(main, { target: { value: 'external:51' } });
+    fireEvent.click(next('Дубль в архив'));
+    fireEvent.change(other, { target: { value: 'external:52' } });
+    await screen.findByText('Проверяем связи и права…');
+    const signal = vi.mocked(apiService.previewContactMerge).mock.calls[0][1]?.signal;
+    fireEvent.click(previous('Основная карточка'));
+    expect(main.options).toHaveLength(52);
+    expect(main.value).toBe('external:51');
+    expect(other.value).toBe('external:52');
+    expect(signal?.aborted).toBe(false);
+    await act(async () => pending.resolve(preview));
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск. Дубль в архив' }), { target: { value: 'нет такого имени' } });
+    expect(values(other)).toEqual(['', 'external:52']);
+    expect(other.value).toBe('external:52');
+    expect(screen.getByText(/Контакты не найдены\. Выбранная карточка показана отдельно/)).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск. Дубль в архив' }), { target: { value: '' } });
+    expect(previous('Дубль в архив')).toHaveProperty('disabled', true);
+    fireEvent.click(next('Дубль в архив'));
+    expect(values(other)).toEqual(['', 'external:51', 'external:52']);
+    expect(other.value).toBe('external:52');
+    expect(screen.getByText('Будет перенесено связей: 3')).toBeTruthy();
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).toHaveBeenCalledWith({
+      primarySourceType: 'external', primarySourceId: 51, duplicateSourceType: 'external', duplicateSourceId: 52,
+    }, expect.objectContaining({ signal }));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('CNT-01 filters before paging a 10,000-card directory and reaches the last match without more reads', async () => {
+    const items = Array.from({ length: 10_000 }, (_, i) => ({
+      ...contact(i + 1), phones: [], emails: i >= 9_949 ? [`batch-${i}@contacts.test`] : [],
+    }));
+    vi.mocked(apiService.getContacts).mockResolvedValueOnce(items);
+    render(<ContactMergeModal {...props()} />);
+    await screen.findByText(/Совпадений не найдено/);
+    const main = screen.getByRole('combobox', { name: 'Основная карточка' }) as HTMLSelectElement;
+    expect(main.options).toHaveLength(51);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Поиск. Основная карточка' }), { target: { value: 'batch-' } });
+    expect(main.options[1].value).toBe('external:9950');
+    expect(screen.getByText('1–50 из 51')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая страница. Основная карточка' }));
+    expect(main.options).toHaveLength(2);
+    expect(main.options[1].value).toBe('external:10000');
+    expect(screen.getByText('51–51 из 51')).toBeTruthy();
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.previewContactMerge).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
   it('merge owner: disabled access starts no directory read', () => {
     render(<ContactMergeModal {...props()} enabled={false} />);
     expect(apiService.getContacts).not.toHaveBeenCalled(); expect(screen.queryByRole('dialog')).toBeNull();

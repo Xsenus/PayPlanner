@@ -9,6 +9,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Tasks;
 
 namespace PayPlanner.Api.Controllers;
 
@@ -142,13 +143,45 @@ public sealed class GoogleCalendarController : ControllerBase
             Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling((ex.AvailableAt - DateTime.UtcNow).TotalSeconds)).ToString();
             return Problem(title: "GoogleCalendarManualSyncCooldown", detail: ex.Message, statusCode: 429);
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Problem(title: "GoogleCalendarSyncFailed", detail: ex.Message, statusCode: 400);
+            return Problem(title: "GoogleCalendarSyncFailed", detail: CalendarPersonalDiagnostics.ConnectionFailure, statusCode: 400);
         }
         catch (UnauthorizedAccessException ex)
         {
             return Problem(title: "GoogleCalendarUserManagedDisabled", detail: ex.Message, statusCode: 403);
+        }
+    }
+
+    public sealed record GoogleCalendarChangeDecision([Required] bool? Accept, [Required] DateTime? CrmVersion);
+
+    [Authorize]
+    [RequireSectionPermission(RolePermissionCatalog.Calendar, RequireSectionPermissionOperations.Edit)]
+    [HttpPost("changes/{id:int}/decision")]
+    public async Task<ActionResult<GoogleCalendarStatusDto>> ResolveChange(
+        int id, [FromBody] GoogleCalendarChangeDecision request, CancellationToken ct)
+    {
+        if (User.GetUserId() is not int actor) return Unauthorized();
+        if (id <= 0 || request.Accept is not bool accept || request.CrmVersion is not DateTime version)
+            return BadRequest(new { message = "Нужны решение и текущая версия задачи." });
+        try
+        {
+            if (!await _googleCalendarSyncService.ResolvePendingChangeAsync(actor, id, accept, version, ct))
+                return Problem(title: "GoogleCalendarChangeOutdated",
+                    detail: "Событие или задача изменились. Обновите список и проверьте изменения снова.", statusCode: 409);
+            return Ok(await _googleCalendarSyncService.GetStatusAsync(actor, Request, ct));
+        }
+        catch (KeyNotFoundException)
+        {
+            return NotFound();
+        }
+        catch (CalendarDeadlineRequestException ex)
+        {
+            return Problem(title: "TaskDeadlineRequestUnavailable", detail: ex.Message, statusCode: 409);
+        }
+        catch (GoogleCalendarReviewUnavailableException ex)
+        {
+            return Problem(title: "GoogleCalendarReviewUnavailable", detail: ex.Message, statusCode: 503);
         }
     }
 
@@ -167,9 +200,9 @@ public sealed class GoogleCalendarController : ControllerBase
         {
             return Ok(await _googleCalendarSyncService.DisconnectAsync(userId.Value, Request, ct));
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Problem(title: "GoogleCalendarDisconnectFailed", detail: ex.Message, statusCode: 409);
+            return Problem(title: "GoogleCalendarDisconnectFailed", detail: CalendarPersonalDiagnostics.DisconnectFailure, statusCode: 409);
         }
         catch (UnauthorizedAccessException ex)
         {

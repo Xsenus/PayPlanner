@@ -175,7 +175,7 @@ test('selects only the reviewed 1.14.972 upgrade with its measured schema and co
   assert.throws(() => createPlan(input), /Reviewed unified schema fixture changed/u);
 });
 
-function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published"}]')) {
+function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published","version":"1.0.0"}]')) {
   const root = mkdtempSync(join(tmpdir(), 'pp-ci-plan-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
@@ -1278,3 +1278,12 @@ function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) 
   assert.equal(installed.expectedMigration, null);
   assert.throws(() => validateReviewedBaseline({ ...installed, expectedMigration: securityCenterMigration }, resolve('.')));
 }
+
+test('REL-02 rejects an unreviewed catalog under the installed 1.14.1009 approval', t => {
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, current);
+  const file = 'scripts/deployment-baseline-1.14.1009-installed.json';
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release1009InstalledRevision;
+  assert.throws(() => createPlan(input), /Review all release catalog changes before delivery/u);
+});

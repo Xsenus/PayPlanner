@@ -542,7 +542,8 @@ public sealed class MaxOutboxProcessor(
                         notification.EventKey,
                         notification.Type,
                         TaskId = notification.TaskJournalItemId ?? (notification.ObjectType == "task" ? notification.ObjectId : null),
-                        MetadataJson = notification.Type == UserNotificationTypes.TaskChanged
+                        MetadataJson = (notification.Type == UserNotificationTypes.TaskChanged
+                                || notification.Type == UserNotificationTypes.TaskReminder && notification.EventKey.Contains(":reminder:dailyOverdue:"))
                             && notification.MetadataJson.Length <= MaxTaskNotificationPresentation.MaximumMetadataCharacters
                                 ? notification.MetadataJson : string.Empty,
                         Coalesced = notification.Type == UserNotificationTypes.TaskCompleted && notification.TaskJournalItemId.HasValue
@@ -555,7 +556,7 @@ public sealed class MaxOutboxProcessor(
                 {
                     var key = (notification.RecipientUserId, notification.EventKey);
                     if (notificationTypes.TryAdd(key, notification.Type) && notification.TaskId.HasValue
-                        && notification.Type == UserNotificationTypes.TaskChanged)
+                        && notification.Type is UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskReminder)
                         taskNotificationMetadata.TryAdd(key, (notification.TaskId, notification.MetadataJson));
                     if (notification.Coalesced) coalescedKeys.Add(key);
                 }
@@ -792,13 +793,22 @@ public sealed class MaxOutboxProcessor(
                         await CancelAsync(message, "recipient-preference-disabled", ct);
                         continue;
                     }
-                    if (UserNotificationDomains.Resolve(notificationType) == UserNotificationDomains.Task)
+                    var domain = UserNotificationDomains.Resolve(notificationType);
+                    if (domain == UserNotificationDomains.Chat && !await InternalChatDeliveryGuard.CanSendQueuedChatAsync(
+                        db, message.RecipientUserId.Value, sourceEventKey, notificationType, ct))
+                    {
+                        await CancelAsync(message, "chat-access-revoked", ct);
+                        continue;
+                    }
+                    if (domain == UserNotificationDomains.Task)
                     {
                         var frontend = MaxTaskNotificationPresentation.FrontendUri(configuration);
                         var refundReminder = notificationType == UserNotificationTypes.TaskReminder
                             ? TerminationRefundControl.ReadReminderKey(sourceEventKey) : null;
                         var finalSendReminder = notificationType == UserNotificationTypes.TaskReminder
                             ? TerminationFinalActTasks.ReadSendControlReminder(sourceEventKey) : null;
+                        var scheduledReminder = notificationType == UserNotificationTypes.TaskReminder
+                            ? MaxTaskReminderSchedule.ReadKey(sourceEventKey) : null;
                         if (actionUrl?.AbsolutePath.StartsWith("/tasks", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             if (!MaxTaskNotificationPresentation.TryTaskId(actionUrl, frontend, out var taskId))
@@ -809,16 +819,25 @@ public sealed class MaxOutboxProcessor(
                             var principal = new ClaimsPrincipal(new ClaimsIdentity(
                                 [new Claim(ClaimTypes.NameIdentifier, message.RecipientUserId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture))], "MAX"));
                             var access = await db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
-                            var currentTask = access?.Permission?.CanView == true
+                            var recipientUserId = message.RecipientUserId.Value;
+                            var row = access?.Permission?.CanView == true
                                 ? await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == taskId)
                                     .ApplyTaskVisibility(access.Visibility, db)
-                                    .Select(task => new MaxTaskNotificationPresentation.TaskData(task.Id, task.Title, task.DueAt,
-                                        task.Status, task.Priority, task.AssigneeName, task.ClientId)).SingleOrDefaultAsync(ct) : null;
-                            if (currentTask is null)
+                                    .Select(task => new
+                                    {
+                                        Task = new MaxTaskNotificationPresentation.TaskData(task.Id, task.Title, task.DueAt,
+                                            task.Status, task.Priority, task.AssigneeName, task.ClientId),
+                                        IsAssignee = scheduledReminder != null && (task.AssigneeUserId == recipientUserId
+                                            || task.Participants.Any(p => p.UserId == recipientUserId && p.Role.ToLower() == "assignee")),
+                                        Reminders = scheduledReminder != null ? task.RemindersJson : null,
+                                        Channels = scheduledReminder != null ? task.ChannelsJson : null,
+                                    }).SingleOrDefaultAsync(ct) : null;
+                            if (row is null)
                             {
                                 await CancelAsync(message, "task-access-revoked", ct);
                                 continue;
                             }
+                            var currentTask = row.Task;
                             if (MaxTaskNotificationPresentation.IsClosed(currentTask.Status)
                                 && (notificationType == UserNotificationTypes.TaskReminder
                                     || notificationType == UserNotificationTypes.TaskChanged && !await ClosedTaskChangesAllowedAsync(ct)))
@@ -846,6 +865,17 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "final-act-reminder-no-longer-current", ct);
                                 continue;
                             }
+                            var metadata = taskNotificationMetadata.GetValueOrDefault((recipientUserId, message.EventKey));
+                            var taskMetadata = metadata.TaskId == taskId ? metadata.Json : null;
+                            var recipientZone = taskRecipientTimeZones[recipientUserId];
+                            if (scheduledReminder is not null && (!row.IsAssignee
+                                || !TaskJournalReminderNotificationService.IsInboxReminderEnabled(row.Reminders, row.Channels, scheduledReminder)
+                                || !MaxTaskReminderSchedule.IsCurrent(scheduledReminder, sourceEventKey, currentTask,
+                                    taskMetadata, recipientZone, timeProvider.GetUtcNow().UtcDateTime)))
+                            {
+                                await CancelAsync(message, "task-reminder-no-longer-current", ct);
+                                continue;
+                            }
                             // An assignment can remain visible after access to its client is revoked.
                             string? visibleClientName = null;
                             if (currentTask.ClientId is int clientId)
@@ -856,16 +886,14 @@ public sealed class MaxOutboxProcessor(
                                         .Where(client => client.Id == clientId && client.LegalEntityId == null && client.Company == "")
                                         .Select(client => client.Name).SingleOrDefaultAsync(ct);
                             }
-                            var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
-                            var delivery = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
-                                taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
+                            var delivery = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!, recipientZone, taskMetadata,
                                 message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays, visibleClientName);
                             text = delivery.PlainText;
                             taskHtml = delivery.Html;
                         }
                         else
                         {
-                            if (refundReminder is not null || finalSendReminder is not null || notificationType == UserNotificationTypes.TaskReminder
+                            if (scheduledReminder is not null || refundReminder is not null || finalSendReminder is not null || notificationType == UserNotificationTypes.TaskReminder
                                 && sourceEventKey.Contains($":reminder:{TerminationFinalActTasks.SignatureReminderPrefix}", StringComparison.Ordinal))
                             {
                                 await CancelAsync(message, "task-link-invalid", ct);

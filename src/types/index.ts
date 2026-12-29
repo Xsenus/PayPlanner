@@ -1,4 +1,5 @@
 import type { CompanyDocumentImagePrintDefaults } from './documentImagePrint';
+import type { TaskJournalStatus } from '../utils/taskJournalStore';
 
 export type PaymentStatus = 'Pending' | 'Completed' | 'Overdue' | 'Cancelled' | 'Processing';
 export type PaymentOverpaymentHandling = 'Advance' | 'NextInstallment' | 'Refund';
@@ -213,6 +214,7 @@ export interface TaxRegisterEntryItem {
   sign: 1 | -1;
   status: 'Draft' | 'Approved' | 'Archived';
   documentRef?: string | null;
+  documentId?: number | null;
   description?: string | null;
   category?: string | null;
   bankStatementOperationId?: number | null;
@@ -266,6 +268,7 @@ export interface TaxRegisterEntryInput {
   operationDate: string;
   amount: number;
   documentRef?: string;
+  documentId?: number;
   description?: string;
   category?: string;
 }
@@ -318,7 +321,15 @@ export interface SalesRequestPage {
 
 export interface SalesRequestDetail {
   request: SalesRequestItem;
-  tasks: Array<{ id: number; title: string; status: string; assigneeUserId?: number | null; assigneeName: string; dueAt: string }>;
+  tasks: Array<{
+    id: number;
+    title: string;
+    status: TaskJournalStatus;
+    assigneeUserId?: number | null;
+    assigneeName: string;
+    dueAt: string;
+    canOpen?: boolean;
+  }>;
   events: Array<{ id: number; kind: string; fromStatusId?: number | null; toStatusId?: number | null; userId?: number | null; comment?: string | null; createdAt: string }>;
 }
 
@@ -347,13 +358,13 @@ export interface SalesRequestClientCasePage {
 
 export interface SalesRequestCreateInput {
   source: SalesRequestSource;
+  type?: SalesRequestType;
+  responsibleUserId?: number;
   clientId?: number;
   newClientName?: string;
   newClientPhone?: string;
   newClientEmail?: string;
   clientCaseId?: number;
-  type?: SalesRequestType;
-  responsibleUserId?: number;
   summary: string;
   amount?: number;
   comment?: string;
@@ -1584,10 +1595,21 @@ export interface CaseFinanceRegistryPage {
   items: CaseFinanceRegistryRow[];
 }
 
+export interface CaseFinanceFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  dateField?: 'document' | 'planned' | 'paid';
+  search?: string;
+  section?: 'payments' | 'invoices' | 'contracts' | 'acts' | 'powers' | 'operations';
+  order?: 'asc' | 'desc';
+}
+
 export interface ClientCaseFinanceDetail {
   caseId: number;
   hasCompletePaymentVisibility?: boolean;
   canExportPayments?: boolean;
+  canExport?: boolean;
+  filters?: CaseFinanceFilters | null;
   caseTitle: string;
   ownerName: string;
   totals: ClientCaseFinanceTotals;
@@ -1595,6 +1617,19 @@ export interface ClientCaseFinanceDetail {
   invoices: ClientCaseFinanceInvoice[];
   payments: ClientCaseFinancePayment[];
   contracts: ClientCaseFinanceContract[];
+  operations?: {
+    id: number;
+    direction: string;
+    date: string;
+    amount: number;
+    currency: string;
+    category?: string | null;
+    number?: string | null;
+    counterpartyName?: string | null;
+    description?: string | null;
+  }[];
+  acts?: { id: number; number: string; date: string; title?: string | null; amount: number; status: string }[];
+  powers?: { id: number; fileName: string; date: string; status: string }[];
 }
 
 export interface CourtRecoveryPayment {
@@ -1618,6 +1653,10 @@ export interface CourtRecoveryOverview {
 }
 
 export interface ClientCaseFinanceTotals {
+  incomePlanned?: number;
+  incomeOverdue?: number;
+  expensePlanned?: number;
+  expenseOverdue?: number;
   feeAmount: number;
   incomeTotal: number;
   incomePaid: number;
@@ -1646,6 +1685,8 @@ export interface ClientCaseFinanceCalendar {
 }
 
 export interface ClientCaseFinanceInvoice {
+  canOpen?: boolean;
+  counterpartyName?: string | null;
   id: number;
   number: string;
   date?: string | null;
@@ -1659,6 +1700,7 @@ export interface ClientCaseFinanceInvoice {
 }
 
 export interface ClientCaseFinancePayment {
+  counterpartyName?: string | null;
   id: number;
   documentKind: DocumentKind | string;
   type: PaymentKind | string;
@@ -1841,6 +1883,8 @@ export interface PublicWorkOrderApproval {
 export type WorkOrderApprovalDecision = 'approved' | 'revision_requested' | 'rejected';
 
 export interface PublicWorkOrderApprovalDecision {
+  publicId: string;
+  version: number;
   status: string;
   decision: string;
   comment?: string | null;
@@ -2210,6 +2254,7 @@ export interface MoneyOperation {
   linkedInvoiceNumber?: string | null;
   linkedInvoiceDate?: string | null;
   isInvoiceLinkProtected?: boolean;
+  readonly isBankImportProtected?: boolean;
   isLateInvoiceReceipt?: boolean;
   hasLateReceiptInvoice?: boolean;
   lateReceiptRefundRequested?: boolean;
@@ -4997,6 +5042,7 @@ export interface InvoiceLineItem {
 }
 
 export interface InvoiceInput extends DocumentSellerCreateSelection {
+  clientRequestId?: string;
   creationCredit?: { requestId: string; sellerCompanyId: number; amount: number };
   number: string;
   date: string;

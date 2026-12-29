@@ -1,14 +1,14 @@
 import { useState } from 'react';
 
 import type { SalesRequestDetail } from '../../types';
-import { formatDateTimeInTimeZone, parseInstant } from '../../utils/timeZoneDate';
+import { formatDateTimeInTimeZone, parseInstant, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 
 const STATUS_LABELS: Record<string, string> = {
   new: 'Новая', inProgress: 'В работе', waiting: 'Ожидает', onApproval: 'На согласовании',
   approved: 'Согласовано', revision: 'На доработке', overdueApproval: 'Согласование просрочено',
   done: 'Завершена', cancelled: 'Отменена',
 };
-const closed = (status: string) => status === 'done' || status === 'cancelled';
+const closed = (status: string) => ['done', 'cancelled'].includes(status.trim().toLowerCase());
 
 interface Props {
   tasks: SalesRequestDetail['tasks'];
@@ -22,15 +22,49 @@ interface Props {
 export function SalesRequestTasks({ tasks, currentUserId, canOpenTasks, showSuccessHint, now, timeZoneId }: Props) {
   const [filter, setFilter] = useState('all');
   const active = tasks.filter((item) => !closed(item.status));
-  const myNew = currentUserId ? active.filter((item) => item.assigneeUserId === currentUserId && item.status === 'new') : [];
+  const canOpen = (task: typeof tasks[number]) =>
+    canOpenTasks && task.canOpen === true && Number.isSafeInteger(task.id) && task.id > 0;
+  const mine = canOpenTasks && currentUserId !== null && Number.isSafeInteger(currentUserId) && currentUserId > 0
+    ? active.filter(task => task.assigneeUserId === currentUserId && canOpen(task)).length
+    : null;
+
+  const myNew = currentUserId ? active.filter((item) => canOpen(item) && item.assigneeUserId === currentUserId && item.status === 'new') : [];
   const shown = filter === 'active' ? active : filter === 'closed' ? tasks.filter((item) => closed(item.status))
     : filter === 'mine' ? myNew : tasks;
   const options = [
     { id: 'all', label: 'Все', count: tasks.length },
     { id: 'active', label: 'Открытые', count: active.length },
     { id: 'closed', label: 'Закрытые', count: tasks.length - active.length },
-    ...(currentUserId ? [{ id: 'mine', label: 'Мои новые', count: myNew.length }] : []),
+    ...(mine !== null ? [{ id: 'mine', label: 'Мои новые', count: myNew.length }] : []),
   ];
+
+  const today = toTimeZoneDateKey(new Date(now), timeZoneId);
+  function renderGroup(label: string, rows: typeof tasks, isActive: boolean) {
+    if (!rows.length) return null;
+    return (
+      <div>
+        <h4 className="font-medium text-slate-700">{label} ({rows.length})</h4>
+        <ul aria-label={label} className="space-y-1">
+          {rows.map(task => {
+            const due = parseInstant(task.dueAt);
+            const deadline = formatDateTimeInTimeZone(due, timeZoneId);
+            const overdue = isActive && due.getTime() < now;
+            const dueToday = isActive && toTimeZoneDateKey(due, timeZoneId) === today;
+            return (
+              <li key={task.id} className="break-words">
+                {canOpen(task) ? (
+                  <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">{task.title}</a>
+                ) : task.title} · {task.assigneeName} · <span>{STATUS_LABELS[task.status] ?? task.status}</span>
+                {deadline && <> · <time dateTime={due.toISOString()} className={overdue ? 'text-rose-700' : dueToday ? 'text-amber-700' : 'text-slate-600'}>
+                  {overdue ? 'Просрочена · ' : dueToday ? 'Сегодня · ' : ''}до {deadline}
+                </time></>}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
 
   return (
     <section className="mt-3 space-y-1 text-sm">
@@ -49,23 +83,12 @@ export function SalesRequestTasks({ tasks, currentUserId, canOpenTasks, showSucc
       {showSuccessHint && active.length > 0 ? (
         <p className="text-xs text-amber-800">Для успешного завершения заявки нужно выполнить или отменить все открытые задачи.</p>
       ) : null}
-      <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto" data-testid="sales-request-tasks">
-        {shown.map((task) => {
-          const overdue = !closed(task.status) && parseInstant(task.dueAt).getTime() < now;
-          return (
-            <li key={task.id} className="flex flex-wrap items-baseline gap-x-2 py-1 [overflow-wrap:anywhere]">
-              {canOpenTasks && Number.isSafeInteger(task.id) && task.id > 0 ? (
-                <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">{task.title}</a>
-              ) : task.title}
-              <span className="text-xs text-slate-600">{STATUS_LABELS[task.status] ?? task.status} · {task.assigneeName}</span>
-              <span className={`text-xs ${overdue ? 'font-medium text-rose-700' : 'text-slate-600'}`}>
-                {overdue ? 'Просрочена · ' : ''}до {formatDateTimeInTimeZone(task.dueAt, timeZoneId)}
-              </span>
-            </li>
-          );
-        })}
-        {shown.length === 0 ? <li className="text-slate-500">{tasks.length ? 'Нет задач по этому фильтру.' : 'Задач нет.'}</li> : null}
-      </ul>
+      <div className="max-h-64 space-y-2 overflow-y-auto" data-testid="sales-request-tasks">
+        {mine !== null && <p className="font-medium text-blue-800">Мои активные ({mine})</p>}
+        {renderGroup('Активные', shown.filter(task => !closed(task.status)), true)}
+        {renderGroup('Закрытые', shown.filter(task => closed(task.status)), false)}
+        {shown.length === 0 ? <p className="text-slate-500">{tasks.length ? 'Нет задач по этому фильтру.' : 'Задач нет.'}</p> : null}
+      </div>
     </section>
   );
 }

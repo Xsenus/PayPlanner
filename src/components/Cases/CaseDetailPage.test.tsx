@@ -1,5 +1,6 @@
 import * as csv from '../../utils/csv';
 import * as uploadStatusPanel from './CaseDocumentUploadStatusPanel';
+import * as downloads from '../../utils/downloadBlob';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -110,6 +111,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getLegalEntitiesPaged: vi.fn(),
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
+    getCaseDocument: vi.fn(),
     getCaseDocuments: vi.fn(),
     getCaseJournal: vi.fn(),
     saveCaseJournal: vi.fn(),
@@ -174,6 +176,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getCaseFinance: vi.fn(),
     getCaseFinanceRegistry: vi.fn(),
     exportCaseFinanceRegistry: vi.fn(),
+    getInvoices: vi.fn(),
+    exportCaseFinanceCsv: vi.fn(),
     getCourtRecoveries: vi.fn(),
     setCourtRecoveryPayment: vi.fn(),
     removeCourtRecoveryPayment: vi.fn(),
@@ -252,6 +256,7 @@ function createCase(overrides: Partial<ClientCase> = {}): ClientCase {
     expenseTotal: 10000,
     expensePaid: 5000,
     expenseOutstanding: 5000,
+    taskSummaryVisibility: 'full',
     openTaskCount: 1,
     completedTaskCount: 1,
     overdueTaskCount: 1,
@@ -876,12 +881,14 @@ describe('CaseDetailPage', () => {
   it('court command baseline: late failure cannot disclose its text after login replacement', async () => {
     const session = documentCopyTestSession(); onTestFinished(() => session.restore());
     await openCourtCommands();
+    const logReads = vi.mocked(apiService.getCaseCourtSyncLogs).mock.calls.length;
     let reject!: (reason: Error) => void;
     vi.mocked(apiService.runCaseCourtSync).mockReturnValue(new Promise((_, fail) => { reject = fail; }));
     fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
     session.replace();
     await act(async () => { reject(new Error('Private previous court response')); });
     expect(document.body.textContent).not.toContain('Private previous court response');
+    expect(apiService.getCaseCourtSyncLogs).toHaveBeenCalledTimes(logReads);
   });
 
   it('refreshes court documents and the check log after an uncertain sync without resetting the instance draft', async () => {
@@ -1659,6 +1666,7 @@ describe('CaseDetailPage', () => {
     ]);
     vi.mocked(apiService.uploadCaseDocumentToYandexDisk).mockReset();
     vi.mocked(apiService.uploadCaseDocumentToYandexDisk).mockResolvedValue({ success: true, path: '/synthetic/document.pdf' });
+    vi.mocked(apiService.getCaseDocument).mockReset();
     vi.mocked(apiService.getCaseDocuments).mockReset();
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
       {
@@ -2158,6 +2166,8 @@ describe('CaseDetailPage', () => {
       },
     ]);
     vi.mocked(apiService.getCaseFinance).mockReset();
+    vi.mocked(apiService.getInvoices).mockReset();
+    vi.mocked(apiService.exportCaseFinanceCsv).mockReset();
     vi.mocked(apiService.getCaseFinance).mockResolvedValue({
       caseId: 15,
       canExportPayments: true,
@@ -2590,6 +2600,212 @@ describe('CaseDetailPage', () => {
     await act(async () => { failOld(new Error('Ошибка прежнего дела')); });
     expect(screen.queryByText('Ошибка прежнего дела')).toBeNull();
     expect(screen.getByText('Сторона текущего дела')).toBeTruthy();
+  });
+
+  describe('PAY-25 details', () => {
+    const attachment = createCaseDocument({ id: 912, originalFileName: 'Протокол заседания.pdf' });
+    const linked = createJournalEvent({
+      title: 'Рассмотрение заявления', judgeName: 'Судья Волкова', courtroom: 'Кабинет В-304',
+      courtCaseNumber: 'А07-720/26', createdByUserName: 'Автор события', clientCaseDocumentId: attachment.id,
+    });
+
+    async function openJournal(rows = [linked]) {
+      vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue(rows);
+      const view = render(<CaseDetailPage caseId={15} canEdit={false} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+      const journal = within(await screen.findByLabelText('Журнал событий дела'));
+      const toggle = await journal.findByRole('button', { name: `Подробности события «${rows[0].title}»` });
+      return { view, journal, toggle };
+    }
+
+    it('reads only the selected document on expansion and downloads it by case and document ID', async () => {
+      const download = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => undefined);
+      onTestFinished(() => download.mockRestore());
+      vi.mocked(apiService.getCaseDocument).mockResolvedValue(attachment);
+      const { toggle } = await openJournal([linked, createJournalEvent({
+        id: 81, title: 'Другое заседание', clientCaseDocumentId: 913,
+      })]);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      const panelId = toggle.getAttribute('aria-controls');
+      expect(panelId).toBeTruthy();
+      const panel = document.getElementById(panelId!)!;
+      expect(panel.hidden).toBe(true);
+      expect(apiService.getCaseDocument).not.toHaveBeenCalled();
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(document.getElementById(panelId!)).toBe(panel);
+      expect(panel.hidden).toBe(false);
+      for (const field of ['Судья Волкова', 'Кабинет В-304', 'Автор события']) expect(panel.textContent).toContain(field);
+      const action = await within(panel).findByRole('button', { name: `Скачать документ ${attachment.originalFileName}` });
+      expect(panel.textContent).toContain(attachment.originalFileName);
+      expect(apiService.getCaseDocument).toHaveBeenCalledExactlyOnceWith(attachment.id, expect.any(AbortSignal));
+      expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+      fireEvent.click(action);
+      await waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(apiService.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, attachment.id, { signal: expect.any(AbortSignal) });
+      expect(apiService.getCaseDocuments).not.toHaveBeenCalled();
+
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBe(panel);
+      expect(panel.hidden).toBe(true);
+    });
+
+    it('opens events without a positive document ID without loading attachments', async () => {
+      const { journal, toggle } = await openJournal([
+        { ...linked, clientCaseDocumentId: undefined },
+        { ...linked, id: 82, title: 'Второе заседание', clientCaseDocumentId: 0 },
+      ]);
+      for (const control of [toggle, journal.getByRole('button', { name: 'Подробности события «Второе заседание»' })]) {
+        fireEvent.click(control);
+        expect(control.getAttribute('aria-expanded')).toBe('true');
+        expect(document.getElementById(control.getAttribute('aria-controls')!)?.textContent).toContain('Кабинет В-304');
+      }
+      expect(journal.queryByRole('button', { name: /Скачать документ/u })).toBeNull();
+      expect(apiService.getCaseDocument).not.toHaveBeenCalled();
+      expect(apiService.getCaseDocuments).not.toHaveBeenCalled();
+      expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+    });
+
+    it.each(['wrong ID', 'different case', 'HTTP 403'])('withholds attachment metadata and actions for %s', async reason => {
+      const read = vi.mocked(apiService.getCaseDocument);
+      if (reason === 'HTTP 403') read.mockRejectedValueOnce(new ApiHttpFailure(403, 'Private rejection'));
+      else read.mockResolvedValueOnce({ ...attachment, ...(reason === 'wrong ID' ? { id: 914 } : { clientCaseId: 16 }) });
+      const { journal, toggle } = await openJournal();
+      fireEvent.click(toggle);
+      expect(await journal.findByText('Документ недоступен.')).toBeTruthy();
+      expect(screen.queryByText(/Протокол заседания\.pdf|Private rejection/u)).toBeNull();
+      expect(journal.queryByRole('button', { name: /Скачать документ|Повторить загрузку документа/u })).toBeNull();
+      expect(read).toHaveBeenCalledExactlyOnceWith(attachment.id, expect.any(AbortSignal));
+      expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+      expect(apiService.getCaseDocuments).not.toHaveBeenCalled();
+    });
+
+    it('retries only the failed document read after a temporary error', async () => {
+      const read = vi.mocked(apiService.getCaseDocument)
+        .mockRejectedValueOnce(new ApiHttpFailure(503, 'Private failure'))
+        .mockResolvedValueOnce(attachment);
+      const { journal, toggle } = await openJournal();
+      fireEvent.click(toggle);
+      const retry = await journal.findByRole('button', { name: 'Повторить загрузку документа' });
+      expect(journal.queryByText(/Private failure/u)).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+      fireEvent.click(retry);
+      expect(await journal.findByRole('button', { name: `Скачать документ ${attachment.originalFileName}` })).toBeTruthy();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenLastCalledWith(attachment.id, expect.any(AbortSignal));
+      expect(apiService.getCaseCourtEvents).toHaveBeenCalledOnce();
+      expect(apiService.getCaseDocuments).not.toHaveBeenCalled();
+      expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+    });
+
+    it.each(['collapse', 'case change'])('aborts an outstanding attachment read on %s and discards its late response', async transition => {
+      let finish!: (document: ClientCaseDocument) => void;
+      const read = vi.mocked(apiService.getCaseDocument)
+        .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+        .mockResolvedValueOnce(attachment);
+      const { view, toggle } = await openJournal();
+      fireEvent.click(toggle);
+      await waitFor(() => expect(read).toHaveBeenCalledOnce());
+      const signal = read.mock.calls[0][1]!;
+      expect(signal.aborted).toBe(false);
+      if (transition === 'case change') {
+        vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ id: 16, title: 'Следующее дело' }));
+        vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue([createJournalEvent({ clientCaseId: 16, title: 'Следующее событие' })]);
+        view.rerender(<CaseDetailPage caseId={16} canEdit={false} onBack={vi.fn()} />);
+        await screen.findByText('Следующее дело');
+        fireEvent.click(screen.getByRole('button', { name: 'События' }));
+        await screen.findByText('Следующее событие');
+      } else {
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        fireEvent.click(toggle);
+        await screen.findByRole('button', { name: `Скачать документ ${attachment.originalFileName}` });
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => { finish({ ...attachment, originalFileName: 'Прежний файл.pdf' }); });
+      expect(screen.queryByText(/Прежний файл\.pdf/u)).toBeNull();
+      expect(screen.queryByRole('button', { name: /Прежний файл/u })).toBeNull();
+      if (transition === 'collapse') expect(screen.getByRole('button', { name: `Скачать документ ${attachment.originalFileName}` })).toBeTruthy();
+      else expect(screen.getByText('Следующее событие')).toBeTruthy();
+      expect(apiService.downloadCaseDocument).not.toHaveBeenCalled();
+    });
+
+    it('filters locally by number, judge and courtroom with collapsed attachments and an active type filter', async () => {
+      const other = createJournalEvent({
+        id: 82, title: 'Вынесено определение', eventType: 'ruling', eventTypeLabel: 'Определение',
+        courtCaseNumber: 'А02-111/26', courtroom: 'Зал 510', judgeName: 'Судья Петров', clientCaseDocumentId: 915,
+      });
+      const { journal } = await openJournal([linked, other]);
+      const search = journal.getByRole('searchbox', { name: 'Поиск событий' });
+      for (const query of [' а07-720/26 ', 'ВОЛКОВА', 'кабинет в-304']) {
+        fireEvent.change(search, { target: { value: query } });
+        expect(journal.getByText(linked.title)).toBeTruthy();
+        expect(journal.queryByText(other.title)).toBeNull();
+        expect(journal.getByRole('status').textContent).toContain('Показано 1 из 2');
+      }
+      fireEvent.change(journal.getByLabelText('Тип события', { selector: 'select' }), { target: { value: 'ruling' } });
+      expect(journal.getByText('Нет судебных событий, соответствующих фильтрам.')).toBeTruthy();
+      fireEvent.change(search, { target: { value: '510' } });
+      expect(journal.getByText(other.title)).toBeTruthy();
+      expect(journal.queryByText(linked.title)).toBeNull();
+      expect(apiService.getCaseCourtEvents).toHaveBeenCalledOnce();
+      expect(apiService.getCaseDocument).not.toHaveBeenCalled();
+      expect(apiService.getCaseDocuments).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    { kind: 'empty payload', rows: null },
+    { kind: 'different case', rows: [createJournalEvent({ clientCaseId: 16 })] },
+    { kind: 'conflicting attachments', rows: [
+      createJournalEvent({ clientCaseDocumentId: 1 }), createJournalEvent({ clientCaseDocumentId: 2 }),
+    ] },
+  ])('PAY-25 rejects $kind and lets the reader retry without opening files', async ({ rows }) => {
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValueOnce(rows as ClientCaseCourtEvent[]).mockResolvedValueOnce([]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку событий' });
+    expect(screen.queryByText('По делу пока нет событий.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Подробности события/ })).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText('По делу пока нет событий.')).toBeTruthy();
+    expect(apiService.getCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it('PAY-25 isolates another case before checking duplicate links and keeps distinct events at the same time', async () => {
+    const event = createJournalEvent({ title: 'Первое событие', clientCaseDocumentId: 7 });
+    vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue([
+      event, { ...event }, { ...event, clientCaseId: 16, clientCaseDocumentId: 8, title: 'Недоступное событие' },
+      { ...event, id: event.id + 1, title: 'Второе событие' },
+    ]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'События' }));
+    const journal = within(await screen.findByLabelText('Журнал событий дела'));
+    expect(await journal.findByText('Судебные события (2)')).toBeTruthy();
+    expect(journal.getAllByRole('button', { name: /Подробности события/ }).map(row => row.getAttribute('aria-label')))
+      .toEqual(['Подробности события «Второе событие»', 'Подробности события «Первое событие»']);
+    expect(journal.queryByText('Недоступное событие')).toBeNull();
+    expect(apiService.getCaseDocument).not.toHaveBeenCalled();
+  });
+
+  it('PAY-25 times out a stalled journal and ignores its late response after retry', async () => {
+    let finish!: (events: ClientCaseCourtEvent[]) => void;
+    const events = vi.mocked(apiService.getCaseCourtEvents)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    const tab = await screen.findByRole('button', { name: 'События' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(tab);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(events.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить загрузку событий' }));
+    expect(await screen.findByText('По делу пока нет событий.')).toBeTruthy();
+    await act(async () => { finish([createJournalEvent({ title: 'Устаревшее заседание' })]); });
+    expect(screen.queryByText('Устаревшее заседание')).toBeNull();
   });
 
   it('PAY-25 journal read status does not present unreceived events as a confirmed zero', async () => {
@@ -3683,6 +3899,37 @@ describe('CaseDetailPage', () => {
     }
   });
 
+  it.each(['', ' claim ', 'claim/', 'а'.repeat(74), '𐐀'])(
+    'PAY-23 table: an invalid stored key %j allows download but never offers a version upload', async (documentKey) => {
+      vi.mocked(apiService.getCaseDocuments).mockResolvedValue([
+        createCaseDocument({ documentKey }),
+        createCaseDocument({ id: 8, documentKey: 'claim', originalFileName: 'Другая группа.pdf' }),
+      ]);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+      const details = await openDocumentDetails();
+      expect(within(details).getByText(/Новая версия недоступна/)).toBeTruthy();
+      expect(within(details).queryByLabelText(/Загрузить новую версию документа/)).toBeNull();
+      expect(within(details).getByRole('button', { name: 'Скачать документ Заявление.docx' })).toHaveProperty('disabled', false);
+      const other = await openDocumentDetails('Другая группа.pdf');
+      expect(within(other).getByLabelText(/Загрузить новую версию документа/)).toHaveProperty('disabled', false);
+      expect(apiService.uploadCaseDocumentVersion).not.toHaveBeenCalled();
+    },
+  );
+
+  it('PAY-23 table: accepts a full-length Unicode template key without altering its identity', async () => {
+    const documentKey = 'template-' + 'Я'.repeat(64);
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([createCaseDocument({ documentKey })]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Документы' }));
+    const details = await openDocumentDetails();
+    const file = new File(['content'], 'version.pdf', { type: 'application/pdf' });
+    fireEvent.change(within(details).getByLabelText(/Загрузить новую версию документа/), { target: { files: [file] } });
+    await waitFor(() => expect(apiService.uploadCaseDocumentVersion).toHaveBeenCalledExactlyOnceWith(
+      7, file, expect.objectContaining({ documentKey, clientCaseId: 15 }),
+    ));
+  });
+
   it('PAY-23 table: routes same-name document actions to the selected ID and version', async () => {
     const documents = [
       createCaseDocument({ id: 71, documentKey: 'first', originalFileName: 'Одинаковое.pdf', version: 1, uploadedByName: 'Первый автор' }),
@@ -3912,6 +4159,33 @@ describe('CaseDetailPage', () => {
     await waitFor(() => expect(apiService.getCaseJournal).toHaveBeenLastCalledWith(
       15, 'postal', expect.objectContaining({ page: 1 }), expect.any(AbortSignal),
     ));
+  });
+
+  it('CRT-08 keeps a pending enforcement creation only within the same finance access scope', async () => {
+    const props = { caseId: 15, onBack: vi.fn(), canEdit: true, canViewFinance: true };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Быстрый доступ: ФССП' }));
+    const add = await screen.findByRole('button', { name: 'Добавить производство' });
+    await waitFor(() => expect(add).toHaveProperty('disabled', false));
+    fireEvent.click(add);
+    for (const [name, value] of [
+      ['Номер исполнительного производства', '123/26/54001-ИП'], ['Подразделение ФССП', 'Учебное подразделение'],
+      ['Должник', 'Учебный должник'], ['Сумма взыскания, ₽', '123'], ['Остаток долга, ₽', '123'], ['Действие', 'Возбуждено'],
+    ]) fireEvent.change(screen.getByRole('textbox', { name }), { target: { value } });
+    vi.mocked(apiService.saveCaseJournal).mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить запись' }));
+    await screen.findByText(/Сохранение не подтверждено/);
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    await screen.findByRole('button', { name: 'Повторить сохранение' });
+    expect(screen.getByText(/Сохранение по производству/).textContent).toContain('123/26/54001-ИП');
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={2} canViewFinance={false} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    expect(document.body.textContent).not.toContain('123/26/54001-ИП');
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={3} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Быстрый доступ: ФССП' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Добавить производство' })).toHaveProperty('disabled', false));
+    expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+    expect(apiService.saveCaseJournal).toHaveBeenCalledTimes(1);
   });
 
   it('PAY-27: an interrupted creation survives a reconnect only within the same access scope', async () => {
@@ -4584,7 +4858,7 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByLabelText(/Судебная проверка: Проверен/u)).toBeNull();
   });
 
-  it('reports an unavailable court sync status when its journal cannot be loaded', async () => {
+  it('CRT-03 reports an unavailable court sync status when its journal cannot be loaded', async () => {
     vi.mocked(apiService.getCaseCourtSyncLogs)
       .mockRejectedValueOnce(new Error('network unavailable'))
       .mockResolvedValue([]);
@@ -4595,7 +4869,8 @@ describe('CaseDetailPage', () => {
     expect(unavailableSummary.className).toContain('border-l-amber-500');
 
     fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
-    expect(await screen.findByText('network unavailable')).toBeTruthy();
+    expect(await screen.findByText('Не удалось получить состояние судебной проверки.')).toBeTruthy();
+    expect(screen.queryByText('network unavailable')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
 
     await waitFor(() => {
@@ -4676,6 +4951,7 @@ describe('CaseDetailPage', () => {
 
   describe('PAY-28: case finance reads', () => {
     const read = vi.mocked(apiService.getCaseFinance);
+    const exportCsv = vi.mocked(apiService.exportCaseFinanceCsv);
     const panel = () => within(screen.getByRole('region', { name: 'Финансы дела' }));
     const retry = 'Повторить загрузку финансов';
     const totals = { feeAmount: 0, incomeTotal: 0, incomePaid: 0, incomeOutstanding: 0, incomeCount: 0,
@@ -5020,6 +5296,346 @@ describe('CaseDetailPage', () => {
       await screen.findByText(/Финансы этого дела недоступны/u);
       expectUnconfirmed();
       expect(panel().queryByRole('navigation')).toBeNull();
+    });
+
+    async function longFinance() {
+      const detail = await apiService.getCaseFinance(15);
+      const payments = Array.from({ length: 13 }, (_, index) => {
+        const month = Math.max(1, 9 - index);
+        const date = `2026-0${month}-${25 - index}`;
+        return { ...detail.payments[0], id: 101 + index, description: `Платёж ${index + 1}`, date, plannedDate: date, paidDate: date };
+      });
+      return {
+        ...detail, payments, hasCompletePaymentVisibility: false,
+        calendar: { ...detail.calendar!, paymentCount: 13, paidCount: 13, planTotal: 455000, paidTotal: 455000 },
+        contracts: payments.map((_, i) => ({ ...detail.contracts[0], id: 201 + i, number: String(i + 1) })),
+        invoices: payments.map((_, i) => ({ ...detail.invoices[0], id: 301 + i, number: String(i + 1) })),
+      };
+    }
+
+    const editFilter = (label: string, value: string) =>
+      fireEvent.change(panel().getByLabelText(label, { selector: 'input, select' }), { target: { value } });
+    const clickFinance = (name: string) => fireEvent.click(panel().getByRole('button', { name }));
+    const expectExportUnavailable = () =>
+      expect(panel().queryByRole<HTMLButtonElement>('button', { name: 'Экспорт CSV' })?.disabled ?? true).toBe(true);
+    function captureDownload() {
+      const download = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => undefined);
+      onTestFinished(() => download.mockRestore());
+      return download;
+    }
+
+    it('PAY-28 clears the server selection and cancels a pending document export on return to the summary', async () => {
+      const detail = { ...await read(15), canExport: true, canExportPayments: true };
+      const filters = { order: 'asc' } as const;
+      read.mockClear().mockResolvedValueOnce(detail).mockResolvedValueOnce({ ...detail, filters })
+        .mockResolvedValueOnce({ ...detail, canExportPayments: false });
+      const download = captureDownload();
+      let finish!: (value: Blob) => void;
+      exportCsv.mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance canExportPayments />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      editFilter('Сортировка по дате', 'asc');
+      clickFinance('Применить');
+      await panel().findByRole('button', { name: 'Экспорт CSV' });
+      clickFinance('Экспорт CSV');
+      expect(exportCsv).toHaveBeenCalledWith(15, filters, expect.any(AbortSignal));
+      clickFinance('Сводка и календарь');
+      await screen.findByText('Счет №8');
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.mock.calls.at(-1)?.[1]?.filters).toBeUndefined();
+      expect(exportCsv.mock.calls[0][2]?.aborted).toBe(true);
+      await act(async () => finish(new Blob(['old'])));
+      expect(download).not.toHaveBeenCalled();
+      expect(panel().queryByRole('button', { name: 'Платежи в CSV' })).toBeNull();
+      expect(panel().queryByRole('button', { name: 'Экспорт CSV' })).toBeNull();
+    });
+
+    it('applies a trimmed search and payment period, resets pages and exports the confirmed selection across pages', async () => {
+      const detail = { ...await longFinance(), canExport: true };
+      const filters = { search: 'платёж', dateFrom: '2026-01-01', dateTo: '2026-09-30', dateField: 'paid' } as const;
+      read.mockClear().mockResolvedValueOnce(detail).mockResolvedValue({
+        ...detail, filters, invoices: [], contracts: [],
+        totals: { ...totals, incomeCount: 13, incomeTotal: 455000, incomePaid: 455000, paidMargin: 455000, plannedMargin: 455000 },
+      });
+      const download = captureDownload();
+      const csv = new Blob(['выборка'], { type: 'text/csv' });
+      exportCsv.mockResolvedValue(csv);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      const next = () => fireEvent.click(within(panel().getByRole('navigation', { name: 'Страницы платежей и начислений' }))
+        .getByRole('button', { name: 'Вперёд' }));
+      await screen.findByText('Календарь оплат');
+      next();
+      editFilter('Период с', filters.dateFrom);
+      editFilter('Период по', filters.dateTo);
+      editFilter('Дата платежа для отбора', filters.dateField);
+      editFilter('Поиск по финансам', '  платёж  ');
+      expect(read).toHaveBeenCalledOnce();
+      expectExportUnavailable();
+      clickFinance('Применить');
+      await panel().findByRole('link', { name: /Платёж 1\b/u });
+      expect(read).toHaveBeenLastCalledWith(15, { filters, signal: expect.any(AbortSignal) });
+      expect(panel().queryByText('Гонорар')).toBeNull();
+      expect(panel().queryByText(/115\s*000\s*₽/u)).toBeNull();
+      expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
+      expect(panel().queryByText('Счет №1')).toBeNull();
+      next();
+      expect(panel().getByRole('link', { name: /Платёж 13/u })).toBeTruthy();
+      clickFinance('Экспорт CSV');
+      await waitFor(() => expect(download).toHaveBeenCalledExactlyOnceWith(csv, expect.stringMatching(/\.csv$/i)));
+      expect(exportCsv).toHaveBeenCalledExactlyOnceWith(15, filters, expect.any(AbortSignal));
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('applies sorting alone, then selects a section with the default descending order', async () => {
+      const detail = await read(15);
+      read.mockClear().mockResolvedValueOnce(detail)
+        .mockResolvedValueOnce({ ...detail, filters: { order: 'asc' }, invoices: [{ ...detail.invoices[0], number: '9' }] })
+        .mockResolvedValueOnce({ ...detail, filters: { section: 'invoices', order: 'desc' }, contracts: [], payments: [], calendar: null, totals });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      editFilter('Сортировка по дате', 'asc');
+      clickFinance('Применить');
+      await panel().findByText('Счет №9');
+      expect(panel().getByText('Гонорар')).toBeTruthy();
+      expect(read.mock.calls.at(-1)?.[1]?.filters).toEqual({ order: 'asc' });
+      editFilter('Раздел финансов', 'invoices');
+      editFilter('Сортировка по дате', '');
+      clickFinance('Применить');
+      await panel().findByText('Счет №8');
+      expect(read.mock.calls.at(-1)?.[1]?.filters).toEqual({ section: 'invoices' });
+      expect(panel().queryByText('Договор №1-2026')).toBeNull();
+    });
+
+    it('opens actual invoice and act cards only and downloads a power by its case document id', async () => {
+      const detail = await read(15);
+      read.mockResolvedValue({
+        ...detail, invoices: [{ ...detail.invoices[0], canOpen: false }],
+        acts: [{ id: 21, number: '24', date: '2026-04-30', title: 'Акт сдачи', status: 'Создан', amount: 800 }],
+        powers: [{ id: 22, fileName: 'Выданная.pdf', date: '2026-05-01', status: 'Действует' }],
+      });
+      const blob = new Blob(['тест'], { type: 'application/pdf' });
+      const download = captureDownload();
+      vi.mocked(apiService.downloadCaseDocument).mockResolvedValueOnce({ blob, fileName: 'Выданная.pdf' });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      expect(panel().queryByRole('link', { name: /Счет №8/u })).toBeNull();
+      expect(panel().getByRole('link', { name: /Акт №24/u }).getAttribute('href')).toBe('/acts/21');
+      fireEvent.click(panel().getByRole('button', { name: /Скачать Выданная/u }));
+      await waitFor(() => expect(download).toHaveBeenCalledWith(blob, 'Выданная.pdf'));
+      expect(apiService.downloadCaseDocument).toHaveBeenCalledWith(15, 22, { signal: expect.any(AbortSignal) });
+    });
+
+    it('keeps actual journal movements separate from the payment plan and exports their own selection', async () => {
+      const detail = { ...await read(15), canExport: true };
+      const filters = { section: 'operations', search: 'возврат' } as const;
+      read.mockResolvedValueOnce(detail).mockResolvedValueOnce({
+        ...detail, filters, payments: [], invoices: [], contracts: [], calendar: null, totals,
+        operations: [{ id: 901, date: '2026-05-16', direction: 'Расход', category: 'Возврат клиенту',
+          amount: 514.25, currency: 'RUB', counterpartyName: 'Заказчик', number: 'ПК-17', description: 'Возврат аванса' }],
+      });
+      const download = captureDownload();
+      exportCsv.mockResolvedValueOnce(new Blob(['Операция'], { type: 'text/csv' }));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      editFilter('Раздел финансов', 'operations');
+      editFilter('Поиск по финансам', 'возврат');
+      clickFinance('Применить');
+      await panel().findByText('Возврат аванса');
+      expect(panel().getByText(/514,25 RUB/u)).toBeTruthy();
+      expect(panel().queryByText('Календарь оплат')).toBeNull();
+      expect(panel().queryByText('Гонорар')).toBeNull();
+      clickFinance('Экспорт CSV');
+      await waitFor(() => expect(download).toHaveBeenCalledOnce());
+      expect(exportCsv).toHaveBeenCalledWith(15, filters, expect.any(AbortSignal));
+    });
+
+    it('rejects a response with rows outside the selected section', async () => {
+      const detail = { ...await read(15), canExport: true };
+      read.mockResolvedValueOnce(detail).mockResolvedValueOnce({ ...detail, filters: { section: 'acts' } });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      editFilter('Раздел финансов', 'acts');
+      clickFinance('Применить');
+      await panel().findByRole('button', { name: retry });
+      expectUnconfirmed();
+      expectExportUnavailable();
+    });
+
+    it('blocks a reversed range, accepts an open period and clears a confirmed empty selection', async () => {
+      const detail = { ...await read(15), canExport: true };
+      const filters = { dateFrom: '2027-01-01', dateField: 'document' } as const;
+      read.mockClear().mockResolvedValueOnce(detail)
+        .mockResolvedValueOnce({ ...detail, filters, invoices: [], contracts: [], payments: [], calendar: null, totals })
+        .mockResolvedValue(detail);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      editFilter('Период с', filters.dateFrom);
+      editFilter('Период по', '2026-12-31');
+      clickFinance('Применить');
+      expect(read).toHaveBeenCalledOnce();
+      expectExportUnavailable();
+      editFilter('Период по', '');
+      clickFinance('Применить');
+      await waitFor(() => expect(read).toHaveBeenLastCalledWith(15, { filters, signal: expect.any(AbortSignal) }));
+      expect(panel().queryAllByRole('link')).toHaveLength(0);
+      expectExportUnavailable();
+      clickFinance('Сбросить');
+      expect(await panel().findByText('Счет №8')).toBeTruthy();
+      expect(read.mock.calls.at(-1)?.[1]?.filters).toBeUndefined();
+      expect(panel().getByLabelText<HTMLInputElement>('Период с', { selector: 'input' }).value).toBe('');
+    });
+
+    it('rejects a mismatched search echo and never filters the document invoice source', async () => {
+      const detail = { ...await read(15), canExport: true };
+      read.mockClear().mockResolvedValueOnce(detail).mockResolvedValueOnce({ ...detail, filters: { search: 'другой запрос' } })
+        .mockResolvedValueOnce({ ...detail, filters: { search: 'договор' }, invoices: [] }).mockResolvedValue(detail);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      editFilter('Поиск по финансам', ' договор ');
+      clickFinance('Применить');
+      await panel().findByRole('button', { name: retry });
+      expectUnconfirmed();
+      expectExportUnavailable();
+      clickFinance(retry);
+      await panel().findByText('Договор №1-2026');
+      expect(read).toHaveBeenLastCalledWith(15, { filters: { search: 'договор' }, signal: expect.any(AbortSignal) });
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Разделы дела' })).getByRole('button', { name: 'Документы' }));
+      const source = await screen.findByLabelText('Источник документа');
+      await waitFor(() => expect(source.querySelector<HTMLOptionElement>('option[value="invoice"]')?.disabled).toBe(false));
+      expect(read.mock.calls.at(-1)?.[1]?.filters).toBeUndefined();
+    });
+
+    it.each([[false, true], [true, false], [true, undefined]] as const)(
+      'requires both the role and the server grant to export (role %s, grant %s)', async (role, grant) => {
+        read.mockResolvedValue({ ...await read(15), canExport: grant });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance={role} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+        await screen.findByText('Счет №8');
+        expectExportUnavailable();
+        expect(exportCsv).not.toHaveBeenCalled();
+      });
+
+    it('reports an export failure without downloading or displaying private details', async () => {
+      read.mockResolvedValue({ ...await read(15), canExport: true });
+      const download = captureDownload();
+      exportCsv.mockRejectedValueOnce(new ApiHttpFailure(403, 'private response'));
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      clickFinance('Экспорт CSV');
+      await panel().findByRole('alert');
+      expect(panel().queryByText(/private response/u)).toBeNull();
+      expect(download).not.toHaveBeenCalled();
+      expect(exportCsv).toHaveBeenCalledOnce();
+    });
+
+    it.each(['case', 'filter', 'permission'])('discards an in-flight CSV on a change of %s', async change => {
+      const detail = { ...await read(15), canExport: true };
+      read.mockImplementation(async (caseId, options) => ({ ...detail, caseId, filters: options?.filters }));
+      const download = captureDownload();
+      let finish!: (file: Blob) => void;
+      exportCsv.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportFinance />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Счет №8');
+      clickFinance('Экспорт CSV');
+      await waitFor(() => expect(exportCsv).toHaveBeenCalledOnce());
+      const signal = exportCsv.mock.calls[0][2];
+      if (change === 'filter') {
+        editFilter('Поиск по финансам', 'договор');
+        clickFinance('Применить');
+      } else {
+        view.rerender(<CaseDetailPage caseId={change === 'case' ? 16 : 15} onBack={vi.fn()} canExportFinance={change !== 'permission'} />);
+      }
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(new Blob(['private'], { type: 'text/csv' })));
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('pages finance lists independently, keeping months intact and totals across all visible payments', async () => {
+      const detail = await longFinance();
+      read.mockClear().mockResolvedValue(detail);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Календарь оплат');
+      const pages = (name: string) => within(panel().getByRole('navigation', { name }));
+      const payments = pages('Страницы платежей и начислений');
+      const months = pages('Страницы календаря оплат');
+      expect(payments.getByText('1–12 из 13')).toBeTruthy();
+      expect(months.getByText('1–8 из 9')).toBeTruthy();
+      expect(payments.getByRole<HTMLButtonElement>('button', { name: 'Назад' }).disabled).toBe(true);
+      expect(panel().queryByRole('link', { name: /Платёж 13/u })).toBeNull();
+      expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+      // January contains five payments, including the last one in the descending list.
+      expect(panel().getByText('Платёж 13')).toBeTruthy();
+      expect(panel().getByText(/План: 175\s*000/u)).toBeTruthy();
+      fireEvent.click(payments.getByRole('button', { name: 'Вперёд' }));
+      expect(payments.getByText('13–13 из 13')).toBeTruthy();
+      expect(payments.getByRole<HTMLButtonElement>('button', { name: 'Вперёд' }).disabled).toBe(true);
+      expect(panel().getByRole('link', { name: /Платёж 13/u }).getAttribute('href')).toBe('/payments/113');
+      expect(panel().getAllByText('Платёж 13')).toHaveLength(2);
+      fireEvent.click(months.getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
+      expect(panel().queryByText(/январь 2026/u)).toBeNull();
+      expect(panel().getByText('Платёж 1')).toBeTruthy();
+      expect(panel().getByText('Платёж 13')).toBeTruthy();
+      expect(panel().getAllByText(/455\s*000\s*₽/u)).toHaveLength(2);
+      expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
+      fireEvent.click(pages('Страницы договоров').getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByRole('link', { name: /Договор №13/u }).getAttribute('href')).toBe('/contracts/213');
+      expect(panel().queryByText('Счет №13')).toBeNull();
+      fireEvent.click(pages('Страницы счетов').getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByRole('link', { name: /Счет №13/u }).getAttribute('href')).toBe('/invoices/313');
+      fireEvent.click(payments.getByRole('button', { name: 'Назад' }));
+      expect(panel().queryByText('Платёж 13')).toBeNull();
+      expect(months.getByText('9–9 из 9')).toBeTruthy();
+      expect(read).toHaveBeenCalledOnce();
+    });
+
+    it('hides pagination at exactly twelve rows and eight months', async () => {
+      const detail = await longFinance();
+      read.mockClear().mockResolvedValue({
+        ...detail, payments: detail.payments.slice(1), calendar: null, invoices: [], contracts: [],
+      });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByText('Нет доступных вам счетов по делу.');
+      expect(panel().queryByRole('navigation')).toBeNull();
+      expect(panel().getAllByRole('link')).toHaveLength(12);
+      expect(panel().getByText(/август 2026/u)).toBeTruthy();
+    });
+
+    it('starts another case on page one and removes the current page when finance access is revoked', async () => {
+      const detail = await longFinance();
+      window.sessionStorage.setItem(detailViewStateKey(16), JSON.stringify({ activeTab: 'finance' }));
+      vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id }));
+      read.mockClear().mockImplementation(async caseId => caseId === 15 ? detail : {
+        ...detail, caseId, invoices: [], contracts: [],
+        payments: detail.payments.map(payment => ({ ...payment, id: payment.id + 1000, description: `Дело 16 · ${payment.description}` })),
+      });
+      const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      const pager = () => within(panel().getByRole('navigation', { name: 'Страницы платежей и начислений' }));
+      await screen.findByText('Календарь оплат');
+      fireEvent.click(pager().getByRole('button', { name: 'Вперёд' }));
+      expect(pager().getByText('13–13 из 13')).toBeTruthy();
+      view.rerender(<CaseDetailPage caseId={16} onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Документы и операции' }));
+      await screen.findByRole('link', { name: /Дело 16 · Платёж 1\b/u });
+      expect(pager().getByText('1–12 из 13')).toBeTruthy();
+      expect(panel().queryByText('Платёж 13')).toBeNull();
+      fireEvent.click(pager().getByRole('button', { name: 'Вперёд' }));
+      expect(panel().getByRole('link', { name: /Дело 16 · Платёж 13/u }).getAttribute('href')).toBe('/payments/1113');
+      view.rerender(<CaseDetailPage caseId={16} onBack={vi.fn()} canViewFinance={false} />);
+      expect(screen.queryByRole('region', { name: 'Финансы дела' })).toBeNull();
+      expect(screen.queryByText(/Дело 16 · Платёж/u)).toBeNull();
     });
 
     it('waits for confirmed totals and retries only the failed finance request', async () => {
@@ -5682,21 +6298,149 @@ describe('CaseDetailPage', () => {
     expect(apiService.getCaseFinance).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { reason: 'denied', taskSummaryVisibility: 'none', openTaskCount: 7, overdueTaskCount: 5 },
+    { reason: 'unconfirmed', taskSummaryVisibility: undefined, openTaskCount: 7, overdueTaskCount: 5 },
+    { reason: 'missing overdue count', taskSummaryVisibility: 'full', openTaskCount: 7, overdueTaskCount: undefined },
+    { reason: 'inconsistent totals', taskSummaryVisibility: 'partial', openTaskCount: 2, overdueTaskCount: 5 },
+  ] as const)('PAY-21: $reason task summary leaves navigation available without unverified counts', async row => {
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({
+      taskSummaryVisibility: row.taskSummaryVisibility, openTaskCount: row.openTaskCount, overdueTaskCount: row.overdueTaskCount,
+    }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+
+    expect(await screen.findByLabelText('Контроль сроков: Сводка задач недоступна')).toBeTruthy();
+    expect(screen.queryByText('Просрочек нет')).toBeNull();
+    const shortcut = screen.getByRole('button', { name: 'Быстрый доступ: Задачи', description: 'Текущие и просроченные' });
+    expect(shortcut.textContent).not.toMatch(/\d/u);
+    expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('PAY-21: full summary distinguishes confirmed zero from overdue tasks on refresh', async () => {
+    vi.mocked(apiService.getCaseV2)
+      .mockResolvedValueOnce(createCase({ openTaskCount: 0, overdueTaskCount: 0 }))
+      .mockResolvedValue(createCase({ openTaskCount: 6, overdueTaskCount: 4 }));
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+
+    expect(await screen.findByLabelText('Контроль сроков: Просрочек нет')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Быстрый доступ: Задачи', description: 'Активные: 0, просрочено: 0' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByLabelText('Контроль сроков: Просрочено задач: 4')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Быстрый доступ: Задачи', description: 'Активные: 6, просрочено: 4' })).toBeTruthy();
+    expect(apiService.getTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('PAY-21: keeps overdue procedural deadlines without exposing task activity when task access is absent', async () => {
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ openTaskCount: 8, overdueTaskCount: 6 }));
+    vi.mocked(apiService.getCaseProceduralDeadlines).mockResolvedValue([{
+      id: 31, clientCaseId: 15, deadlineType: 'appeal', deadlineTypeLabel: 'Апелляция', title: 'Апелляционная жалоба',
+      dueAt: '2026-07-01', allDay: true, status: 'active', statusLabel: 'Просрочен', warningDaysBefore: 7,
+      sourceType: 'manual', createdAt: '2026-05-21T00:00:00Z', isOverdue: true, isWarning: true,
+    }]);
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewTasks={false} />);
+
+    expect(await screen.findByLabelText('Контроль сроков: Просрочено сроков: 1')).toBeTruthy();
+    expect(screen.getByLabelText(/Автоконтроль: Сведения недоступны/u)).toBeTruthy();
+    expect(screen.queryByText(/Последнее действие:/u)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Быстрый доступ: Задачи' })).toBeNull();
+  });
+
   it('PAY-21: hides task and finance summaries and shortcuts after access is revoked', async () => {
     vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ taskSummaryVisibility: 'partial', openTaskCount: 3, overdueTaskCount: 2 }));
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     await screen.findByText('ЗЕМЦОВ - банкротство');
     expect(screen.getByText('Оплачено / долг')).toBeTruthy();
     expect(screen.getByText('Доступные задачи · Активные: 3, просрочено: 2')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Быстрый доступ: Задачи' }));
+    expect(await screen.findByLabelText('Контроль сроков: Просрочено доступных задач: 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {
+      name: 'Быстрый доступ: Задачи', description: 'Доступные задачи · Активные: 3, просрочено: 2',
+    }));
     expect(await screen.findByText(/Задачи по делу \(/u)).toBeTruthy();
 
     view.rerender(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewTasks={false} canViewFinance={false} />);
+    expect(await screen.findByLabelText('Контроль сроков: Сводка задач недоступна')).toBeTruthy();
     await waitFor(() => expect(screen.queryByText(/Задачи по делу \(/u)).toBeNull());
     expect(screen.queryByText('Оплачено / долг')).toBeNull();
     expect(screen.queryByText('Доступные задачи · Активные: 3, просрочено: 2')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Быстрый доступ: Задачи' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Быстрый доступ: Финансы' })).toBeNull();
+  });
+
+  it('SEC-01 shows only case invoices to a reader without payments and clears them on revocation', async () => {
+    const onCreateInvoice = vi.fn();
+    vi.mocked(apiService.getInvoices).mockResolvedValue({
+      items: [{ id: 71, invoiceEntityId: 102, clientCaseId: 15, number: 'DOC-71', date: '2026-10-20',
+        amount: 1000, type: 'Income', status: 'Pending', paidAmount: 750, outstandingAmount: 250 } as import('../../types').Invoice],
+      page: 1, pageSize: 10, total: 1,
+    });
+    const props = { caseId: 15, onBack: vi.fn(), canViewFinance: false, canExportFinance: true,
+      onCreateInvoice, onCreatePayment: vi.fn(), canCreateInvoices: false, canViewInvoices: true };
+    const view = render(<CaseDetailPage {...props} />);
+    await screen.findByText('Клиент по делу');
+    expect(apiService.getInvoices).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Счета' }));
+    expect((await screen.findByRole('link', { name: /DOC-71/ })).getAttribute('href')).toBe('/invoices/71');
+    expect(apiService.getInvoices).toHaveBeenCalledWith(expect.objectContaining({ caseId: 15 }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    for (const name of ['Финансы', 'Платеж', 'Счет', 'Создать счёт', 'Финансы дела', 'Исполнение']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    expect(screen.queryByText('Оплачено / долг')).toBeNull();
+    expect(apiService.getCaseFinance).not.toHaveBeenCalled();
+    expect(apiService.exportCaseFinanceCsv).not.toHaveBeenCalled();
+    view.rerender(<CaseDetailPage {...props} canViewInvoices={false} />);
+    expect(screen.queryByText(/DOC-71/)).toBeNull();
+    await screen.findByText('Клиент по делу');
+    expect(screen.queryByRole('button', { name: 'Счета' })).toBeNull();
+    expect(apiService.getInvoices).toHaveBeenCalledTimes(1);
+    expect(onCreateInvoice).not.toHaveBeenCalled();
+  });
+
+  it('SEC-01 restores the invoices tab and permits independent creation without loading payments', async () => {
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'finance' }));
+    vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 10 });
+    const onCreateInvoice = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewFinance={false} canViewInvoices canCreateInvoices
+      onCreateInvoice={onCreateInvoice} onCreatePayment={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Создать счёт' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Счет' }));
+    expect(onCreateInvoice).toHaveBeenCalledTimes(2);
+    expect(onCreateInvoice).toHaveBeenCalledWith(expect.objectContaining({ id: 15 }));
+    expect(apiService.getCaseFinance).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Платеж' })).toBeNull();
+  });
+
+  it('SEC-01 keeps both invoice creation actions hidden after a denial until a successful read', async () => {
+    const invoices = vi.mocked(apiService.getInvoices);
+    invoices.mockRejectedValueOnce(new ApiHttpFailure(403, 'Access denied'))
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue({ items: [], page: 1, pageSize: 10, total: 0 });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewFinance={false} canViewInvoices canCreateInvoices
+      onCreateInvoice={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Счета' }));
+    await screen.findByText(/Нет доступа к записям этого дела/);
+    expect(screen.queryByRole('button', { name: /^(Счет|Создать счёт)$/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    expect(screen.queryByRole('button', { name: 'Счет' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Счета' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку счетов' });
+    expect(screen.queryByRole('button', { name: /^(Счет|Создать счёт)$/ })).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByRole('button', { name: 'Создать счёт' });
+    expect(screen.getByRole('button', { name: 'Счет' })).toBeTruthy();
+    expect(apiService.getCaseFinance).not.toHaveBeenCalled();
+  });
+
+  it('SEC-01 hides invoice creation for payment readers without account creation rights', async () => {
+    const onCreateInvoice = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canViewFinance canViewInvoices canCreateInvoices={false}
+      onCreateInvoice={onCreateInvoice} />);
+    await screen.findByText('Клиент по делу');
+    expect(screen.queryByRole('button', { name: 'Счет' })).toBeNull();
+    const tabs = screen.getByRole('navigation', { name: 'Разделы дела' });
+    fireEvent.click(within(tabs).getByRole('button', { name: 'Финансы' }));
+    await screen.findByText('Счет №8');
+    expect(screen.queryByRole('button', { name: /^(Счет|Новый счет|Создать сч[её]т)$/ })).toBeNull();
+    expect(onCreateInvoice).not.toHaveBeenCalled();
   });
 
   it('hides case sidebar finance shortcuts without finance permission', async () => {
@@ -5729,7 +6473,7 @@ describe('CaseDetailPage', () => {
       version: 2, organizationName: 'Организация', clientName: 'Клиент', caseTitle: 'Дело', caseNumber: '1',
       title: 'Заказ-наряд на проверку', currency: 'RUB', totalAmount: 24000,
       items: [{ serviceName: 'Подготовка заявления', quantity: 2, unitPrice: 12000, totalAmount: 24000 }],
-      attachments: [{ publicId: 'public-file', fileName: 'Согласованный документ.pdf', contentType: 'application/pdf', sizeBytes: 256 }],
+      attachments: [],
     },
   };
   const externalStatus: ExternalWorkOrderApprovalStatus = {
@@ -5738,13 +6482,13 @@ describe('CaseDetailPage', () => {
     createdAt: '2026-11-20T10:00:00Z', expiresAt: '2026-11-23T10:00:00Z',
   };
 
-  async function openExternalApprovalPanel(canEdit = true, workOrderCaseId = 15) {
+  async function openExternalApprovalPanel(canEdit = true, workOrderCaseId = 15, status: ClientCaseWorkOrder['status'] = 'draft') {
     vi.mocked(apiService.getFeatureFlags).mockResolvedValue({ legal: {
       externalCourtSync: false, externalCalendarSync: false, courtEvents: false, documentTemplateLibrary: false,
       externalWorkOrderApproval: true, clientPortal: false, offlineCalendarReadOnly: false,
     } });
     vi.mocked(apiService.getCaseWorkOrder).mockResolvedValue({
-      id: 31, clientCaseId: workOrderCaseId, title: 'Наряд', status: 'draft', statusLabel: 'Черновик', currency: 'RUB', totalAmount: 24000,
+      id: 31, clientCaseId: workOrderCaseId, title: 'Наряд', status, statusLabel: 'Черновик', currency: 'RUB', totalAmount: 24000,
       items: [{ ...externalPreview.snapshot.items[0], id: 41, clientCaseWorkOrderId: 31, sortOrder: 1 }],
     });
     const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit={canEdit} />);
@@ -5767,10 +6511,14 @@ describe('CaseDetailPage', () => {
   }
 
   it('external approval requires a fresh preview and sends its exact confirmation key', async () => {
-    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(externalPreview);
-    vi.mocked(apiService.createExternalWorkOrderApproval).mockResolvedValue(externalStatus);
+    const attachment = { publicId: 'public-file', fileName: 'Согласованный документ.pdf', contentType: 'application/pdf', sizeBytes: 256 };
+    const withFile = { ...externalPreview, snapshot: { ...externalPreview.snapshot, attachments: [attachment] } };
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([createCaseDocument({ originalFileName: attachment.fileName, sizeBytes: attachment.sizeBytes })]);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue(withFile);
+    vi.mocked(apiService.createExternalWorkOrderApproval).mockResolvedValue({ ...externalStatus, recipientEmail: 'changed@example.test' });
     await openExternalApprovalPanel();
     selectExternalApprovalRecipient();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Согласованный документ\.pdf/u }));
     expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
     const preview = await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
@@ -5781,16 +6529,99 @@ describe('CaseDetailPage', () => {
     fireEvent.change(screen.getByPlaceholderText('Email получателя'), { target: { value: 'changed@example.test' } });
     expect(screen.queryByRole('region', { name: 'Предпросмотр отправляемой версии' })).toBeNull();
     expect(screen.getByRole('button', { name: /^Отправить$/ }).matches(':disabled')).toBe(true);
-    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue({ ...externalPreview,
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValue({ ...withFile,
       recipientEmail: 'changed@example.test', previewKey: 'updated-synthetic-key' });
     fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
     expect(await screen.findByText(/Получатель: Представитель · changed@example.test/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /^Отправить$/ }));
     await waitFor(() => expect(apiService.createExternalWorkOrderApproval).toHaveBeenCalledWith(15, {
       recipientName: 'Представитель', recipientEmail: 'changed@example.test', recipientType: 'representative',
-      deliveryChannel: 'email', documentIds: [], expectedPreviewKey: 'updated-synthetic-key',
+      deliveryChannel: 'email', documentIds: [7], expectedPreviewKey: 'updated-synthetic-key',
     }));
     expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Отправить версию 2?' }));
+    expect(await screen.findByText('Версия 2 отправлена на changed@example.test.')).toBeTruthy();
+  });
+
+  it('APR-01 external approval keeps cleared contact fields empty and separates the representative', async () => {
+    const client = { ...createCase().client!, email: 'client@example.test' };
+    vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ client }));
+    await openExternalApprovalPanel();
+    const name = screen.getByPlaceholderText('ФИО получателя');
+    const email = screen.getByPlaceholderText('Email получателя');
+    expect(email).toHaveProperty('value', client.email);
+    fireEvent.change(email, { target: { value: '' } });
+    expect(email).toHaveProperty('value', '');
+    fireEvent.change(email, { target: { value: 'manual@example.test' } });
+    fireEvent.change(screen.getByLabelText('Тип получателя согласования'), { target: { value: 'representative' } });
+    expect(name).toHaveProperty('value', '');
+    expect(email).toHaveProperty('value', '');
+    expect(screen.getByRole('button', { name: 'Предпросмотр' })).toHaveProperty('disabled', true);
+    selectExternalApprovalRecipient();
+    fireEvent.change(name, { target: { value: '' } });
+    expect(name).toHaveProperty('value', '');
+    expect(email).toHaveProperty('value', externalPreview.recipientEmail);
+    expect(apiService.previewExternalWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('APR-01 external approval leaves the history available for an invoiced work order', async () => {
+    vi.mocked(apiService.getExternalWorkOrderApprovalHistory).mockResolvedValueOnce({ items: [externalStatus], nextBeforeVersion: null });
+    await openExternalApprovalPanel(true, 15, 'invoice_created');
+    expect(screen.getByText(/Отправить новую версию на согласование нельзя/u)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Предпросмотр' })).toBeNull();
+    expect(screen.queryByPlaceholderText('Email получателя')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'История версий' }));
+    expect(await screen.findByText('Версия 2 · Отправлено')).toBeTruthy();
+    expect(apiService.createExternalWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['incorrect version', { ...externalStatus, version: 1 }],
+    ['incorrect contact', { ...externalStatus, recipientEmail: 'unrelated@example.test' }],
+    ['failed delivery', { ...externalStatus, status: 'delivery_failed' }],
+  ] as const)('APR-01 external approval refreshes by GET instead of confirming %s', async (_, receipt) => {
+    const send = vi.mocked(apiService.createExternalWorkOrderApproval).mockResolvedValueOnce(receipt);
+    const read = vi.mocked(apiService.getExternalWorkOrderApproval);
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValueOnce(externalPreview);
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    read.mockResolvedValueOnce({ ...externalStatus, version: 3, publicId: 'next-version', status: 'rejected', decision: 'rejected' });
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    fireEvent.click(screen.getByRole('button', { name: /^Отправить$/u }));
+    expect(await screen.findByText('Версия 3')).toBeTruthy();
+    expect(screen.getByText(/Отправка не подтверждена/u)).toBeTruthy();
+    expect(screen.queryByText(/отправлена на|unrelated@example\.test/u)).toBeNull();
+    expect(screen.getByPlaceholderText('Email получателя')).toHaveProperty('value', externalPreview.recipientEmail);
+    expect(screen.getByRole('button', { name: 'Отправить новую версию' })).toHaveProperty('disabled', true);
+    expect(send).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('APR-01 external approval ignores late sending after leaving and reopening the work order', async () => {
+    const read = vi.mocked(apiService.getExternalWorkOrderApproval);
+    const send = vi.mocked(apiService.createExternalWorkOrderApproval);
+    let finish!: (value: ExternalWorkOrderApprovalStatus) => void;
+    send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    vi.mocked(apiService.previewExternalWorkOrderApproval).mockResolvedValueOnce(externalPreview);
+    await openExternalApprovalPanel();
+    selectExternalApprovalRecipient();
+    fireEvent.click(screen.getByRole('button', { name: 'Предпросмотр' }));
+    await screen.findByRole('region', { name: 'Предпросмотр отправляемой версии' });
+    fireEvent.click(screen.getByRole('button', { name: /^Отправить$/u }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(screen.getByPlaceholderText('Email получателя')).toHaveProperty('disabled', true);
+    expect(screen.getByPlaceholderText('ФИО получателя')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Тип получателя согласования')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Канал доставки согласования')).toHaveProperty('disabled', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+    read.mockResolvedValue({ ...externalStatus, version: 3, publicId: 'newer', recipientName: 'Новый контакт' });
+    fireEvent.click(screen.getByRole('button', { name: 'Заказ-наряд' }));
+    await screen.findByText('Версия 3');
+    await act(async () => { finish(externalStatus); });
+    expect(screen.getByText('Версия 3')).toBeTruthy();
+    expect(screen.queryByText(/Версия 2 отправлена/u)).toBeNull();
+    expect(screen.getByPlaceholderText('Email получателя')).toHaveProperty('disabled', false);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('external approval preserves confirmed sending while retrying the work order read', async () => {
@@ -6530,10 +7361,14 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText('Просроченная за пределом страницы')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Просроченные · 1' }));
     await screen.findByText('Просроченная за пределом страницы');
+    const overdueRow = screen.getByText('Просроченная за пределом страницы').closest('tr')!;
+    expect(within(overdueRow).getByText('Просрочена')).toBeTruthy();
+    expect(within(overdueRow).getByText('В работе')).toBeTruthy();
     expect(screen.getByText('Показано 1 из 1')).toBeTruthy();
     expect(apiService.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'overdue', page: 1 }), expect.anything());
     fireEvent.click(screen.getByRole('button', { name: 'Закрытые · 2' }));
     await screen.findByText('Отменённая за пределом страницы');
+    expect(within(screen.getByRole('table', { name: 'Задачи дела' })).queryByText('Просрочена')).toBeNull();
     expect(screen.getByText('Выполненная за пределом страницы')).toBeTruthy();
     expect(screen.getByText('Показано 2 из 2')).toBeTruthy();
     expect(apiService.getTaskJournalItems).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'completed', page: 1 }), expect.anything());
@@ -6899,6 +7734,203 @@ describe('CaseDetailPage', () => {
     expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'oldest' }));
     expect(screen.queryByText(newest.text)).toBeNull();
     expect(screen.queryByText(earlier.text)).toBeNull();
+  });
+
+  it('MSG-01 opens task conversation on demand, opens the source task and loads an older page', async () => {
+    const message = { id: 53, taskId: 17, taskTitle: 'Подготовить заявление', createdAt: '2026-05-18T11:00:00Z', text: 'Последнее сообщение задачи', attachments: [] };
+    vi.mocked(apiService.getCaseTaskConversation)
+      .mockResolvedValueOnce({ items: [message], nextBeforeId: 53 })
+      .mockResolvedValueOnce({ items: [{ ...message, id: 15, text: 'Более раннее сообщение задачи' }] });
+    const onOpenTask = vi.fn();
+    const onOpenTaskChat = vi.fn();
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    await screen.findByText('Проверить документы перед заседанием.');
+    expect(apiService.getCaseTaskConversation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'По задачам' }));
+    expect(await screen.findByText(message.text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: message.taskTitle }));
+    expect(onOpenTask).toHaveBeenCalledWith(17, expect.objectContaining({
+      source: 'tasks', messageId: message.id, pageCount: 1,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: `Открыть чат задачи «${message.taskTitle}»` }));
+    expect(onOpenTaskChat).toHaveBeenCalledExactlyOnceWith(17, expect.objectContaining({
+      source: 'tasks', messageId: message.id, pageCount: 1,
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    expect(await screen.findByText('Более раннее сообщение задачи')).toBeTruthy();
+    expect(screen.getByText(message.text)).toBeTruthy();
+    expect(apiService.getCaseTaskConversation).toHaveBeenLastCalledWith(15, expect.objectContaining({ beforeId: 53 }));
+    fireEvent.click(screen.getByRole('button', { name: 'По делу' }));
+    expect(screen.queryByText(message.text)).toBeNull();
+    expect(await screen.findByText('Проверить документы перед заседанием.')).toBeTruthy();
+  });
+
+  it.each(['task', 'chat'])('MSG-01 returns from the %s to an older case message and restores the search draft', async destination => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ по задаче',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const messagePage = { items: [{ id: 17, taskMessage }] };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ items: [], nextBefore: 'previous-cursor' })
+      .mockResolvedValueOnce(messagePage)
+      .mockResolvedValueOnce({ items: [], nextBefore: 'fresh-cursor' })
+      .mockResolvedValueOnce(messagePage);
+    const props = { caseId: 15, onBack: vi.fn(), onOpenTask: vi.fn(), onOpenTaskChat: vi.fn() };
+    const page = render(<CaseDetailPage {...props} />);
+    await screen.findByText('ЗЕМЦОВ - банкротство');
+    fireEvent.click(screen.getByRole('button', { name: 'Переписка' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Все сообщения' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'акт' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Загрузить более ранние сообщения' }));
+    await screen.findByText(taskMessage.text);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '  черновик поиска  ' } });
+    fireEvent.click(screen.getByRole('button', { name: destination === 'task' ? 'Проверить акт' : 'Открыть чат задачи «Проверить акт»' }));
+    const opened = destination === 'task' ? props.onOpenTask : props.onOpenTaskChat;
+    const position = opened.mock.calls[0][1];
+    expect(opened).toHaveBeenCalledExactlyOnceWith(42, expect.objectContaining({
+      source: 'all', messageId: 17, pageCount: 2, filters: expect.objectContaining({ search: 'акт' }),
+      searchDraft: expect.objectContaining({ searchInput: '  черновик поиска  ' }),
+    }));
+    page.unmount();
+    render(<CaseDetailPage {...props} navigation={{ tab: 'conversation', conversationPosition: position }} />);
+    const returned = await screen.findByText(taskMessage.text);
+    expect(screen.getByRole('button', { name: 'Все сообщения' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '  черновик поиска  ');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ before: 'fresh-cursor', search: 'акт' }));
+    await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
+  });
+
+  it.each(['поиск', 'композер'])('MSG-01 preserves focus in %s while the return message loads', async control => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Сообщение из карточки задачи',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    let resolvePage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
+    vi.mocked(apiService.getCaseConversationFeed).mockImplementationOnce(() => new Promise(resolve => { resolvePage = resolve; }));
+    const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+        conversationPosition: { source: 'all', messageId: 17, pageCount: 1, filters: {} },
+      }} />);
+      const input = control === 'поиск' ? await screen.findByRole('searchbox', { name: /название задачи/ })
+        : await screen.findByLabelText('Сообщение во внутреннюю переписку дела');
+      await waitFor(() => expect(apiService.getCaseConversationFeed).toHaveBeenCalled());
+      input.focus();
+      fireEvent.change(input, { target: { value: 'Новый ввод' } });
+      await act(async () => resolvePage({ items: [{ id: 17, taskMessage }] }));
+      const returned = await screen.findByText(taskMessage.text);
+      expect(document.activeElement).toBe(input);
+      expect(input).toHaveProperty('value', 'Новый ввод');
+      expect(scroll.mock.contexts).not.toContain(returned.closest('article'));
+    } finally {
+      if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it.each([409, 503] as const)('MSG-01 restores the return position after a page fails with %s', async status => {
+    const taskMessage = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Ответ после обновления',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    load.mockResolvedValueOnce({ items: [], nextBefore: 'first-cursor' })
+      .mockRejectedValueOnce(new ApiHttpFailure(status, 'Переписка временно недоступна'))
+      .mockResolvedValueOnce({ items: [], nextBefore: 'next-cursor' })
+      .mockResolvedValueOnce({ items: [{ id: 17, taskMessage }] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: 17, pageCount: 2, filters: { search: 'акт' } },
+    }} />);
+    if (status === 503) {
+      const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+      expect(load).toHaveBeenCalledTimes(2);
+      fireEvent.click(retry);
+    }
+    const returned = await screen.findByText(taskMessage.text);
+    expect(load.mock.calls.map(([, options]) => options.before)).toEqual([undefined, 'first-cursor', undefined, 'next-cursor']);
+    expect(load.mock.calls.every(([, options]) => options.search === 'акт')).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(returned.closest('article')));
+  });
+
+  it.each(['resume return', 'replace return'] as const)('MSG-01 keeps the current conversation intent during a reconnect (%s)', async scenario => {
+    const message = { id: 17, taskId: 42, taskTitle: 'Проверить акт', text: 'Исходное сообщение из задачи',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] };
+    const newer = { ...message, id: 18, text: 'Сообщение по новому запросу' };
+    const load = vi.mocked(apiService.getCaseConversationFeed);
+    let completeOldPage!: (page: Awaited<ReturnType<typeof apiService.getCaseConversationFeed>>) => void;
+    load.mockResolvedValueOnce({ items: [], nextBefore: 'old-cursor' })
+      .mockImplementationOnce(() => new Promise(resolve => { completeOldPage = resolve; }));
+    const onNavigationApplied = vi.fn();
+    const props = { caseId: 15, onBack: vi.fn(), onNavigationApplied };
+    const view = render(<CaseDetailPage {...props} caseRefreshKey={0} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'all', messageId: 17, pageCount: 2, filters: { search: 'акт' },
+        searchDraft: { searchInput: 'Прежний черновик', taskNumber: '', fromDate: '', toDate: '' } },
+    }} />);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(onNavigationApplied).toHaveBeenCalledOnce();
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={0} />);
+    const oldSignal = load.mock.calls[1][1].signal!;
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Новый ввод' } });
+
+    if (scenario === 'replace return') {
+      load.mockResolvedValue({ items: [{ id: 18, taskMessage: newer }] });
+      fireEvent.click(screen.getByRole('button', { name: 'Найти' }));
+      await screen.findByText(newer.text);
+    } else {
+      load.mockResolvedValueOnce({ items: [], nextBefore: 'new-cursor' })
+        .mockResolvedValueOnce({ items: [{ id: 17, taskMessage: message }] });
+    }
+
+    view.rerender(<CaseDetailPage {...props} caseRefreshKey={1} />);
+    const expected = scenario === 'resume return' ? message : newer;
+    const shown = await screen.findByText(expected.text);
+    expect(oldSignal.aborted).toBe(true);
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Новый ввод');
+    expect(load.mock.calls.slice(2).map(([, options]) => [options.before, options.search])).toEqual(scenario === 'resume return'
+      ? [[undefined, 'акт'], ['new-cursor', 'акт']]
+      : [[undefined, 'Новый ввод'], [undefined, 'Новый ввод']]);
+    await act(async () => completeOldPage({ items: [{ id: 19, taskMessage: { ...message, id: 19, text: 'Устаревший ответ' } }] }));
+    expect(screen.queryByText('Устаревший ответ')).toBeNull();
+    if (scenario === 'resume return') await waitFor(() => expect(document.activeElement).toBe(shown.closest('article')));
+  });
+
+  it('MSG-01 shows fresh history when the message from the return position is no longer available', async () => {
+    const message = { id: 7, taskId: 42, taskTitle: 'Проверить акт', createdAt: '2026-05-18T11:00:00Z',
+      text: 'Доступное сообщение', attachments: [] };
+    vi.mocked(apiService.getCaseTaskConversation).mockResolvedValueOnce({ items: [message] });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} navigation={{ tab: 'conversation',
+      conversationPosition: { source: 'tasks', messageId: 17, pageCount: 2, filters: {} },
+    }} />);
+    expect(await screen.findByText('Доступное сообщение')).toBeTruthy();
+    expect(screen.getByText('Не удалось вернуться к сообщению. Показана доступная переписка по текущему фильтру.')).toBeTruthy();
+    expect(apiService.getCaseTaskConversation).toHaveBeenCalledOnce();
+  });
+
+  it('MSG-01 forgets pending message and draft when task access is revoked and restored', async () => {
+    const load = vi.mocked(apiService.getCaseTaskConversation);
+    let finish!: (page: Awaited<ReturnType<typeof apiService.getCaseTaskConversation>>) => void;
+    load.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const props = { caseId: 15, onBack: vi.fn(), onOpenTaskChat: vi.fn() };
+    const view = render(<CaseDetailPage {...props} navigation={{ tab: 'conversation', conversationPosition: {
+      source: 'tasks', messageId: 13, pageCount: 1, filters: { search: 'Уточнить дату' },
+      searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' },
+    } }} />);
+    await waitFor(() => expect(load).toHaveBeenCalledOnce());
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', 'Черновик поиска');
+    view.rerender(<CaseDetailPage {...props} canViewTasks={false} />);
+    await screen.findByText('Проверить документы перед заседанием.');
+    expect(screen.queryByRole('group', { name: 'Источник переписки' })).toBeNull();
+    expect(load.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => finish({ items: [{ id: 13, taskId: 42, taskTitle: 'Проверить акт', text: 'Старый ответ',
+      createdAt: '2026-05-18T11:00:00Z', attachments: [] }] }));
+    view.rerender(<CaseDetailPage {...props} canViewTasks />);
+    fireEvent.click(await screen.findByRole('button', { name: 'По задачам' }));
+    await screen.findByText('Пока нет доступных сообщений.');
+    expect(screen.queryByText('Старый ответ')).toBeNull();
+    expect(screen.getByRole('searchbox')).toHaveProperty('value', '');
+    expect(load).toHaveBeenLastCalledWith(15, expect.objectContaining({ search: undefined }));
   });
 
   it('finds task conversations by title from the common feed and narrows them to one task', async () => {
@@ -7835,6 +8867,151 @@ describe('CaseDetailPage', () => {
     expect(screen.queryByText(/новых изменений не найдено/u)).toBeNull();
   });
 
+  describe('CRT-07 case timeline', () => {
+    type Entries = Awaited<ReturnType<typeof apiService.getCaseTimeline>>;
+    const read = vi.mocked(apiService.getCaseTimeline);
+    const raw = 'Непроверенная история из карточки';
+    const denied = 'История дела недоступна. Проверьте доступ к делу.';
+    const failed = 'Не удалось загрузить историю дела.';
+    const empty = 'История по делу пока не заполнена.';
+    const loading = 'Загрузка истории дела...';
+    const retry = 'Повторить загрузку истории';
+    const entry = { id: 1, clientCaseId: 15, text: 'Запись из истории', occurredAt: null };
+    const tab = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const open = async () => {
+      vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id, title: `Дело №${id}`, eventHistory: raw }));
+      const view = render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      await screen.findByText('Дело №15');
+      tab('История');
+      return view;
+    };
+
+    it.each([401, 403, 404, 500])('shows a safe response for HTTP %s without raw history or false emptiness', async status => {
+      read.mockRejectedValueOnce(status === 404 ? new Error('HTTP 404 Private response') : new ApiHttpFailure(status, 'Private response'));
+      await open();
+      const error = await screen.findByText(status === 500 ? failed : denied);
+      expect(error.closest('[role="alert"]')).toBeTruthy();
+      expect(screen.getByRole('button', { name: retry })).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Private response');
+      expect(screen.queryByText(raw)).toBeNull();
+      expect(screen.queryByText(empty)).toBeNull();
+      expect(read).toHaveBeenCalledExactlyOnceWith(15, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    });
+
+    it('retries just the timeline, preserves a comment draft and shows an empty state only after success', async () => {
+      let finish!: (entries: Entries) => void;
+      read.mockRejectedValueOnce(new ApiHttpFailure(403, 'Denied')).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await open();
+      const button = await screen.findByRole('button', { name: retry });
+      fireEvent.change(screen.getByLabelText('Комментарий по истории дела'), { target: { value: 'Мой комментарий' } });
+      fireEvent.click(button);
+      expect(screen.getByText(loading)).toBeTruthy();
+      expect(screen.queryByText(denied)).toBeNull();
+      expect(screen.queryByText(empty)).toBeNull();
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      await act(async () => { finish([]); });
+      expect(screen.getByText(empty)).toBeTruthy();
+      expect(screen.getByDisplayValue('Мой комментарий')).toBeTruthy();
+      expect(screen.queryByText(raw)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(apiService.getCaseV2).toHaveBeenCalledTimes(1);
+      expect(apiService.addCaseHistoryEntry).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { reason: 'foreign case', result: [entry, { ...entry, id: 2, clientCaseId: 16 }] },
+      { reason: 'duplicate key', result: [entry, { ...entry, text: 'Дубликат' }] },
+      { reason: 'invalid key', result: [{ ...entry, id: 0 }] },
+      { reason: 'unsafe key', result: [{ ...entry, id: Number.MAX_SAFE_INTEGER + 1 }] },
+      { reason: 'invalid text', result: [{ ...entry, text: 12 }] },
+      { reason: 'invalid date', result: [{ ...entry, occurredAt: 'invalid date' }] },
+      { reason: 'not an array', result: null },
+    ])('rejects the whole response on $reason', async ({ result }) => {
+      read.mockResolvedValueOnce(result as unknown as Entries);
+      await open();
+      await screen.findByText(failed);
+      expect(screen.queryByText(entry.text)).toBeNull();
+      expect(screen.queryByText(raw)).toBeNull();
+      expect(screen.queryByText(empty)).toBeNull();
+      expect(screen.queryByText('Хронология дела')).toBeNull();
+    });
+
+    it('hides the old list immediately on returning to the tab and does not restore it on failure', async () => {
+      let reject!: (error: Error) => void;
+      read.mockResolvedValueOnce([entry]).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+      await open();
+      await screen.findByText(entry.text);
+      tab('Обзор');
+      tab('История');
+      expect(screen.getByText(loading)).toBeTruthy();
+      expect(screen.queryByText(entry.text)).toBeNull();
+      await act(async () => { reject(new ApiHttpFailure(403, 'Denied')); });
+      expect(screen.getByText(denied)).toBeTruthy();
+      expect(screen.queryByText(entry.text)).toBeNull();
+      expect(screen.queryByText(raw)).toBeNull();
+    });
+
+    it.each(['tab', 'case', 'actor'] as const)('aborts the old request and ignores a late response after a %s change', async reason => {
+      const session = documentCopyTestSession();
+      onTestFinished(() => session.restore());
+      let finish!: (entries: Entries) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+        .mockImplementation(async id => [{ ...entry, clientCaseId: id, text: 'Актуальная история' }]);
+      const view = await open();
+      const signal = read.mock.calls[0][1]!.signal!;
+      const caseId = reason === 'case' ? 16 : 15;
+      if (reason === 'tab') {
+        tab('Обзор');
+      } else {
+        if (reason === 'actor') {
+          session.replace('actor');
+          detailAuth.user = { id: 8, role: { id: 10 } };
+        }
+        view.rerender(<CaseDetailPage caseId={caseId} onBack={vi.fn()} />);
+        await screen.findByText(`Дело №${caseId}`);
+      }
+      expect(signal.aborted).toBe(true);
+      tab('История');
+      await screen.findByText('Актуальная история');
+      await act(async () => { finish([entry]); });
+      expect(screen.getByText('Актуальная история')).toBeTruthy();
+      expect(screen.queryByText(entry.text)).toBeNull();
+      expect(screen.queryByText(raw)).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets the user retry a timed-out request and ignores the late success', async () => {
+      let finish!: (entries: Entries) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce([entry]);
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      vi.useFakeTimers();
+      try {
+        tab('История');
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(read.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        expect(screen.getByText(failed)).toBeTruthy();
+        await act(async () => { tab(retry); });
+        await act(async () => { finish([]); });
+        expect(screen.getByText(entry.text)).toBeTruthy();
+        expect(screen.queryByText(empty)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the server order and repeated text for distinct entries with the same timestamp', async () => {
+      const entries = Array.from({ length: 52 }, (_, index) => ({
+        ...entry, id: 52 - index, text: index < 2 ? 'Общий текст' : `Запись ${52 - index}`,
+        occurredAt: index === 51 ? null : '2026-05-18T11:15:00Z',
+      }));
+      read.mockResolvedValueOnce(entries);
+      await open();
+      const section = (await screen.findByText('Хронология дела')).closest('section')!;
+      expect(Array.from(section.querySelectorAll('article p'), node => node.textContent)).toEqual(entries.map(item => item.text));
+    });
+  });
+
   it('adds a user comment to the case history tab', async () => {
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
 
@@ -8428,7 +9605,7 @@ describe('CaseDetailPage', () => {
     expect(screen.getByText('Инстанции судов')).toBeTruthy();
   });
 
-  it('shows an error when a court source check fails from the court tab', async () => {
+  it('CRT-03 shows an error when a court source check fails from the court tab', async () => {
     vi.mocked(apiService.runCaseCourtSync).mockRejectedValueOnce(new Error('Судебный источник временно недоступен.'));
 
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
@@ -8439,7 +9616,111 @@ describe('CaseDetailPage', () => {
 
     await waitFor(() => {
       expect(apiService.runCaseCourtSync).toHaveBeenCalledWith(15, undefined, expect.any(AbortSignal));
-      expect(screen.getByText('Судебный источник временно недоступен.')).toBeTruthy();
+      expect(screen.getByText(/Проверка судебного источника не подтвердилась/u)).toBeTruthy();
+      expect(screen.queryByText('Судебный источник временно недоступен.')).toBeNull();
+    });
+  });
+
+  describe('CRT-03 court check freshness', () => {
+    const success = {
+      clientCaseId: 15, status: 'external-sync-completed', hasCourtBinding: true,
+      checkedAt: '2026-05-18T12:00:00Z', message: 'Источник проверен.',
+    };
+    const log = { id: 41, clientCaseId: 15, status: success.status, occurredAt: success.checkedAt, message: 'Проверка завершена.' };
+    const run = vi.mocked(apiService.runCaseCourtSync);
+    const logs = vi.mocked(apiService.getCaseCourtSyncLogs);
+    const check = () => fireEvent.click(screen.getByRole('button', { name: 'Проверить суд по делу' }));
+
+    it.each([
+      { overview: true, delta: { updatedCourtEvents: 1, changedItems: ['Перенос заседания'] }, expected: /1 изменённая запись/u },
+      { overview: false, delta: { updatedCourtEvents: 1 }, expected: /1 обновлённое событие/u },
+      { overview: false, delta: { updatedFields: ['Судья'] }, expected: /1 обновлённое поле/u },
+      { overview: true, delta: { newItems: ['Участник'] }, expected: /1 новая запись/u },
+      { overview: false, delta: { removedItems: ['Срок'] }, expected: /1 запись исчезла из источника/u },
+    ])('reports $expected without a false all-clear (overview=$overview)', async ({ overview, delta, expected }) => {
+      window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'court', courtOverview: overview }));
+      run.mockResolvedValueOnce({ ...success, ...delta });
+      render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      check();
+      expect(await screen.findByText(expected)).toBeTruthy();
+      expect(screen.queryByText(/новых изменений/u)).toBeNull();
+      if ('removedItems' in delta) expect(screen.getByText('Исчезли из источника · 1')).toBeTruthy();
+      if ('changedItems' in delta) expect(screen.queryByText(/1 обновлённое событие/u)).toBeNull();
+    });
+
+    it.each(['old success', 'new error'])('keeps the last success historical after HTTP 500 and a delayed %s until explicit retry', async (outcome) => {
+      logs.mockResolvedValue([log]);
+      run.mockResolvedValueOnce(success).mockRejectedValueOnce(new Error('HTTP 500 - private provider failure'))
+        .mockResolvedValueOnce({ ...success, checkedAt: '2026-05-20T12:00:00Z', changedItems: ['Судья'] });
+      await openCourtCommands();
+      check();
+      expect(await screen.findByText(/новых изменений не найдено/u)).toBeTruthy();
+      const reads = logs.mock.calls.length;
+      let finish!: () => void;
+      logs.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(outcome === 'old success' ? [log] : [log, {
+          ...log, id: 42, status: 'external-sync-error', occurredAt: '2026-05-19T12:00:00Z', message: 'Проверка не выполнена.',
+        }]);
+      }));
+      check();
+      expect(await screen.findByText(/Проверка судебного источника не подтвердилась/u)).toBeTruthy();
+      expect(logs).toHaveBeenCalledTimes(reads + 1);
+      expect(screen.queryByText(/новых изменений|private provider failure/u)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+      expect(screen.getByLabelText('Судебная проверка: Проверка не подтверждена')).toBeTruthy();
+      await act(async () => { finish(); });
+      const summary = outcome === 'old success' ? 'Проверка не подтверждена' : 'Ошибка 19.05.2026';
+      expect(screen.getByLabelText(`Судебная проверка: ${summary}`)).toBeTruthy();
+      expect(run).toHaveBeenCalledTimes(2);
+      check();
+      expect(await screen.findByText(/1 изменённая запись/u)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Обзор' }));
+      expect(screen.getByLabelText('Судебная проверка: Проверен 20.05.2026')).toBeTruthy();
+      expect(run).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([401, 403])('does not refresh the journal or repeat a denied HTTP %i check', async status => {
+      await openCourtCommands();
+      const reads = logs.mock.calls.length;
+      run.mockRejectedValueOnce(new Error(`HTTP ${status} - private provider failure`));
+      check();
+      expect(await screen.findByText(status === 401 ? 'Сессия истекла. Войдите снова.' : 'Недостаточно прав для выполнения действия.')).toBeTruthy();
+      expect(document.body.textContent).not.toContain('private provider failure');
+      expect(screen.queryByText('ЗЕМЦОВ - банкротство')).toBeNull();
+      expect(logs).toHaveBeenCalledTimes(reads);
+      expect(run).toHaveBeenCalledOnce();
+    });
+
+    it('rejects a journal for another case during recovery', async () => {
+      await openCourtCommands();
+      run.mockRejectedValueOnce(new Error('HTTP 500'));
+      logs.mockResolvedValueOnce([{ ...log, clientCaseId: 16, message: 'Чужой журнал' }]);
+      check();
+      expect(await screen.findByText('Не удалось получить состояние судебной проверки.')).toBeTruthy();
+      expect(screen.queryByText('Чужой журнал')).toBeNull();
+      expect(run).toHaveBeenCalledOnce();
+    });
+
+    it('discards a delayed recovery journal when the user opens another case', async () => {
+      const view = await openCourtCommands();
+      let finish!: () => void;
+      run.mockRejectedValueOnce(new Error('HTTP 500'));
+      logs.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve([{ ...log, message: 'Запоздалый журнал' }]);
+      })).mockResolvedValue([]);
+      check();
+      await screen.findByText(/Проверка судебного источника не подтвердилась/u);
+      const signal = logs.mock.calls.at(-1)?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ id: 16, title: 'Другое дело' }));
+      view.rerender(<CaseDetailPage caseId={16} canEdit onBack={vi.fn()} />);
+      await screen.findByText('Другое дело');
+      expect(signal?.aborted).toBe(true);
+      await act(async () => { finish(); });
+      expect(screen.getByLabelText('Судебная проверка: Нужна проверка')).toBeTruthy();
+      expect(screen.queryByText(/Проверка судебного источника не подтвердилась/u)).toBeNull();
+      expect(run).toHaveBeenCalledOnce();
     });
   });
 
@@ -9028,7 +10309,182 @@ describe('CaseDetailPage', () => {
     }));
   });
 
+  describe('CRT-02 court event drafts', () => {
+    const eventTitle = 'Например, предварительное заседание';
+    const form = () => {
+      const title = screen.getByPlaceholderText<HTMLInputElement>(eventTitle);
+      const grid = title.closest<HTMLElement>('.grid')!;
+      const field = (name: string) => within(grid).getByText(name, { selector: 'span' }).closest('label')!;
+      const select = (name: string) => field(name).querySelector('select')!;
+      return {
+        title, type: select('Тип'), status: select('Статус'), document: select('Документ'), court: select('Суд'),
+        date: grid.querySelector<HTMLInputElement>('input[type="datetime-local"]')!,
+        result: field('Итог').querySelector('input')!,
+        add: within(grid).getByRole('button', { name: 'Добавить' }),
+      };
+    };
+    const change = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+    const selectInstance = (name: RegExp) => {
+      const section = screen.getByText('Инстанции судов').closest('section')!;
+      fireEvent.click(within(section).getByRole('button', { name }));
+    };
+
+    it('keeps all seven fields per instance, rejects detached inputs and clears only the submitted draft', async () => {
+      await openCourtCommands();
+      const first = form();
+      change(first.title, 'Черновик первой');
+      change(first.date, '2026-09-24T12:00');
+      change(first.type, 'movement');
+      change(first.status, 'completed');
+      change(first.result, 'Направлено');
+      change(first.document, '7');
+      change(first.court, '71');
+      selectInstance(/^Апелляция/u);
+      const appeal = form();
+      expect(first.title.isConnected).toBe(false);
+      fireEvent.click(first.add);
+      change(first.title, 'Устаревший ввод');
+      expect([appeal.title.value, appeal.date.value, appeal.type.value, appeal.status.value,
+        appeal.result.value, appeal.document.value, appeal.court.value]).toEqual(['', '', 'hearing', 'scheduled', '', '', '']);
+      fireEvent.click(appeal.add);
+      expect(apiService.createCaseCourtEvent).not.toHaveBeenCalled();
+      change(appeal.title, 'Черновик апелляции');
+      change(appeal.date, '2026-09-25T12:00');
+      selectInstance(/^1-я инстанция/u);
+      const restored = form();
+      expect([restored.title.value, restored.date.value, restored.type.value, restored.status.value,
+        restored.result.value, restored.document.value, restored.court.value])
+        .toEqual(['Черновик первой', '2026-09-24T12:00', 'movement', 'completed', 'Направлено', '7', '71']);
+      selectInstance(/^Апелляция/u);
+      vi.mocked(apiService.createCaseCourtEvent).mockResolvedValue(createJournalEvent({ courtInstance: 'appeal' }));
+      fireEvent.click(form().add);
+      await screen.findByText('Судебное событие добавлено.');
+      await act(async () => {});
+      expect(apiService.createCaseCourtEvent).toHaveBeenCalledExactlyOnceWith(15, expect.objectContaining({
+        courtInstance: 'appeal', courtId: undefined, title: 'Черновик апелляции', eventType: 'hearing',
+        movementStatus: 'scheduled', resultSummary: undefined, clientCaseDocumentId: undefined,
+        scheduledAt: expect.stringContaining('2026-09-25'), courtName: undefined, courtCaseNumber: undefined, courtroom: undefined,
+      }));
+      expect(form().title.value).toBe('');
+      selectInstance(/^1-я инстанция/u);
+      expect(form().title.value).toBe('Черновик первой');
+      expect(form().court.value).toBe('71');
+    });
+
+    it('uses the selected directory court without old court details and rejects an unrelated response', async () => {
+      prepareCourtLinks(81, linkedCaseUrl, linkedCaseUrl);
+      const first = (await apiService.getCaseCourtInstances(15))[0];
+      vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([{ ...first, courtroom: 'Старый зал' }]);
+      vi.mocked(apiService.createCaseCourtEvent).mockResolvedValue(createJournalEvent({ courtId: 71, courtInstance: 'appeal', title: 'Чужой результат' }));
+      await openCourtCommands();
+      const fields = form();
+      change(fields.title, 'Свой ввод');
+      change(fields.court, '71');
+      change(fields.date, '2026-09-24T12:00');
+      fireEvent.click(fields.add);
+      await screen.findByText(/Не удалось подтвердить событие текущей инстанции/u);
+      expect(apiService.createCaseCourtEvent).toHaveBeenCalledExactlyOnceWith(15, expect.objectContaining({
+        courtInstance: 'first', courtId: 71, courtName: 'Арбитражный суд города Москвы',
+        courtCaseNumber: undefined, courtroom: undefined,
+      }));
+      expect(form().title.value).toBe('Свой ввод');
+      expect(screen.queryByText('Судебное событие добавлено.')).toBeNull();
+      expect(screen.queryByText('Чужой результат')).toBeNull();
+    });
+
+    it('does not copy case details from a URL shared by two instances', async () => {
+      vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ courtUrl: linkedCaseUrl, courtroom: 'Зал дела' }));
+      const [first, appeal] = await apiService.getCaseCourtInstances(15);
+      vi.mocked(apiService.getCaseCourtInstances).mockResolvedValue([
+        { ...first, id: 81, courtUrl: linkedCaseUrl },
+        { ...appeal, id: 82, courtUrl: ` ${linkedCaseUrl} ` },
+      ]);
+      vi.mocked(apiService.createCaseCourtEvent).mockResolvedValue(createJournalEvent({ courtInstance: 'appeal' }));
+      await openCourtCommands();
+      selectInstance(/^Апелляция/u);
+      const fields = form();
+      change(fields.date, '2026-09-25T12:00');
+      fireEvent.click(fields.add);
+      await screen.findByText('Судебное событие добавлено.');
+      expect(apiService.createCaseCourtEvent).toHaveBeenCalledExactlyOnceWith(15, expect.objectContaining({
+        courtInstance: 'appeal', courtName: undefined, courtCaseNumber: undefined, courtroom: undefined,
+      }));
+    });
+
+    it('preserves a draft across tabs but requires a replacement for a court from another instance', async () => {
+      await openCourtCommands();
+      const fields = form();
+      change(fields.court, '71');
+      change(fields.title, 'Приостановленный ввод');
+      change(fields.date, '2026-09-25T12:00');
+      fireEvent.click(screen.getByRole('button', { name: 'События' }));
+      await screen.findByLabelText('Журнал событий дела');
+      const [court] = await apiService.getCaseCourtDirectory(false);
+      vi.mocked(apiService.getCaseCourtDirectory).mockResolvedValue([{ ...court, instance: 'appeal' }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
+      await screen.findByPlaceholderText(eventTitle);
+      await waitFor(() => expect(form().add.matches(':disabled')).toBe(false));
+      expect(form().title.value).toBe('Приостановленный ввод');
+      fireEvent.click(form().add);
+      expect(await screen.findByText(/Выберите суд текущей инстанции заново/u)).toBeTruthy();
+      expect(apiService.createCaseCourtEvent).not.toHaveBeenCalled();
+      change(form().court, '');
+      fireEvent.click(form().add);
+      await screen.findByText('Судебное событие добавлено.');
+      expect(apiService.createCaseCourtEvent).toHaveBeenCalledExactlyOnceWith(15, expect.objectContaining({
+        courtInstance: 'first', courtId: undefined, courtCaseNumber: 'А55-12345/2026',
+      }));
+    });
+
+    it.each(['case', 'login', 'rights'] as const)('forgets drafts and ignores a pending result on %s replacement', async reason => {
+      const session = documentCopyTestSession();
+      onTestFinished(() => session.restore());
+      let finish!: (item: ClientCaseCourtEvent) => void;
+      vi.mocked(apiService.createCaseCourtEvent).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+      vi.mocked(apiService.getCaseV2).mockImplementation(async id => createCase({ id }));
+      const view = await openCourtCommands();
+      const old = form();
+      change(old.title, 'Только старый владелец');
+      change(old.date, '2026-09-25T12:00');
+      fireEvent.click(old.add);
+      await waitFor(() => expect(apiService.createCaseCourtEvent).toHaveBeenCalledOnce());
+      if (reason === 'login') session.replace();
+      const caseId = reason === 'case' ? 16 : 15;
+      view.rerender(<CaseDetailPage caseId={caseId} onBack={vi.fn()} canEdit={reason !== 'rights'} />);
+      await screen.findByText('ЗЕМЦОВ - банкротство');
+      fireEvent.click(screen.getByRole('button', { name: 'Суд' }));
+      await screen.findByPlaceholderText(eventTitle);
+      await act(async () => {});
+      expect(form().title.value).toBe('');
+      expect(form().date.value).toBe('');
+      expect(form().title.disabled).toBe(reason === 'rights');
+      if (reason !== 'rights') change(form().title, 'Текущий ввод');
+      await act(async () => { finish(createJournalEvent({ title: 'Старый ответ' })); });
+      expect(form().title.value).toBe(reason === 'rights' ? '' : 'Текущий ввод');
+      expect(screen.queryByText('Судебное событие добавлено.')).toBeNull();
+      expect(screen.queryByText('Старый ответ')).toBeNull();
+    });
+
+    it('keeps the timeline across instances and the selected event list read-only', async () => {
+      vi.mocked(apiService.getCaseCourtEvents).mockResolvedValue([
+        createJournalEvent({ id: 81, eventType: 'movement', title: 'Передача в апелляцию' }),
+        createJournalEvent({ id: 82, courtInstance: 'appeal', courtInstanceLabel: 'Апелляция', eventType: 'movement', title: 'Материалы приняты' }),
+      ]);
+      await openCourtCommands(false);
+      selectInstance(/^Апелляция/u);
+      const events = within(screen.getByText('Судебные события').closest('section')!);
+      expect(await events.findByText('Материалы приняты')).toBeTruthy();
+      expect(events.queryByText('Передача в апелляцию')).toBeNull();
+      const timeline = within(screen.getByText('Судебная хронология').closest('section')!);
+      expect(timeline.getByText('Движение дела · Передача в апелляцию')).toBeTruthy();
+      expect(timeline.getByText('Движение дела · Материалы приняты')).toBeTruthy();
+      expect(form().add.matches(':disabled')).toBe(true);
+      expect(apiService.createCaseCourtEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not copy first-instance court details into a new appeal event', async () => {
+    vi.mocked(apiService.createCaseCourtEvent).mockResolvedValue(createJournalEvent({ courtInstance: 'appeal' }));
     render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Суд' }));
     const instancesSection = screen.getByText('Инстанции судов').closest('section');
@@ -9042,7 +10498,9 @@ describe('CaseDetailPage', () => {
     fireEvent.change(eventForm!.querySelector('input[type="datetime-local"]')!, {
       target: { value: '2026-09-25T10:00' },
     });
-    fireEvent.click(within(eventForm as HTMLElement).getByRole('button', { name: 'Добавить' }));
+    const submit = within(eventForm as HTMLElement).getByRole<HTMLButtonElement>('button', { name: 'Добавить' });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
 
     await waitFor(() => expect(apiService.createCaseCourtEvent).toHaveBeenCalledWith(15, expect.objectContaining({
       courtInstance: 'appeal',

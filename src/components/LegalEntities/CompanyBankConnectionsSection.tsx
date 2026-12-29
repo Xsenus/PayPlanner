@@ -44,6 +44,26 @@ const RUN_LABELS: Record<BankStatementRun['status'], string> = {
   Error: 'Ошибка',
 };
 
+function verifyStatementRun(result: BankStatementRun): BankStatementRun {
+  const invalid = () => new Error('Не удалось подтвердить результат загрузки выписок. Повторите проверку.');
+  if (!result || !Array.isArray(result.accounts) || result.accounts.length !== result.total) throw invalid();
+  const ids = new Set<number>();
+  let succeeded = 0;
+  for (const item of result.accounts) {
+    if (!item || !Number.isSafeInteger(item.accountId) || item.accountId <= 0 || ids.has(item.accountId)
+      || !Number.isSafeInteger(item.inserted) || item.inserted < 0 || !Number.isSafeInteger(item.updated) || item.updated < 0
+      || (item.error != null && (typeof item.error !== 'string' || !item.error.trim()))) throw invalid();
+    ids.add(item.accountId);
+    if (item.error == null) succeeded++;
+  }
+  if (result.succeeded !== succeeded) throw invalid();
+  // Older servers labelled an empty selection as a successful run.
+  if (!result.total) return { ...result, status: 'Error' };
+  const status = succeeded === 0 ? 'Error' : succeeded === result.total ? 'Success' : 'Partial';
+  if (status !== result.status) throw invalid();
+  return result;
+}
+
 const toDateInput = (date: Date) => date.toISOString().slice(0, 10);
 
 /**
@@ -59,7 +79,7 @@ export function CompanyBankConnectionsSection({ companyId, readOnly = true, owne
 
 function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, session }: { companyId: number; readOnly: boolean; profileDirty: boolean; session: AuthSessionIdentity }) {
   const toast = useToast();
-  const { capture, isCurrent } = useAsyncOperationOwner('company-bank-connections');
+  const { capture, isCurrent, invalidate } = useAsyncOperationOwner('company-bank-connections');
   const owner = capture();
   const current = useCallback((value: number) => isCurrent(value) && isAuthSessionIdentityCurrent(session), [isCurrent, session]);
   const [connections, setConnections] = useState<BankConnectionItem[]>([]);
@@ -67,6 +87,7 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
   const [loaded, setLoaded] = useState(false);
   const [loadedCompanyId, setLoadedCompanyId] = useState<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [accessRevoked, setAccessRevoked] = useState(false);
   const loadSequence = useRef(0);
   const [busy, setBusy] = useState(false);
   const [period, setPeriod] = useState(() => {
@@ -91,6 +112,28 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
     return () => { sequence.current++; };
   }, [companyId]);
 
+  // A match report can be loading in parallel with a journal or statement request.
+  // Invalidate both immediately, before React unmounts the controls and aborts the report.
+  const handleAccessFailure = useCallback((requestOwner: number, error: unknown) => {
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+    const denied = typeof status === 'number' ? status === 401 || status === 403
+      : isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403);
+    if (!denied) return false;
+    if (!current(requestOwner)) return true;
+    invalidate();
+    ++loadSequence.current;
+    ++operationSequence.current;
+    activeOperation.current = null;
+    statementRequests.current.clear();
+    setBusy(false);
+    setConnections([]);
+    setLastRun(null);
+    setLogs(null);
+    setLoadError(null);
+    setAccessRevoked(true);
+    return true;
+  }, [current, invalidate]);
+
   const load = useCallback(async (loadOwner: number) => {
     if (!current(loadOwner)) return;
     const sequence = ++loadSequence.current;
@@ -104,15 +147,18 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
       setLoadError(null);
     } catch (error) {
       if (sequence !== loadSequence.current || !current(loadOwner)) return;
+      if (handleAccessFailure(loadOwner, error)) return;
       setConnections([]);
-      setLoadError(isHttpErrorStatus(error, 403) || isHttpErrorStatus(error, 401) ? null : extractDisplayErrorMessage(error, 'Не удалось загрузить банковские подключения.'));
+      setLogs(null);
+      setLastRun(null);
+      setLoadError(extractDisplayErrorMessage(error, 'Не удалось загрузить банковские подключения.'));
     } finally {
       if (sequence === loadSequence.current && current(loadOwner)) {
         setLoaded(true);
         setLoadedCompanyId(companyId);
       }
     }
-  }, [companyId, current]);
+  }, [companyId, current, handleAccessFailure]);
 
   useEffect(() => {
     void load(capture());
@@ -130,7 +176,9 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
       await action(isCurrent);
       if (write && refresh && isCurrent()) await load(owner);
     } catch (error) {
-      if (!(error instanceof StaleUiOperationError) && isCurrent()) toast.error(extractDisplayErrorMessage(error, failure), 'Банковские подключения');
+      if (!(error instanceof StaleUiOperationError) && isCurrent() && !handleAccessFailure(owner, error)) {
+        toast.error(extractDisplayErrorMessage(error, failure), 'Банковские подключения');
+      }
     } finally {
       if (isCurrent()) {
         activeOperation.current = null;
@@ -138,6 +186,10 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
       }
     }
   };
+
+  if (accessRevoked) return loaded && loadedCompanyId === companyId
+    ? <p role="alert" className="mt-3 text-sm text-red-700">Доступ к банковским подключениям отозван.</p>
+    : null;
 
   if (!loaded || loadedCompanyId !== companyId || connections.length === 0) {
     return loadedCompanyId === companyId && loadError ? (
@@ -196,6 +248,7 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
                 type="button"
                 disabled={busy}
                 onClick={() => void run(async isCurrent => {
+                  setLogs(null);
                   const page = await apiService.getBankSyncLogs(connection.id);
                   if (isCurrent()) setLogs({ connectionId: connection.id, items: page.items });
                 }, 'Не удалось загрузить журнал банка.', false)}
@@ -207,7 +260,7 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
           </div>
 
           <CompanyBankBindingsSection key={`${connection.id}:${dataRevision}`} companyId={companyId} connection={connection} session={session}
-            readOnly={readOnly} profileDirty={profileDirty} busy={busy} run={run} />
+            readOnly={readOnly} profileDirty={profileDirty} busy={busy} run={run} onAccessFailure={error => handleAccessFailure(owner, error)} />
 
           <div className="mt-2 flex flex-wrap items-end gap-2 text-sm">
             <label className="flex flex-col gap-1">
@@ -239,9 +292,10 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
                   const request = previous?.companyId === companyId && previous.from === period.from && previous.to === period.to
                     ? previous : { ...period, companyId, requestId: createClientRequestId() };
                   statementRequests.current.set(connection.id, request);
-                  const result = await apiService.syncBankConnectionStatements(connection.id, {
+                  setLastRun(null);
+                  const result = verifyStatementRun(await apiService.syncBankConnectionStatements(connection.id, {
                     from: request.from, to: request.to, requestId: request.requestId,
-                  });
+                  }));
                   if (isCurrent() && result.status === 'Success' && statementRequests.current.get(connection.id) === request) {
                     statementRequests.current.delete(connection.id);
                   }
@@ -256,8 +310,10 @@ function CompanyBankConnectionsScreen({ companyId, readOnly, profileDirty, sessi
 
           {lastRun?.connectionId === connection.id ? (
             <div className="mt-2 text-sm" data-testid="bank-statement-run">
-              <p className="font-medium">
-                {RUN_LABELS[lastRun.status]}
+              <p role="status" className="font-medium">
+                {lastRun.total === 0
+                  ? 'Выписки не загружены. Нет доступных счетов с включённой загрузкой выписок. Проверьте статус и настройки счетов.'
+                  : RUN_LABELS[lastRun.status]}
                 {lastRun.status === 'Partial' ? ` (${lastRun.succeeded} из ${lastRun.total})` : ''}
               </p>
               <ul className="mt-1 space-y-0.5 text-slate-600">

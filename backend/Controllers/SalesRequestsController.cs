@@ -19,7 +19,10 @@ public sealed record SalesRequestStatusDto(int Id, string Key, string Title, int
 
 public sealed record SalesRequestRuleDto(int Id, string Title, int? AssigneeUserId, int DueInMinutes, decimal? AmountGreaterThan, string? Source, string? RequestType);
 
-public sealed record SalesRequestTaskDto(int Id, string Title, string Status, int? AssigneeUserId, string AssigneeName, DateTime DueAt);
+public sealed record SalesRequestTaskDto(int Id, string Title, string Status, int? AssigneeUserId, string AssigneeName, DateTime DueAt)
+{
+    public bool CanOpen { get; init; }
+}
 
 public sealed record SalesRequestEventDto(int Id, string Kind, int? FromStatusId, int? ToStatusId, int? UserId, string? Comment, DateTime CreatedAt);
 
@@ -249,8 +252,16 @@ public class SalesRequestsController : ControllerBase
             return NotFound();
         }
 
-        var tasks = await _db.TaskJournalItems.AsNoTracking().Where(task => task.SalesRequestId == id).OrderBy(task => task.DueAt)
-            .Select(task => new SalesRequestTaskDto(task.Id, task.Title, task.Status, task.AssigneeUserId, task.AssigneeName, task.DueAt)).ToListAsync(ct);
+        // Request history retains every task. Only link to tasks the journal can open for this user.
+        var taskAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Tasks, ct, requireApprovedUser: true);
+        var taskVisibility = taskAccess is not null && Allowed(taskAccess, p => p.CanView) ? taskAccess.Visibility : null;
+        var linkedTasks = _db.TaskJournalItems.AsNoTracking().Where(task => task.SalesRequestId == id);
+        var openableTaskIds = linkedTasks.ApplyTaskVisibility(taskVisibility, _db).Select(task => task.Id);
+        var tasks = await linkedTasks.OrderBy(task => task.DueAt).ThenBy(task => task.Id)
+            .Select(task => new SalesRequestTaskDto(task.Id, task.Title, task.Status, task.AssigneeUserId, task.AssigneeName, task.DueAt)
+            {
+                CanOpen = openableTaskIds.Contains(task.Id),
+            }).ToListAsync(ct);
         var events = await _db.SalesRequestEvents.AsNoTracking().Where(item => item.SalesRequestId == id).OrderBy(item => item.CreatedAt).ThenBy(item => item.Id)
             .Select(item => new SalesRequestEventDto(item.Id, item.Kind, item.FromStatusId, item.ToStatusId, item.UserId, item.Comment, item.CreatedAt)).ToListAsync(ct);
         return Ok(new SalesRequestDetailDto(Map(request, await SlaLimitsAsync(ct)), tasks, events));
@@ -337,14 +348,32 @@ public class SalesRequestsController : ControllerBase
             return Ok(new List<SalesRequestClientDto>());
         }
 
-        // Поиск ограничен десятью клиентами, дела догружаются отдельным запросом по выбранному клиенту.
-        var clients = await _db.Clients.AsNoTracking()
-            .Where(item => item.Name.Contains(text) || item.Phone.Contains(text) || item.Email.Contains(text))
-            .OrderBy(item => item.Name).Take(10).Select(item => new { item.Id, item.Name, item.Phone, item.Email }).ToListAsync(ct);
+        const int limit = 10;
+        var suffix = text.Contains('@') || text.Any(char.IsLetter) ? null : SalesRequestPhone.Suffix(text);
+        var pattern = suffix is null ? null : SalesRequestPhone.CandidatePattern(suffix);
+        var query = _db.Clients.AsNoTracking()
+            .Where(item => item.Name.Contains(text) || item.Email.Contains(text)
+                || (pattern == null ? item.Phone.Contains(text) : EF.Functions.Like(item.Phone, pattern)))
+            .OrderBy(item => item.Name).ThenBy(item => item.Id)
+            .Select(item => new { item.Id, item.Name, item.Phone, item.Email });
+
+        // LIKE допускает лишние цифры. Лимит применяем после проверки полного телефона,
+        // иначе первые десять ложных совпадений скроют клиента, вызвавшего конфликт при создании.
+        if (suffix is null) query = query.Take(limit);
+        var clients = new List<SalesRequestClientDto>(limit);
+        await foreach (var item in query.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (suffix is not null && SalesRequestPhone.Suffix(item.Phone) != suffix
+                && !item.Name.Contains(text) && !item.Email.Contains(text)) continue;
+            clients.Add(new SalesRequestClientDto(item.Id, item.Name, item.Phone, item.Email, 0));
+            if (clients.Count == limit) break;
+        }
+        if (clients.Count == 0) return Ok(clients);
+
         var ids = clients.Select(item => item.Id).ToList();
         var counts = await _db.ClientCases.AsNoTracking().Where(item => item.ClientId != null && ids.Contains(item.ClientId.Value))
             .GroupBy(item => item.ClientId!.Value).Select(group => new { ClientId = group.Key, Count = group.Count() }).ToDictionaryAsync(group => group.ClientId, group => group.Count, ct);
-        return Ok(clients.Select(client => new SalesRequestClientDto(client.Id, client.Name, client.Phone, client.Email, counts.GetValueOrDefault(client.Id))).ToList());
+        return Ok(clients.Select(client => client with { CasesCount = counts.GetValueOrDefault(client.Id) }).ToList());
     }
 
     [HttpGet("clients/{clientId:int}/cases")]

@@ -49,6 +49,7 @@ export function buildCancelledPaymentPayload(payment: Payment): PaymentPayload {
     contractId: optionalNumber(payment.contractId),
     dealTypeId: optionalNumber(payment.dealTypeId),
     incomeTypeId: optionalNumber(payment.incomeTypeId),
+    serviceId: payment.serviceId,
     paymentSourceId: optionalNumber(payment.paymentSourceId),
     paymentStatusId: optionalNumber(payment.paymentStatusId),
     paymentOrderNumber: optionalString(payment.paymentOrderNumber),

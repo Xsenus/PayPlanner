@@ -30,10 +30,15 @@ export async function loadAllTaskJournalItems(
       sortBy,
       sortDir,
     }, { signal });
-    if (page > 1 && response.total !== total) {
+    signal?.throwIfAborted();
+    if (!Array.isArray(response?.items) || !Number.isSafeInteger(response.total) || response.total < 0
+        || (response.page !== undefined && response.page !== page)
+        || response.items.length > pageSize || items.length + response.items.length > response.total
+        || (page > 1 && response.total !== total)) {
       throw new Error('Выборка задач изменилась во время загрузки календаря.');
     }
     for (const task of response.items) {
+      if (!Number.isSafeInteger(task?.id) || task.id <= 0) throw new Error('Некорректный идентификатор задачи календаря.');
       if (seenIds.has(task.id)) throw new Error('Задача повторилась на страницах календаря.');
       seenIds.add(task.id);
     }

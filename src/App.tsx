@@ -23,6 +23,7 @@ import type { Tab } from './types/tabs';
 import { useAuth } from './contexts/AuthContext';
 import { useRolePermissions, useRolePermissionsLoaded } from './hooks/useRolePermissions';
 import { useTaskAccessRevision } from './hooks/useTaskAccessRevision';
+import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from './hooks/useDocumentDeliveryOwner';
 import { useMenuUnreadSummary } from './hooks/useMenuUnreadSummary';
 import { TabProvider } from './contexts/TabContext';
 import { useActivityLogger } from './hooks/useActivityLogger';
@@ -32,10 +33,11 @@ import { ToastProvider } from './contexts/ToastContext';
 import { AppVersionGate } from './components/AppVersion/AppVersionGate';
 import { RealtimeNotificationToasts } from './components/Notifications/RealtimeNotificationToasts';
 import { ForcedTaskRevisionModal } from './components/Notifications/ForcedTaskRevisionModal';
+import { PendingBankImports } from './components/Money/PendingBankImports';
 import { DailyOverdueTaskReminder } from './components/Tasks/DailyOverdueTaskReminder';
 import { TomorrowCourtHearingsDialog } from './components/Cases/TomorrowCourtHearingsDialog';
 import { AppealDeadlineDialog } from './components/Cases/AppealDeadlineDialog';
-import { getAuthOperationEpoch, type User as AppUser } from './services/authService';
+import { getAuthOperationEpoch, type ContractorBalancePeriod, type User as AppUser } from './services/authService';
 import { apiService, type ContactScope, type MenuUnreadSection } from './services/api';
 import { extractDisplayErrorMessage } from './utils/errorUtils';
 import { ExternalWorkOrderApprovalPage } from './components/Public/ExternalWorkOrderApprovalPage';
@@ -46,6 +48,7 @@ import { PublicMessengerDocumentPage } from './components/Public/PublicMessenger
 import { isPublicMessengerDocumentPath } from './utils/publicMessengerDocumentRoute';
 import type { InvoiceEditorDraftState } from './utils/invoiceEditorBridge';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
+import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
 import {
   canAccessTab,
   getInitialActId,
@@ -59,12 +62,14 @@ import {
   getInitialInvoiceId,
   getInitialPaymentId,
   getInitialTab,
+  getTabHref,
   getLastTabStorageKey,
   getStoredLastTab,
   getInitialTaskId,
   getInitialUserId,
   selectAccessibleFallbackTab,
 } from './appRouting';
+import { appHistoryEntry, hasOpenRouteEditor, initialRequestId, NESTED_ROUTE_CHANGED, pushAppRoute, type AppHistoryEntry } from './appBrowserHistory';
 
 type AuthView = 'login' | 'register' | 'awaiting';
 type ActListTab = 'acts' | 'actsIncome' | 'actsExpense';
@@ -98,8 +103,14 @@ type CasePaymentCreateDraft = {
   clientCaseId: number;
   casesPrefetch: ClientCase[];
 };
-type PaymentReturnContext = { tab: 'userDetail'; userId: number };
-type UserDetailInitialSection = 'main' | 'contractorBalance';
+type MoneyJournalTab = 'moneyBank' | 'moneyCash' | 'moneyCards' | 'moneyEMoney' | 'moneyTotal';
+type ContractorBalanceReturn = {
+  tab: 'userDetail';
+  userId: number;
+  owner: DocumentDeliveryRead;
+  period?: ContractorBalancePeriod;
+};
+type PaymentReturnContext = ContractorBalanceReturn | { tab: MoneyJournalTab };
 
 const TABS_WITH_QUERY_ROUTE = new Set<Tab>([
   'workspace',
@@ -339,12 +350,27 @@ function AppContent() {
   const [taskBillingOrganization, setTaskBillingOrganization] = useState<{ ownerId: number; id: number } | null>(null);
   const [routeOwnerId, setRouteOwnerId] = useState<number | null>(null);
   const hasEstablishedRouteOwner = useRef(false);
+  const committedRoute = useRef<{ entry: AppHistoryEntry; href: string } | null>(null);
+  const [selectedRequestId, setSelectedRequestId] = useState<number | null>(initialRequestId);
   const [selectedClientId, setSelectedClientId] = useState<number | null>(getInitialClientId);
   const [selectedUserId, setSelectedUserId] = useState<number | null>(getInitialUserId);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(getInitialInvoiceId);
   const [selectedPaymentId, setSelectedPaymentId] = useState<number | null>(getInitialPaymentId);
   const [paymentReturnContext, setPaymentReturnContext] = useState<PaymentReturnContext | null>(null);
-  const [userDetailInitialSection, setUserDetailInitialSection] = useState<UserDetailInitialSection>('main');
+  const [returnToCashflow, setReturnToCashflow] = useState(false);
+  // The applied dates belong to this employee and this visit, never to the URL or storage.
+  const { capture: captureBalanceReturn } = useDocumentDeliveryOwner(JSON.stringify([
+    routeOwnerId, user?.id, user?.role?.id, isAdminRole, user?.companyIds, selectedUserId,
+    loading, permissionsLoaded, permissions.payments.canView, activeTab === 'userDetail' || activeTab === 'paymentsExpense',
+  ]));
+  const [balanceReturn, setBalanceReturn] = useState<ContractorBalanceReturn | null>(null);
+  const initialBalance = activeTab === 'userDetail' && balanceReturn && balanceReturn.userId === selectedUserId
+    && balanceReturn.owner.isCurrent() ? balanceReturn : null;
+  const expiredBalanceReturn = paymentReturnContext?.tab === 'userDetail' && !paymentReturnContext.owner.isCurrent();
+  useEffect(() => {
+    if (balanceReturn && !initialBalance) setBalanceReturn(null);
+    if (expiredBalanceReturn) setPaymentReturnContext(null);
+  }, [balanceReturn, initialBalance, expiredBalanceReturn]);
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(getInitialTaskId);
   const unreadCardReturn = useRef<UnreadCardReturn | null>(null);
   const [unreadMessengerRequest, setUnreadMessengerRequest] = useState<{ userId: number; threadId: number; sequence: number } | null>(null);
@@ -352,12 +378,26 @@ function AppContent() {
   const [overdueTaskFilterSignal, setOverdueTaskFilterSignal] = useState(0);
   const [taskReturnTab, setTaskReturnTab] = useState<Tab | null>(null);
   const [selectedLegalEntityId, setSelectedLegalEntityId] = useState<number | null>(getInitialLegalEntityId);
-  const [caseNavigation, setCaseNavigation] = useState<{ caseId: number; view: CaseDetailNavigation } | null>(() => {
+  const [caseNavigation, setCaseNavigation] = useState<{ caseId: number; view: CaseDetailNavigation; owner?: DocumentDeliveryRead } | null>(() => {
     const caseId = getPathCaseId();
     const caseTab = getInitialCaseDetailTab();
     return caseId && caseTab ? { caseId, view: { tab: caseTab } } : null;
   });
   const [selectedCaseId, setSelectedCaseId] = useState<number | null>(getPathCaseId);
+  // The message position and the unsubmitted search draft belong only to this visit.
+  const { capture: captureCaseTask } = useDocumentDeliveryOwner(JSON.stringify([
+    routeOwnerId, user?.id, user?.role?.id, user?.departmentId, user?.department, user?.companyIds,
+    selectedCaseId, permissionsLoaded, permissions.cases, permissions.tasks, permissions.requests,
+  ]));
+  const [caseTaskEntry, setCaseTaskEntry] = useState<{
+    owner: DocumentDeliveryRead; caseId: number; taskId: number; position: CaseConversationPosition; openChat: boolean;
+  } | null>(null);
+  const currentCaseTask = activeTab === 'tasks' && taskReturnTab === 'caseDetail' && caseTaskEntry
+    && caseTaskEntry.caseId === selectedCaseId && caseTaskEntry.taskId === selectedTaskId && caseTaskEntry.owner.isCurrent()
+    ? caseTaskEntry : null;
+  useEffect(() => {
+    if (caseTaskEntry && !currentCaseTask) setCaseTaskEntry(null);
+  }, [caseTaskEntry, currentCaseTask]);
   const consumeCaseNavigation = useCallback((view: CaseDetailNavigation) => {
     setCaseNavigation(current => current?.view === view ? null : current);
   }, []);
@@ -727,15 +767,24 @@ function AppContent() {
     [permissions.payments.canView, activeTab, resolvePaymentType],
   );
 
+  const openJournalPayment = (tab: MoneyJournalTab) => (id: number, type: 'Income' | 'Expense') => {
+    void openPaymentPage(id, type, { returnTo: { tab } });
+  };
+
   const handlePaymentRouteExit = useCallback(() => {
     setSelectedPaymentId(null);
     if (paymentReturnContext?.tab === 'userDetail') {
-      setSelectedUserId(paymentReturnContext.userId);
-      setUserDetailInitialSection('contractorBalance');
-      setActiveTab('userDetail');
+      if (paymentReturnContext.owner.isCurrent()) {
+        setSelectedUserId(paymentReturnContext.userId);
+        setBalanceReturn(paymentReturnContext);
+        setActiveTab('userDetail');
+      }
+    } else if (paymentReturnContext && permissions.payments.canView) {
+      setReturnToCashflow(paymentReturnContext.tab === 'moneyTotal');
+      setActiveTab(paymentReturnContext.tab);
     }
     setPaymentReturnContext(null);
-  }, [paymentReturnContext]);
+  }, [paymentReturnContext, permissions.payments.canView]);
 
   const openRelatedCase = useCallback(
     (caseId: number, clientId?: number | null) => {
@@ -775,17 +824,25 @@ function AppContent() {
   }, [openCaseDetailSection, permissions.cases.canView, permissions.tasks.canView, permissionsLoaded, user]);
 
   const openTaskDetail = useCallback(
-    (taskId: number, options?: { returnTo?: Tab | null }) => {
+    (taskId: number, options?: { returnTo?: Tab | null; openChat?: boolean; caseConversation?: CaseConversationPosition }) => {
       if (!permissions.tasks.canView || !(taskId > 0)) {
         return;
       }
 
+      const position = options?.caseConversation;
+      if (position) {
+        const owner = captureCaseTask();
+        if (!owner || !selectedCaseId || !permissions.cases.canView || options?.returnTo !== 'caseDetail') return;
+        setCaseTaskEntry({ owner, caseId: selectedCaseId, position, taskId, openChat: options.openChat === true });
+      } else {
+        setCaseTaskEntry(null);
+      }
       unreadCardReturn.current = null;
       setTaskReturnTab(options?.returnTo ?? null);
       setSelectedTaskId(taskId);
       setActiveTab('tasks');
     },
-    [permissions.tasks.canView],
+    [captureCaseTask, permissions.cases.canView, permissions.tasks.canView, selectedCaseId],
   );
 
   const handleOpenUnreadRecord = useCallback((section: MenuUnreadSection, id: number, reopen?: () => boolean) => {
@@ -811,11 +868,19 @@ function AppContent() {
 
   const handleRouteTaskChange = useCallback((taskId: number | null) => {
     setSelectedTaskId(taskId);
+    setCaseTaskEntry(null);
     if (taskId === null) {
-      if (!restoreUnreadRegister('tasks') && taskReturnTab) setActiveTab(taskReturnTab);
+      if (!restoreUnreadRegister('tasks') && taskReturnTab) {
+        if (currentCaseTask?.owner.isCurrent()) {
+          setCaseNavigation({ caseId: currentCaseTask.caseId, owner: currentCaseTask.owner, view: {
+            tab: 'conversation', conversationPosition: currentCaseTask.position,
+          } });
+        }
+        setActiveTab(taskReturnTab);
+      }
       setTaskReturnTab(null);
     }
-  }, [restoreUnreadRegister, taskReturnTab]);
+  }, [currentCaseTask, restoreUnreadRegister, taskReturnTab]);
 
   const openTaskBillingInvoiceDraft = useCallback((draft: InvoiceEditorDraftState) => {
     if (!permissions.accounts.canCreate) {
@@ -916,13 +981,13 @@ function AppContent() {
 
   const handleCreateUser = useCallback(() => {
     setSelectedUserId(null);
-    setUserDetailInitialSection('main');
+    setBalanceReturn(null);
     setActiveTab('userDetail');
   }, []);
 
   const handleEditUser = useCallback((userId: number) => {
     setSelectedUserId(userId);
-    setUserDetailInitialSection('main');
+    setBalanceReturn(null);
     setActiveTab('userDetail');
   }, []);
 
@@ -944,6 +1009,8 @@ function AppContent() {
 
       unreadCardReturn.current = null;
       setUnreadMessengerRequest(null);
+      setReturnToCashflow(false);
+      setPaymentReturnContext(null);
       if (tab !== 'userDetail') {
         setSelectedUserId(null);
       }
@@ -990,50 +1057,141 @@ function AppContent() {
     [activeTab, canViewTab],
   );
 
+  const restoreRoute = useCallback((tab: Tab, fromUrl: boolean) => {
+    unreadCardReturn.current = null;
+    setCaseTaskEntry(null);
+    paymentTypeByIdRef.current.clear();
+    setUnreadMessengerRequest(null);
+    setSelectedClientId(fromUrl && tab === 'clientDetail' ? getInitialClientId() : null);
+    setSelectedUserId(fromUrl && tab === 'userDetail' ? getInitialUserId() : null);
+    setSelectedInvoiceId(fromUrl ? getInitialInvoiceId() : null);
+    setSelectedPaymentId(fromUrl ? getInitialPaymentId() : null);
+    setSelectedTaskId(fromUrl ? getInitialTaskId() : null);
+    setSelectedLegalEntityId(fromUrl && tab === 'legalEntities' ? getInitialLegalEntityId() : null);
+    setSelectedRequestId(fromUrl && tab === 'requests' ? initialRequestId() : null);
+    const caseId = fromUrl ? getPathCaseId() : null;
+    const caseTab = caseId ? getInitialCaseDetailTab() : null;
+    setSelectedCaseId(caseId);
+    setCaseNavigation(caseId && caseTab ? { caseId, view: { tab: caseTab } } : null);
+    setSelectedContractId(fromUrl ? getInitialContractId() : null);
+    setSelectedActId(fromUrl ? getInitialActId() : null);
+    setInitialCaseId('all');
+    setInitialClientSection(undefined);
+    setBalanceReturn(null);
+    setCaseReturnTab('cases');
+    const actReturn = fromUrl ? getInitialActReturnTab() ?? 'acts' : 'acts';
+    setActReturnTab(actReturn);
+    setActReturnContext({ tab: actReturn });
+    setPaymentReturnContext(null);
+    setReturnToCashflow(false);
+    setInvoiceReturnContext(null);
+    setCaseInvoiceCreateDraft(null);
+    setCasePaymentCreateDraft(null);
+    setActCreateInitialValues(null);
+    setActCreateInvoiceSeed(null);
+    setClientReturnTab(null);
+    setTaskReturnTab(null);
+    setTaskBillingAnalysis(null);
+    setTaskBillingOrganization(null);
+    setBillingInvoiceDraftOwnerId(null);
+    setContractReturnTab(fromUrl ? getInitialContractReturnTab() : null);
+    setActiveTab(tab);
+  }, []);
+
+  const onMenuNavigation = useCallback((tab: Tab) => {
+    if (loading || !user || !permissionsLoaded || routeOwnerId !== user.id || !canViewTab(tab) || tab === activeTab) return;
+    if (hasOpenRouteEditor(activeTab)) {
+      toast.error('Сначала сохраните изменения или закройте форму.');
+      return;
+    }
+    pushAppRoute(getTabHref(tab), user.id);
+    restoreRoute(tab, false);
+  }, [activeTab, canViewTab, loading, permissionsLoaded, restoreRoute, routeOwnerId, toast, user]);
+
   useEffect(() => {
     if (loading) return;
     if (!user) {
       if (routeOwnerId !== null) setRouteOwnerId(null);
       return;
     }
-    if (!permissionsLoaded || routeOwnerId === user.id) return;
-    const switchingOwner = hasEstablishedRouteOwner.current;
-    if (switchingOwner) {
-      unreadCardReturn.current = null;
-      if (typeof window !== 'undefined') {
-        window.history.replaceState({}, document.title, '/');
-      }
-      setSelectedClientId(null);
-      setSelectedUserId(null);
-      setSelectedInvoiceId(null);
-      setSelectedPaymentId(null);
-      setSelectedTaskId(null);
-      setSelectedLegalEntityId(null);
-      setSelectedCaseId(null);
-      setCaseNavigation(null);
-      setSelectedContractId(null);
-      setSelectedActId(null);
-      paymentTypeByIdRef.current.clear();
-      setInitialCaseId('all');
-      setInitialClientSection(undefined);
-      setUserDetailInitialSection('main');
-      setCaseReturnTab('cases');
-      setActReturnTab('acts');
-      setActReturnContext({ tab: 'acts' });
-      setPaymentReturnContext(null);
-      setInvoiceReturnContext(null);
-      setCaseInvoiceCreateDraft(null);
-      setCasePaymentCreateDraft(null);
-      setActCreateInitialValues(null);
-      setActCreateInvoiceSeed(null);
-      setClientReturnTab(null);
-      setTaskReturnTab(null);
-      setContractReturnTab(null);
+    if (!permissionsLoaded) return;
+    if (routeOwnerId === user.id) {
+      // StrictMode can replay the initial effect before the owner update commits.
+      hasEstablishedRouteOwner.current = true;
+      return;
     }
-    setActiveTab(switchingOwner ? getStoredLastTab(user.id) : getInitialTab(user.id));
-    hasEstablishedRouteOwner.current = true;
+    const entry = appHistoryEntry();
+    const switchingOwner = hasEstablishedRouteOwner.current || Boolean(entry && entry.ppOwnerId !== user.id);
+    if (switchingOwner) {
+      // A replacement keeps its position in the browser's stack. Only the
+      // position survives a change of employee, never the former URL or state.
+      const ppStep = entry?.ppStep ?? committedRoute.current?.entry.ppStep ?? 0;
+      window.history.replaceState({ ppOwnerId: user.id, ppStep }, document.title, '/');
+      committedRoute.current = null;
+      restoreRoute(getStoredLastTab(user.id), false);
+    } else {
+      setActiveTab(getInitialTab(user.id));
+    }
     setRouteOwnerId(user.id);
-  }, [loading, permissionsLoaded, routeOwnerId, user]);
+  }, [loading, permissionsLoaded, restoreRoute, routeOwnerId, user]);
+
+  useEffect(() => {
+    if (loading || !user || !permissionsLoaded || routeOwnerId !== user.id) return;
+    const onPopState = (event: PopStateEvent) => {
+      const entry = appHistoryEntry();
+      const previous = committedRoute.current;
+      const sameOwner = entry?.ppOwnerId === user.id;
+      const target = sameOwner ? getInitialTab(user.id) : getStoredLastTab(user.id);
+      const allowed = canViewTab(target);
+      const href = window.location.pathname + window.location.search + window.location.hash;
+      if (sameOwner && allowed && previous?.href === href && previous.entry.ppStep === entry?.ppStep) {
+        // A compensating history.go must not recreate the open card.
+        window.history.replaceState(previous.entry, '', href);
+        if (hasOpenRouteEditor(activeTab)) toast.error('Сначала сохраните изменения или закройте форму.');
+        event.stopImmediatePropagation();
+        return;
+      }
+
+      // popstate fires after the browser has moved. Undo that move without
+      // unmounting an open editor or truncating the forward stack.
+      if (previous && previous.entry.ppOwnerId === user.id && canViewTab(activeTab)
+        && hasOpenRouteEditor(activeTab)) {
+        event.stopImmediatePropagation();
+        const delta = sameOwner && entry ? previous.entry.ppStep - entry.ppStep : 0;
+        if (delta && Math.abs(delta) < window.history.length) {
+          window.history.go(delta);
+          return;
+        }
+        window.history.replaceState(previous.entry, '', previous.href);
+        toast.error('Сначала сохраните изменения или закройте форму.');
+        return;
+      }
+
+      const tab = allowed ? target : target === 'tasksCalendar' && canViewTab('tasks')
+        ? 'tasks' : selectAccessibleFallbackTab(accessibleMenuTabs);
+      const restoreDetails = sameOwner && allowed;
+      const state = { ppOwnerId: user.id, ppStep: entry?.ppStep ?? 0 };
+      const path = restoreDetails ? href : getTabHref(tab);
+      if (!restoreDetails) event.stopImmediatePropagation();
+      window.history.replaceState(state, '', path);
+      committedRoute.current = { entry: state, href: path };
+      // Settings owns the nested section, channel and integration history.
+      if (restoreDetails && tab === activeTab && tab === 'settings') return;
+      restoreRoute(tab, restoreDetails);
+    };
+    const onNestedRoute = () => {
+      const entry = appHistoryEntry();
+      if (entry?.ppOwnerId === user.id) {
+        committedRoute.current = { entry, href: window.location.pathname + window.location.search + window.location.hash };
+      }
+    };
+    window.addEventListener(NESTED_ROUTE_CHANGED, onNestedRoute);
+    window.addEventListener('popstate', onPopState, true);
+    return () => {
+      window.removeEventListener(NESTED_ROUTE_CHANGED, onNestedRoute);
+      window.removeEventListener('popstate', onPopState, true);
+    };
+  }, [accessibleMenuTabs, activeTab, canViewTab, loading, permissionsLoaded, restoreRoute, routeOwnerId, toast, user]);
 
   useEffect(() => {
     if (typeof window === 'undefined') {
@@ -1044,6 +1202,11 @@ function AppContent() {
       return;
     }
 
+    if (!canViewTab(activeTab)) {
+      window.history.replaceState({}, document.title, '/');
+      return;
+    }
+    const originalCaseId = getPathCaseId();
     const url = new URL(window.location.href);
     if (activeTab === 'profile' || activeTab === 'userDetail') {
       url.pathname = '/';
@@ -1093,7 +1256,7 @@ function AppContent() {
       url.pathname = '/';
     } else if (/^\/notifications\/?$/i.test(url.pathname)) {
       url.pathname = '/';
-    } else if (/^\/tasks(?:\/(?:\d+|calendar|approvals|control))?\/?$/i.test(url.pathname)) {
+    } else if (/^\/tasks(?:\/(?:\d+|calendar|approvals|control|untriaged))?\/?$/i.test(url.pathname)) {
       url.pathname = '/';
     } else if (/^\/notes\/?$/i.test(url.pathname)) {
       url.pathname = '/';
@@ -1126,17 +1289,36 @@ function AppContent() {
     } else {
       url.searchParams.delete('userId');
     }
-    url.searchParams.delete('ppCaseTab');
+    if (activeTab !== 'caseDetail' || originalCaseId !== selectedCaseId) url.searchParams.delete('ppCaseTab');
+    if (activeTab === 'requests' && selectedRequestId) url.searchParams.set('requestId', String(selectedRequestId));
+    else {
+      url.searchParams.delete('requestId');
+      if (selectedRequestId) setSelectedRequestId(null);
+    }
+    url.searchParams.delete('summary');
+    if (activeTab !== 'legalEntities') url.searchParams.delete('ppLegalEntityId');
     if (activeTab !== 'settings') {
       url.searchParams.delete('settingsSection');
       url.searchParams.delete('integrationTab');
-      if (url.hash === '#completed-task-calendar') url.hash = '';
+      url.searchParams.delete('notificationChannel');
+      url.searchParams.delete('notificationSender');
+      if (url.hash === '#completed-task-calendar' || url.hash.startsWith('#security-session=')) url.hash = '';
     }
 
-    window.history.replaceState({}, document.title, `${url.pathname}${url.search}${url.hash}`);
+    const current = appHistoryEntry() ?? committedRoute.current?.entry;
+    const entry = current?.ppOwnerId === user.id ? current : { ppOwnerId: user.id, ppStep: 0 };
+    const href = url.pathname + url.search + url.hash;
+    committedRoute.current = { entry, href };
+    if (href !== window.location.pathname + window.location.search + window.location.hash
+      || window.history.state?.ppOwnerId !== entry.ppOwnerId || window.history.state?.ppStep !== entry.ppStep
+      || Object.keys(window.history.state).length !== 2) {
+      window.history.replaceState(entry, document.title, href);
+    }
   }, [
     activeTab,
     actReturnTab,
+    canViewTab,
+    selectedRequestId,
     contractReturnTab,
     loading,
     permissionsLoaded,
@@ -1308,7 +1490,8 @@ function AppContent() {
     return <Login onShowRegister={() => setAuthView('register')} onPendingApproval={() => setAuthView('awaiting')} />;
   }
 
-  if (hasEstablishedRouteOwner.current && routeOwnerId !== user.id) return renderPageLoader();
+  const entry = appHistoryEntry();
+  if (routeOwnerId !== user.id && (hasEstablishedRouteOwner.current || (entry && entry.ppOwnerId !== user.id))) return renderPageLoader();
 
   if (!user.isApproved) {
     return <AwaitingApproval onBackToLogin={hardSignOut} />;
@@ -1393,6 +1576,8 @@ function AppContent() {
                 key="tasks-list"
                 overdueFilterSignal={overdueTaskFilterSignal}
                 routeTaskId={selectedTaskId}
+                openRouteTaskChat={currentCaseTask?.openChat}
+                routeTaskChatMessageId={currentCaseTask?.openChat ? currentCaseTask.position.messageId : undefined}
                 onRouteTaskChange={handleRouteTaskChange}
                 onOpenClient={handleOpenTaskClient}
                 onOpenCase={openRelatedCase}
@@ -1509,14 +1694,18 @@ function AppContent() {
           : renderNoAccess('Раздел юридических лиц недоступен для вашей роли.');
 
       case 'requests':
-        return permissions.requests?.canView
+        return user && permissionsLoaded && permissions.requests?.canView
           ? (
               <SalesRequestsPage
+                requestAccessKey={JSON.stringify([user.role?.id, user.departmentId, user.department, user.companyIds,
+                  permissions.requests.viewScope, permissions.accounts.canView, permissions.accounts.viewScope,
+                  permissions.tasks.canView, permissions.tasks.viewScope, permissions.cases.canView, permissions.cases.viewScope])}
                 allowCreate={permissions.requests?.canCreate === true}
                 allowEdit={permissions.requests?.canEdit === true}
                 allowAnalytics={isAdminRole || permissions.requests?.canViewAnalytics === true}
                 allowConfigure={isAdminRole}
-                initialRequestId={Number(new URLSearchParams(window.location.search).get('requestId')) || null}
+                initialRequestId={selectedRequestId}
+                onDetailClose={() => setSelectedRequestId(null)}
                 currentUserId={user?.id ?? null}
                 canOpenTasks={Boolean(user && permissionsLoaded && permissions.tasks.canView)}
                 onOpenCaseTasks={user && permissionsLoaded && permissions.cases.canView && permissions.tasks.canView ? openRequestCaseTasks : undefined}
@@ -1607,7 +1796,8 @@ function AppContent() {
         return (
           <CaseDetailPage
             caseId={selectedCaseId}
-            navigation={caseNavigation?.caseId === selectedCaseId ? caseNavigation.view : undefined}
+            navigation={caseNavigation?.caseId === selectedCaseId && (!caseNavigation.owner || caseNavigation.owner.isCurrent())
+              ? caseNavigation.view : undefined}
             onNavigationApplied={consumeCaseNavigation}
             caseAccessKey={JSON.stringify([
               permissionsLoaded, permissions.cases, permissions.clients, permissions.legalEntities, permissions.audit,
@@ -1615,12 +1805,20 @@ function AppContent() {
               [...new Set(user.companyIds ?? user.companies?.map(company => company.id))].sort((a, b) => a - b),
             ])}
             caseRefreshKey={taskAccessRevision}
-            onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: 'caseDetail' }) : undefined}
+            onOpenTask={permissions.tasks.canView ? (taskId, position) => openTaskDetail(taskId, {
+              returnTo: 'caseDetail', caseConversation: position,
+            }) : undefined}
+            onOpenTaskChat={permissions.tasks.canView ? (taskId, position) => openTaskDetail(taskId, {
+              returnTo: 'caseDetail', caseConversation: position, openChat: true,
+            }) : undefined}
             canEdit={permissions.cases.canEdit}
             canDelete={permissions.cases.canDelete}
             canViewFinance={permissionsLoaded && permissions.payments.canView === true}
             canExportPayments={permissionsLoaded && permissions.cases.canView === true && permissions.cases.canExport === true
               && permissions.payments.canView === true && permissions.payments.canExport === true}
+            canViewInvoices={permissionsLoaded && permissions.accounts.canView}
+            canCreateInvoices={permissionsLoaded && permissions.accounts.canView && permissions.accounts.canCreate}
+            canExportFinance={permissionsLoaded && permissions.cases.canView && permissions.cases.canExport && permissions.payments.canView && permissions.payments.canExport}
             canViewTasks={permissions.tasks.canView}
             taskAccessKey={JSON.stringify([user?.id, user?.role?.id, user?.departmentId, user?.department, permissions.tasks.canView, permissions.tasks.viewScope, permissions.requests.canView, permissions.requests.viewScope])}
             canCreateTasks={permissions.tasks.canView && permissions.tasks.canCreate}
@@ -1654,7 +1852,7 @@ function AppContent() {
               }
             }}
             onCreateInvoice={(caseItem) => {
-              if (!permissions.accounts.canCreate) {
+              if (!permissions.accounts.canView || !permissions.accounts.canCreate) {
                 toast.error('Недостаточно прав для создания счета.');
                 return;
               }
@@ -2054,6 +2252,7 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="Bank"
+                onOpenPayment={openJournalPayment('moneyBank')}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyBank' } })
                 }
@@ -2066,6 +2265,7 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="Cash"
+                onOpenPayment={openJournalPayment('moneyCash')}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyCash' } })
                 }
@@ -2078,6 +2278,7 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="Card"
+                onOpenPayment={openJournalPayment('moneyCards')}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyCards' } })
                 }
@@ -2090,6 +2291,7 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="EMoney"
+                onOpenPayment={openJournalPayment('moneyEMoney')}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyEMoney' } })
                 }
@@ -2102,6 +2304,8 @@ function AppContent() {
           ? (
               <MoneyOperations
                 source="Total"
+                onOpenPayment={openJournalPayment('moneyTotal')}
+                initialCashflow={returnToCashflow}
                 onOpenJournal={handleTabChange}
                 onOpenInvoice={(id, type) =>
                   openInvoicePage(id, { ...(type ? { type } : {}), returnTo: { tab: 'moneyTotal' } })
@@ -2167,14 +2371,14 @@ function AppContent() {
                 userId={selectedUserId}
                 onBack={handleBackToUsers}
                 onSaved={handleUserSaved}
-                initialSection={userDetailInitialSection}
+                initialSection={initialBalance ? 'contractorBalance' : 'main'}
+                initialBalancePeriod={initialBalance?.period}
                 canOpenContractorPaymentLinks={permissions.payments.canView}
-                onOpenContractorPayment={(paymentId) => {
-                  if (!selectedUserId) {
-                    return;
-                  }
+                onOpenContractorPayment={(paymentId, period) => {
+                  const owner = captureBalanceReturn();
+                  if (!selectedUserId || !owner) return;
                   void openPaymentPage(paymentId, 'Expense', {
-                    returnTo: { tab: 'userDetail', userId: selectedUserId },
+                    returnTo: { tab: 'userDetail', userId: selectedUserId, owner, period: period && { ...period } },
                   });
                 }}
               />
@@ -2229,6 +2433,7 @@ function AppContent() {
         <RealtimeNotificationToasts
           userId={user.id}
           ready={permissionsLoaded}
+          onOpenChat={(threadId) => handleOpenUnreadRecord('messages', threadId)}
           onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: activeTab }) : undefined}
           onOpenCase={permissions.cases.canView ? openRelatedCase : undefined}
           onOpenCaseDocument={permissions.cases.canView ? (caseId) => openCaseDetailSection(caseId, 'documents') : undefined}
@@ -2245,6 +2450,19 @@ function AppContent() {
             key={user.id}
             onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: activeTab }) : undefined}
             onOpenCaseTasks={permissions.cases.canView ? (caseId) => openCaseDetailSection(caseId, 'tasks') : undefined}
+          />
+        )}
+        {permissionsLoaded && permissions.payments.canView && (
+          <PendingBankImports
+            scope={JSON.stringify([user.id, user.role?.id, user.departmentId, user.department,
+              user.companyIds, user.companies?.map(company => company.id), permissions.payments])}
+            deferred={(permissions.cases.canView && !tomorrowCourtReminderDone)
+              || ['contractCreate', 'contractDetail', 'actCreate', 'actDetail'].includes(activeTab)
+              || (['accounts', 'accountsIncome', 'accountsExpense'].includes(activeTab)
+                && Boolean(selectedInvoiceId || caseInvoiceCreateDraft))
+              || (['payments', 'paymentsIncome', 'paymentsExpense'].includes(activeTab)
+                && Boolean(selectedPaymentId || casePaymentCreateDraft))
+              || (activeTab.startsWith('tasks') && Boolean(selectedTaskId))}
           />
         )}
         <DailyOverdueTaskReminder
@@ -2276,7 +2494,7 @@ function AppContent() {
           onOpenTask={permissions.tasks.canView ? (taskId) => openTaskDetail(taskId, { returnTo: activeTab }) : undefined}
         />
         <DoubleHorizontalScrollbars />
-        <Navigation activeTab={activeTab} onTabChange={handleTabChange} unreadSummary={unreadSummary}
+        <Navigation activeTab={activeTab} onTabChange={onMenuNavigation} unreadSummary={unreadSummary}
           onOpenUnreadRecord={handleOpenUnreadRecord} />
         <div className="flex min-h-screen flex-col">
           <TopBar

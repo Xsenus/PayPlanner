@@ -69,6 +69,7 @@ import { WebPushDevicePanel } from './WebPushDevicePanel';
 import {
   getClientCaseDocumentIdFromNotification,
   getClientCaseIdFromNotification,
+  getInternalChatThreadId,
   parseUserNotificationMetadata,
 } from '../../utils/userNotificationMetadata';
 import type { PaymentKind } from '../../types';
@@ -122,6 +123,7 @@ const CHANNEL_OPTIONS: Array<{ value: UserNotificationPreferenceChannel; label: 
   { value: 'webPush', label: 'Push', Icon: Smartphone },
   { value: 'email', label: 'Email', Icon: Mail },
   { value: 'telegram', label: 'Telegram', Icon: Send },
+  { value: 'max', label: 'MAX', Icon: MessageSquare },
   { value: 'sms', label: 'SMS', Icon: MessageSquare },
 ];
 
@@ -1133,7 +1135,7 @@ export function NotificationCenter({
             <div>
               <h2 className="text-base font-semibold text-slate-950">Типы уведомлений</h2>
               <p className="mt-1 text-sm text-slate-500">
-                Включено {enabledTypesCount} из {types.length}. Отключенные типы не создаются и не отправляются, а каналы можно настроить отдельно.
+                Включено {enabledTypesCount} из {types.length}. Выберите тип события и доступные для него каналы, затем сохраните настройки.
               </p>
             </div>
             <button
@@ -1308,7 +1310,7 @@ export function NotificationCenter({
                                 return (
                                   <label
                                     key={value}
-                                    className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition ${
+                                    className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition focus-within:ring-2 focus-within:ring-blue-500 ${
                                       channelEnabled
                                         ? 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                                         : 'border-slate-200 bg-slate-100 text-slate-400'
@@ -1385,8 +1387,7 @@ export function NotificationCenter({
               <div className="divide-y divide-slate-100">
                 {notificationsWithDateGroups.map(({ item, showDateSeparator, dateLabel }) => {
                   const itemBusy = busyId === item.id;
-                  const chatThreadId = item.objectType === 'internalChat' && typeof item.objectId === 'number'
-                    && Number.isSafeInteger(item.objectId) && item.objectId > 0 ? item.objectId : null;
+                  const chatThreadId = getInternalChatThreadId(item);
                   const linkedObjectLabel = item.objectId ? openLinkedObjectLabels[item.objectType] : undefined;
                   const canOpenLinkedObject = Boolean(
                     linkedObjectLabel &&

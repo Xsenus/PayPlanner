@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -27,10 +28,22 @@ public partial class CasesV2ControllerTests
         var xml = new XElement("YealinkIPPhoneDirectory", new XElement("Menu", new XAttribute("Name", "Тестовая группа"), rows.Select(x => new XElement("Unit", new XAttribute("Name", x.Name), new XAttribute("Phone1", x.Phone), new XAttribute("Phone2", x.Extra))))).ToString();
         var bytes = Encoding.UTF8.GetBytes(xml); return new(new MemoryStream(bytes), 0, bytes.Length, "file", "test.xml") { Headers = new HeaderDictionary(), ContentType = "application/xml" };
     }
+    private static string YealinkUpdateDecision(PromotionSeed seed, string sourceType)
+        => JsonSerializer.Serialize(new[] { new
+        {
+            rowId = 1, action = "updateExisting", expectedSourceType = sourceType,
+            expectedSourceId = sourceType == "client" ? seed.Client : seed.Contact
+        } });
+
     private static async Task<IActionResult?> RunYealinkAsync(PaymentContext db, PromotionSeed seed, string kind = "new-external", bool dryRun = false, CancellationToken ct = default, bool authenticated = true)
     {
         var phone = kind == "client" ? "79001110001" : kind == "external" ? "79001110002" : "79001110099";
-        var decisions = kind == "new-client" ? "[{\"rowId\":1,\"action\":\"createClient\"}]" : kind is "client" or "external" ? "[{\"rowId\":1,\"action\":\"updateExisting\"}]" : null;
+        var decisions = kind switch
+        {
+            "new-client" => """[{"rowId":1,"action":"createClient"}]""",
+            "client" or "external" => YealinkUpdateDecision(seed, kind),
+            _ => null
+        };
         return (await ClientContactController(db, seed.Actor, authenticated).ImportYealinkXml(YealinkFile(("Импортированное имя", phone, "79001110088"), ("Вторая строка", "79001110077", "")), dryRun, decisions, ct)).Result;
     }
     [Theory]
@@ -66,7 +79,7 @@ public partial class CasesV2ControllerTests
     public async Task YealinkBoundary_DryRunAndSkippedRowsNeverWrite(bool postgres)
     {
         await using var database = postgres ? await modelTemplate.CreateDatabaseAsync() : null; await using var db = postgres ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options) : await PassportBoundaryContextAsync(); var seed = await SeedYealinkAsync(db); var before = await PartySnapshotAsync(db);
-        var file = YealinkFile(("Есть", "79001110001", ""), ("Новый", "79001110099", ""), ("Повтор", "79001110099", ""), ("Без телефона", "", "")); var reply = Assert.IsType<YealinkContactImportResultDto>(Assert.IsType<OkObjectResult>((await ClientContactController(db, seed.Actor).ImportYealinkXml(file, true, "[{\"rowId\":1,\"action\":\"updateExisting\"}]", default)).Result).Value); Assert.True(reply.DryRun); Assert.Equal(1, reply.Created); Assert.Equal(2, reply.SkippedExisting); Assert.Equal(1, reply.SkippedNoPhone); Assert.Equal(0, reply.Updated); Assert.Equal("Existing", reply.Details[2].Action); Assert.Equal(before, await PartySnapshotAsync(db));
+        var file = YealinkFile(("Есть", "79001110001", ""), ("Новый", "79001110099", ""), ("Повтор", "79001110099", ""), ("Без телефона", "", "")); var reply = Assert.IsType<YealinkContactImportResultDto>(Assert.IsType<OkObjectResult>((await ClientContactController(db, seed.Actor).ImportYealinkXml(file, true, YealinkUpdateDecision(seed, "client"), default)).Result).Value); Assert.True(reply.DryRun); Assert.Equal(1, reply.Created); Assert.Equal(2, reply.SkippedExisting); Assert.Equal(1, reply.SkippedNoPhone); Assert.Equal(0, reply.Updated); Assert.Equal("Existing", reply.Details[2].Action); Assert.Equal(before, await PartySnapshotAsync(db));
         var skipped = Assert.IsType<YealinkContactImportResultDto>(Assert.IsType<OkObjectResult>((await ClientContactController(db, seed.Actor).ImportYealinkXml(file, false, "[{\"rowId\":2,\"action\":\"skip\"},{\"rowId\":3,\"action\":\"skip\"}]", default)).Result).Value); Assert.Equal(2, skipped.SkippedByUser); Assert.Equal(0, skipped.Created); Assert.Equal(before, await PartySnapshotAsync(db));
     }
     public static IEnumerable<object[]> YealinkFailureCases() => from kind in new[] { "new-client", "new-external", "client", "external" } from postgres in new[] { false, true } from cancel in new[] { false, true } select new object[] { kind, postgres, cancel };

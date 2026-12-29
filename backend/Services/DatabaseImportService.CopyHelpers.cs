@@ -371,6 +371,12 @@ public sealed partial class DatabaseImportService
 
     private static void CopyPayment(Payment source, Payment target, ImportMaps maps)
     {
+        // Read the destination before copying paid flags. A missing mapping
+        // must not clear a recorded service, or fill an original null.
+        if (!InvoiceManagedPaymentRules.HasRecordedPayment(target))
+        {
+            target.ServiceId = MapId(maps.Services, source.ServiceId);
+        }
         target.Account = source.Account;
         target.AccountDate = source.AccountDate;
         target.InvoiceId = MapId(maps.Invoices, source.InvoiceId);
@@ -399,7 +405,6 @@ public sealed partial class DatabaseImportService
         target.RescheduleCount = source.RescheduleCount;
         target.PaidDate = source.PaidDate;
         target.PaymentSourceId = MapId(maps.PaymentSources, source.PaymentSourceId);
-        target.ServiceId = MapId(maps.Services, source.ServiceId);
         target.PaymentStatusId = MapId(maps.PaymentStatuses, source.PaymentStatusId);
         target.Status = source.Status;
         target.Type = source.Type;

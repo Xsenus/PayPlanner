@@ -698,6 +698,65 @@ public class PaymentsControllerTests
         Assert.Equal((0, false, false), restricted);
     }
 
+    [Theory]
+    [InlineData("differentUsers")]
+    [InlineData("sameUser")]
+    [InlineData("blankName")]
+    [InlineData("unassigned")]
+    public async Task ContractorRecipient_ListDetailAndPagedAgreeForSharedExpense(string scenario)
+    {
+        await using var db = await CreateContextAsync();
+        var role = new Role { Name = "contractors" };
+        User Contractor(string email) => new()
+        {
+            Email = email, FullName = "Одинаковое имя", IsApproved = true, IsExternalContractor = true, Role = role,
+        };
+        var first = Contractor("first@example.test");
+        var second = Contractor("second@example.test");
+        var payment = CreatePayment(new DateTime(2026, 7, 3), 750m, "Общий расход");
+        payment.Type = PaymentType.Expense;
+        payment.CounterpartyName = "Имя из расхода";
+        db.Users.AddRange(first, second);
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+
+        TaskJournalItem Link(int? userId, string displayName) => new()
+        {
+            Title = "Задача", ObjectName = "Дело", DueAt = payment.Date,
+            AssigneeUserId = userId, AssigneeName = displayName, ContractorPaymentEnabled = true,
+            ContractorPaymentId = payment.Id, ContractorPaymentAmount = payment.Amount,
+        };
+        int? assigned = scenario == "unassigned" ? null : first.Id;
+        var name = scenario is "unassigned" or "blankName" ? " " : "  Одинаковое имя  ";
+        db.TaskJournalItems.AddRange(
+            Link(null, assigned.HasValue ? "Без привязки" : " "),
+            Link(assigned, name),
+            Link(scenario == "differentUsers" ? second.Id : assigned, name));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        var list = Assert.IsType<OkObjectResult>(await controller.Get(null, null, null, null, excludeInstallmentParents: false));
+        var item = Assert.Single(Assert.IsType<List<Payment>>(list.Value));
+        var detail = Assert.IsType<Payment>(Assert.IsType<OkObjectResult>(await controller.GetById(payment.Id, default)).Value);
+        var paged = await new PaymentsV2Controller(db).Get(null, null, null, null, excludeInstallmentParents: false);
+        var page = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(paged.Result).Value);
+        var row = Assert.Single(page.Items);
+
+        int? expectedId = scenario == "differentUsers" ? null : assigned;
+        var expectedName = scenario switch
+        {
+            "differentUsers" => null,
+            "sameUser" => first.FullName,
+            _ => payment.CounterpartyName,
+        };
+        Assert.Equal((expectedId, expectedName), (item.ContractorUserId, item.ContractorUserName));
+        Assert.Equal((expectedId, expectedName), (detail.ContractorUserId, detail.ContractorUserName));
+        Assert.Equal((expectedId, expectedName), (row.ContractorUserId, row.ContractorUserName));
+        Assert.Equal(payment.CounterpartyName, row.CounterpartyName);
+        Assert.Equal(750m, page.Summary.Expense);
+    }
+
     [Fact]
     public async Task PaymentsV2_FiltersByContractId_UsingCanonicalAndLegacyLinks_AndExcludesInvoiceDocuments()
     {
@@ -1800,6 +1859,61 @@ public class PaymentsControllerTests
     }
 
     [Fact]
+    public async Task UpdateInvoiceManaged_FirstPaymentWithoutSelectionInheritsInvoiceService()
+    {
+        await using var db = await CreateContextAsync();
+        var (payment, invoiceServiceId, _) = await CreateInstallmentWithServicesAsync(db);
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        payment.Status = PaymentStatus.Completed;
+        payment.PaidAmount = payment.Amount;
+        payment.PaidDate = payment.Date;
+
+        var result = await controller.UpdateInvoiceManaged(payment.Id, payment, CancellationToken.None);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(invoiceServiceId, await db.Payments.AsNoTracking()
+            .Where(p => p.Id == payment.Id).Select(p => p.ServiceId).SingleAsync());
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task UpdateInvoiceManaged_PreservesRecordedService(bool hadService, bool submitService)
+    {
+        await using var db = await CreateContextAsync();
+        var (payment, invoiceServiceId, selectedServiceId) = await CreateInstallmentWithServicesAsync(db);
+        int? originalServiceId = hadService ? selectedServiceId : null;
+        payment.ServiceId = originalServiceId;
+        payment.Status = PaymentStatus.Completed;
+        payment.PaidAmount = payment.Amount;
+        payment.PaidDate = payment.Date;
+        payment.IsPaid = true;
+        db.Update(payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        payment.ServiceId = submitService ? invoiceServiceId : null;
+        var result = await controller.UpdateInvoiceManaged(payment.Id, payment, CancellationToken.None);
+
+        if (submitService)
+        {
+            Assert.IsType<ConflictObjectResult>(result);
+            Assert.Equal(originalServiceId, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).ServiceId);
+            db.ChangeTracker.Clear();
+            payment.ServiceId = null;
+            result = await controller.UpdateInvoiceManaged(payment.Id, payment, CancellationToken.None);
+        }
+        Assert.IsType<OkObjectResult>(result);
+        var stored = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(originalServiceId, stored.ServiceId);
+    }
+
+    [Fact]
     public async Task UpdateInvoiceManaged_PreservesSubmittedPaymentClassificationForInstallment()
     {
         await using var db = await CreateContextAsync();
@@ -2135,6 +2249,164 @@ public class PaymentsControllerTests
         Assert.Equal(invoice.Date, stored.AccountDate);
         Assert.Equal(expectedLastPaymentDate, stored.LastPaymentDate);
         Assert.Equal(0, stored.RescheduleCount);
+    }
+
+    [Fact]
+    public async Task Update_RepostingAfterCancellationKeepsOriginalService()
+    {
+        await using var db = await CreateContextAsync();
+        var original = new ServiceDictionaryItem { Name = "Original" };
+        var replacement = new ServiceDictionaryItem { Name = "Replacement" };
+        var payment = CreatePayment(DateTime.UtcNow.Date, 100m, "Receipt");
+        payment.Service = original;
+        payment.Status = PaymentStatus.Completed;
+        payment.PaidAmount = payment.Amount;
+        payment.IsPaid = true;
+        db.AddRange(original, replacement, payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        var edit = CreatePayment(payment.Date, payment.Amount, payment.Description);
+        edit.Status = PaymentStatus.Cancelled;
+        Assert.IsType<OkObjectResult>(await controller.Update(payment.Id, edit, CancellationToken.None));
+        db.ChangeTracker.Clear();
+
+        var v2 = new PaymentsV2Controller(db) { ControllerContext = controller.ControllerContext };
+        edit.Status = PaymentStatus.Completed;
+        edit.IsPaid = true;
+        edit.PaidAmount = edit.Amount;
+        edit.PaidDate = edit.Date;
+        edit.ServiceId = replacement.Id;
+        Assert.IsType<ConflictObjectResult>(await v2.Update(payment.Id, edit, CancellationToken.None));
+        var cancelled = await db.Payments.AsNoTracking().SingleAsync();
+        Assert.Equal(PaymentStatus.Cancelled, cancelled.Status);
+        Assert.Equal(original.Id, cancelled.ServiceId);
+        db.ChangeTracker.Clear();
+        edit.ServiceId = null;
+        Assert.IsType<OkObjectResult>(await v2.Update(payment.Id, edit, CancellationToken.None));
+        var saved = await db.Payments.AsNoTracking().SingleAsync();
+        Assert.Equal(PaymentStatus.Completed, saved.Status);
+        Assert.Equal(original.Id, saved.ServiceId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReversedInstallment_KeepsNullServiceOnRepostingOrTransfer(bool transfer)
+    {
+        await using var db = await CreateContextAsync();
+        var (payment, _, selectedServiceId) = await CreateInstallmentWithServicesAsync(db);
+        var row = await db.Payments.SingleAsync(p => p.Id == payment.Id);
+        row.PaidAmount = 100m;
+        await db.SaveChangesAsync();
+        row.PaidAmount = 0m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        payment.ServiceId = transfer ? selectedServiceId : null;
+        payment.PaidAmount = transfer ? 100m : payment.Amount;
+        payment.PaidDate = payment.Date;
+        payment.Status = PaymentStatus.Completed;
+        if (transfer)
+        {
+            var result = await controller.TransferPartialRemainder(payment.Id, new TransferPaymentRemainderRequest
+            {
+                Payment = payment, RemainderDate = payment.Date.AddDays(10),
+            }, CancellationToken.None);
+            var response = Assert.IsType<TransferPaymentRemainderResponse>(Assert.IsType<OkObjectResult>(result).Value);
+            Assert.Null(response.RemainderPayment.ServiceId);
+        }
+        else
+        {
+            Assert.IsType<OkObjectResult>(await controller.UpdateInvoiceManaged(payment.Id, payment, CancellationToken.None));
+        }
+        var saved = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Null(saved.ServiceId);
+    }
+
+    [Fact]
+    public async Task Update_CancellingPaidPaymentWithoutServiceFieldPreservesService()
+    {
+        await using var db = await CreateContextAsync();
+        var payment = CreatePayment(DateTime.UtcNow.Date, 100m, "Receipt");
+        payment.Service = new ServiceDictionaryItem { Name = "Recorded" };
+        payment.Status = PaymentStatus.Completed;
+        payment.PaidAmount = payment.Amount;
+        payment.PaidDate = payment.Date;
+        payment.IsPaid = true;
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        var serviceId = payment.Service!.Id;
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        var edit = CreatePayment(payment.Date, payment.Amount, payment.Description);
+        edit.Status = PaymentStatus.Cancelled;
+        Assert.IsType<OkObjectResult>(await controller.Update(payment.Id, edit, CancellationToken.None));
+
+        var saved = await db.Payments.AsNoTracking().SingleAsync();
+        Assert.Equal(PaymentStatus.Cancelled, saved.Status);
+        Assert.Equal(serviceId, saved.ServiceId);
+    }
+
+    [Theory]
+    [InlineData(false, 0, false)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 0, true)]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 35, false)]
+    [InlineData(true, 35, false)]
+    [InlineData(false, 100, false)]
+    [InlineData(true, 100, false)]
+    [InlineData(false, 100, true)]
+    [InlineData(true, 100, true)]
+    public async Task Update_OnlyFirstReceiptAcceptsService(bool v2, int paidBefore, bool hadService)
+    {
+        await using var db = await CreateContextAsync();
+        var original = new ServiceDictionaryItem { Name = "Original" };
+        var selected = new ServiceDictionaryItem { Name = "Selected" };
+        var payment = CreatePayment(DateTime.UtcNow.Date, 100m, "Payment");
+        payment.Service = hadService ? original : null;
+        payment.PaidAmount = paidBefore;
+        payment.IsPaid = paidBefore == payment.Amount;
+        payment.Status = payment.IsPaid ? PaymentStatus.Completed : PaymentStatus.Processing;
+        payment.PaidDate = payment.IsPaid ? payment.Date : null;
+        db.AddRange(original, selected, payment);
+        await db.SaveChangesAsync();
+        var expected = paidBefore > 0 ? payment.ServiceId : selected.Id;
+        db.ChangeTracker.Clear();
+
+        var edit = CreatePayment(payment.Date, payment.Amount, "Updated description");
+        edit.Status = PaymentStatus.Completed;
+        edit.PaidAmount = payment.Amount;
+        edit.PaidDate = payment.Date;
+        edit.IsPaid = true;
+        edit.ServiceId = selected.Id;
+        ControllerBase controller = v2 ? new PaymentsV2Controller(db) : new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        async Task<IActionResult> UpdateAsync() => controller is PaymentsV2Controller versioned
+            ? await versioned.Update(payment.Id, edit, CancellationToken.None)
+            : await ((PaymentsController)controller).Update(payment.Id, edit, CancellationToken.None);
+        if (paidBefore > 0)
+        {
+            Assert.IsType<ConflictObjectResult>(await UpdateAsync());
+            var unchanged = await db.Payments.AsNoTracking().SingleAsync();
+            Assert.Equal(expected, unchanged.ServiceId);
+            Assert.Equal(payment.Description, unchanged.Description);
+            Assert.Equal(payment.PaidAmount, unchanged.PaidAmount);
+            db.ChangeTracker.Clear();
+            edit.ServiceId = null;
+        }
+        Assert.IsType<OkObjectResult>(await UpdateAsync());
+        var saved = await db.Payments.AsNoTracking().SingleAsync();
+        Assert.Equal(expected, saved.ServiceId);
+        Assert.Equal(edit.Description, saved.Description);
+        Assert.Equal(PaymentStatus.Completed, saved.Status);
     }
 
     [Fact]
@@ -3936,6 +4208,74 @@ public class PaymentsControllerTests
     }
 
     [Theory]
+    [InlineData(false, "Основание ПКО №12", null)]
+    [InlineData(false, null, "Основание РКО №12")]
+    [InlineData(true, "Основание ПКО №12", null)]
+    [InlineData(true, null, "Основание РКО №12")]
+    public async Task CashOrderBasis_RepeatedPaymentAndRefundKeepEditedText(
+        bool invoiceManaged, string? receiptBasis, string? refundBasis)
+    {
+        await using var db = await CreateContextAsync();
+        var payments = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, payments);
+        var cash = new CashOrdersController(db) { ControllerContext = payments.ControllerContext };
+        await SeedRefundPaymentAsync(db, 12, 1_000m, invoiceManaged);
+        await SaveRefundPaymentAsync(db, payments, 12, invoiceManaged, 1_100m);
+
+        var orders = await db.CashOrders.AsNoTracking().Where(row => row.PaymentId == 12).ToListAsync();
+        var receipt = Assert.Single(orders, row => row.Type == CashOrderType.Incoming);
+        var refund = Assert.Single(orders, row => row.Type == CashOrderType.Outgoing);
+        Assert.False(string.IsNullOrWhiteSpace(receipt.Basis));
+        Assert.StartsWith("Возврат переплаты", refund.Basis);
+        receipt.Basis = receiptBasis;
+        refund.Basis = refundBasis;
+        Assert.IsType<OkObjectResult>(await cash.Update(receipt.Id, receipt, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await cash.Update(refund.Id, refund, CancellationToken.None));
+        db.ChangeTracker.Clear();
+
+        await SaveRefundPaymentAsync(db, payments, 12, invoiceManaged, 1_150m);
+
+        var updated = await db.CashOrders.AsNoTracking().Where(row => row.PaymentId == 12).ToListAsync();
+        Assert.Equal(2, updated.Count);
+        var updatedReceipt = Assert.Single(updated, row => row.Id == receipt.Id);
+        var updatedRefund = Assert.Single(updated, row => row.Id == refund.Id);
+        Assert.Equal(1_000m, updatedReceipt.Amount);
+        Assert.Equal(150m, updatedRefund.Amount);
+        Assert.Equal((receiptBasis, refundBasis), (updatedReceipt.Basis, updatedRefund.Basis));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CashOrderBasis_ChangedPaymentOwnerOrDirectionDoesNotReuseText(bool changeOwner)
+    {
+        await using var db = await CreateContextAsync();
+        var payments = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, payments);
+        await SeedRefundPaymentAsync(db, 12, 1_000m, invoiceManaged: false);
+        await SaveRefundPaymentAsync(db, payments, 12, false, 1_000m);
+        var order = await db.CashOrders.SingleAsync();
+        Assert.StartsWith("Оплата от клиента", order.Basis);
+        order.Basis = "Основание прежнего клиента";
+        var client = new Client { Name = "Другой клиент" };
+        db.Clients.Add(client);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var payment = await db.Payments.AsNoTracking().SingleAsync();
+        payment.Type = changeOwner ? PaymentType.Income : PaymentType.Expense;
+        payment.ClientId = changeOwner ? client.Id : null;
+        payment.ExpenseClientId = changeOwner ? null : client.Id;
+        payment.Description = "Новая операция";
+        await SaveRefundPaymentAsync(db, payments, payment, invoiceManaged: false);
+
+        var updated = await db.CashOrders.AsNoTracking().SingleAsync();
+        Assert.Equal(changeOwner ? CashOrderType.Incoming : CashOrderType.Outgoing, updated.Type);
+        Assert.Equal(client.Id, updated.ClientId);
+        Assert.Equal(changeOwner ? "Оплата от клиента. Новая операция" : "Выдача наличных. Новая операция", updated.Basis);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RefundOwnership_CashRefundAndOrderSurviveOrdinaryRepeatSave(bool invoiceManaged)
@@ -5026,6 +5366,76 @@ public class PaymentsControllerTests
     }
 
     [Fact]
+    public async Task TransferExistingPartialRemainder_PreservesMissingServiceOnBothPayments()
+    {
+        await using var db = await CreateContextAsync();
+        var (payment, _, _) = await CreateInstallmentWithServicesAsync(db);
+        payment.PaidAmount = 2_000m;
+        db.Update(payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+
+        var result = await controller.TransferExistingPartialRemainder(payment.Id,
+            new TransferExistingPaymentRemainderRequest { RemainderDate = payment.Date.AddDays(10) },
+            CancellationToken.None);
+
+        var response = Assert.IsType<TransferPaymentRemainderResponse>(Assert.IsType<OkObjectResult>(result).Value);
+        var stored = await db.Payments.AsNoTracking()
+            .Where(p => p.Id == payment.Id || p.Id == response.RemainderPayment.Id).ToListAsync();
+        Assert.Equal(2, stored.Count);
+        Assert.All(stored, p => Assert.Null(p.ServiceId));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TransferPartialRemainder_OnlyFirstPaymentAcceptsService(bool alreadyPaid, bool hadService)
+    {
+        await using var db = await CreateContextAsync();
+        var (payment, invoiceServiceId, selectedServiceId) = await CreateInstallmentWithServicesAsync(db);
+        payment.Status = PaymentStatus.Processing;
+        payment.PaidAmount = alreadyPaid ? 2_000m : 0m;
+        payment.ServiceId = hadService ? selectedServiceId : null;
+        db.Update(payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        var expectedServiceId = alreadyPaid ? payment.ServiceId : selectedServiceId;
+        payment.ServiceId = hadService ? invoiceServiceId : selectedServiceId;
+        payment.PaidAmount = 2_000m;
+        payment.PaidDate = payment.Date;
+        payment.Status = PaymentStatus.Completed;
+        if (alreadyPaid)
+        {
+            var rejected = await controller.TransferPartialRemainder(payment.Id,
+                new TransferPaymentRemainderRequest { Payment = payment, RemainderDate = payment.Date.AddDays(10) },
+                CancellationToken.None);
+            Assert.IsType<ConflictObjectResult>(rejected);
+            var unchanged = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+            Assert.Equal(expectedServiceId, unchanged.ServiceId);
+            Assert.Equal(6_000m, unchanged.Amount);
+            db.ChangeTracker.Clear();
+            payment.ServiceId = null;
+        }
+        var result = await controller.TransferPartialRemainder(payment.Id,
+            new TransferPaymentRemainderRequest { Payment = payment, RemainderDate = payment.Date.AddDays(10) },
+            CancellationToken.None);
+
+        var response = Assert.IsType<TransferPaymentRemainderResponse>(Assert.IsType<OkObjectResult>(result).Value);
+        var source = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        var remainder = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == response.RemainderPayment.Id);
+        Assert.Equal(2_000m, source.Amount);
+        Assert.Equal(4_000m, remainder.Amount);
+        Assert.Equal(expectedServiceId, source.ServiceId);
+        Assert.Equal(expectedServiceId, remainder.ServiceId);
+    }
+
+    [Fact]
     public async Task TransferPartialRemainder_CreatesRemainderPayment_AndRefreshesParentInvoice()
     {
         await using var db = await CreateContextAsync();
@@ -5230,6 +5640,41 @@ public class PaymentsControllerTests
 
         Assert.NotNull(await db.Payments.FindAsync(source.Id));
         Assert.NotNull(await db.Payments.FindAsync(splitResponse.RemainderPayment.Id));
+    }
+
+    [Fact]
+    public async Task Update_TransferredStandaloneReceiptKeepsNullService()
+    {
+        await using var db = await CreateContextAsync();
+        var source = CreatePayment(DateTime.UtcNow.Date, 100m, "Split payment");
+        var service = new ServiceDictionaryItem { Name = "Other" };
+        db.AddRange(service, source);
+        await db.SaveChangesAsync();
+        var controller = new PaymentsController(db, new NoopFormRequirementsService());
+        await AuthenticatePaymentWriterAsync(db, controller);
+        var part = CreatePayment(source.Date, 40m, source.Description);
+        part.PaidAmount = 40m;
+        part.PaidDate = source.Date;
+        var split = await controller.TransferPartialRemainder(source.Id, new TransferPaymentRemainderRequest
+        {
+            Payment = part,
+            RemainderDate = source.Date.AddDays(10),
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(split);
+        db.ChangeTracker.Clear();
+        var edit = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == source.Id);
+        edit.ServiceId = service.Id;
+        edit.Description = "Updated receipt";
+        Assert.IsType<ConflictObjectResult>(await controller.Update(source.Id, edit, CancellationToken.None));
+        var unchanged = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == source.Id);
+        Assert.Null(unchanged.ServiceId);
+        Assert.NotEqual(edit.Description, unchanged.Description);
+        db.ChangeTracker.Clear();
+        edit.ServiceId = null;
+        Assert.IsType<OkObjectResult>(await controller.Update(source.Id, edit, CancellationToken.None));
+        var saved = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == source.Id);
+        Assert.Null(saved.ServiceId);
+        Assert.Equal(edit.Description, saved.Description);
     }
 
     [Fact]
@@ -7456,6 +7901,22 @@ public class PaymentsControllerTests
 
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
+    }
+
+    private static async Task<(Payment Payment, int InvoiceServiceId, int SelectedServiceId)> CreateInstallmentWithServicesAsync(PaymentContext db)
+    {
+        var ids = await CreateInvoiceAggregateAsync(db);
+        var parent = await db.Payments.SingleAsync(p => p.Id == ids.ParentPaymentId);
+        var payment = await db.Payments.SingleAsync(p => p.Id == ids.InstallmentPaymentIds[0]);
+        var invoiceService = new ServiceDictionaryItem { Name = "Invoice service" };
+        var selectedService = new ServiceDictionaryItem { Name = "Payment service" };
+        db.Services.AddRange(invoiceService, selectedService);
+        parent.Service = invoiceService;
+        payment.Account = parent.Account;
+        payment.AccountDate = parent.AccountDate;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        return (payment, invoiceService.Id, selectedService.Id);
     }
 
     private static async Task<InvoiceAggregateIds> CreateInvoiceAggregateAsync(PaymentContext db)

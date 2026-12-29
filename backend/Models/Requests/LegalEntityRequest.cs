@@ -5,6 +5,15 @@ namespace PayPlanner.Api.Models.Requests;
 
 public class LegalEntityRequest
 {
+    // Requirements inspect effective scalar fields. Keep the submitted payload
+    // intact so omitted and explicitly cleared values remain distinguishable.
+    internal LegalEntityRequest ForValidation(int? responsibleUserId)
+    {
+        var copy = (LegalEntityRequest)MemberwiseClone();
+        copy.ResponsibleUserId = responsibleUserId;
+        return copy;
+    }
+
     [MaxLength(64)]
     public string? ProfileEditVersion { get; set; }
 

@@ -28,7 +28,8 @@ public partial class ContactsController : ControllerBase
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly Encoding Windows1251Encoding = CreateWindows1251Encoding();
 
-    private sealed record PhoneMatchInfo(string SourceType, int SourceId, string FullName, List<string> Phones);
+    private sealed record PhoneMatchInfo(string SourceType, int SourceId, string FullName, List<string> Phones,
+        bool Ambiguous = false, bool FromFile = false);
 
     private readonly PaymentContext _db;
     private readonly IFormRequirementsService _formRequirements;
@@ -705,7 +706,14 @@ public partial class ContactsController : ControllerBase
         {
             DryRun = dryRun,
         };
-        var decisions = ParseYealinkImportDecisions(decisionsJson);
+        var decisions = ParseYealinkImportDecisions(decisionsJson, dryRun);
+        if (decisions is null)
+            return BadRequest("Не удалось проверить решения по строкам. Повторите предпросмотр телефонной книги.");
+        ConflictObjectResult OutdatedPreview() => Conflict(new
+        {
+            code = "YealinkPreviewChanged",
+            message = "Совпадения по телефонам изменились. Импорт отменён. Повторите предпросмотр телефонной книги.",
+        });
         var existingPhones = await BuildExistingPhoneIndexAsync(ct);
         var filePhones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var now = DateTime.UtcNow;
@@ -723,6 +731,10 @@ public partial class ContactsController : ControllerBase
                 var name = NormalizeImportedText(unit.Attribute("Name")?.Value);
                 var phones = ReadYealinkPhones(unit);
                 var phoneKeys = GetPhoneMatchKeys(phones);
+                var decision = dryRun ? null : decisions.GetValueOrDefault(rowId);
+                var update = string.Equals(decision?.Action, "updateExisting", StringComparison.OrdinalIgnoreCase);
+                var skip = string.Equals(decision?.Action, "skip", StringComparison.OrdinalIgnoreCase);
+                var create = decision is not null && !update && !skip;
                 var detail = new YealinkContactImportDetailDto
                 {
                     RowId = rowId,
@@ -733,6 +745,7 @@ public partial class ContactsController : ControllerBase
 
                 if (phones.Count == 0 || phoneKeys.Count == 0)
                 {
+                    if (update || create) return OutdatedPreview();
                     detail.Action = "SkippedNoPhone";
                     detail.Message = "Контакт пропущен: в XML нет телефонов.";
                     result.SkippedNoPhone++;
@@ -745,44 +758,49 @@ public partial class ContactsController : ControllerBase
                 PhoneMatchInfo? existingMatch = null;
                 foreach (var key in phoneKeys)
                 {
-                    if (existingPhones.TryGetValue(key, out var match))
+                    if (!existingPhones.TryGetValue(key, out var match)) continue;
+                    if (match.Ambiguous || (existingMatch is not null &&
+                        (existingMatch.SourceType != match.SourceType || existingMatch.SourceId != match.SourceId)))
                     {
-                        existingMatch = match;
+                        existingMatch = match with { Ambiguous = true };
                         break;
                     }
+                    existingMatch = match;
                 }
+                // Both source tables have their own numeric IDs. Neither a row
+                // number nor a phone by itself identifies the approved target.
+                if (update && (existingMatch is null || existingMatch.Ambiguous || existingMatch.FromFile ||
+                    existingMatch.SourceType != decision!.ExpectedSourceType || existingMatch.SourceId != decision.ExpectedSourceId))
+                    return OutdatedPreview();
                 if (existingMatch is not null)
                 {
-                    detail.MatchedSourceType = existingMatch.SourceType;
-                    detail.MatchedSourceId = existingMatch.SourceId;
-                    detail.MatchedName = existingMatch.FullName;
-                    detail.MatchedPhones = existingMatch.Phones;
+                    if (create) return OutdatedPreview();
+                    if (!existingMatch.Ambiguous && !existingMatch.FromFile)
+                    {
+                        detail.MatchedSourceType = existingMatch.SourceType;
+                        detail.MatchedSourceId = existingMatch.SourceId;
+                        detail.MatchedName = existingMatch.FullName;
+                        detail.MatchedPhones = existingMatch.Phones;
+                    }
 
-                    var decision = decisions.GetValueOrDefault(rowId);
-                    if (!dryRun && string.Equals(decision, "updateExisting", StringComparison.OrdinalIgnoreCase))
+                    if (update)
                     {
                         var updatedMatch = await UpdateExistingContactFromYealinkAsync(existingMatch, name, phones, ct);
-                        if (updatedMatch is null)
-                        {
-                            detail.Action = "SkippedInvalid";
-                            detail.Message = "Контакт найден, но обновить его не удалось.";
-                            result.SkippedInvalid++;
-                        }
-                        else
-                        {
-                            detail.Action = "Updated";
-                            detail.MatchedSourceType = updatedMatch.SourceType;
-                            detail.MatchedSourceId = updatedMatch.SourceId;
-                            detail.MatchedName = updatedMatch.FullName;
-                            detail.MatchedPhones = updatedMatch.Phones;
-                            detail.Message = "Существующий контакт обновлён: телефоны объединены, синхронизация включена.";
-                            result.Updated++;
-                        }
+                        if (updatedMatch is null) return OutdatedPreview();
+                        detail.Action = "Updated";
+                        detail.MatchedName = updatedMatch.FullName;
+                        detail.MatchedPhones = updatedMatch.Phones;
+                        detail.Message = "Существующий контакт обновлён: телефоны объединены, синхронизация включена.";
+                        result.Updated++;
                     }
                     else
                     {
                         detail.Action = dryRun ? "Existing" : "SkippedExisting";
-                        detail.Message = dryRun
+                        detail.Message = existingMatch.Ambiguous
+                            ? "Найдены разные контакты. Уточните номера перед обновлением."
+                            : existingMatch.FromFile
+                            ? "Телефон уже указан в предыдущей строке файла."
+                            : dryRun
                             ? "Телефон уже есть в CRM. По умолчанию контакт останется без изменений."
                             : "Контакт оставлен без изменений.";
                         result.SkippedExisting++;
@@ -799,6 +817,7 @@ public partial class ContactsController : ControllerBase
 
                 if (phoneKeys.Any(key => filePhones.Contains(key)))
                 {
+                    if (create) return OutdatedPreview();
                     detail.Action = "SkippedDuplicateInFile";
                     detail.Message = "Контакт пропущен: такой телефон уже был обработан в этом XML.";
                     result.SkippedDuplicateInFile++;
@@ -809,8 +828,7 @@ public partial class ContactsController : ControllerBase
                 var contactName = string.IsNullOrWhiteSpace(name)
                     ? $"Контакт {phones[0]}"
                     : name;
-                var decisionAction = decisions.GetValueOrDefault(rowId);
-                if (!dryRun && string.Equals(decisionAction, "skip", StringComparison.OrdinalIgnoreCase))
+                if (skip)
                 {
                     detail.Action = "SkippedByUser";
                     detail.Message = "Контакт пропущен по выбору пользователя.";
@@ -823,7 +841,7 @@ public partial class ContactsController : ControllerBase
                 var createdSourceType = "external";
                 if (!dryRun)
                 {
-                    if (string.Equals(decisionAction, "createClient", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(decision?.Action, "createClient", StringComparison.OrdinalIgnoreCase))
                     {
                         var profile = new JsonObject
                         {
@@ -876,7 +894,7 @@ public partial class ContactsController : ControllerBase
                 foreach (var key in phoneKeys)
                 {
                     filePhones.Add(key);
-                    existingPhones.TryAdd(key, new PhoneMatchInfo(createdSourceType, entityId, contactName, phones));
+                    existingPhones.TryAdd(key, new PhoneMatchInfo(createdSourceType, entityId, contactName, phones, FromFile: true));
                 }
 
                 detail.Action = dryRun ? "WouldCreateExternal" : createdSourceType == "client" ? "CreatedClient" : "CreatedExternal";
@@ -890,6 +908,7 @@ public partial class ContactsController : ControllerBase
             }
         }
 
+        if (!dryRun && decisions.Keys.Any(id => id > rowId)) return OutdatedPreview();
         return Ok(result);
     }
 
@@ -1121,29 +1140,33 @@ public partial class ContactsController : ControllerBase
         return normalized;
     }
 
-    private static Dictionary<int, string> ParseYealinkImportDecisions(string? decisionsJson)
+    private static Dictionary<int, YealinkContactImportDecisionDto>? ParseYealinkImportDecisions(string? decisionsJson, bool dryRun)
     {
-        if (string.IsNullOrWhiteSpace(decisionsJson))
-        {
-            return new Dictionary<int, string>();
-        }
+        // A traditional import without a preview uses the existing defaults.
+        // An unreadable selection must never fall back to creating contacts.
+        if (decisionsJson is null) return [];
 
         try
         {
-            var items = JsonSerializer.Deserialize<List<YealinkContactImportDecisionDto>>(decisionsJson, JsonOptions)
-                ?? new List<YealinkContactImportDecisionDto>();
-
-            return items
-                .Where(item => item.RowId > 0 && IsAllowedYealinkImportDecision(item.Action))
-                .GroupBy(item => item.RowId)
-                .ToDictionary(
-                    group => group.Key,
-                    group => group.Last().Action.Trim(),
-                    EqualityComparer<int>.Default);
+            var items = JsonSerializer.Deserialize<List<YealinkContactImportDecisionDto?>>(decisionsJson, JsonOptions);
+            if (items is null) return null;
+            var decisions = new Dictionary<int, YealinkContactImportDecisionDto>();
+            foreach (var item in items)
+            {
+                if (item is null || item.RowId <= 0 || !IsAllowedYealinkImportDecision(item.Action)
+                    || !decisions.TryAdd(item.RowId, item)) return null;
+                if (string.Equals(item.Action, "updateExisting", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!dryRun && (item.ExpectedSourceType is not ("client" or "external") || item.ExpectedSourceId is not > 0))
+                        return null;
+                }
+                else if (item.ExpectedSourceType is not null || item.ExpectedSourceId.HasValue) return null;
+            }
+            return decisions;
         }
-        catch
+        catch (JsonException)
         {
-            return new Dictionary<int, string>();
+            return null;
         }
     }
 
@@ -1490,22 +1513,28 @@ public partial class ContactsController : ControllerBase
     private async Task<Dictionary<string, PhoneMatchInfo>> BuildExistingPhoneIndexAsync(CancellationToken ct)
     {
         var index = new Dictionary<string, PhoneMatchInfo>(StringComparer.OrdinalIgnoreCase);
+        void Add(PhoneMatchInfo match)
+        {
+            foreach (var key in GetPhoneMatchKeys(match.Phones))
+            {
+                if (!index.TryAdd(key, match) && !index[key].Ambiguous)
+                    index[key] = index[key] with { Ambiguous = true };
+            }
+        }
 
         // Stream only the fields required for matching; do not track the whole directory.
         var clients = _db.Clients.AsNoTracking().Select(x => new { x.Id, x.Name, x.Phone, x.Notes });
         await foreach (var client in clients.AsAsyncEnumerable().WithCancellation(ct))
         {
             var phones = ReadProfileStringArray(GetOrCreateClientProfileObject(client.Notes), "phones", client.Phone);
-            var match = new PhoneMatchInfo("client", client.Id, client.Name, phones);
-            foreach (var key in GetPhoneMatchKeys(phones)) index.TryAdd(key, match);
+            Add(new PhoneMatchInfo("client", client.Id, client.Name, phones));
         }
 
         var contacts = _db.ExternalContacts.AsNoTracking().Select(x => new { x.Id, x.FullName, x.Phone, x.PhonesJson });
         await foreach (var contact in contacts.AsAsyncEnumerable().WithCancellation(ct))
         {
             var phones = DeserializeStringList(contact.PhonesJson, contact.Phone);
-            var match = new PhoneMatchInfo("external", contact.Id, contact.FullName, phones);
-            foreach (var key in GetPhoneMatchKeys(phones)) index.TryAdd(key, match);
+            Add(new PhoneMatchInfo("external", contact.Id, contact.FullName, phones));
         }
 
         return index;
