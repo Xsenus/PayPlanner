@@ -3,7 +3,7 @@ import { ArrowDownRight, ArrowUpRight, HelpCircle } from 'lucide-react';
 import type { ClientCaseFinancePayment } from '../../types';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { sumLineAmounts } from '../../utils/lineItemMoney';
-import { getPaymentCalendarState } from './casePaymentCalendar';
+import { getPaymentCalendarState } from '../../utils/casePaymentCalendar';
 
 const directions = [
   { type: 'Income', label: 'Доходы', icon: ArrowUpRight, tone: 'text-emerald-700' },

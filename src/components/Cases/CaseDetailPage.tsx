@@ -18,7 +18,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useCaseTaskPage, CASE_TASK_PAGE_SIZES, type CaseTaskFilter } from '../../hooks/useCaseTaskPage';
 import { CaseTaskActions } from './CaseTaskActions';
 import { CasePaymentSummary } from './CasePaymentSummary';
-import { getPaymentCalendarState, type PaymentCalendarState } from './casePaymentCalendar';
+import { getPaymentCalendarState, paymentCalendarStates, type PaymentCalendarState } from '../../utils/casePaymentCalendar';
 import { CaseTaskRowMenu } from './CaseTaskRowMenu';
 import { taskStatusClass } from '../../utils/taskStatusClass';
 import { TASK_TYPE_OPTIONS } from '../Tasks/taskTypeOptions';
@@ -7722,8 +7722,8 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
               onChange={event => changeFilters({ ...filters, to: event.target.value })} />
           </label>
         </div>
-        {detail.payments.length > 0 && <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          <div role="group" aria-label="Тип платежа" className="inline-flex max-w-full flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+        {detail.payments.length > 0 && <div className="grid gap-2 sm:grid-cols-2 sm:gap-3 lg:flex lg:flex-wrap lg:items-end">
+          <div role="group" aria-label="Тип платежа" className="inline-flex max-w-full flex-wrap justify-self-start gap-1 rounded-lg bg-slate-100 p-1 sm:col-span-2">
             {(['', 'Income', 'Expense'] as const).map(kind => (
               <button type="button" key={kind} aria-pressed={(filters.kind ?? '') === kind}
                 onClick={() => { if (kind !== (filters.kind ?? '')) changeFilters({ ...filters, kind }); }}
@@ -7732,10 +7732,19 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
               </button>
             ))}
           </div>
-          <label className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+          <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
+            Состояние платежа
+            <SystemSelect aria-label="Состояние платежа" value={filters.paymentState ?? 'all'}
+              className="min-h-10 w-full lg:w-48"
+              onChange={event => changeFilters({ ...filters, paymentState: paymentCalendarStates.find(state => state === event.target.value) })}>
+              <option value="all">Все состояния</option>
+              {paymentCalendarStates.map(state => <option key={state} value={state}>{PAYMENT_CALENDAR_LABELS[state]}</option>)}
+            </SystemSelect>
+          </label>
+          <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600">
             Порядок платежей
             <SystemSelect aria-label="Порядок платежей" value={order}
-              className="min-h-10 w-full sm:w-60"
+              className="min-h-10 w-full lg:w-60"
               onChange={event => changeFilters(filters, event.target.value)}>
               {Object.entries(paymentOrders).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </SystemSelect>
@@ -7743,7 +7752,7 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
         </div>}
         <p className="text-xs text-slate-500">
           Период включает обе даты. Для договоров и счетов учитывается дата документа, для платежей и календаря — плановая дата или дата документа, если плановой нет.
-          Тип платежа влияет на список платежей, календарь и CSV. Итоги по всему делу не меняются.
+          Тип и состояние платежа влияют на список платежей, сводку, календарь и CSV. Итоги по всему делу не меняются.
         </p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           {invalid ? (
