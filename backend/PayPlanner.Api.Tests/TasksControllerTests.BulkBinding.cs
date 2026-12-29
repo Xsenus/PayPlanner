@@ -234,11 +234,13 @@ public partial class TasksControllerTests
     }
 
     [Theory]
-    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Internal)]
-    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Internal)]
-    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Billable)]
-    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Billable)]
-    public async Task BulkJournal_FirstBindingRequiresContractChoiceOnlyForBillableWork(string mode, string classification)
+    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Internal, true)]
+    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Internal, true)]
+    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Internal, false)]
+    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Internal, false)]
+    [InlineData(ContractBillingMode.Fixed, TaskClientBillingClassification.Billable, true)]
+    [InlineData(ContractBillingMode.Actual, TaskClientBillingClassification.Billable, true)]
+    public async Task BulkJournal_FirstBindingRequiresContractChoiceOnlyForBillableWork(string mode, string classification, bool withCase)
     {
         await using var db = await CreateContextAsync();
         var admin = await CreateAdminUserAsync(db, "admin@example.test", "Администратор");
@@ -260,7 +262,7 @@ public partial class TasksControllerTests
         await db.SaveChangesAsync();
         var request = BulkJournalRequest(task);
         request.ClientId = client.Id;
-        request.ClientCaseId = matter.Id;
+        request.ClientCaseId = withCase ? matter.Id : null;
         request.ClientBillingClassification = classification;
         request.Priority = "urgent";
         db.ChangeTracker.Clear();
@@ -283,7 +285,10 @@ public partial class TasksControllerTests
 
         Assert.Equal(1, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
         Assert.Equal(client.Id, stored.ClientId);
-        Assert.Equal(matter.Id, stored.ClientCaseId);
+        Assert.Equal(withCase ? matter.Id : (int?)null, stored.ClientCaseId);
+        Assert.Null(stored.BillingInvoiceId);
+        Assert.Null(stored.ContractorPaymentId);
+        Assert.True(await db.TaskJournalComments.AnyAsync(item => item.Kind == "system" && item.Text.Contains("Клиент/дело")));
         Assert.NotNull(stored.BillingDecisionAt);
         Assert.Equal("urgent", stored.Priority);
     }
@@ -394,6 +399,41 @@ public partial class TasksControllerTests
         else Assert.IsType<ForbidResult>(result.Result);
         Assert.False(await db.TaskJournalItems.AnyAsync(task => task.ClientId.HasValue));
         Assert.Empty(await db.TaskJournalComments.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task BulkJournal_SavesAuthorExecutorAndDeadlineInOneOperation(bool multiple, bool samePerson)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "admin@example.test", "Администратор");
+        var old = await CreateTaskUserAsync(db, "old@example.test", "Прежний исполнитель", canEdit: true);
+        var author = await CreateAdminUserAsync(db, "author@example.test", "Постановщик");
+        var worker = samePerson ? author : await CreateTaskUserAsync(db, "worker@example.test", "Исполнитель", canEdit: true);
+        var tasks = new List<TaskJournalItem> { await CreateTaskAsync(db, admin.Id, null, old.Id) };
+        if (multiple) tasks.Add(await CreateTaskAsync(db, admin.Id, null, old.Id));
+        var controller = CreateController(db, new RecordingNotificationService(), admin);
+        ApprovalOk(await controller.UpdateSettings(new() { RestrictExecutorDeadlineChanges = true }, default));
+        var request = BulkJournalRequest(tasks.ToArray());
+        request.AuthorUserId = author.Id;
+        request.AssigneeUserId = worker.Id;
+        request.DueAt = DateTime.UtcNow.Date.AddDays(6).AddHours(9);
+        request.ExpectedDueAtById = tasks.ToDictionary(task => task.Id, task => task.DueAt);
+        db.ChangeTracker.Clear();
+
+        var result = await controller.BulkUpdateTasks(request, default);
+
+        Assert.Equal(tasks.Count, GetAnonymousInt(Assert.IsType<OkObjectResult>(result.Result).Value, "updated"));
+        Assert.All(await db.TaskJournalItems.AsNoTracking().ToListAsync(), task =>
+        {
+            Assert.Equal(author.Id, task.AuthorUserId);
+            Assert.Equal(worker.Id, task.AssigneeUserId);
+            Assert.Equal(request.DueAt, task.DueAt);
+        });
+        Assert.Equal(tasks.Count, await db.TaskJournalComments.CountAsync(item => item.Kind == "system"
+            && item.Text.Contains("Постановщик") && item.Text.Contains("Исполнитель") && item.Text.Contains("Срок")));
     }
 
     [Fact]

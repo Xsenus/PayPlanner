@@ -102,6 +102,8 @@ const casesState = vi.hoisted(() => ({
   cases: [] as ClientCase[],
   staleCases: null as ClientCase[] | null,
   loading: false,
+  error: null as Error | null,
+  refresh: vi.fn(),
 }));
 
 const legalEntitiesState = vi.hoisted(() => ({
@@ -172,6 +174,8 @@ vi.mock('../../hooks/useClientCases', () => ({
           : true;
     }),
     loading: casesState.loading,
+    error: casesState.error,
+    refresh: casesState.refresh,
   })),
 }));
 
@@ -619,6 +623,8 @@ export function setupTaskJournalTests() {
     ];
     casesState.staleCases = null;
     casesState.loading = false;
+    casesState.error = null;
+    casesState.refresh.mockReset();
     legalEntitiesState.legalEntities = [
       { id: 20, shortName: 'ООО Ромашка', inn: '5400000000', email: 'office@example.com' } as LegalEntitySummary,
     ];

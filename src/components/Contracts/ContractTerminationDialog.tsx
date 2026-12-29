@@ -556,7 +556,9 @@ export function ContractTerminationDialog({
                     onClick={() => { setConfirmation(null); setClearConfirmation(true); }}>Открепить документ</button> : null}
                 </div>
               )}
-              {installmentDecisionsEdited && !confirmation && !delivery?.waiting ? (
+              {choosingConfirmation ? (
+                <p role="status" className="text-slate-700">Чтобы сохранить черновик, приложите документ или нажмите «Закрыть выбор».</p>
+              ) : installmentDecisionsEdited && !confirmation && !delivery?.waiting ? (
                 <p className="text-slate-600">Сохраните выбор по взносам, чтобы отправить запрос клиенту.</p>
               ) : null}
             </div>
