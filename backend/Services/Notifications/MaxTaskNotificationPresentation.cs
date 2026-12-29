@@ -150,8 +150,7 @@ internal static class MaxTaskNotificationPresentation
         var explanation = notificationType is UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskReminder
             && summary.Length > 0 ? summary.TrimEnd('.') + ". " : string.Empty;
         formatted.Add($"<b>Действие:</b> {Escape(explanation + action)}");
-        var state = notificationType == UserNotificationTypes.TaskChanged ? $" · {details}" : string.Empty;
-        formatted.Add($"<b>Срок:</b> {dueAt} ({Escape(NormalizeLine(timeZone.Id, 64, "UTC"))}){Escape(state)}");
+        formatted.Add($"<b>Срок:</b> {dueAt} ({Escape(NormalizeLine(timeZone.Id, 64, "UTC"))}) · {Escape(details)}");
         formatted.Add($"<b>Исполнитель:</b> {Escape(NormalizeLine(task.AssigneeName, 80, "не назначен"))}");
         formatted.Add(string.Empty);
         formatted.Add($"<a href=\"{Escape(uri.AbsoluteUri)}\">Открыть задачу</a>");

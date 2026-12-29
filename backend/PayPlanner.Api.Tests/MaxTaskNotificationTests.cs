@@ -39,6 +39,7 @@ public sealed partial class MaxOutboxServiceTests
         fixture.Request() with { NotificationType = type, ActionUrl = $"https://crm.example.test/tasks/{task.Id}", ActionText = "Открыть задачу" };
 
     [Theory]
+    [InlineData(UserNotificationTypes.TaskAssigned)]
     [InlineData(UserNotificationTypes.TaskChanged)]
     [InlineData(UserNotificationTypes.TaskReminder)]
     [InlineData(UserNotificationTypes.TaskCancelled)]
@@ -55,27 +56,38 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal("Клиент: <b>Примеров А.Б.</b>", lines[1]);
         Assert.Equal("<b>Задача №42 — Проверить договор</b>", lines[2]);
         Assert.StartsWith("<b>Действие:</b> ", lines[3], StringComparison.Ordinal);
-        Assert.StartsWith("<b>Срок:</b> 29.12.2026 10:00 (Asia/Novosibirsk)", lines[4], StringComparison.Ordinal);
+        Assert.Equal("<b>Срок:</b> 29.12.2026 10:00 (Asia/Novosibirsk) · Статус: В работе · Приоритет: Обычный", System.Net.WebUtility.HtmlDecode(lines[4]));
         Assert.Equal("<b>Исполнитель:</b> Иван &amp; Пётр", lines[5]);
         Assert.Empty(lines[6]);
         Assert.Equal("<a href=\"https://crm.example.test/tasks/42\">Открыть задачу</a>", lines[7]);
         Assert.DoesNotContain("private", result.Html, StringComparison.Ordinal);
         if (type == UserNotificationTypes.TaskChanged)
-        {
             Assert.Contains("Изменены поля: статус", lines[3], StringComparison.Ordinal);
-            Assert.Contains("Статус: В работе", lines[4], StringComparison.Ordinal);
-        }
     }
 
-    [Fact]
-    public async Task MaxTaskDelivery_FormatsOnlyVisibleFieldsAndUsesOneTrustedTaskLink()
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskAssigned)]
+    [InlineData(UserNotificationTypes.TaskReminder)]
+    [InlineData(UserNotificationTypes.TaskChanged)]
+    [InlineData(UserNotificationTypes.TaskComment)]
+    [InlineData(UserNotificationTypes.TaskCompleted)]
+    [InlineData(UserNotificationTypes.TaskCancelled)]
+    [InlineData(UserNotificationTypes.TaskScheduleConflict)]
+    [InlineData(UserNotificationTypes.TaskApprovalRequested)]
+    [InlineData(UserNotificationTypes.TaskApproved)]
+    [InlineData(UserNotificationTypes.TaskRevisionRequested)]
+    [InlineData(UserNotificationTypes.TaskDeadlineChangeRequested)]
+    [InlineData(UserNotificationTypes.TaskDeadlineChangeApproved)]
+    [InlineData(UserNotificationTypes.TaskDeadlineChangeRejected)]
+    [InlineData(UserNotificationTypes.TaskApprovalOverdue)]
+    public async Task MaxTaskDelivery_FormatsOnlyVisibleFieldsAndUsesOneTrustedTaskLink(string type)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture, "Ответить <b>срочно</b> & проверить");
         task.AssigneeName = "Тест <a>\n";
         task.Priority = "urgent";
         await fixture.Db.SaveChangesAsync();
-        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task), default);
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type), default);
         var handler = new MaxMessengerServiceTests.RecordingHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
         {
             Content = new StringContent("""{"message":{"body":{"mid":"mid.43"}}}"""),
@@ -92,7 +104,7 @@ public sealed partial class MaxOutboxServiceTests
         var html = json.GetProperty("text").GetString()!;
         Assert.Contains($"<b>Задача №{task.Id} — Ответить &lt;b&gt;срочно&lt;/b&gt; &amp; проверить</b>", html, StringComparison.Ordinal);
         Assert.Contains("<b>Действие:</b>", html, StringComparison.Ordinal);
-        Assert.Contains("<b>Срок:</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<b>Срок:</b> 01.08.2026 19:00 (Europe/Moscow) · Статус: Новая · Приоритет: Срочно", System.Net.WebUtility.HtmlDecode(html), StringComparison.Ordinal);
         Assert.Contains("<b>Исполнитель:</b> Тест &lt;a&gt;", html, StringComparison.Ordinal);
         Assert.DoesNotContain("PRIVATE", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Клиент:", html, StringComparison.Ordinal);
