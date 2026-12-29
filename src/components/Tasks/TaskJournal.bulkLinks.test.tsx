@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { notifyTaskJournalSettingsChanged, TASK_JOURNAL_REALTIME_EVENT } from '../../services/realtimeNotifications';
 import {
   apiMock, authState, casesState, createTask, dialogMock, renderJournal, setupTaskJournalTests,
 } from './TaskJournal.test-support';
@@ -28,6 +29,121 @@ async function selectTasks(...tasks: ReturnType<typeof createTask>[]) {
 
 describe('TaskJournal bulk links', () => {
   setupTaskJournalTests();
+
+  it('refreshes only deadline settings on a settings signal and preserves the bulk draft', async () => {
+    await selectTasks(createTask({ assigneeUserId: 8 }));
+    change(executorLabel, '7');
+    change(dueLabel, '2027-02-15T14:25');
+    const reads = apiMock.getTaskJournalItems.mock.calls.length;
+    act(() => { window.dispatchEvent(new CustomEvent(TASK_JOURNAL_REALTIME_EVENT)); });
+    await waitFor(() => expect(apiMock.getTaskJournalItems.mock.calls.length).toBeGreaterThan(reads));
+    expect(apiMock.getTaskJournalSettings).toHaveBeenCalledOnce();
+    expect(panel().queryByRole('button', { name: 'Оставить прежние сроки' })).toBeNull();
+
+    apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+      restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: true,
+    });
+    act(() => {
+      notifyTaskJournalSettingsChanged();
+      notifyTaskJournalSettingsChanged();
+    });
+    await panel().findByRole('button', { name: 'Оставить прежние сроки' });
+    expect(apiMock.getTaskJournalSettings).toHaveBeenCalledTimes(2);
+    expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledOnce();
+    expect(panel().getByLabelText(executorLabel)).toHaveProperty('value', '7');
+    expect(panel().getByLabelText(dueLabel)).toHaveProperty('value', '2027-02-15T14:25');
+    expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('updates the personal restriction in the mounted %s card without resetting edits', async mode => {
+    await renderJournal([createTask()], { withRoute: true, settings: {
+      taskCardWindowMode: mode, restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: false,
+    } });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const cardId = `task-${mode}-card-window`;
+    fireEvent.click(within(await screen.findByTestId(cardId)).getAllByRole('button', { name: 'Редактировать задачу' })[0]);
+    const card = await screen.findByTestId(cardId);
+    const dueAt = within(card).getByTestId('task-due-at-input');
+    expect(dueAt).toHaveProperty('disabled', false);
+    fireEvent.change(within(card).getByTestId('task-title-input'), { target: { value: 'Мой черновик' } });
+    const original = (dueAt as HTMLInputElement).value;
+    fireEvent.change(dueAt, { target: { value: '2027-02-15T15:25' } });
+    for (const restricted of [true, false]) {
+      apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+        restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: restricted,
+        taskCardWindowMode: mode === 'legacy' ? 'modern' : 'legacy',
+      });
+      act(() => { notifyTaskJournalSettingsChanged(); });
+      await waitFor(() => expect(dueAt).toHaveProperty('disabled', restricted));
+      if (restricted) {
+        expect(dueAt).toHaveProperty('value', '2027-02-15T15:25');
+        fireEvent.click(within(card).getByRole('button', { name: 'Вернуть исходный срок' }));
+        expect(dueAt).toHaveProperty('value', original);
+        expect(within(card).queryByRole('button', { name: 'Вернуть исходный срок' })).toBeNull();
+      }
+      expect(screen.getByTestId(cardId)).toBe(card);
+      expect(within(card).getByTestId('task-title-input')).toHaveProperty('value', 'Мой черновик');
+    }
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it('waits for the personal deadline rule before offering the bulk date and keeps the chosen executor', async () => {
+    let release!: () => void;
+    const settingsDelay = new Promise<void>(resolve => { release = resolve; });
+    const task = createTask({ assigneeUserId: 8 });
+    try {
+      await renderJournal([task], { settingsDelay, settings: {
+        restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: true,
+      } });
+      fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+      expect(panel().getByText(/Загружаем правила переноса срока/)).toBeTruthy();
+      expect(panel().getByLabelText(dueLabel)).toHaveProperty('disabled', true);
+      fireEvent.click(panel().getByRole('button', { name: /Выбрать: Массово изменить срок/ }));
+      expect(screen.queryByRole('dialog', { name: 'Выбор даты' })).toBeNull();
+      change(executorLabel, '7');
+      await act(async () => release());
+      await waitFor(() => expect(panel().getByLabelText(dueLabel)).toHaveProperty('disabled', false));
+      expect(panel().getByLabelText(executorLabel)).toHaveProperty('value', '7');
+      change(dueLabel, '2027-02-15T14:25');
+      expect(panel().getByRole('button', { name: 'Оставить прежние сроки' })).toBeTruthy();
+      expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+  });
+
+  it('allows changing only the executor when deadline settings fail', async () => {
+    apiMock.getTaskJournalSettings.mockRejectedValueOnce(new Error('Synthetic settings failure'));
+    await selectTasks(createTask({ assigneeUserId: 8 }));
+    expect(await panel().findByText(/Не удалось загрузить правила переноса срока/)).toBeTruthy();
+    expect(panel().getByLabelText(dueLabel)).toHaveProperty('disabled', true);
+    change(executorLabel, '7');
+    fireEvent.click(apply());
+    await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+      ids: [101], assigneeUserId: 7,
+    }));
+  });
+
+  it('retries failed deadline settings without losing the selection or applying another employee’s restriction', async () => {
+    apiMock.getTaskJournalSettings.mockRejectedValueOnce(new Error('Synthetic settings failure'));
+    const task = createTask({ assigneeUserId: 8 });
+    await renderJournal([task], { settings: {
+      restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: false,
+    } });
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${task.title}` }));
+    change(executorLabel, '7');
+    fireEvent.click(await panel().findByRole('button', { name: 'Повторить загрузку' }));
+    await waitFor(() => expect(panel().getByLabelText(dueLabel)).toHaveProperty('disabled', false));
+    expect(apiMock.getTaskJournalSettings).toHaveBeenCalledTimes(2);
+    expect(panel().getByLabelText(executorLabel)).toHaveProperty('value', '7');
+    change(dueLabel, '2027-02-15T14:25');
+    expect(panel().queryByRole('button', { name: 'Оставить прежние сроки' })).toBeNull();
+    fireEvent.click(apply());
+    await waitFor(() => expect(apiMock.bulkUpdateTaskJournalItems).toHaveBeenCalledExactlyOnceWith({
+      ids: [101], assigneeUserId: 7, dueAt: expect.stringContaining('2027-02-15'),
+      expectedDueAtById: { [task.id]: task.dueAt },
+    }));
+  });
 
   it.each([1, 2])('applies author, executor and deadline together for %i selected tasks', async count => {
     const tasks = [createTask(), createTask({ id: 102, title: 'Ещё задача', updatedAt: null })].slice(0, count);

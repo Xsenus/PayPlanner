@@ -11,6 +11,7 @@ public sealed class NotificationsHub(PaymentContext db, TimeProvider? clock = nu
     public const string Path = "/hubs/notifications";
     public const string UserNotificationCreatedEvent = "userNotificationCreated";
     public const string TaskJournalChangedEvent = "taskJournalChanged";
+    public const string TaskJournalSettingsChangedEvent = "taskJournalSettingsChanged";
     public const string RolePermissionsChangedEvent = "rolePermissionsChanged";
     public const string UserRoleChangedEvent = "userRoleChanged";
 

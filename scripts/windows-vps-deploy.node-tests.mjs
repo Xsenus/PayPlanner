@@ -164,6 +164,8 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.1007-installed.json',
     'deployment-baseline-1.14.1008-installed.json',
     'deployment-baseline-1.14.1009-installed.json',
+    'deployment-baseline-1.14.1010-installed.json',
+    'deployment-baseline-1.14.1011-installed.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
@@ -192,7 +194,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
 });
 
 const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed', '1.14.983-fe10d3ced-installed', '1.14.983-046ee33af-installed', '1.14.983-9b91fa9ee-installed', '1.14.984-installed', '1.14.985-installed', '1.14.986-installed', '1.14.987-installed', '1.14.988-installed', '1.14.989-installed', '1.14.990-installed', '1.14.991-installed', '1.14.992-installed', '1.14.993-installed', '1.14.994-installed', '1.14.995-installed', '1.14.996-installed'];
-const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed', '1.14.1007-installed', '1.14.1008-installed', '1.14.1009-installed'];
+const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed', '1.14.1007-installed', '1.14.1008-installed', '1.14.1009-installed', '1.14.1010-installed', '1.14.1011-installed'];
 for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines, ...correctionBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
@@ -237,6 +239,16 @@ test('rejects a mismatched corrections plan before transferring installer contro
   assert.deepEqual(terminationClient.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1010']);
   assert.equal(terminationClient.expectedMigration, null);
   assert.deepEqual(terminationClient.expectedBaselineMigrationRows, contractReview.expectedBaselineMigrationRows);
+  const maxTaskAlerts = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1010-installed.json'), 'utf8'));
+  assert.equal(maxTaskAlerts.previousRevision, '434d1b80e5c791fdbf1fd789387ec670185081d6');
+  assert.deepEqual(maxTaskAlerts.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1011']);
+  assert.equal(maxTaskAlerts.expectedMigration, null);
+  assert.deepEqual(maxTaskAlerts.expectedBaselineMigrationRows, terminationClient.expectedBaselineMigrationRows);
+  const calendarScope = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-1.14.1011-installed.json'), 'utf8'));
+  assert.equal(calendarScope.previousRevision, '983558e1268d6ef7f2847816ef6f9b9c419f8f7a');
+  assert.deepEqual(calendarScope.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1012']);
+  assert.equal(calendarScope.expectedMigration, null);
+  assert.deepEqual(calendarScope.expectedBaselineMigrationRows, maxTaskAlerts.expectedBaselineMigrationRows);
   const migrations = baseline.expectedMigration.split('+');
   for (const [name, patch, reason] of [
     ['wrong revision', { previousRevision: 'b'.repeat(40) }, /Corrections require installed/],
@@ -270,6 +282,20 @@ test('rejects a mismatched corrections plan before transferring installer contro
     ['1010 incomplete schema', { ...terminationClient, expectedBaselineMigrationRows: terminationClient.expectedBaselineMigrationRows.slice(1) }, /plan differs: expectedBaselineMigrationRows/],
     ['1010 changes API hash', { ...terminationClient, expectedPreviousApiSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousApiSha256/],
     ['1010 changes migrations hash', { ...terminationClient, expectedPreviousMigrationsSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousMigrationsSha256/],
+    ['1011 on an older API', { ...maxTaskAlerts, previousRevision: terminationClient.previousRevision }, /1\.14\.1011 requires installed 1\.14\.1010/],
+    ['1010 stale catalog', { ...maxTaskAlerts, expectedReleaseCatalogSha256: terminationClient.expectedReleaseCatalogSha256 }, /plan differs: expectedReleaseCatalogSha256/],
+    ['1011 missing seed', { ...maxTaskAlerts, expectedReleaseSeeds: [] }, /plan differs: expectedReleaseSeeds/],
+    ['1011 extra release', { ...maxTaskAlerts, expectedReleaseSeeds: [...maxTaskAlerts.expectedReleaseSeeds, terminationClient.expectedReleaseSeeds[0]] }, /plan differs: expectedReleaseSeeds/],
+    ['1011 incomplete schema', { ...maxTaskAlerts, expectedBaselineMigrationRows: maxTaskAlerts.expectedBaselineMigrationRows.slice(1) }, /plan differs: expectedBaselineMigrationRows/],
+    ['1011 changes API hash', { ...maxTaskAlerts, expectedPreviousApiSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousApiSha256/],
+    ['1011 changes migrations hash', { ...maxTaskAlerts, expectedPreviousMigrationsSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousMigrationsSha256/],
+    ['1012 on an older API', { ...calendarScope, previousRevision: maxTaskAlerts.previousRevision }, /1\.14\.1012 requires installed 1\.14\.1011/],
+    ['1011 stale catalog', { ...calendarScope, expectedReleaseCatalogSha256: maxTaskAlerts.expectedReleaseCatalogSha256 }, /plan differs: expectedReleaseCatalogSha256/],
+    ['1012 missing seed', { ...calendarScope, expectedReleaseSeeds: [] }, /plan differs: expectedReleaseSeeds/],
+    ['1012 extra release', { ...calendarScope, expectedReleaseSeeds: [...calendarScope.expectedReleaseSeeds, maxTaskAlerts.expectedReleaseSeeds[0]] }, /plan differs: expectedReleaseSeeds/],
+    ['1012 incomplete schema', { ...calendarScope, expectedBaselineMigrationRows: calendarScope.expectedBaselineMigrationRows.slice(1) }, /plan differs: expectedBaselineMigrationRows/],
+    ['1012 changes API hash', { ...calendarScope, expectedPreviousApiSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousApiSha256/],
+    ['1012 changes migrations hash', { ...calendarScope, expectedPreviousMigrationsSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousMigrationsSha256/],
     ['wrong installed revision', { ...installed, previousRevision: baseline.previousRevision }, /1\.14\.1001 requires installed/],
     ['replayed migrations', { ...installed, expectedMigration: baseline.expectedMigration }, /plan differs: expectedMigration/],
     ['missing installed rows', { ...installed, expectedBaselineMigrationRows: baseline.expectedBaselineMigrationRows }, /plan differs: expectedBaselineMigrationRows/],
@@ -334,6 +360,40 @@ test('rejects a substituted 1.14.1009 baseline even when the supplied plan match
   writeFileSync(path, JSON.stringify(terminationClient));
   const prepared = state.options.prepare();
   Object.assign(prepared.plan, terminationClient);
+  state.options.prepare = () => prepared;
+  await assert.rejects(deploy(config, state.options), /Reviewed installed Andrey baseline differs/);
+  assert.ok(!state.calls.some(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-')));
+  assert.ok(!state.calls.some(call => call.args.includes(config.archive)));
+  assert.ok(!state.calls.some(call => call.args.at(-1).includes('--execute ')));
+  assert.ok(!existsSync(state.directory()));
+});
+
+test('rejects a substituted 1.14.1010 baseline even when the supplied plan matches it', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const path = join(config.root, 'scripts', 'deployment-baseline-1.14.1010-installed.json');
+  const maxTaskAlerts = JSON.parse(readFileSync(path, 'utf8'));
+  maxTaskAlerts.expectedReleaseSeeds[0].items[0].text += ' altered';
+  writeFileSync(path, JSON.stringify(maxTaskAlerts));
+  const prepared = state.options.prepare();
+  Object.assign(prepared.plan, maxTaskAlerts);
+  state.options.prepare = () => prepared;
+  await assert.rejects(deploy(config, state.options), /Reviewed installed Andrey baseline differs/);
+  assert.ok(!state.calls.some(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-')));
+  assert.ok(!state.calls.some(call => call.args.includes(config.archive)));
+  assert.ok(!state.calls.some(call => call.args.at(-1).includes('--execute ')));
+  assert.ok(!existsSync(state.directory()));
+});
+
+test('rejects a substituted 1.14.1011 baseline even when the supplied plan matches it', async t => {
+  const { config } = fixture(t);
+  const state = harness(config);
+  const path = join(config.root, 'scripts', 'deployment-baseline-1.14.1011-installed.json');
+  const calendarScope = JSON.parse(readFileSync(path, 'utf8'));
+  calendarScope.expectedReleaseSeeds[0].items[0].text += ' altered';
+  writeFileSync(path, JSON.stringify(calendarScope));
+  const prepared = state.options.prepare();
+  Object.assign(prepared.plan, calendarScope);
   state.options.prepare = () => prepared;
   await assert.rejects(deploy(config, state.options), /Reviewed installed Andrey baseline differs/);
   assert.ok(!state.calls.some(call => call.tool === 'scp.exe' && call.args.at(-1).includes('/tmp/payplanner-control-')));
@@ -681,6 +741,8 @@ test('changed history, security-center or corrections evidence after Linux prefl
     'deployment-baseline-1.14.1007-installed.json',
     'deployment-baseline-1.14.1008-installed.json',
     'deployment-baseline-1.14.1009-installed.json',
+    'deployment-baseline-1.14.1010-installed.json',
+    'deployment-baseline-1.14.1011-installed.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {

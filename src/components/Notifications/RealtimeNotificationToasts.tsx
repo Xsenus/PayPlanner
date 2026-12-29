@@ -8,6 +8,8 @@ import {
   createNotificationsHubConnection,
   isExpectedRealtimeStartupError,
   REALTIME_TASK_JOURNAL_CHANGED_EVENT,
+  REALTIME_TASK_JOURNAL_SETTINGS_CHANGED_EVENT,
+  notifyTaskJournalSettingsChanged,
   REALTIME_ROLE_PERMISSIONS_CHANGED_EVENT,
   REALTIME_USER_ROLE_CHANGED_EVENT,
   REALTIME_USER_NOTIFICATION_CREATED_EVENT,
@@ -968,6 +970,7 @@ export function RealtimeNotificationToasts({
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => {
       window.dispatchEvent(new CustomEvent(TASK_JOURNAL_REALTIME_EVENT));
     });
+    connection.on(REALTIME_TASK_JOURNAL_SETTINGS_CHANGED_EVENT, notifyTaskJournalSettingsChanged);
     connection.on(REALTIME_ROLE_PERMISSIONS_CHANGED_EVENT, () => {
       emitUserNotificationsChanged({ source: 'realtime', reason: 'role-permissions-changed' });
     });
@@ -1023,6 +1026,7 @@ export function RealtimeNotificationToasts({
         });
         stopFallbackPolling();
         if (recoveredFromFallback) {
+          notifyTaskJournalSettingsChanged();
           emitUserNotificationsChanged({ source: 'realtime', reason: 'reconnected' });
         }
         // Read again after the first snapshot to cover notifications created during the handshake.
@@ -1063,6 +1067,7 @@ export function RealtimeNotificationToasts({
     });
 
     connection.onreconnected(() => {
+      notifyTaskJournalSettingsChanged();
       updateRealtimeNotificationDiagnostics({
         status: 'connected',
         fallbackPollingActive: false,
@@ -1114,6 +1119,7 @@ export function RealtimeNotificationToasts({
       stopFallbackPolling();
       connection.off(REALTIME_USER_NOTIFICATION_CREATED_EVENT);
       connection.off(REALTIME_TASK_JOURNAL_CHANGED_EVENT);
+      connection.off(REALTIME_TASK_JOURNAL_SETTINGS_CHANGED_EVENT);
       connection.off(REALTIME_ROLE_PERMISSIONS_CHANGED_EVENT);
       connection.off(REALTIME_USER_ROLE_CHANGED_EVENT);
       if (connection.state !== HubConnectionState.Disconnected) {

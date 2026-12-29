@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
 import { audit976InstalledRevision, caseWorkflowFirstMigration, correctionMigrations, createPlan, fileHash, isAndreyInstalledRevision,
-  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision, validateReviewedBaseline,
+  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision, release1010InstalledRevision, release1011InstalledRevision, validateReviewedBaseline,
   qualifiedContext, release976InstalledRevision, release977InstalledRevision, release978InstalledRevision, release979InstalledRevision,
   release980InstalledRevision, release981InstalledRevision, release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision, securityCenterMigration } from './prepare-deployment-plan.mjs';
 import { contextFromEnvironment, validateInspection, windowsAdapter } from './xsenus-artifact-store.mjs';
@@ -56,6 +56,8 @@ export const linuxFiles = Object.freeze([
   'deployment-baseline-1.14.1007-installed.json',
   'deployment-baseline-1.14.1008-installed.json',
   'deployment-baseline-1.14.1009-installed.json',
+  'deployment-baseline-1.14.1010-installed.json',
+  'deployment-baseline-1.14.1011-installed.json',
   'deploy-security-center-review.json', 'deploy-security-center-delta.json',
   'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
   'deploy-stopped-archive.py', 'deploy-stopped-archive.test.py',
@@ -368,7 +370,7 @@ export async function deploy(config, options = {}) {
         controlFiles.push('deploy-andrey-review.json', 'deploy-andrey-delta.json');
       }
       const correctionsInstalled = [release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision,
-        release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision].includes(prepared.plan.previousRevision);
+        release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision, release1010InstalledRevision, release1011InstalledRevision].includes(prepared.plan.previousRevision);
       const securityInstalled = correctionsInstalled || [release979InstalledRevision, release980InstalledRevision, release981InstalledRevision,
         release982InstalledRevision, testSpeedInstalledRevision, release983InstalledRevision, backendSpeedInstalledRevision, deploySpeedInstalledRevision, viteInstalledRevision, release984InstalledRevision, release985InstalledRevision, release986InstalledRevision, release987InstalledRevision, release988InstalledRevision, release989InstalledRevision, release990InstalledRevision, release991InstalledRevision, release992InstalledRevision, release993InstalledRevision, release994InstalledRevision, release995InstalledRevision, release996InstalledRevision].includes(prepared.plan.previousRevision);
       if (securityInstalled || [release976InstalledRevision, audit976InstalledRevision, release977InstalledRevision, release978InstalledRevision].includes(prepared.plan.previousRevision) ||
@@ -383,6 +385,8 @@ export async function deploy(config, options = {}) {
       const journal = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1007-installed.json')));
       const contractReview = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1008-installed.json')));
       const terminationClient = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1009-installed.json')));
+      const maxTaskAlerts = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1010-installed.json')));
+      const calendarScope = JSON.parse(content.get(join(config.root, 'scripts', 'deployment-baseline-1.14.1011-installed.json')));
       const addInstalledCorrections = (baseline, revision, version, message) => {
         assert.equal(prepared.plan.previousRevision, revision, message);
         assert.equal(baseline.previousRevision, revision);
@@ -393,7 +397,11 @@ export async function deploy(config, options = {}) {
         controlFiles.push('deploy-security-center-review.json', 'deploy-security-center-delta.json',
           'deploy-corrections-review.json', 'deploy-corrections-delta.json');
       };
-      if (prepared.plan.previousRevision === release1009InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === terminationClient.expectedReleaseCatalogSha256) {
+      if (prepared.plan.previousRevision === release1011InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === calendarScope.expectedReleaseCatalogSha256) {
+        addInstalledCorrections(calendarScope, release1011InstalledRevision, '1.14.1011', '1.14.1012 requires installed 1.14.1011');
+      } else if (prepared.plan.previousRevision === release1010InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === maxTaskAlerts.expectedReleaseCatalogSha256) {
+        addInstalledCorrections(maxTaskAlerts, release1010InstalledRevision, '1.14.1010', '1.14.1011 requires installed 1.14.1010');
+      } else if (prepared.plan.previousRevision === release1009InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === terminationClient.expectedReleaseCatalogSha256) {
         addInstalledCorrections(terminationClient, release1009InstalledRevision, '1.14.1009', '1.14.1010 requires installed 1.14.1009');
       } else if (prepared.plan.previousRevision === release1008InstalledRevision || prepared.plan.expectedReleaseCatalogSha256 === contractReview.expectedReleaseCatalogSha256) {
         addInstalledCorrections(contractReview, release1008InstalledRevision, '1.14.1008', '1.14.1009 requires installed 1.14.1008');

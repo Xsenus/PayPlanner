@@ -1,3 +1,9 @@
+## 1.14.1011 — перенос срока и доставка запроса согласующему
+
+- При удалении файла блокируется строка задачи в `backend/Controllers/TasksController.cs:4002`. При изменении учёта удерживаются задача и настройка договора в `backend/Controllers/TasksController.cs:6196` и `backend/Controllers/TasksController.cs:6510`.
+- Перед групповым и одиночным удалением блокировки в `backend/Controllers/TasksController.cs:6685` и `backend/Controllers/TasksController.cs:7003` сохраняют прежние значения полей.
+- При смене согласующего ожидающего запроса `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:61` обновляет получателя и сбрасывает резервирование и счётчик попыток. Отправитель резервирует доставку в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:107` и подтверждает её для того же резервирования в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:134`. Эти записи управляют доставкой и не меняют срок задачи.
+
 ## 1.14.1008 — сверка задач и массовое редактирование в журнале
 
 - При удалении файла строку задачи удерживает `backend/Controllers/TasksController.cs:3940`. При изменении учёта блокировки задачи и настройки договора находятся в `backend/Controllers/TasksController.cs:6089` и `backend/Controllers/TasksController.cs:6403`.

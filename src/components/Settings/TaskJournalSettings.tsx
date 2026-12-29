@@ -1,3 +1,4 @@
+import { notifyTaskJournalSettingsChanged } from '../../services/realtimeNotifications';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -33,11 +34,25 @@ const CASE_BILLING_RULES = [
   { key: 'cancelledTaskBillingClassification', label: 'При отмене задачи' },
 ] as const;
 
+function savedDeadlineSelection(settings: TaskJournalSettingsDto) {
+  return new Set(settings.restrictExecutorDeadlineChanges && settings.deadlineChangeRestrictionMode === 'selected'
+    ? settings.deadlineChangeRestrictedUserIds ?? [] : []);
+}
+
+function sameDeadlineIds(left: ReadonlySet<number>, right: ReadonlySet<number>) {
+  return left.size === right.size && [...left].every(id => right.has(id));
+}
+
 function settingsForForm(response: TaskJournalSettingsDto): TaskJournalSettingsDto {
-  return {
+  const form: TaskJournalSettingsDto = {
     ...normalizeTaskJournalSettings(response),
+    deadlineChangeRestrictionMode: response.deadlineChangeRestrictionMode ?? 'all',
+    deadlineChangeRestrictedUserIds: response.deadlineChangeRestrictedUserIds ?? [],
     stickerStyles: normalizeTaskStickerStyles(response.stickerStyles),
   };
+  // The viewer's effective restriction is calculated by the server, never edited here.
+  delete form.executorDeadlineRestrictionApplies;
+  return form;
 }
 
 const DEFAULT_SETTINGS: TaskJournalSettingsDto = {
@@ -237,11 +252,23 @@ export function TaskJournalSettings({
   const sectionId = useId();
   const [settings, setSettings] = useState<TaskJournalSettingsDto>(DEFAULT_SETTINGS);
   const [assignees, setAssignees] = useState<TaskJournalAssignee[]>([]);
+  const [assigneeStatus, setAssigneeStatus] = useState<'ready' | 'failed' | 'retrying'>('ready');
   const approvalMode = settings.completionApprovalMode ?? (settings.requireCompletionApproval ? 'all' : 'off');
   const approvalEnabled = approvalMode !== 'off';
   const stageOrder = settings.completionApprovalStageOrder ?? 'keepOrder';
   const onRevision = settings.completionApprovalOnRevision ?? 'resume';
   const availableAssigneeIds = new Set(assignees.map((user) => user.id));
+  const deadlineSelectionRef = useRef<HTMLFieldSetElement>(null);
+  const [confirmedDeadlineIds, setConfirmedDeadlineIds] = useState<ReadonlySet<number>>(() => new Set<number>());
+  const [deadlineDraft, setDeadlineDraft] = useState<Pick<TaskJournalSettingsDto,
+    'restrictExecutorDeadlineChanges' | 'deadlineChangeRestrictionMode' | 'deadlineChangeRestrictedUserIds'> | null>(null);
+  const selectedDeadlineIds = new Set(settings.deadlineChangeRestrictedUserIds ?? []);
+  const selectDeadlineEmployees = settings.restrictExecutorDeadlineChanges && settings.deadlineChangeRestrictionMode === 'selected';
+  // При сбое справочника можно сохранить только прежний непустой выбор. Сервер проверит активность сотрудников.
+  const keepSavedDeadlineSelection = selectedDeadlineIds.size > 0 && sameDeadlineIds(selectedDeadlineIds, confirmedDeadlineIds);
+  const missingDeadlineEmployee = selectDeadlineEmployees && (assigneeStatus === 'ready'
+    ? !assignees.some(({ id }) => selectedDeadlineIds.has(id))
+    : !keepSavedDeadlineSelection);
   const [escalationDepartments, setEscalationDepartments] = useState<Array<{ id: number; name: string }> | null>(null);
   const [escalationDepartmentsUnavailable, setEscalationDepartmentsUnavailable] = useState(false);
   const escalation = settings.overdueEscalation ?? DEFAULT_ESCALATION;
@@ -263,12 +290,13 @@ export function TaskJournalSettings({
       setTaskRolesError(true);
     }
   };
-  const selectDeadlineAdminRole = (key: typeof deadlineExceptions[number]['key'], id: number, selected: boolean) => {
+  const setDeadlineSelection = (key: typeof deadlineExceptions[number]['key'] | 'deadlineChangeRestrictedUserIds', id: number, selected: boolean) => {
+    if (key === 'deadlineChangeRestrictedUserIds') setDeadlineDraft(null);
     setSettings((current) => {
-      const roles = new Set(current[key] ?? []);
-      if (selected) roles.add(id);
-      else roles.delete(id);
-      return { ...current, [key]: [...roles] };
+      const ids = new Set(current[key] ?? []);
+      if (selected) ids.add(id);
+      else ids.delete(id);
+      return { ...current, [key]: [...ids] };
     });
   };
   const [diagnostics, setDiagnostics] = useState<TaskJournalAutomationDiagnosticsDto | null>(null);
@@ -312,13 +340,16 @@ export function TaskJournalSettings({
     setLoadFailed(false);
     Promise.all([
       apiService.getTaskJournalSettings(),
-      apiService.getTaskJournalAssignees().catch(() => [] as TaskJournalAssignee[]),
+      apiService.getTaskJournalAssignees().catch(() => null),
       apiService.getTaskJournalAutomationDiagnostics().catch(() => null),
     ])
       .then(([response, nextAssignees, nextDiagnostics]) => {
         if (active) {
           setSettings(settingsForForm(response));
-          setAssignees(nextAssignees);
+          setDeadlineDraft(null);
+          setConfirmedDeadlineIds(savedDeadlineSelection(response));
+          setAssignees(nextAssignees ?? []);
+          setAssigneeStatus(nextAssignees ? 'ready' : 'failed');
           setDiagnostics(nextDiagnostics);
         }
       })
@@ -338,6 +369,16 @@ export function TaskJournalSettings({
       active = false;
     };
   }, [loadAttempt, toast]);
+
+  const retryAssignees = async () => {
+    setAssigneeStatus('retrying');
+    try {
+      setAssignees(await apiService.getTaskJournalAssignees());
+      setAssigneeStatus('ready');
+    } catch {
+      setAssigneeStatus('failed');
+    }
+  };
 
   useEffect(() => {
     if (!needsEscalationDepartments || escalationDepartments !== null) return;
@@ -364,6 +405,14 @@ export function TaskJournalSettings({
 
   const save = async () => {
     if (loading || loadFailed || saving) return;
+    if (missingDeadlineEmployee) {
+      setMessage(null);
+      deadlineSelectionRef.current?.focus();
+      toast.error(assigneeStatus === 'ready'
+        ? 'Выберите хотя бы одного действующего сотрудника для запрета переноса срока.'
+        : 'Для проверки запрета переноса срока загрузите список сотрудников.', 'Журнал задач');
+      return;
+    }
     if (approvalEnabled && !settings.completionApprovalReviewerUserId) {
       setMessage(null);
       toast.error('Выберите руководителя для согласования задач.', 'Журнал задач');
@@ -389,7 +438,22 @@ export function TaskJournalSettings({
       });
       const saved = settingsForForm(response);
       setSettings(saved);
+      setConfirmedDeadlineIds(savedDeadlineSelection(saved));
+      setDeadlineDraft(null);
+      notifyTaskJournalSettingsChanged();
       void refreshDiagnostics();
+      const savedDeadlineIds = new Set(saved.deadlineChangeRestrictedUserIds ?? []);
+      if (Boolean(saved.restrictExecutorDeadlineChanges) !== Boolean(settings.restrictExecutorDeadlineChanges)
+        || saved.deadlineChangeRestrictionMode !== settings.deadlineChangeRestrictionMode
+        || !sameDeadlineIds(selectedDeadlineIds, savedDeadlineIds)) {
+        setDeadlineDraft({
+          restrictExecutorDeadlineChanges: settings.restrictExecutorDeadlineChanges,
+          deadlineChangeRestrictionMode: settings.deadlineChangeRestrictionMode,
+          deadlineChangeRestrictedUserIds: [...selectedDeadlineIds],
+        });
+        toast.error('Сервер не подтвердил настройки запрета переноса срока. В форме показаны сохранённые значения.', 'Журнал задач');
+        return;
+      }
       if (approvalEnabled && ((saved.completionApprovalStageOrder ?? 'keepOrder') !== stageOrder
         || (saved.completionApprovalOnRevision ?? 'resume') !== onRevision)) {
         toast.error('Сервер не подтвердил порядок согласования или правило доработки. Проверьте сохранённые значения.', 'Журнал задач');
@@ -1239,15 +1303,101 @@ export function TaskJournalSettings({
             <SystemCheckbox
               type="checkbox"
               checked={Boolean(settings.restrictExecutorDeadlineChanges)}
-              onChange={(event) => setSettings((prev) => ({ ...prev, restrictExecutorDeadlineChanges: event.target.checked }))}
+              onChange={(event) => {
+                setDeadlineDraft(null);
+                setSettings((prev) => ({ ...prev, restrictExecutorDeadlineChanges: event.target.checked }));
+              }}
               disabled={loading || saving}
               className="mt-0.5 h-4 w-4 rounded border-gray-300"
             />
             <span>
               <span className="block font-semibold text-gray-900">Запретить исполнителям менять срок напрямую</span>
-              <span className="mt-1 block text-gray-500">Правило действует и для задач, поставленных себе, и для администратора в числе исполнителей.</span>
+              <span className="mt-1 block text-gray-500">Запрет действует и для задач, которые исполнитель поставил себе. Для администраторов учитываются исключения по ролям.</span>
             </span>
           </label>
+          {deadlineDraft && (
+            <div role="alert" className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              <p>Сохранённые настройки отличаются от вашего выбора. Чтобы повторить попытку, верните свой выбор и нажмите «Сохранить».</p>
+              <button type="button" className="font-medium underline" disabled={loading || saving}
+                onClick={() => {
+                  setSettings((current) => ({ ...current, ...deadlineDraft }));
+                  setDeadlineDraft(null);
+                }}>
+                Вернуть мой выбор сотрудников и режим
+              </button>
+            </div>
+          )}
+          {settings.restrictExecutorDeadlineChanges ? (
+            <label className="grid min-w-0 max-w-md gap-1 font-medium">
+              На кого действует запрет
+              <SystemSelect
+                aria-label="На кого действует запрет"
+                value={settings.deadlineChangeRestrictionMode ?? 'all'}
+                onChange={(event) => {
+                  const mode: 'selected' | 'all' = event.target.value === 'selected' ? 'selected' : 'all';
+                  setDeadlineDraft(null);
+                  setSettings((prev) => ({ ...prev, deadlineChangeRestrictionMode: mode }));
+                }}
+                disabled={loading || saving}
+                className="form-input min-w-0"
+              >
+                <option value="all">Все исполнители</option>
+                <option value="selected">Только выбранные сотрудники</option>
+              </SystemSelect>
+            </label>
+          ) : null}
+          {selectDeadlineEmployees ? (
+            <fieldset ref={deadlineSelectionRef} tabIndex={-1} className="min-w-0 space-y-2 border-t border-slate-200 pt-2 [overflow-wrap:anywhere]">
+              <legend className="max-w-full pr-2 font-semibold text-gray-900">Сотрудники с запретом переноса срока</legend>
+              {selectedDeadlineIds.size === 0 ? (
+                    <p role="alert" className="text-xs text-amber-800">
+                      Если в сохранённых настройках список пуст, запрет действует для всех исполнителей. Выберите сотрудников и сохраните настройки.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-gray-600">Для остальных исполнителей сохраняются обычные права на редактирование задачи.</p>
+                  )}
+              {assigneeStatus !== 'ready' ? (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-amber-800">
+                  Не удалось загрузить список сотрудников.
+                  {keepSavedDeadlineSelection ? ' При сохранении других настроек сервер проверит ранее выбранных сотрудников.' : null}
+                  <button type="button" onClick={() => void retryAssignees()} disabled={saving || assigneeStatus === 'retrying'}
+                    className="font-medium underline">
+                    {assigneeStatus === 'retrying' ? 'Загружаем сотрудников…' : 'Повторить загрузку сотрудников'}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid max-h-44 gap-2 overflow-y-auto sm:grid-cols-2 xl:grid-cols-3">
+                    {assignees.map(({ id, name, email }) => (
+                      <label key={id} className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5">
+                        <SystemCheckbox
+                          checked={selectedDeadlineIds.has(id)}
+                          onChange={(event) => setDeadlineSelection('deadlineChangeRestrictedUserIds', id, event.target.checked)}
+                          disabled={loading || saving}
+                        />
+                        <span className="min-w-0 break-words">
+                          {name}
+                          {email && email !== name ? <span className="block text-xs text-slate-500">{email}</span> : null}
+                        </span>
+                      </label>
+                    ))}
+                    {[...selectedDeadlineIds].filter(id => !availableAssigneeIds.has(id)).map(id => (
+                      <label key={id} className="flex min-w-0 items-center gap-2 rounded-md border border-slate-200 px-2 py-1.5">
+                        <SystemCheckbox checked disabled={loading || saving}
+                          onChange={() => setDeadlineSelection('deadlineChangeRestrictedUserIds', id, false)} />
+                        Недоступный сотрудник №{id}
+                      </label>
+                    ))}
+                  </div>
+                  <p role="status" className={missingDeadlineEmployee ? 'text-amber-800' : 'text-gray-600'}>
+                    {assignees.length === 0 ? 'Нет доступных сотрудников. Отключите запрет или выберите режим «Все исполнители».'
+                      : missingDeadlineEmployee ? 'Выберите хотя бы одного действующего сотрудника.'
+                      : `Выбрано сотрудников: ${selectedDeadlineIds.size}`}
+                  </p>
+                </>
+              )}
+            </fieldset>
+          ) : null}
           <label className="block max-w-md">
             <span className="mb-1 block font-medium">Руководитель по переносам</span>
             <SystemSelect
@@ -1287,14 +1437,14 @@ export function TaskJournalSettings({
                   ) : deadlineAdminRoles.map((role) => (
                     <label key={role.id} className="flex items-center gap-2">
                       <SystemCheckbox type="checkbox" checked={selected.includes(role.id)} disabled={loading || saving}
-                        onChange={(event) => selectDeadlineAdminRole(key, role.id, event.target.checked)} />
+                        onChange={(event) => setDeadlineSelection(key, role.id, event.target.checked)} />
                       {deadlineAdminRoles.length === 1 ? 'Администратор' : `Администратор (${role.name}, №${role.id})`}
                     </label>
                   ))}
                   {unavailable.map((id) => (
                     <label key={id} className="flex items-center gap-2 text-gray-600">
                       <SystemCheckbox type="checkbox" checked disabled={loading || saving}
-                        onChange={() => selectDeadlineAdminRole(key, id, false)} />
+                        onChange={() => setDeadlineSelection(key, id, false)} />
                       Недоступная роль №{id}
                     </label>
                   ))}

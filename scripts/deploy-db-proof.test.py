@@ -1319,6 +1319,12 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_termination_client_preserves_all_prior_items_and_admits_only_1010(self):
         self.check_installed_task_release(1009, proof.TERMINATION_CLIENT_INSTALLED_REVISION)
 
+    def test_installed_max_task_alerts_preserves_all_prior_items_and_admits_only_1011(self):
+        self.check_installed_task_release(1010, proof.MAX_TASK_ALERTS_INSTALLED_REVISION)
+
+    def test_installed_calendar_scope_preserves_all_prior_items_and_admits_only_1012(self):
+        self.check_installed_task_release(1011, proof.CALENDAR_SCOPE_INSTALLED_REVISION)
+
     def check_installed_task_release(self, version, revision):
         self.corrections_fixture()
         self.apply_fixture()

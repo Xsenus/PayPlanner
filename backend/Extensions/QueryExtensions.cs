@@ -203,6 +203,60 @@ namespace PayPlanner.Api.Extensions
             return q;
         }
 
+        // Match Payment.HasPartialPayment in SQL, independently of the due status.
+        internal static IQueryable<Payment> OnlyPartiallyPaid(this IQueryable<Payment> payments) =>
+            payments.Where(payment => payment.Status != PaymentStatus.Cancelled
+                && payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount);
+
+        // Invoice keys in these filters refer to payment rows. Resolve links against the
+        // actor's full visible set, before removing parent invoices or applying child filters.
+        internal static IQueryable<Payment> ApplyPaymentDocumentFilters(
+            this IQueryable<Payment> query, PaymentContext db, IQueryable<Payment> visiblePayments,
+            int? contractId, int? invoiceId, int? actId)
+        {
+            if (contractId.HasValue)
+            {
+                query = query.Where(payment =>
+                    payment.ContractId == contractId.Value
+                    || db.ContractPayments.Any(link => link.ContractId == contractId.Value && link.PaymentId == payment.Id)
+                    || db.ContractInvoices.Any(link => link.ContractId == contractId.Value && link.InvoiceId == payment.Id)
+                    || (payment.InvoiceId.HasValue && visiblePayments.Any(invoicePayment =>
+                        invoicePayment.InvoiceId == payment.InvoiceId.Value
+                        && invoicePayment.DocumentKind == DocumentKind.Invoice
+                        && (invoicePayment.ContractId == contractId.Value
+                            || db.ContractInvoices.Any(link => link.ContractId == contractId.Value && link.InvoiceId == invoicePayment.Id)))));
+            }
+
+            if (invoiceId.HasValue)
+            {
+                query = query.Where(payment =>
+                    payment.Id == invoiceId.Value
+                    || visiblePayments.Any(invoice =>
+                        invoice.Id == invoiceId.Value
+                        && invoice.InvoiceId.HasValue
+                        && payment.InvoiceId == invoice.InvoiceId.Value));
+            }
+
+            if (actId.HasValue)
+            {
+                query = query.Where(payment =>
+                    db.Acts.Any(act =>
+                        act.Id == actId.Value
+                        && (
+                            (act.InvoiceId.HasValue
+                                && (payment.Id == act.InvoiceId.Value
+                                    || visiblePayments.Any(invoice =>
+                                        invoice.Id == act.InvoiceId.Value
+                                        && invoice.InvoiceId.HasValue
+                                        && payment.InvoiceId == invoice.InvoiceId.Value)))
+                            || (!act.InvoiceId.HasValue
+                                && act.InvoiceNumber != null
+                                && payment.Account == act.InvoiceNumber))));
+            }
+
+            return query;
+        }
+
         public static string? NormalizeClientRole(string? value)
         {
             if (string.IsNullOrWhiteSpace(value))

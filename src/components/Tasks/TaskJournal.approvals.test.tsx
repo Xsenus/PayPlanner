@@ -183,6 +183,27 @@ describe('TaskJournal', () => {
       expect(screen.queryByTestId('returned-to-case')).toBeNull();
       return prompt;
     }
+    it('refreshes a routed decision when settings change and dismisses it only after reassignment', async () => {
+      const prompt = await openDeadline();
+      const comment = within(prompt).getByLabelText('Комментарий к решению');
+      fireEvent.change(comment, { target: { value: 'Черновик согласования' } });
+      const changed = () => act(() => window.dispatchEvent(new CustomEvent(TASK_JOURNAL_REALTIME_EVENT, {
+        detail: { settingsChanged: true },
+      })));
+      const firstReads = apiMock.getTaskJournalDeadlineChangeRequests.mock.calls.length;
+      changed();
+      await waitFor(() => expect(apiMock.getTaskJournalDeadlineChangeRequests.mock.calls.length).toBeGreaterThan(firstReads));
+      expect(within(prompt).getByDisplayValue('Черновик согласования')).toBeTruthy();
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{
+        ...deadlineRequest(), reviewerUserId: 9, requiresIndependentReviewer: true,
+      }]);
+      changed();
+      await waitFor(() => expect(screen.queryByTestId('deadline-change-decision-prompt')).toBeNull(), { timeout: 3000 });
+      expect(screen.getByTestId(`task-${mode}-card-window`)).toBeTruthy();
+      expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+      expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    });
+
     it('removes the protected decision when an additional executor is still listed as reviewer', async () => {
       const request = { ...deadlineRequest(), requiresIndependentReviewer: true };
       apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([request]);
@@ -208,6 +229,64 @@ describe('TaskJournal', () => {
       await waitFor(() => expect(screen.queryByTestId('deadline-change-decision-prompt')).toBeNull(), { timeout: 3000 });
       expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
       expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    });
+
+    it('refreshes an open decision when only the requester’s restriction changes and keeps the draft', async () => {
+      const request = { ...deadlineRequest(), deadlineRestrictionAppliesToRequester: false };
+      const task = createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: todayAt(15), activeDeadlineChangeRequests: [request] });
+      await renderJournal([task], { mode: 'approvals', settings: {
+        taskCardWindowMode: mode, restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: false,
+      } });
+      const prompt = within(await screen.findByTestId('deadline-change-decision-prompt'));
+      const approval = prompt.getByRole('button', { name: 'Согласовать перенос' });
+      const dueAt = prompt.getByLabelText('Новый срок задачи');
+      const comment = prompt.getByLabelText('Комментарий к решению');
+      expect(approval).toHaveProperty('disabled', false);
+      fireEvent.change(dueAt, { target: { value: '2027-02-15T15:25' } });
+      fireEvent.change(comment, { target: { value: 'Проверяю перенос' } });
+      for (const restricted of [true, false]) {
+        apiMock.getTaskJournalItems.mockResolvedValue({ items: [{ ...task,
+          activeDeadlineChangeRequests: [{ ...request, deadlineRestrictionAppliesToRequester: restricted }],
+        }], page: 1, pageSize: 100, total: 1 });
+        act(() => window.dispatchEvent(new CustomEvent(TASK_JOURNAL_REALTIME_EVENT)));
+        await waitFor(() => expect(approval).toHaveProperty('disabled', restricted), { timeout: 3000 });
+        expect(dueAt).toHaveProperty('disabled', restricted);
+        expect(dueAt).toHaveProperty('value', '2027-02-15T15:25');
+        expect(comment).toHaveProperty('value', 'Проверяю перенос');
+        expect(prompt.getByRole('button', { name: 'Отказать' })).toHaveProperty('disabled', false);
+      }
+      expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+      expect(apiMock.rejectTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('checks the requester’s personal rule for outdated requests (%s)', async (selected) => {
+      const request = { ...deadlineRequest(), deadlineRestrictionAppliesToRequester: selected };
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([request]);
+      await renderJournal([createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: todayAt(15),
+        activeDeadlineChangeRequests: [{ ...request, deadlineRestrictionAppliesToRequester: !selected }],
+      })],
+        { settings: { taskCardWindowMode: mode, restrictExecutorDeadlineChanges: true, executorDeadlineRestrictionApplies: !selected } });
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = within(await screen.findByTestId(`task-${mode}-card-window`));
+      await card.findByText(/Синтетическая причина/);
+      expect(Boolean(card.queryByText(/Согласующий должен отклонить прежний запрос/))).toBe(selected);
+      fireEvent.click(card.getByRole('button', { name: 'Рассмотреть запрос: согласовать или отказать' }));
+      const prompt = within(await screen.findByTestId('deadline-change-decision-prompt'));
+      expect(prompt.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', selected);
+    });
+
+    it('uses the current deadline from the card even while the journal still shows the old deadline', async () => {
+      const request = { ...deadlineRequest(), requiresIndependentReviewer: true };
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([{ ...request, actualDueAt: todayAt(15) }]);
+      await renderJournal([createTask({ authorUserId: 7, assigneeUserId: 8, dueAt: request.currentDueAt })],
+        { settings: { taskCardWindowMode: mode } });
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = within(await screen.findByTestId(`task-${mode}-card-window`));
+      expect(await card.findByText(/Согласующий должен отклонить прежний запрос/)).toBeTruthy();
+      fireEvent.click(card.getByRole('button', { name: 'Рассмотреть запрос: согласовать или отказать' }));
+      const prompt = within(await screen.findByTestId('deadline-change-decision-prompt'));
+      expect(prompt.getByRole('button', { name: 'Согласовать перенос' })).toHaveProperty('disabled', true);
+      expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
     });
 
     it('only allows declining an independent request after the deadline was moved directly', async () => {

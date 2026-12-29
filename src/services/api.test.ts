@@ -747,6 +747,31 @@ describe('apiService client cases', () => {
 });
 
 describe('apiService summary stats', () => {
+  it('sends only the selected document filters and preserves the caller’s search context', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{}', {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await apiService.getSummaryStats({
+      clientId: 17, caseId: 5, contractId: 13, invoiceId: 26, actId: 39,
+      type: 'Expense', status: 'Processing', filterScope: 'payments', q: 'Оплата & услуги',
+    });
+    await apiService.getSummaryStats({ filterScope: 'calendar', q: 'Completed' });
+    await apiService.getClientSummaryStats(17, { filterScope: 'payments', contractId: 13 });
+    await apiService.getCaseSummaryStats(5, { filterScope: 'payments', actId: 39 });
+    const requests = fetchMock.mock.calls.map(([url]) => Object.fromEntries(new URL(String(url), 'https://local.test').searchParams));
+    expect(requests[0]).toMatchObject({
+      clientId: '17', caseId: '5', contractId: '13', invoiceId: '26', actId: '39',
+      type: 'Expense', status: 'Processing', filterScope: 'payments', q: 'Оплата & услуги',
+    });
+    expect(requests[1]).toMatchObject({ filterScope: 'calendar', q: 'Completed' });
+    for (const key of ['contractId', 'invoiceId', 'actId', 'clientId', 'caseId']) {
+      expect(requests[1]).not.toHaveProperty(key);
+    }
+    expect(requests[2]).toMatchObject({ filterScope: 'payments', clientId: '17', contractId: '13' });
+    expect(requests[3]).toMatchObject({ filterScope: 'payments', caseId: '5', actId: '39' });
+  });
+
   it('passes the abort signal to the summary request', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({}), {
       headers: { 'content-type': 'application/json' },
@@ -2562,17 +2587,31 @@ describe('apiService case calendar', () => {
     expect(options?.cache).toBe('no-store');
   });
 
+  it('preserves the structured calendar conflict without interpreting the message', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'calendarConflict', message: 'Занято' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ message: 'calendarConflict' }, { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiService.getTaskJournalItems()).rejects.toMatchObject({
+      status: 409, code: 'calendarConflict', message: expect.stringContaining('Занято'),
+    });
+    await expect(apiService.getTaskJournalItems()).rejects.toMatchObject({ status: 409, code: undefined });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('passes calendar visibility flag to task journal endpoints', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [], total: 0, page: 1, pageSize: 100 }), {
       headers: { 'Content-Type': 'application/json' },
     }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiService.getTaskJournalItems({ calendarView: true });
+    await apiService.getTaskJournalItems({ calendarView: true, includeOngoing: true });
 
     const [itemsUrl] = fetchMock.mock.calls[0];
     expect(String(itemsUrl)).toContain('/tasks?');
     expect(String(itemsUrl)).toContain('calendarView=true');
+    expect(String(itemsUrl)).toContain('includeOngoing=true');
 
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), {
       headers: { 'Content-Type': 'application/json' },

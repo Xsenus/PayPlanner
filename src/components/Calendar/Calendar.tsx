@@ -9,7 +9,7 @@ import { usePayments } from '../../hooks/usePayments';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useTranslation } from '../../hooks/useTranslation';
 import { MonthRangePicker, type MonthRange } from '../MonthRange/MonthRangePicker';
-import type { Payment, PaymentPayload } from '../../types';
+import type { Payment, PaymentPayload, SummaryStatus } from '../../types';
 import { formatLocalYMD } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { TwoTypeStats } from '../Statistics/TwoTypeStats';
@@ -23,7 +23,7 @@ import { isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferred
 import { apiService } from '../../services/api';
 
 type SubmitDTO = PaymentPayload | ({ id: number } & PaymentPayload);
-type StatusFilter = 'All' | 'Pending' | 'Completed' | 'Overdue';
+type StatusFilter = 'All' | 'Partial' | SummaryStatus;
 
 type StatMetric = 'completed' | 'pending' | 'overdue' | 'overall' | 'debt';
 type CalendarViewMode = 'calendar' | 'table';
@@ -64,10 +64,10 @@ type CalendarProps = {
 function makeStatsSignature(payments: Payment[]): string {
   if (!payments || payments.length === 0) return 'empty';
   return payments
-    .map(
-      (p) =>
-        `${p.id}:${p.amount}:${p.paidAmount}:${p.outstandingAmount}:${p.status}:${p.type}:${p.date}:${p.plannedDate}`,
-    )
+    .map((p) => JSON.stringify([
+      p.id, p.amount, p.paidAmount, p.outstandingAmount, p.status, p.type, p.date, p.plannedDate,
+      p.invoiceId, p.documentKind, p.account, p.accountDate,
+    ]))
     .sort()
     .join('|');
 }
@@ -233,6 +233,9 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
 
   const {
     payments,
+    loading: paymentsLoading,
+    refreshing: paymentsRefreshing,
+    error: paymentsError,
     createPayment,
     updatePayment,
     deletePayment,
@@ -246,15 +249,6 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
   });
 
   const [newIds, setNewIds] = useState<Set<number>>(new Set());
-
-  const prevStatsSigRef = useRef<string>('init');
-  useEffect(() => {
-    const sig = makeStatsSignature(payments);
-    if (prevStatsSigRef.current !== sig) {
-      prevStatsSigRef.current = sig;
-      bumpStats();
-    }
-  }, [payments]);
 
   const prevIdsRef = useRef<Set<number>>(new Set());
   useEffect(() => {
@@ -447,10 +441,13 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
     }
   };
 
+  const searchQuery = deferredSearch.trim();
   const filteredPayments = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = searchQuery.toLowerCase();
     return payments.filter((p) => {
-      const statusOk = statusFilter === 'All' || p.status === statusFilter;
+      const statusOk = statusFilter === 'Partial'
+        ? p.status !== 'Cancelled' && p.paidAmount > 0 && p.paidAmount < p.amount
+        : statusFilter === 'All' || p.status === statusFilter;
       if (!q) return statusOk;
       const fields: Array<string | null | undefined> = [
         p.description,
@@ -465,13 +462,27 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
       const match = fields.some((v) => (v ?? '').toLowerCase().includes(q));
       return statusOk && match;
     });
-  }, [payments, deferredSearch, statusFilter]);
+  }, [payments, searchQuery, statusFilter]);
+
+  // Сравниваем выборку до клика по показателю. Правка текста на сервере
+  // может добавить или убрать строку из поиска без изменения суммы и даты.
+  const prevStatsSigRef = useRef<{ signature: string; search: string; status: StatusFilter } | null>(null);
+  useEffect(() => {
+    const signature = makeStatsSignature(filteredPayments);
+    const previous = prevStatsSigRef.current;
+    prevStatsSigRef.current = { signature, search: searchQuery, status: statusFilter };
+    // При смене фильтра сводка уже перезапрашивается по новым параметрам.
+    if (!previous || (previous.search === searchQuery && previous.status === statusFilter && previous.signature !== signature)) {
+      bumpStats();
+    }
+  }, [filteredPayments, searchQuery, statusFilter]);
 
   const clearRange = () => setRange({});
 
   const tableFilteredPayments = useMemo(() => {
     if (!tableFilter) return filteredPayments;
     return filteredPayments.filter((p) => {
+      if (p.status === 'Cancelled') return false;
       if (tableFilter.type && p.type !== tableFilter.type) return false;
       if (tableFilter.statuses && tableFilter.statuses.length > 0) {
         return tableFilter.statuses.includes(p.status);
@@ -511,6 +522,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
   );
 
   const tableTotalPages = Math.max(1, Math.ceil(tableFilteredPayments.length / pageSize));
+  const showPaymentResults = !paymentsLoading && (!paymentsError || payments.length > 0);
 
   const pagedTablePayments = useMemo(() => {
     const start = (tablePage - 1) * pageSize;
@@ -565,10 +577,10 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
     if (!calendarPermissions.canViewAnalytics) return;
     const statusesByMetric: Record<StatMetric, Payment['status'][] | undefined> = {
       completed: ['Completed'],
-      pending: ['Pending'],
+      pending: ['Pending', 'Processing'],
       overdue: ['Overdue'],
       overall: undefined,
-      debt: ['Pending', 'Overdue'],
+      debt: ['Pending', 'Processing', 'Overdue'],
     };
     const typeLabel =
       kind === 'Income'
@@ -726,6 +738,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
               aria-label={t('status') ?? 'Статус'}>
               <option value="All">{t('allStatuses') ?? 'All statuses'}</option>
               <option value="Pending">{t('pending') ?? 'Pending'}</option>
+              <option value="Partial">{t('processingStatus') ?? 'Частично оплачено'}</option>
               <option value="Completed">{t('completed') ?? 'Completed'}</option>
               <option value="Overdue">{t('overdue') ?? 'Overdue'}</option>
             </SystemSelect>
@@ -794,10 +807,11 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
 
         {calendarPermissions.canViewAnalytics ? (
           <TwoTypeStats
+            filterScope="calendar"
             from={fromDateStr}
             to={toDateStr}
             statusFilter={statusFilter}
-            search={deferredSearch}
+            search={searchQuery}
             reloadToken={statsReloadKey}
             rawPayments={payments}
             storageKey={`pp.calendar.stats_panels.${user?.id ?? 'guest'}`}
@@ -841,6 +855,26 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
           </button>
         </div>
 
+        {paymentsLoading ? (
+          <div role="status" className="mb-6 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
+            {t('payments') ?? 'Платежи'} · {t('loading') ?? 'Загрузка...'}
+          </div>
+        ) : paymentsError ? (
+          <div className="mb-6 flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+            <p role="alert">
+              {t('paymentsLoadError') ?? 'Не удалось загрузить платежи. Проверьте подключение и попробуйте снова.'}
+              {payments.length > 0 ? ' Показаны последние загруженные данные.' : null}
+            </p>
+            <button
+              type="button"
+              disabled={paymentsRefreshing}
+              onClick={() => void refreshPayments()}
+              className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-2 font-medium hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 disabled:opacity-60">
+              {t('paymentsRetry') ?? 'Повторить попытку'}
+            </button>
+          </div>
+        ) : null}
+
         {viewMode === 'table' && (
           <div className="mb-6 -mt-2 rounded-xl border border-emerald-100 bg-white/80 px-4 py-3 sm:flex sm:items-center sm:justify-between">
             <div className="text-sm text-gray-600 space-y-1 sm:space-y-0">
@@ -849,9 +883,11 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
                   ? `${t('activeFilter') ?? 'Активный фильтр:'} ${tableFilter.label}`
                   : t('filteredSummary') ?? 'Сводка по текущему фильтру'}
               </div>
-              <div className="text-gray-500">
-                {(t('recordsFound') ?? 'Найдено записей:')} {tableFilteredPayments.length}
-              </div>
+              {showPaymentResults ? (
+                <div className="text-gray-500">
+                  {(t('recordsFound') ?? 'Найдено записей:')} {tableFilteredPayments.length}
+                </div>
+              ) : null}
             </div>
             <div className="mt-3 flex items-center justify-end gap-2 sm:mt-0">
               <button
@@ -910,7 +946,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
           </div>
         ) : null}
 
-        {viewMode === 'calendar' ? (
+        {!showPaymentResults ? null : viewMode === 'calendar' ? (
           <CalendarGrid
             currentDate={currentDate}
             payments={filteredPayments}
