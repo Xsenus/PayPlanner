@@ -1,3 +1,4 @@
+import { ToastProvider } from '../../contexts/ToastContext';
 import * as csv from '../../utils/csv';
 import * as uploadStatusPanel from './CaseDocumentUploadStatusPanel';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -110,6 +111,8 @@ vi.mock('../../services/api', async (importOriginal) => ({
     getLegalEntitiesPaged: vi.fn(),
     getLegalEntityDirectoryPage: vi.fn(),
     getContacts: vi.fn(),
+    createExternalContact: vi.fn(),
+    getLegalEntities: vi.fn(),
     getCaseDocuments: vi.fn(),
     getCaseJournal: vi.fn(),
     saveCaseJournal: vi.fn(),
@@ -10653,6 +10656,232 @@ describe('CaseDetailPage', () => {
     return { sourceType: 'external', category: 'external', sourceId: id, contactType: 'Person', roles: ['Contact'],
       fullName: `Контакт ${id}`, hasFullProfile: false, phones: [], emails: [], isActive: true, syncToPhonebook: false };
   }
+
+  describe('case contact lookup', () => {
+    const search = 'Тестовый участник';
+    const contact = { ...directoryContact(76), fullName: search };
+    const query = () => screen.getByLabelText('Поиск участника дела');
+    const picker = () => screen.getByLabelText('Участник дела');
+    const change = (element: HTMLElement, value: string) => fireEvent.change(element, { target: { value } });
+    const props = { caseId: 15, onBack: vi.fn(), canEdit: true, canLookupContacts: true, canCreateContact: true };
+    async function open(overrides = {}) {
+      vi.mocked(apiService.getClientsV2).mockResolvedValue({ items: [], page: 1, pageSize: 50, total: 0 });
+      vi.mocked(apiService.getContacts).mockResolvedValue([]);
+      vi.mocked(apiService.createExternalContact).mockReset().mockResolvedValue(contact);
+      const view = render(<ToastProvider><CaseDetailPage {...props} {...overrides} /></ToastProvider>);
+      fireEvent.click(await screen.findByRole('button', { name: 'Участники' }));
+      change(screen.getByLabelText('Роль участника'), 'Заявитель');
+      change(screen.getByLabelText('Основание связи участника'), 'Заявление');
+      expect(apiService.getContacts).not.toHaveBeenCalled();
+      return view;
+    }
+    async function start() {
+      await open();
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Создать контакт' }));
+      expect(editor().getByLabelText(/^ФИО/)).toHaveProperty('value', search);
+    }
+    const editor = () => within(screen.getByRole('dialog', { name: 'Новый контакт' }));
+    const save = () => fireEvent.click(editor().getByRole('button', { name: 'Сохранить' }));
+    const expectDraft = () => {
+      expect(screen.getByLabelText('Роль участника')).toHaveProperty('value', 'Заявитель');
+      expect(screen.getByLabelText('Основание связи участника')).toHaveProperty('value', 'Заявление');
+    };
+
+    it('checks contacts from an empty client result and opens matches without selecting a namesake', async () => {
+      await open({ canCreateContact: false });
+      vi.mocked(apiService.getContacts).mockResolvedValue([contact]);
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Перейти к найденным контактам' }));
+      expect(screen.getByLabelText('Тип участника')).toHaveProperty('value', 'externalContact');
+      expect(query()).toHaveProperty('value', search);
+      await waitFor(() => expect((picker() as HTMLSelectElement).options[1]?.value).toBe('76'));
+      expect(picker()).toHaveProperty('value', '');
+      expect(screen.queryByRole('button', { name: 'Создать контакт' })).toBeNull();
+      expectDraft();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+    });
+
+    it('offers visible search matches and requires an explicit choice for a single hit', async () => {
+      await open();
+      vi.mocked(apiService.getContacts).mockResolvedValue([contact]);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      const results = await screen.findByRole('list', { name: 'Результаты поиска участников' });
+      const add = screen.getByRole('button', { name: 'Добавить' });
+      expect(picker()).toHaveProperty('value', '');
+      expect(add).toHaveProperty('disabled', true);
+      fireEvent.click(within(results).getByRole('button', { name: search }));
+      expect(picker()).toHaveProperty('value', '76');
+      expect(add).toHaveProperty('disabled', false);
+      expectDraft();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('keeps the draft and checks the selected contact after the list refreshes (linked %s)', async (linked) => {
+      vi.mocked(apiService.getCaseRelatedParties).mockImplementation(async (_id, archived) => archived && linked ? [{
+        id: 42, clientCaseId: 15, sourceType: 'externalContact', sourceId: 76, externalContactId: 76,
+        displayName: 'Уже связанный контакт', createdAt: '2026-05-01T10:00:00Z', isArchived: false,
+      }] : []);
+      await open();
+      vi.mocked(apiService.getContacts).mockResolvedValue([contact]);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      const matches = await screen.findByRole('list', { name: 'Результаты поиска участников' });
+      fireEvent.click(within(matches).getByRole('button', { name: search }));
+      expect(picker()).toHaveProperty('value', '76');
+      fireEvent.click(screen.getByRole('button', { name: 'Показать архив' }));
+      await screen.findByRole('button', { name: 'Скрыть архив' });
+      const add = screen.getByRole('button', { name: 'Добавить' });
+      if (linked) {
+        await screen.findByText('Этот участник уже связан с делом. Выберите другую запись или измените поиск.');
+        expect(add).toHaveProperty('disabled', true);
+        fireEvent.click(add);
+      } else {
+        expect(picker()).toHaveProperty('value', '76');
+        expect(add).toHaveProperty('disabled', false);
+      }
+      expectDraft();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+    });
+
+    it('rechecks the same external search, ignoring stale and inactive contacts', async () => {
+      await open();
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Создать контакт' }));
+      vi.mocked(apiService.getContacts).mockResolvedValueOnce([]).mockResolvedValueOnce([{ ...contact, isActive: false }]);
+      save();
+      const check = await screen.findByRole('button', { name: 'Проверить ещё раз' });
+      expect(picker()).toHaveProperty('value', '');
+      vi.mocked(apiService.getContacts).mockResolvedValue([contact]);
+      fireEvent.click(check);
+      await waitFor(() => expect(picker()).toHaveProperty('value', '76'));
+      expect(apiService.createExternalContact).toHaveBeenCalledOnce();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+    });
+
+    it('discards a late result when the operator switches the search', async () => {
+      await open();
+      let resolve!: (v: ContactDirectoryItemDto[]) => void;
+      vi.mocked(apiService.getContacts).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      change(query(), search);
+      await waitFor(() => expect(apiService.getContacts).toHaveBeenCalledOnce());
+      change(query(), 'Иной запрос');
+      expect(vi.mocked(apiService.getContacts).mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await act(async () => resolve([contact]));
+      expect(await screen.findByRole('button', { name: 'Создать контакт' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Перейти к найденным контактам' })).toBeNull();
+    });
+
+    it('confirms the returned contact ID in the directory and waits for an explicit link', async () => {
+      await start();
+      vi.mocked(apiService.getContacts).mockResolvedValueOnce([]).mockResolvedValue([{ ...contact, sourceId: 72 }, contact]);
+      save();
+      await waitFor(() => expect(picker()).toHaveProperty('value', '76'));
+      expect(apiService.getContacts).toHaveBeenLastCalledWith({ scope: 'external', search, page: 1, pageSize: 50 }, { signal: expect.any(AbortSignal) });
+      expect(apiService.createExternalContact).toHaveBeenCalledOnce();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expectDraft();
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить' }));
+      await waitFor(() => expect(apiService.addCaseRelatedParty).toHaveBeenCalledWith(15, {
+        sourceType: 'externalContact', sourceId: 76, role: 'Заявитель', notes: 'Заявление',
+      }));
+    });
+
+    it('rechecks the edited name before writing and allows declining a possible duplicate', async () => {
+      await start();
+      change(editor().getByLabelText(/^ФИО/), 'Другой контакт');
+      vi.mocked(apiService.getContacts).mockResolvedValue([{ ...contact, fullName: 'Другой контакт' }]);
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      save();
+      await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Возможный повтор контакта' })));
+      expect(apiService.getContacts).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'Другой контакт' }), expect.anything());
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue('Другой контакт')).toBeTruthy();
+      fireEvent.click(editor().getByRole('button', { name: 'Отмена' }));
+      expect(query()).toHaveProperty('value', search);
+      expectDraft();
+    });
+
+    it('does not interpret a lookup failure as permission to create', async () => {
+      await open();
+      vi.mocked(apiService.getContacts).mockRejectedValueOnce(new Error('Unavailable'));
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить поиск в контактах' }));
+      expect(apiService.getContacts).toHaveBeenCalledTimes(2);
+      expect(await screen.findByRole('button', { name: 'Создать контакт' })).toBeTruthy();
+    });
+
+    it('does not request contacts without confirmed view access', async () => {
+      await open({ canLookupContacts: false });
+      change(query(), search);
+      await waitFor(() => expect(apiService.getClientsV2).toHaveBeenCalledWith(expect.objectContaining({ search }), expect.anything()));
+      expect(apiService.getContacts).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Создать контакт' })).toBeNull();
+    });
+
+    it('waits for the next page when a new contact is not among the first fifty', async () => {
+      await start();
+      vi.mocked(apiService.getContacts).mockResolvedValueOnce([]).mockResolvedValueOnce(
+        Array.from({ length: 50 }, (_, i) => ({ ...contact, sourceId: 100 + i }))).mockResolvedValue([contact]);
+      save();
+      const more = await screen.findByRole('button', { name: 'Ещё записи справочника участников' });
+      expect(picker()).toHaveProperty('value', '');
+      fireEvent.click(more);
+      await waitFor(() => expect(picker()).toHaveProperty('value', '76'));
+      expect(apiService.createExternalContact).toHaveBeenCalledOnce();
+    });
+
+    it('loads organizations on demand within the contact owner and only with permission', async () => {
+      await open({ canViewContactLegalEntities: true });
+      vi.mocked(apiService.getLegalEntities).mockReset().mockResolvedValue([]);
+      change(query(), search);
+      const create = await screen.findByRole('button', { name: 'Создать контакт' });
+      expect(apiService.getLegalEntities).not.toHaveBeenCalled();
+      fireEvent.click(create);
+      await waitFor(() => expect(apiService.getLegalEntities).toHaveBeenCalledOnce());
+      expect(apiService.getLegalEntities).toHaveBeenCalledWith(undefined, { signal: expect.any(AbortSignal) });
+      fireEvent.click(editor().getByRole('button', { name: 'Отмена' }));
+      expectDraft();
+    });
+
+    it('handles an unconfirmed write without selecting or adding an unverified contact', async () => {
+      await start();
+      vi.mocked(apiService.createExternalContact).mockResolvedValueOnce({ ...contact, sourceId: 0 });
+      save();
+      expect(await editor().findByText(/Проверьте справочник перед повторным созданием/)).toBeTruthy();
+      expect(screen.queryByText('Контакт сохранён')).toBeNull();
+      expect(picker()).toHaveProperty('value', '');
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expectDraft();
+    });
+
+    it('leaves the edited name and notes available when the last duplicate check fails', async () => {
+      await start();
+      vi.mocked(apiService.getContacts).mockRejectedValueOnce(new Error('Нет связи со справочником'));
+      save();
+      await waitFor(() => expect(editor().getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', false));
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      expect(editor().getByLabelText(/^ФИО/)).toHaveProperty('value', search);
+      expectDraft();
+    });
+
+    it('discards an obsolete editor on permission change during the final check', async () => {
+      await open();
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Создать контакт' }));
+      let resolve!: (v: ContactDirectoryItemDto[]) => void;
+      vi.mocked(apiService.getContacts).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      save();
+      await waitFor(() => expect(apiService.getContacts).toHaveBeenCalledTimes(2));
+      act(() => { window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { source: 'realtime', reason: 'role-permissions-changed' } })); });
+      await act(async () => resolve([]));
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      expect(screen.queryByText('Новый контакт')).toBeNull();
+    });
+  });
 
   it('participant directory: external contacts use bounded external scope and an explicit final page', async () => {
     vi.mocked(apiService.getContacts).mockImplementation(async query => query?.page === 2 ? [directoryContact(1050)] : Array.from({ length: 50 }, (_, index) => directoryContact(1000 + index)));

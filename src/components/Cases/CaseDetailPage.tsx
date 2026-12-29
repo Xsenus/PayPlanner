@@ -83,6 +83,7 @@ import {
 } from 'lucide-react';
 
 import { ApiHttpFailure, apiService, type ContactDirectoryItemDto, type LegalEntityDirectoryItem } from '../../services/api';
+import { CaseParticipantContactLookup } from './CaseParticipantContactLookup';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDocumentDeliveryOwner, type DocumentDeliveryOperation, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { captureAuthSessionIdentity } from '../../services/authService';
@@ -148,6 +149,10 @@ interface CaseDetailPageProps {
   onOpenTask?: (taskId: number) => void;
   canEdit?: boolean;
   canDelete?: boolean;
+  canLookupContacts?: boolean;
+  canCreateContact?: boolean;
+  canViewContactLegalEntities?: boolean;
+  canManageContactResponsible?: boolean;
   canViewFinance?: boolean;
   canExportPayments?: boolean;
   canViewTasks?: boolean;
@@ -1672,6 +1677,8 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const markedViewedCaseIdRef = viewed.current.marker;
   const accessScope = JSON.stringify([props.caseId, props.caseAccessKey, props.taskAccessKey,
     user?.id, user?.role?.id, user?.departmentId, user?.department,
+    props.canLookupContacts ?? false, props.canCreateContact ?? false,
+    props.canViewContactLegalEntities ?? false, props.canManageContactResponsible ?? false,
     props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canExportPayments ?? false, props.canViewTasks ?? true,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
@@ -1720,6 +1727,10 @@ function CaseDetailScreen({
   onOpenTask,
   canEdit = true,
   canDelete = true,
+  canLookupContacts = false,
+  canCreateContact = false,
+  canViewContactLegalEntities = false,
+  canManageContactResponsible = false,
   canViewFinance = true,
   canExportPayments = false,
   canViewTasks = true,
@@ -2008,6 +2019,7 @@ function CaseDetailScreen({
   });
   const [participantSourceType, setParticipantSourceType] = useState<ParticipantSourceType>(initialViewState.participantSourceType ?? 'client');
   const [participantSourceId, setParticipantSourceId] = useState('');
+  const [pendingContactId, setPendingContactId] = useState<number | null>(null);
   const [participantSearch, setParticipantSearch] = useState('');
   const [participantRole, setParticipantRole] = useState(initialViewState.participantRole ?? '');
   const [participantNotes, setParticipantNotes] = useState('');
@@ -2167,6 +2179,7 @@ function CaseDetailScreen({
     setDocumentTemplateKey(savedState.documentTemplateKey ?? FALLBACK_DOCUMENT_TEMPLATE_OPTIONS[0].key);
     setParticipantSourceId('');
     setParticipantSearch('');
+    setPendingContactId(null);
     setDocumentFile(null);
     setDocumentSourceType('case');
     setDocumentSourceId('');
@@ -2257,11 +2270,6 @@ function CaseDetailScreen({
       if (documentSourceType === 'task') setDocumentSourceId('');
     }
   }, [documentSourceType, taskAccessKey]);
-
-  useEffect(() => {
-    setParticipantSourceId('');
-    setParticipantSearch('');
-  }, [participantSourceType]);
 
   useEffect(() => {
     if (!captureScreen()) return;
@@ -2589,7 +2597,7 @@ function CaseDetailScreen({
     void load().catch(error => {
       if (!current()) return;
       const denied = isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403);
-      if (denied) setParticipantSourceId('');
+      if (denied) { setParticipantSourceId(''); setPendingContactId(null); }
       setParticipantDirectory(previous => ({
         scope, page, options: !denied && page > 1 && previous.scope === scope ? previous.options : [],
         loading: false, error: 'Не удалось загрузить выбранный справочник участников.', hasMore: false,
@@ -3046,6 +3054,41 @@ function CaseDetailScreen({
     () => filterParticipantDirectoryOptions(participantDirectoryCurrent ? participantDirectory.options : [], relatedParties),
     [participantDirectoryCurrent, participantDirectory.options, relatedParties],
   );
+
+  const selectedPartyId = pendingContactId ?? Number(participantSourceId);
+  const selectedPartyLink = selectedPartyId > 0 && !participantsLoading && !participantsLoadError
+    ? relatedParties.find(party => party.sourceType === participantSourceType && getRelatedPartySourceId(party) === selectedPartyId)
+    : undefined;
+
+  function chooseParticipant(id: string) {
+    if (!captureParticipantDirectory() || participantDirectoryLoading || participantDirectoryError || pageBusy) return;
+    setPendingContactId(null);
+    setParticipantSourceId(id);
+    setError(previous => previous === 'Выберите участника дела из текущего справочника.' ? null : previous);
+  }
+
+  useEffect(() => {
+    if (!pendingContactId || !participantDirectoryEnabled || !captureParticipantDirectory() || participantDirectoryLoading
+      || participantDirectoryError || participantsLoading || participantsLoadError || participantSourceType !== 'externalContact') return;
+    if (participantOptions.some(option => option.sourceType === 'externalContact' && option.sourceId === pendingContactId)) {
+      setParticipantSourceId(String(pendingContactId));
+      setPendingContactId(null);
+    }
+  }, [captureParticipantDirectory, participantDirectoryEnabled, participantDirectoryError, participantDirectoryLoading,
+    participantOptions, participantSourceType, participantsLoadError, participantsLoading, pendingContactId]);
+
+  function chooseParticipantContacts(search: string, savedId?: number) {
+    if (!canEdit || !canLookupContacts || pageBusy || !captureParticipantDirectory() || !childCaseOwner.capture()) return;
+    participantDirectoryOwner.invalidate();
+    setParticipantDirectory({ scope: '', page: 0, options: [], loading: false, error: null, hasMore: false });
+    setParticipantDirectoryPage(1);
+    setParticipantDirectoryAttempt(value => value + 1);
+    setParticipantSourceType('externalContact');
+    setParticipantSearch(search);
+    setParticipantSourceId('');
+    setPendingContactId(savedId ?? null);
+    setError(null);
+  }
 
   const rememberStageTransition = (previousStage: string | null | undefined, nextCase: ClientCase) => {
     setStageTransitionPrompt(buildStageTransitionPrompt(previousStage, nextCase));
@@ -5325,6 +5368,8 @@ function CaseDetailScreen({
                         if (!isParticipantSourceType(next) || next === participantSourceType || pageBusy || !childCaseOwner.capture()) return;
                         participantDirectoryOwner.invalidate();
                         setParticipantSourceType(next);
+                        setParticipantSearch('');
+                        setPendingContactId(null);
                         setParticipantSourceId('');
                         setParticipantDirectoryPage(1);
                       }}
@@ -5344,6 +5389,7 @@ function CaseDetailScreen({
                           if (event.target.value === participantSearch || pageBusy || !childCaseOwner.capture()) return;
                           participantDirectoryOwner.invalidate();
                           setParticipantSearch(event.target.value);
+                          setPendingContactId(null);
                           setParticipantSourceId('');
                           setParticipantDirectoryPage(1);
                         }}
@@ -5355,8 +5401,8 @@ function CaseDetailScreen({
                       <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Участник</span>
                       <SystemSelect
                         aria-label="Участник дела"
-                        value={participantSourceId}
-                        onChange={(event) => { if (captureParticipantDirectory() && !participantDirectoryLoading && !pageBusy) setParticipantSourceId(event.target.value); }}
+                        value={selectedPartyLink ? '' : participantSourceId}
+                        onChange={(event) => chooseParticipant(event.target.value)}
                         disabled={participantDirectoryLoading || !!participantDirectoryError || participantOptions.length === 0}
                         className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400">
                         <option value="">
@@ -5374,6 +5420,25 @@ function CaseDetailScreen({
                         ))}
                       </SystemSelect>
                     </label>
+                    {participantSearch.trim() && !participantSourceId && participantOptions.length > 0 && !pendingContactId
+                      && !participantsLoading && !participantsLoadError && !participantDirectoryLoading && !participantDirectoryError ? (
+                        <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-2">
+                          <p role="status" className="px-1 pb-1 text-xs text-slate-600">
+                            {participantOptions.length > 3 ? 'Первые три совпадения. Остальные в списке «Участник».' : 'Найдены совпадения. Выберите участника.'}
+                          </p>
+                          <ul aria-label="Результаты поиска участников">
+                            {participantOptions.slice(0, 3).map(option => (
+                              <li key={option.key}>
+                                <button type="button" className="block w-full rounded-md p-1 text-left text-sm text-blue-800 [overflow-wrap:anywhere] hover:bg-blue-100 focus-visible:outline focus-visible:outline-2"
+                                  onClick={() => chooseParticipant(String(option.sourceId))}>
+                                  <span className="font-semibold">{option.label}</span>
+                                  {option.description && canRevealCaseSensitiveData ? <span className="block text-xs text-slate-600">{option.description}</span> : null}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null}
                     {participantDirectoryCurrent && participantDirectory.hasMore && !participantDirectoryError ? (
                       <button type="button" aria-label="Ещё записи справочника участников" disabled={participantDirectoryLoading || pageBusy} onClick={() => {
                         if (!captureParticipantDirectory() || participantDirectoryLoading || pageBusy) return;
@@ -5395,7 +5460,7 @@ function CaseDetailScreen({
                   <button
                     type="button"
                     onClick={() => void addParticipant()}
-                    disabled={addingParticipant || pageBusy || participantsLoading || participantsLoadError || participantDirectoryLoading || !!participantDirectoryError}
+                    disabled={addingParticipant || !participantSourceId || !!selectedPartyLink || pageBusy || participantsLoading || participantsLoadError || participantDirectoryLoading || !!participantDirectoryError}
                     className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50 md:self-end">
                     {addingParticipant ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserRound className="h-4 w-4" />} Добавить
                   </button>
@@ -5410,6 +5475,29 @@ function CaseDetailScreen({
                     />
                   </label>
                 </div>
+                {canLookupContacts && participantDirectoryEnabled && !pageBusy && !participantsLoading && !participantsLoadError
+                  && !participantDirectoryLoading && !participantDirectoryError && !participantSourceId && participantSearch.trim()
+                  && !participantDirectory.hasMore && !pendingContactId
+                  && (participantSourceType === 'externalContact' || participantOptions.length === 0) ? (
+                    <CaseParticipantContactLookup key={participantDirectoryOwner.scope} search={participantSearch.trim()}
+                      pageSize={PARTICIPANT_DIRECTORY_PAGE_SIZE} directoryOwner={participantDirectoryOwner}
+                      externalResults={participantSourceType === 'externalContact' ? participantDirectory.options.length : null}
+                      canViewLegalEntities={canViewContactLegalEntities} responsibles={canManageContactResponsible ? responsibles : undefined}
+                      canCreate={canCreateContact} onChooseContacts={chooseParticipantContacts} />
+                  ) : null}
+                {selectedPartyLink ? (
+                  <p role="status" className="mt-3 text-sm text-slate-700">
+                    {selectedPartyLink.isArchived
+                      ? 'Связь с этим участником в архиве. Её можно восстановить в списке участников.'
+                      : 'Этот участник уже связан с делом. Выберите другую запись или измените поиск.'}
+                  </p>
+                ) : pendingContactId && !participantDirectoryLoading && !participantDirectoryError ? (
+                  <div role="status" className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                    Контакт сохранён. {participantDirectory.hasMore ? 'Загрузите ещё записи для выбора.' : 'Проверьте доступность записи в справочнике и список участников.'}
+                    <button type="button" className="font-semibold text-blue-700 underline" disabled={pageBusy}
+                      onClick={() => chooseParticipantContacts(participantSearch, pendingContactId)}>Проверить ещё раз</button>
+                  </div>
+                ) : null}
                 {participantDirectoryError ? (
                   <div role="alert" className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-rose-100 bg-rose-50 p-3 text-sm text-rose-700">
                     {participantDirectoryError}
@@ -8161,7 +8249,8 @@ function buildParticipantDirectoryOptions({ sourceType, clients, legalEntities, 
         description: [entity.inn ? `ИНН ${entity.inn}` : null, entity.phone, entity.email].filter(Boolean).join(' · '),
       }))
       : contacts
-        .filter((contact) => contact.sourceType === 'external' && contact.isActive !== false)
+        .filter((contact) => contact.sourceType === 'external' && contact.isActive === true && !contact.auditIsDeleted
+          && typeof contact.fullName === 'string' && contact.fullName.trim())
         .map((contact) => ({
           key: `externalContact:${contact.sourceId}`,
           sourceType: 'externalContact' as const,
