@@ -131,8 +131,10 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
         request.TaskJournalItem.ChannelsJson = "[\"inApp\"]";
         first.MaxRecipientLinks.Add(new MaxRecipientLink
         {
-            UserId = request.ReviewerUserId!.Value, Status = MaxRecipientLinkStatuses.Verified,
-            MaxUserId = 12345, LinkTokenHash = new string('a', 64),
+            UserId = request.ReviewerUserId!.Value,
+            Status = MaxRecipientLinkStatuses.Verified,
+            MaxUserId = 12345,
+            LinkTokenHash = new string('a', 64),
         });
         await first.SaveChangesAsync();
         first.ChangeTracker.Clear();
