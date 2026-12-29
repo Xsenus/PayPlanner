@@ -23,7 +23,7 @@ import { isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferred
 import { apiService } from '../../services/api';
 
 type SubmitDTO = PaymentPayload | ({ id: number } & PaymentPayload);
-type StatusFilter = 'All' | SummaryStatus;
+type StatusFilter = 'All' | 'Partial' | SummaryStatus;
 
 type StatMetric = 'completed' | 'pending' | 'overdue' | 'overall' | 'debt';
 type CalendarViewMode = 'calendar' | 'table';
@@ -442,7 +442,9 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
   const filteredPayments = useMemo(() => {
     const q = searchQuery.toLowerCase();
     return payments.filter((p) => {
-      const statusOk = statusFilter === 'All' || p.status === statusFilter;
+      const statusOk = statusFilter === 'Partial'
+        ? p.status !== 'Cancelled' && p.paidAmount > 0 && p.paidAmount < p.amount
+        : statusFilter === 'All' || p.status === statusFilter;
       if (!q) return statusOk;
       const fields: Array<string | null | undefined> = [
         p.description,
@@ -732,7 +734,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
               aria-label={t('status') ?? 'Статус'}>
               <option value="All">{t('allStatuses') ?? 'All statuses'}</option>
               <option value="Pending">{t('pending') ?? 'Pending'}</option>
-              <option value="Processing">{t('processingStatus') ?? 'Частично оплачено'}</option>
+              <option value="Partial">{t('processingStatus') ?? 'Частично оплачено'}</option>
               <option value="Completed">{t('completed') ?? 'Completed'}</option>
               <option value="Overdue">{t('overdue') ?? 'Overdue'}</option>
             </SystemSelect>

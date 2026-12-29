@@ -203,6 +203,11 @@ namespace PayPlanner.Api.Extensions
             return q;
         }
 
+        // Match Payment.HasPartialPayment in SQL, independently of the due status.
+        internal static IQueryable<Payment> OnlyPartiallyPaid(this IQueryable<Payment> payments) =>
+            payments.Where(payment => payment.Status != PaymentStatus.Cancelled
+                && payment.PaidAmount > 0m && payment.PaidAmount < payment.Amount);
+
         // Invoice keys in these filters refer to payment rows. Resolve links against the
         // actor's full visible set, before removing parent invoices or applying child filters.
         internal static IQueryable<Payment> ApplyPaymentDocumentFilters(

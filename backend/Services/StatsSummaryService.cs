@@ -27,7 +27,8 @@ namespace PayPlanner.Api.Services
             string? period, PaymentType? type, PaymentStatus? status, string? q, string? clientRole,
             DataVisibilityAccess visibility, CancellationToken ct,
             string? timeZoneId = null, DateTime? nowUtc = null,
-            int? contractId = null, int? invoiceId = null, int? actId = null, string? filterScope = null)
+            int? contractId = null, int? invoiceId = null, int? actId = null, string? filterScope = null,
+            bool partialOnly = false)
         {
             // A table passes both dates exactly as queried. In particular, an inverted
             // range must stay empty, while legacy callers retain the period resolver.
@@ -60,6 +61,12 @@ namespace PayPlanner.Api.Services
                 qry = qry.Where(x => x.Type == type.Value);
             }
 
+            // A receipt excluded by the table must not hide its still outstanding invoice.
+            if (tableScope && status.HasValue)
+                qry = qry.Where(payment => payment.Status == status.Value);
+            if (partialOnly)
+                qry = qry.OnlyPartiallyPaid();
+
             var payments = await qry
                 .Select(x => new Payment
                 {
@@ -84,7 +91,7 @@ namespace PayPlanner.Api.Services
 
             var visiblePayments = InvoiceManagedPaymentRules
                 .FilterVisiblePayments(payments)
-                .Where(payment => !status.HasValue || payment.Status == status.Value)
+                .Where(payment => tableScope || !status.HasValue || payment.Status == status.Value)
                 .ToList();
 
             StatsBucket MakeBucket(PaymentType paymentType)

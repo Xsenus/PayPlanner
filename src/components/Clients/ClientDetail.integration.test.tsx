@@ -4168,6 +4168,31 @@ describe('ClientDetail integration', () => {
     });
   });
 
+  it('shows the paid and outstanding portions of a pending client payment', async () => {
+    const item = { ...clientPaymentRecord(), amount: 100, paidAmount: 40, outstandingAmount: 60, hasPartialPayment: true };
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments: [item], total: 1 });
+    render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="payments" />);
+    const row = (await screen.findByText(item.description)).closest('tr')!;
+    expect(within(row).getByText('Частично оплачено')).toBeTruthy();
+    expect(row.textContent?.replace(/\s/g, '')).toMatch(/100.*Осталосьоплатить:60.*Оплачено40/);
+  });
+
+  it('returns to the last available page after another user removes a payment', async () => {
+    const props = { clientId: 1, onBack: vi.fn(), initialSection: 'payments' as const };
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments: [clientPaymentRecord()], total: 21 });
+    const view = render(<ClientDetail {...props} />);
+    await screen.findByText('Платёж клиента 502');
+    const paging = tablePaginationPropsSpy.mock.calls.at(-1)?.[0] as Parameters<typeof import('../ui/TablePagination').TablePagination>[0];
+    act(() => paging.onPageChange(2));
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, loading: true });
+    view.rerender(<ClientDetail {...props} />);
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, total: paging.pageSize });
+    view.rerender(<ClientDetail {...props} />);
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(1);
+  });
+
   it('shares document, type and partial payment filters between the client payment list and statistics', async () => {
     const user = userEvent.setup();
     mockRelatedDocumentLookups();
@@ -4183,9 +4208,9 @@ describe('ClientDetail integration', () => {
 
     const filters = { clientId: 1, contractId: 11, invoiceId: 22, actId: 33, type: 'Income', search: 'оплата' };
     await waitFor(() => {
-      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...filters, status: 'Processing' });
+      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...filters, status: undefined, partialOnly: true });
       expect(twoTypeStatsMock.mock.lastCall?.[0]).toMatchObject({
-        ...filters, statusFilter: 'Processing', filterScope: 'payments',
+        ...filters, statusFilter: 'Partial', filterScope: 'payments',
       });
       expect(screen.getByText('Статус: Частично оплачено')).toBeTruthy();
     });

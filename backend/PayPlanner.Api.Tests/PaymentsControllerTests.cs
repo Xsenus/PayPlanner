@@ -4478,15 +4478,93 @@ public class PaymentsControllerTests
     private static async Task<StatsSummary> FilteredStatsAsync(
         PaymentContext db, int userId, DateTime from, DateTime to, string? scope,
         string? q = null, int? contractId = null, int? invoiceId = null, int? actId = null,
-        int? clientId = null, int? caseId = null, string? clientRole = null, PaymentStatus? status = null)
+        int? clientId = null, int? caseId = null, string? clientRole = null, PaymentStatus? status = null,
+        bool partialOnly = false)
     {
         var controller = new StatsV2Controller(new StatsSummaryService(db), db)
         {
             ControllerContext = CreatePaymentsV2Controller(db, userId).ControllerContext,
         };
         var result = await controller.Summary(clientId, caseId, from, to, null, null, status, q, clientRole,
-            CancellationToken.None, contractId, invoiceId, actId, scope);
+            CancellationToken.None, contractId, invoiceId, actId, scope, partialOnly);
         return Assert.IsType<StatsSummary>(Assert.IsType<OkObjectResult>(result).Value);
+    }
+
+    [Theory]
+    [InlineData("calendar")]
+    [InlineData("payments")]
+    public async Task PaymentStatistics_StatusSelectionDoesNotHidePartiallyPaidInvoiceBehindCompletedReceipt(string scope)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreatePaymentsUserAsync(db, canExport: false);
+        var date = new DateTime(2026, 4, 12);
+        var invoice = new Invoice { Number = "STATUS-201", Date = date };
+        db.Invoices.Add(invoice);
+        await db.SaveChangesAsync();
+        var header = CreatePayment(date, 10_000m, "Частичная оплата");
+        header.DocumentKind = DocumentKind.Invoice;
+        header.InvoiceId = invoice.Id;
+        header.Account = invoice.Number;
+        header.AccountDate = date;
+        header.Status = PaymentStatus.Processing;
+        header.PaidAmount = 4_000m;
+        var receipt = CreatePayment(date, 4_000m, "Оплата");
+        receipt.InvoiceId = invoice.Id;
+        receipt.Status = PaymentStatus.Completed;
+        receipt.PaidAmount = 4_000m;
+        db.AddRange(header, receipt);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await CreatePaymentsV2Controller(db, actor.Id).Get(date, date, null, null,
+            invoiceId: header.Id, status: PaymentStatus.Processing);
+        var page = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(header.Id, Assert.Single(page.Items).Id);
+        var summary = await FilteredStatsAsync(db, actor.Id, date, date, scope, invoiceId: header.Id, status: PaymentStatus.Processing);
+        Assert.Equal(page.Total, summary.Income.TotalCount);
+        Assert.Equal(6_000m, summary.Income.PendingAmount);
+        Assert.Equal(4_000m, summary.Income.CollectedAmount);
+        var partial = await FilteredStatsAsync(db, actor.Id, date, date, scope, invoiceId: header.Id, partialOnly: true);
+        Assert.Equal(6_000m, partial.Income.PendingAmount);
+        var completed = await FilteredStatsAsync(db, actor.Id, date, date, scope, invoiceId: header.Id, status: PaymentStatus.Completed);
+        Assert.Equal(4_000m, completed.Income.CompletedAmount);
+    }
+
+    [Theory]
+    [InlineData(" Calendar ")]
+    [InlineData("payments")]
+    public async Task PaymentStatistics_PartialBalancesKeepTheirDueStatusAndExcludeCancelledRows(string scope)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreatePaymentsUserAsync(db, canExport: false);
+        var date = new DateTime(2026, 4, 12);
+        Payment Row(string name, decimal paid, PaymentStatus status)
+        {
+            var payment = CreatePayment(date, 1_000m, name);
+            payment.PaidAmount = paid;
+            payment.Status = status;
+            return payment;
+        }
+        db.AddRange(Row("Future", 400m, PaymentStatus.Pending),
+            Row("Late", 700m, PaymentStatus.Overdue),
+            Row("Cancelled", 50m, PaymentStatus.Cancelled),
+            Row("Unpaid", 0m, PaymentStatus.Pending),
+            Row("Paid", 1_000m, PaymentStatus.Completed));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var controller = CreatePaymentsV2Controller(db, actor.Id);
+        var result = await controller.Get(date, date, null, null, partialOnly: true);
+        var page = Assert.IsType<PaymentsPageResponse>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(2, page.Total);
+        var summary = await FilteredStatsAsync(db, actor.Id, date, date, scope, partialOnly: true);
+        Assert.Equal(page.Total, summary.Income.TotalCount);
+        Assert.Equal(600m, summary.Income.PendingAmount);
+        Assert.Equal(300m, summary.Income.OverdueAmount);
+        Assert.Equal(1_100m, summary.Income.CollectedAmount);
+        var late = await FilteredStatsAsync(db, actor.Id, date, date, scope, status: PaymentStatus.Overdue, partialOnly: true);
+        Assert.Equal(1, late.Income.TotalCount);
+        Assert.Equal(300m, late.Income.OverdueAmount);
     }
 
     [Fact]

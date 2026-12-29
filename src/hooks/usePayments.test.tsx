@@ -35,6 +35,21 @@ describe('usePayments', () => {
     getPaymentsMock.mockReset();
   });
 
+  it('does not reuse the first page after returning to a filter while another read is pending', async () => {
+    let finish!: (rows: Payment[]) => void;
+    getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockReturnValueOnce(new Promise(() => {}))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { result, rerender } = renderHook((from) => usePayments(from, '2026-07-31'),
+      { initialProps: '2026-07-01' });
+    await waitFor(() => expect(result.current.payments).toEqual([payment(1)]));
+    rerender('2026-07-02');
+    rerender('2026-07-01');
+    expect(result.current.payments).toEqual([]);
+    expect(result.current.loading).toBe(true);
+    await act(async () => finish([payment(3)]));
+    expect(result.current.payments).toEqual([payment(3)]);
+  });
+
   it('aborts the obsolete calendar request and keeps the latest response', async () => {
     const signals: AbortSignal[] = [];
     const resolvers: Array<(value: Payment[]) => void> = [];

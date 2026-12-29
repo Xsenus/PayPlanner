@@ -18,6 +18,7 @@ type UsePaymentsPagedParams = {
   categoryTokens?: string[];
   type?: Payment['type'];
   status?: PaymentStatus;
+  partialOnly?: boolean;
   advanceReviewStatus?: PaymentAdvanceReviewStatus;
   minAmount?: number | null;
   maxAmount?: number | null;
@@ -63,6 +64,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
       categoryTokens: params.categoryTokens?.join(',') || undefined,
       type: params.type,
       status: params.status,
+      partialOnly: params.partialOnly,
       advanceReviewStatus: params.advanceReviewStatus,
       minAmount: params.minAmount ?? undefined,
       maxAmount: params.maxAmount ?? undefined,
@@ -92,6 +94,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
       params.sortBy,
       params.sortDir,
       params.status,
+      params.partialOnly,
       params.to,
       params.type,
     ],

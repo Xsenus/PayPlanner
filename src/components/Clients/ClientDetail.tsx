@@ -731,7 +731,7 @@ function caseAuditSummary(caseItem: ClientCase): string {
 
 function toStatsStatusFilter(
   s: "all" | NormalizedStatus,
-): "All" | SummaryStatus {
+): "All" | "Partial" | SummaryStatus {
   switch (s) {
     case "completed":
       return "Completed";
@@ -740,7 +740,7 @@ function toStatsStatusFilter(
     case "pending":
       return "Pending";
     case "processing":
-      return "Processing";
+      return "Partial";
     default:
       return "All";
   }
@@ -3927,7 +3927,8 @@ function ClientDetailScreen({
   } = usePaymentsPaged({
     enabled: paymentPermissions.canView && activeSection === "payments",
     ...paymentFilters,
-    status: paymentStatus === "All" ? undefined : paymentStatus,
+    status: paymentStatus === "All" || paymentStatus === "Partial" ? undefined : paymentStatus,
+    partialOnly: paymentStatus === "Partial" || undefined,
     sortBy: "date",
     sortDir: "asc",
     page: paymentPage,
@@ -4322,6 +4323,13 @@ function ClientDetailScreen({
     return Math.max(1, Math.ceil((paymentsTotal ?? 0) / paymentPageSize));
   }, [paymentPageSize, paymentsTotal]);
 
+  useEffect(() => {
+    if (activeSection === "payments" && paymentPermissions.canView && !loadingPayments &&
+      !paymentsError && paymentPage > paymentTotalPages) {
+      setPaymentPage(page => Math.min(page, paymentTotalPages));
+    }
+  }, [activeSection, paymentPermissions.canView, loadingPayments, paymentsError, paymentPage, paymentTotalPages]);
+
   const caseFilterBadges = useMemo(() => {
     const badges: string[] = [];
     if (caseSearch.trim()) {
@@ -4398,8 +4406,8 @@ function ClientDetailScreen({
           : `Акт #${relatedActId}`,
       );
     }
-    if (paymentSearch.trim()) {
-      badges.push(`Поиск: ${paymentSearch.trim()}`);
+    if (debouncedPaymentSearch) {
+      badges.push(`Поиск: ${debouncedPaymentSearch}`);
     }
     return badges;
   }, [
@@ -4407,7 +4415,7 @@ function ClientDetailScreen({
     defaultPaymentViewMode,
     monthFrom,
     monthTo,
-    paymentSearch,
+    debouncedPaymentSearch,
     paymentTypeFilter,
     paymentViewConfig.label,
     paymentViewMode,
@@ -8961,9 +8969,6 @@ function ClientDetailScreen({
                                 payment.type === "Income"
                                   ? TrendingUp
                                   : TrendingDown;
-                              const hasProgress =
-                                payment.hasPartialPayment &&
-                                payment.paidAmount > 0;
                               const paidProgress =
                                 payment.amount > 0
                                   ? Math.min(
@@ -9298,9 +9303,9 @@ function ClientDetailScreen({
                                             </div>
                                           ) : null}
                                           {payment.hasPartialPayment &&
-                                          !hasProgress ? (
+                                          statusLabel !== "Частично оплачено" ? (
                                             <div className="mt-2 text-xs text-slate-500">
-                                              Оплачено частично
+                                              Частично оплачено
                                             </div>
                                           ) : null}
                                         </>

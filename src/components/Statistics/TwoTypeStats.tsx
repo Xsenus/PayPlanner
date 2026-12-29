@@ -3,7 +3,7 @@ import { ChevronDown, TrendingDown, TrendingUp } from 'lucide-react';
 import type { ClientRole, PeriodKey, Payment, SummaryStatus } from '../../types';
 import { TypeStatsBlock } from './TypeStatsBlock';
 
-type StatusFilter = 'All' | SummaryStatus;
+type StatusFilter = 'All' | 'Partial' | SummaryStatus;
 type GroupKind = 'Income' | 'Expense';
 type CollapsedState = Record<GroupKind, boolean>;
 

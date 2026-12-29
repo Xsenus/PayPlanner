@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
@@ -41,7 +41,8 @@ public class StatsV2Controller : ControllerBase
         [FromQuery] int? contractId = null,
         [FromQuery] int? invoiceId = null,
         [FromQuery] int? actId = null,
-        [FromQuery] string? filterScope = null)
+        [FromQuery] string? filterScope = null,
+        [FromQuery] bool partialOnly = false)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         if (visibility is null)
@@ -49,6 +50,7 @@ public class StatsV2Controller : ControllerBase
             return Forbid();
         }
 
+        filterScope = string.IsNullOrWhiteSpace(filterScope) ? null : filterScope.Trim().ToLowerInvariant();
         if (filterScope is not (null or "calendar" or "payments"))
         {
             return BadRequest(new { message = "Неизвестный источник фильтров платежей." });
@@ -56,7 +58,7 @@ public class StatsV2Controller : ControllerBase
 
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
         var res = await _svc.GetAsync(clientId, caseId, from, to, period, type, status, q, clientRole, visibility, ct,
-            timeZone.Id, contractId: contractId, invoiceId: invoiceId, actId: actId, filterScope: filterScope);
+            timeZone.Id, contractId: contractId, invoiceId: invoiceId, actId: actId, filterScope: filterScope, partialOnly: partialOnly);
         return Ok(res);
     }
 

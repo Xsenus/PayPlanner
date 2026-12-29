@@ -122,8 +122,9 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
     hasLoadedRef.current = false;
 
     abortRef.current?.abort();
+    // An A → B → A switch must wait for fresh data even when B never settled.
+    setPage(null);
     if (opts?.enabled === false) {
-      setPage(null);
       setError(null);
       setLoadingInitial(false);
       setRefreshing(false);

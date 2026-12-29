@@ -4,7 +4,7 @@ import { useSummaryStats } from '../../hooks/useSummaryStats';
 import type { ClientRole, PeriodKey, Payment, SummaryStatus } from '../../types';
 import { formatCurrencySmart } from '../../utils/formatters';
 
-type StatusFilter = 'All' | SummaryStatus;
+type StatusFilter = 'All' | 'Partial' | SummaryStatus;
 
 type Props = {
   kind: 'Income' | 'Expense';
@@ -32,7 +32,10 @@ function mapServerStats(raw: unknown, kind: 'Income' | 'Expense') {
     kind === 'Income'
       ? ['income', 'incomes', 'in', 'incomeStats']
       : ['expense', 'expenses', 'outcome', 'outgo', 'expenseStats'];
-  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  const num = (value: unknown) => {
+    const amount = typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : value;
+    return typeof amount === 'number' && Number.isFinite(amount) ? amount : undefined;
+  };
   const bucket = sectKeys.map(key => s[key]).find(
     (v): v is Record<string, unknown> => !!v && typeof v === 'object',
   );
@@ -84,7 +87,8 @@ export function TypeStatsBlock({
     to,
     period,
     type: kind,
-    status: statusFilter === 'All' ? undefined : statusFilter,
+    status: statusFilter === 'All' || statusFilter === 'Partial' ? undefined : statusFilter,
+    partialOnly: statusFilter === 'Partial' || undefined,
     clientRole,
     q: search && search.trim() ? search.trim() : undefined,
     reloadToken,

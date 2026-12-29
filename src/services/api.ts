@@ -7206,6 +7206,7 @@ export class ApiService {
       categoryTokens?: string;
       type?: PaymentKind;
       status?: PaymentStatus;
+      partialOnly?: boolean;
       advanceReviewStatus?: PaymentAdvanceReviewStatus;
       minAmount?: number;
       maxAmount?: number;
@@ -10170,6 +10171,7 @@ export class ApiService {
     period?: PeriodKey;
     type?: 'Income' | 'Expense';
     status?: SummaryStatus;
+    partialOnly?: boolean;
     clientRole?: ClientRole;
     q?: string;
     r?: number;

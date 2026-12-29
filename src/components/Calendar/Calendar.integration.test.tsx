@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import type { Payment } from '../../types';
 import { Calendar } from './Calendar';
@@ -186,6 +186,9 @@ vi.mock('../Statistics/TwoTypeStats', () => ({
     statsPropsMock(props);
     return (
       <div data-testid="calendar-analytics">
+        <button type="button" onClick={() => props.onCardSelect({ kind: 'Expense', metric: 'pending', title: 'Расходы' })}>
+          Расходы в ожидании
+        </button>
         {['pending', 'debt', 'overall', 'completed', 'overdue'].map(metric => (
           <button type="button" key={metric} onClick={() => props.onCardSelect({ kind: 'Income', metric, title: metric })}>
             {metric}
@@ -230,15 +233,19 @@ describe('Calendar integration', () => {
         hasPartialPayment: true, paidAmount: 40, outstandingAmount: 60 };
       const cancelled = { ...payment(2, 'Cancelled'), date: '2026-04-16', amount: 120 };
       render(<CalendarGrid currentDate={new Date(2026, 3, 15)}
-        payments={[partial, cancelled, { ...payment(3, 'Pending'), date: '2026-04-17', amount: 80 }]}
+        payments={[partial, cancelled, { ...payment(3, 'Pending'), date: '2026-04-17', amount: 80,
+          paidAmount: 0, outstandingAmount: 80, hasPartialPayment: false }]}
         onEditPayment={vi.fn()} />);
       const card = screen.getByRole('group', { name: 'Частично оплачено' });
       expect(card.getAttribute('title')).toBe('Частично оплачено');
-      expect(card.textContent).toContain('60 ₽');
+      expect(within(card).getByText('60 ₽')).toBeTruthy();
+      expect(within(card).getByText(/остаток/i)).toBeTruthy();
       expect(card.textContent).toContain('От общей суммы 100 ₽');
       expect(screen.getByTitle('Есть частично оплаченные')).toBeTruthy();
       expect(screen.getByRole('group', { name: 'Отменено' })).toBeTruthy();
-      expect(screen.getByRole('group', { name: 'Ожидается' }).textContent).toContain('80 ₽');
+      const pending = within(screen.getByRole('group', { name: 'Ожидается' }));
+      expect(pending.getByText('80 ₽')).toBeTruthy();
+      expect(pending.queryByText(/остаток/i)).toBeNull();
       expect(screen.getAllByTitle('Есть ожидающиеся')).toHaveLength(1);
     } finally {
       vi.unstubAllGlobals();
@@ -247,6 +254,7 @@ describe('Calendar integration', () => {
 
   it.each([
     ['pending', '1,2'],
+    ['Расходы в ожидании', '6'],
     ['debt', '1,2,3'],
     ['overall', '1,2,3,4'],
     ['completed', '4'],
@@ -265,17 +273,21 @@ describe('Calendar integration', () => {
 
   it('intersects the selected card with the calendar status, dates and text search', async () => {
     paymentsResult.payments = [
-      payment(1, 'Pending'), payment(2, 'Processing'), { ...payment(3, 'Processing'), description: 'Другое' },
+      { ...payment(1, 'Pending'), paidAmount: 0, hasPartialPayment: false }, payment(2, 'Processing'),
+      { ...payment(3, 'Processing'), description: 'Другое' }, payment(4, 'Pending'), payment(5, 'Overdue'),
+      payment(6, 'Cancelled'), { ...payment(7, 'Completed'), paidAmount: 1000, hasPartialPayment: false },
     ];
     render(<Calendar />);
-    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'Processing' } });
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'Partial' } });
     fireEvent.change(screen.getByLabelText('Search'), { target: { value: '  Платёж  ' } });
     await waitFor(() => expect(statsPropsMock.mock.lastCall?.[0]).toMatchObject({
-      filterScope: 'calendar', statusFilter: 'Processing', search: 'Платёж',
+      filterScope: 'calendar', statusFilter: 'Partial', search: 'Платёж',
       from: usePaymentsMock.mock.lastCall?.[0], to: usePaymentsMock.mock.lastCall?.[1],
     }));
     fireEvent.click(screen.getByRole('button', { name: 'pending' }));
-    expect(screen.getByTestId('calendar-table-ids').textContent).toBe('2');
+    expect(screen.getByTestId('calendar-table-ids').textContent).toBe('2,4');
+    fireEvent.click(screen.getByRole('button', { name: 'debt' }));
+    expect(screen.getByTestId('calendar-table-ids').textContent).toBe('2,4,5');
   });
 
   it('refreshes filtered statistics after a text-only server update without reloading for equivalent payments', async () => {

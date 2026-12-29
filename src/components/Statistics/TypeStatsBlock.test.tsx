@@ -98,6 +98,16 @@ describe('TypeStatsBlock', () => {
     expect(cardValues(container)).toEqual([3, 5, 7, 15, 0].map(money));
   });
 
+  it('queries partial balances separately from their due status and reads decimal strings', () => {
+    summary.mockClear().mockReturnValue({
+      loading: false,
+      data: { income: { completedAmount: '0', pendingAmount: '600.00', overdueAmount: '300', totalAmount: '1500.00' } },
+    });
+    const { container } = render(<TypeStatsBlock kind="Income" filterScope="payments" statusFilter="Partial" />);
+    expect(summary).toHaveBeenCalledWith(expect.objectContaining({ partialOnly: true, status: undefined }));
+    expect(cardValues(container)).toEqual([0, 600, 300, 1500, 900].map(money));
+  });
+
   it('derives debt from known amounts only when no explicit balance is available', () => {
     summary.mockReturnValue({
       loading: false,
@@ -107,7 +117,7 @@ describe('TypeStatsBlock', () => {
     expect(cardValues(container)).toEqual([3, 5, 7, 15, 12].map(money));
   });
 
-  it.each([null, {}, { expense: zero }, { income: { totalAmount: NaN } }])(
+  it.each([null, {}, { expense: zero }, { income: { totalAmount: NaN } }, { income: { totalAmount: ' ' } }, { income: { totalAmount: '100 руб.' } }])(
     'marks unavailable income instead of displaying unconfirmed totals for %j',
     data => {
       summary.mockReturnValue({ loading: false, data });

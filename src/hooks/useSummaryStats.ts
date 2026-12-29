@@ -14,19 +14,20 @@ export function useSummaryStats(params: {
   period?: PeriodKey;
   type?: 'Income' | 'Expense';
   status?: SummaryStatus;
+  partialOnly?: boolean;
   clientRole?: ClientRole;
   q?: string;
   reloadToken?: number;
 }) {
   const {
     clientId, caseId, contractId, invoiceId, actId, filterScope,
-    from, to, period, type, status, clientRole, q, reloadToken,
+    from, to, period, type, status, partialOnly, clientRole, q, reloadToken,
   } = params;
 
   const query = useMemo(() => ({
-    clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, clientRole, q,
+    clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, partialOnly, clientRole, q,
     r: typeof reloadToken === 'number' ? reloadToken : undefined,
-  }), [clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, clientRole, q, reloadToken]);
+  }), [clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, partialOnly, clientRole, q, reloadToken]);
   const [result, setResult] = useState<{
     query: typeof query;
     data: SummaryStats | null;
