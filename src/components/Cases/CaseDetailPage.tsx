@@ -5417,7 +5417,8 @@ function CaseDetailScreen({
                         </option>
                         {participantOptions.map((option) => (
                           <option key={option.key} value={option.sourceId}>
-                            {option.description ? `${option.label} · ${option.description}` : option.label}
+                            {option.description && (option.sourceType !== 'externalContact' || canRevealCaseSensitiveData)
+                              ? `${option.label} · ${option.description}` : option.label}
                           </option>
                         ))}
                       </SystemSelect>
@@ -8275,7 +8276,19 @@ function filterParticipantDirectoryOptions(options: ParticipantDirectoryOption[]
     const sourceId = getRelatedPartySourceId(party);
     return sourceId ? `${party.sourceType}:${sourceId}` : null;
   }));
-  return options.filter(option => !linkedKeys.has(option.key)).sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  const available = options.filter(option => !linkedKeys.has(option.key)).sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+  if (available[0]?.sourceType !== 'externalContact') return available;
+
+  // Count after merging pages and excluding existing links. The same label is used in both pickers.
+  const nameKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('ru');
+  const counts = new Map<string, number>();
+  for (const option of available) {
+    const name = nameKey(option.label);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return available.map(option => (counts.get(nameKey(option.label)) ?? 0) > 1
+    ? { ...option, label: option.label.trim() + ' · #' + option.sourceId }
+    : option);
 }
 
 function getRelatedPartySourceId(party: ClientCaseRelatedParty) {

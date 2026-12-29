@@ -67,22 +67,42 @@ export function CaseParticipantContactLookup({ search, pageSize, directoryOwner,
     pending.current = controller;
     const { signal } = controller;
     const current = () => !signal.aborted && owner.isCurrent();
-    const terms = new Set([payload.fullName, payload.inn, ...payload.phones, ...payload.emails]);
-    for (const term of terms) {
-      if (!term?.trim()) continue;
-      const rows = await findContacts(term.trim(), pageSize, signal);
+    const fields = new Map<string, Set<string>>();
+    function addTerm(label: string, value: string | null | undefined) {
+      const term = value?.trim();
+      if (!term) return;
+      const labels = fields.get(term) ?? new Set<string>();
+      labels.add(label);
+      fields.set(term, labels);
+    }
+    addTerm(payload.contactType === 'Organization' ? 'Название организации' : 'ФИО', payload.fullName);
+    addTerm('ИНН', payload.inn);
+    for (const phone of payload.phones) addTerm('Телефоны', phone);
+    for (const email of payload.emails) addTerm('Email', email);
+
+    const matchedFields = new Set<string>();
+    const contacts = new Set<number>();
+    for (const [term, labels] of fields) {
+      const rows = await findContacts(term, pageSize, signal);
       if (!current()) return false;
       if (!rows.length) continue;
-      const confirmed = await confirm({
-        title: 'Возможный повтор контакта',
-        description: 'В справочнике уже есть совпадения. Если это другой человек или организация, создайте отдельный контакт. Для выбора существующего вернитесь к поиску.',
-        confirmLabel: 'Создать отдельный контакт',
-        cancelLabel: 'Вернуться к форме',
-        signal,
-      });
-      return confirmed && current();
+      for (const label of labels) matchedFields.add(label);
+      for (const row of rows) contacts.add(row.sourceId);
     }
-    return current();
+    if (!contacts.size) return current();
+
+    // Directory search spans several fields and returns a bounded page. Report
+    // which inputs produced results without exposing values or claiming an exact match.
+    const inputs = [...matchedFields].map(label => `«${label}»`).join(', ');
+    const found = contacts.size === 1 ? 'один контакт' : 'разные контакты';
+    const confirmed = await confirm({
+      title: 'Возможный повтор контакта',
+      description: `Поиск по ${matchedFields.size === 1 ? 'полю' : 'полям'} ${inputs} нашёл ${found}. Если нужный контакт уже есть, вернитесь к поиску. Создать отдельный контакт?`,
+      confirmLabel: 'Создать отдельный контакт',
+      cancelLabel: 'Вернуться к форме',
+      signal,
+    });
+    return confirmed && current();
   }
 
   function saved(contact: ContactDirectoryItemDto) {

@@ -31,9 +31,13 @@ describe('Contact editor operation owner', () => {
    expect(p.onBeforeCreate).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('keeps ten digits unassigned until a phone or organization INN is chosen (INN %s)', async inn => {
+  it.each([
+   { search: '1234567890', inn: true },
+   { search: '1234567890', inn: false },
+   { search: '000000000000', inn: true },
+   { search: '000000000000', inn: false },
+  ])('keeps $search unassigned until a phone or organization INN is chosen (INN $inn)', async ({ search, inn }) => {
    const p = createProps();
-   const search = '1234567890';
    p.onBeforeCreate.mockResolvedValue(false);
    render(<ContactEditorModal {...p} compactParticipant initialSearch={search} />);
    expect(screen.getByLabelText(/^ФИО/)).toHaveProperty('value', '');
@@ -143,6 +147,44 @@ describe('Contact editor operation owner', () => {
    expect(p.onSaved).not.toHaveBeenCalled(); expect(p.onClose).not.toHaveBeenCalled();
   });
 
+  it.each(['trigger', 'option', 'search'] as const)('closes only the participant select on Escape from its %s', async source => {
+   const p = createProps();
+   const closeCase = vi.fn();
+   const searchable = source === 'search';
+   const legalEntities = Array.from({ length: 13 }, (_, index) => ({
+    id: index + 1, shortName: `Организация ${index + 1}`,
+   } as import('../../types').LegalEntitySummary));
+   render(
+    <div role="dialog" aria-label="Дело" onKeyDown={event => { if (event.key === 'Escape') closeCase(); }}>
+     <ContactEditorModal {...p} compactParticipant canViewLegalEntities={searchable} legalEntities={legalEntities} />
+    </div>,
+   );
+   fireEvent.change(screen.getByLabelText('ФИО'), { target: { value: 'Несохранённый контакт' } });
+   const trigger = searchable
+    ? screen.getByRole('combobox', { name: /^Организация/ })
+    : screen.getByRole('combobox');
+   trigger.focus();
+   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+   expect(screen.getByRole('listbox')).toBeTruthy();
+   const target = source === 'trigger' ? trigger
+    : searchable ? screen.getByPlaceholderText('Поиск по списку')
+    : screen.getByRole('option', { name: 'Физическое лицо' });
+   target.focus();
+   fireEvent.keyDown(target, { key: 'Escape' });
+   expect(screen.queryByRole('listbox')).toBeNull();
+   expect(trigger.getAttribute('aria-expanded')).toBe('false');
+   expect(p.onClose).not.toHaveBeenCalled();
+   expect(closeCase).not.toHaveBeenCalled();
+   expect(screen.getByLabelText('ФИО')).toHaveProperty('value', 'Несохранённый контакт');
+   await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+   fireEvent.keyDown(trigger, { key: 'Escape' });
+   expect(p.onClose).toHaveBeenCalledTimes(1);
+   expect(closeCase).not.toHaveBeenCalled();
+   expect(p.onBeforeCreate).not.toHaveBeenCalled();
+   expect(apiService.createExternalContact).not.toHaveBeenCalled();
+  });
+
   it('keeps focus in the compact form, hides unavailable optional links and allows cancelling the lookup', async () => {
    const p = createProps(); const check = deferred<boolean>();
    p.onBeforeCreate.mockReturnValueOnce(check.promise);
@@ -250,6 +292,33 @@ describe('Contact editor operation owner', () => {
    await waitFor(() => expect(p.onSaved).toHaveBeenCalledTimes(1));
    expect(check).not.toHaveBeenCalled(); expect(apiService.createExternalContact).not.toHaveBeenCalled();
   });
+ });
+ it.each(['create-external', 'edit-external', 'edit-client'] as const)('keeps the full %s draft when Escape closes the organization menu', async mode => {
+  const p = props();
+  const item = mode === 'create-external' ? null : {
+   ...p.contact, sourceType: mode === 'edit-client' ? 'client' as const : 'external' as const,
+  };
+  const parentEscape = vi.fn();
+  render(
+   <div onKeyDown={event => { if (event.key === 'Escape') parentEscape(); }}>
+    <ContactEditorModal {...p} mode={mode} contact={item} />
+   </div>,
+  );
+  fireEvent.change(screen.getByLabelText('ФИО'), { target: { value: 'Черновик контакта' } });
+  const trigger = screen.getByRole('combobox', { name: /^Организация\./ });
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const option = screen.getByRole('option', { name: 'Без привязки' });
+  option.focus();
+  fireEvent.keyDown(option, { key: 'Escape' });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(p.onClose).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('ФИО')).toHaveProperty('value', 'Черновик контакта');
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+  fireEvent.keyDown(trigger, { key: 'Escape' });
+  expect(p.onClose).toHaveBeenCalledTimes(1);
+  expect(parentEscape).not.toHaveBeenCalled();
+  expect(p.onSaved).not.toHaveBeenCalled();
  });
  it('puts an existing primary number and email first even when they were stored second', () => {
   const p = props();

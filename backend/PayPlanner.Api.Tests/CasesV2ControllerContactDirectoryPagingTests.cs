@@ -65,6 +65,51 @@ public partial class CasesV2ControllerTests
     }
 
     [Fact]
+    public async Task ContactDirectoryPaging_SqliteFindsCreatedCyrillicContactByReturnedNameWithinScope()
+    {
+        var recorder = new RecordingCommandInterceptor();
+        await using var db = await PassportBoundaryContextAsync(recorder);
+        var (actor, _, _, _) = await SeedClientContactBoundaryAsync(db);
+        var other = await CreateUserAsync(db, "cyrillic-owner@example.local", "Другой владелец");
+        var permission = await db.RolePermissions.SingleAsync(x => x.RoleId == actor.RoleId && x.Section == RolePermissionCatalog.Clients);
+        permission.CanCreate = true;
+        permission.ViewScope = DataVisibilityScope.Own;
+        const string fullName = "Ёлкин Пётр Ильич";
+        var namesake = new ExternalContact { FullName = fullName, ResponsibleUserId = actor.Id };
+        db.AddRange(
+            new ExternalContact { FullName = fullName, ResponsibleUserId = other.Id },
+            new ExternalContact { FullName = fullName, ResponsibleUserId = actor.Id, IsActive = false },
+            namesake);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        using var server = ClientContactServer(db);
+        using var http = server.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Confirmation-User", actor.Id.ToString());
+        using var response = await http.PostAsJsonAsync("/api/contacts/external", new { fullName });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<ContactDirectoryItemDto>();
+        Assert.NotNull(created);
+        Assert.Equal("external", created.SourceType);
+        Assert.Equal(fullName, created.FullName);
+        Assert.NotEqual(namesake.Id, created.SourceId);
+
+        var url = "/api/contacts?scope=external&search=" + Uri.EscapeDataString(created.FullName);
+        var first = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>(url + "&page=1&pageSize=1");
+        Assert.Equal(namesake.Id, Assert.Single(first!).SourceId);
+        recorder.Commands.Clear();
+        var second = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>(url + "&page=2&pageSize=1");
+        Assert.Equal(created.SourceId, Assert.Single(second!).SourceId);
+        var sql = Assert.Single(recorder.Commands, command => command.Contains("FROM \"ExternalContacts\"", StringComparison.Ordinal));
+        Assert.Contains("LIMIT", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("OFFSET", sql, StringComparison.OrdinalIgnoreCase);
+
+        var matches = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>(
+            "/api/contacts?scope=external&search=" + Uri.EscapeDataString("ёЛКин пЁТр") + "&page=1&pageSize=50");
+        Assert.Equal(new[] { namesake.Id, created.SourceId }, matches!.Select(x => x.SourceId));
+    }
+
+    [Fact]
     public async Task ContactDirectoryPaging_PostgreSqlSearchesCyrillicAcrossPagesWithEqualNames()
     {
         await using var database = await modelTemplate.CreateDatabaseAsync();
