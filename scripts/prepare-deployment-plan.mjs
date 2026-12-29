@@ -117,7 +117,7 @@ const andreyInstalledBaselines = new Map([
   [release1007InstalledRevision, { file: 'deployment-baseline-1.14.1007-installed.json', sha256: '1d44bd7f2531bba6a0cd8e7e2a615a1fdca48a747e311062b4e357d914b6782b' }],
   [release1008InstalledRevision, { file: 'deployment-baseline-1.14.1008-installed.json', sha256: 'd01440a53fbac12dabbdbdb994a2a33d56b4f1b2372a4ac57be7e6edd093ee73' }],
   [release1009InstalledRevision, { file: 'deployment-baseline-1.14.1009-installed.json', sha256: 'd84c52e871faf7b3a3b71b283a07d4f9b44debe0a8058b7990fbe8a504920167' }],
-  [release1010InstalledRevision, { file: 'deployment-baseline-1.14.1010-installed.json', sha256: '6794728219a5734f70bff134fcb82b4518ab6c64e1cb8c4b9e9153c7cb016d37' }],
+  [release1010InstalledRevision, { file: 'deployment-baseline-1.14.1010-installed.json', sha256: 'eb174ff1a7a7deda173e074f4ca904c91af2109703d1eec0ee6d78cd44004d9f' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
