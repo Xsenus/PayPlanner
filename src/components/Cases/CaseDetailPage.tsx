@@ -17,6 +17,8 @@ import { TablePagination } from '../ui/TablePagination';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { useCaseTaskPage, CASE_TASK_PAGE_SIZES, type CaseTaskFilter } from '../../hooks/useCaseTaskPage';
 import { CaseTaskActions } from './CaseTaskActions';
+import { CasePaymentSummary } from './CasePaymentSummary';
+import { getPaymentCalendarState, type PaymentCalendarState } from './casePaymentCalendar';
 import { CaseTaskRowMenu } from './CaseTaskRowMenu';
 import { taskStatusClass } from '../../utils/taskStatusClass';
 import { TASK_TYPE_OPTIONS } from '../Tasks/taskTypeOptions';
@@ -799,8 +801,6 @@ function isCaseFinanceDetail(detail: ClientCaseFinanceDetail, caseId: number) {
     && isCurrentFinanceCalendar(detail);
 }
 
-type PaymentCalendarState = 'paid' | 'planned' | 'overdue' | 'cancelled' | 'reversed';
-
 const PAYMENT_CALENDAR_LABELS: Record<PaymentCalendarState, string> = {
   paid: 'Оплачено',
   planned: 'Ожидает',
@@ -816,26 +816,6 @@ const PAYMENT_CALENDAR_CLASSES: Record<PaymentCalendarState, string> = {
   cancelled: 'bg-slate-100 text-slate-600 border-slate-200',
   reversed: 'bg-slate-100 text-slate-600 border-slate-200',
 };
-
-function getPaymentCalendarState(payment: CaseFinancePayment): PaymentCalendarState {
-  if (payment.status === 'ClosedByTermination') {
-    return 'reversed';
-  }
-  const status = String(payment.status ?? '').toLowerCase();
-  if (status.includes('cancel') || status.includes('отмен')) {
-    return 'cancelled';
-  }
-
-  if (status.includes('complete') || status.includes('paid') || status.includes('оплачен') || payment.outstandingAmount <= 0) {
-    return 'paid';
-  }
-
-  if (status.includes('overdue') || status.includes('проср')) {
-    return 'overdue';
-  }
-
-  return 'planned';
-}
 
 function isCurrentFinanceCalendar({ payments, calendar }: ClientCaseFinanceDetail) {
   if (calendar == null) return true;
@@ -7734,11 +7714,11 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
               className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-200 px-3 text-sm" />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период с
-            <SystemDateInput type="date" aria-label={`Период с, ${toRuDate(filters.from) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.from} className="mt-1 w-full"
+            <SystemDateInput type="date" aria-label={`Период с, ${toRuDate(filters.from) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.from} className="mt-1 w-full" displayClassName="text-slate-700"
               onChange={event => changeFilters({ ...filters, from: event.target.value })} />
           </label>
           <label className="min-w-0 text-xs font-medium text-slate-600">Период по
-            <SystemDateInput type="date" aria-label={`Период по, ${toRuDate(filters.to) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.to} className="mt-1 w-full"
+            <SystemDateInput type="date" aria-label={`Период по, ${toRuDate(filters.to) || 'Любая дата'}`} emptyLabel="Любая дата" value={filters.to} className="mt-1 w-full" displayClassName="text-slate-700"
               onChange={event => changeFilters({ ...filters, to: event.target.value })} />
           </label>
         </div>
@@ -7866,6 +7846,7 @@ function FinanceResults({ detail, selection, filters, order, sortedPayments }: {
       </div>
 
       <div className="grid gap-3 xl:grid-cols-2">
+        <CasePaymentSummary payments={payments} restricted={restricted} />
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
           {payments.length === 0 ? <FinanceEmpty label={active && detail.payments.length ? 'Нет платежей по выбранным условиям.' : restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
@@ -7919,7 +7900,7 @@ function FinanceResults({ detail, selection, filters, order, sortedPayments }: {
                     <span>План: {formatMoney(group.total)}</span>
                     <span>Оплачено: {formatMoney(group.paid)}</span>
                     <span>Остаток: {formatMoney(group.outstanding)}</span>
-                    {group.overdueCount > 0 ? <span className="font-semibold text-rose-600">Просрочено: {group.overdueCount}</span> : null}
+                    {group.overdueCount > 0 ? <span className="font-semibold text-rose-700">Просрочено: {group.overdueCount}</span> : null}
                   </div>
                 </div>
                 {group.items.map((payment) => {
@@ -7967,7 +7948,7 @@ function FinanceMiniStat({ label, value, tone = 'slate' }: { label: string; valu
 
   return (
     <div className={`rounded-lg px-3 py-2 ${toneClass}`}>
-      <div className="text-xs font-semibold uppercase tracking-[0.12em] opacity-70">{label}</div>
+      <div className="text-xs font-semibold uppercase tracking-[0.12em]">{label}</div>
       <div className="mt-1 font-semibold">{value}</div>
     </div>
   );
