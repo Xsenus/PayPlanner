@@ -293,6 +293,33 @@ describe('Contact editor operation owner', () => {
    expect(check).not.toHaveBeenCalled(); expect(apiService.createExternalContact).not.toHaveBeenCalled();
   });
  });
+ it.each(['create-external', 'edit-external', 'edit-client'] as const)('keeps the full %s draft when Escape closes the organization menu', async mode => {
+  const p = props();
+  const item = mode === 'create-external' ? null : {
+   ...p.contact, sourceType: mode === 'edit-client' ? 'client' as const : 'external' as const,
+  };
+  const parentEscape = vi.fn();
+  render(
+   <div onKeyDown={event => { if (event.key === 'Escape') parentEscape(); }}>
+    <ContactEditorModal {...p} mode={mode} contact={item} />
+   </div>,
+  );
+  fireEvent.change(screen.getByLabelText('ФИО'), { target: { value: 'Черновик контакта' } });
+  const trigger = screen.getByRole('combobox', { name: /^Организация\./ });
+  fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+  const option = screen.getByRole('option', { name: 'Без привязки' });
+  option.focus();
+  fireEvent.keyDown(option, { key: 'Escape' });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(p.onClose).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('ФИО')).toHaveProperty('value', 'Черновик контакта');
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+  fireEvent.keyDown(trigger, { key: 'Escape' });
+  expect(p.onClose).toHaveBeenCalledTimes(1);
+  expect(parentEscape).not.toHaveBeenCalled();
+  expect(p.onSaved).not.toHaveBeenCalled();
+ });
  it('puts an existing primary number and email first even when they were stored second', () => {
   const p = props();
   const item = { ...contact(1), phone: '222', phones: ['111', '222'],

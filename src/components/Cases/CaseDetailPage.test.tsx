@@ -10718,6 +10718,45 @@ describe('CaseDetailPage', () => {
       expectDraft();
     });
 
+    it('distinguishes contacts with the same name after loading another page without picking one automatically', async () => {
+      await open();
+      const page = [contact, ...Array.from({ length: 49 }, (_, i) => ({ ...directoryContact(200 + i), fullName: 'Я ' + i }))];
+      vi.mocked(apiService.getContacts).mockImplementation(async options => options?.page === 2
+        ? [{ ...contact, sourceId: 77 }]
+        : page);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      fireEvent.click(await screen.findByRole('button', { name: 'Ещё записи справочника участников' }));
+      const results = within(await screen.findByRole('list', { name: 'Результаты поиска участников' }));
+      const second = await results.findByRole('button', { name: search + ' · #77' });
+      expect(results.getByRole('button', { name: search + ' · #76' })).toBeTruthy();
+      const options = Array.from((picker() as HTMLSelectElement).options, item => [item.value, item.text]);
+      expect(options).toContainEqual(['76', search + ' · #76']);
+      expect(options).toContainEqual(['77', search + ' · #77']);
+      expect(picker()).toHaveProperty('value', '');
+      second.focus();
+      await setupDocumentUser().keyboard('{Enter}');
+      expect(picker()).toHaveProperty('value', '77');
+      expectDraft();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+    });
+
+    it('keeps hidden contact details out of both the choices and the matching cards', async () => {
+      vi.mocked(apiService.getCaseV2).mockResolvedValue(createCase({ canRevealSensitiveData: false }));
+      await open();
+      vi.mocked(apiService.getContacts).mockResolvedValue([
+        { ...contact, email: 'private-a@example.invalid' },
+        { ...contact, sourceId: 77, email: 'private-b@example.invalid' },
+      ]);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      const results = within(await screen.findByRole('list', { name: 'Результаты поиска участников' }));
+      expect(picker().textContent).not.toContain('@example.invalid');
+      expect(results.queryByText(/@example.invalid/)).toBeNull();
+      expect(results.getByRole('button', { name: search + ' · #77' })).toBeTruthy();
+      expect(picker()).toHaveProperty('value', '');
+    });
+
     it('offers visible search matches and requires an explicit choice for a single hit', async () => {
       await open();
       vi.mocked(apiService.getContacts).mockResolvedValue([contact]);

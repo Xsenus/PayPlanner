@@ -423,7 +423,7 @@ function ContactEditorScreen({
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 px-4 py-8">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => {
-        if (participantCreate && event.key === 'Escape') {
+        if (event.key === 'Escape') {
           event.stopPropagation();
           // SystemSelect already handled Escape when closing its menu, including the portal.
           if (event.defaultPrevented) return;
