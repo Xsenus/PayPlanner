@@ -97,6 +97,7 @@ export interface TaskBillingInvoiceOption {
 }
 
 export interface TaskJournalItem {
+  calendarConflict?: boolean;
   completionApprovalRequired?: boolean | null;
   id: number;
   clientId?: number | null;
@@ -190,6 +191,7 @@ export type TaskJournalDeadlineChangeRequestStatus = 'pending' | 'approved' | 'r
 export interface TaskJournalDeadlineChangeRequest {
   id: number;
   requiresIndependentReviewer?: boolean;
+  deadlineRestrictionAppliesToRequester?: boolean | null;
   actualDueAt?: string | null;
   canSupersedeAppliedRequest?: boolean;
   taskJournalItemId: number;
@@ -308,10 +310,16 @@ export interface TaskBillingContext {
 }
 
 export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
-  'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName'
+  'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName' | 'calendarConflict'
   | 'recurrenceNextAt' | 'recurrencePreviousTaskId' | 'recurrenceSequence'> & {
   changeComment?: string | null;
   cancellationReason?: string;
+  calendarChange?: {
+    operation?: 'move' | 'resize';
+    conflictPolicy: 'warn' | 'block';
+    calendarView: boolean;
+    expectedUpdatedAt: string | null;
+  };
   expectedDueAt?: string;
   isInternal?: boolean;
   authorUserId?: number | null;

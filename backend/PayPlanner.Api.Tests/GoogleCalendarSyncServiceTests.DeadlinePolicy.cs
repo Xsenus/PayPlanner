@@ -7,26 +7,35 @@ namespace PayPlanner.Api.Tests;
 public partial class GoogleCalendarSyncServiceTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task DirectDeadlinePolicy_GoogleHoldsEventWithoutVerifiedEditorAndRetriesWithoutDuplicates(bool failFirstSave, bool selectedAdmin)
+    [InlineData(false, false, null, false)]
+    [InlineData(true, false, null, false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, true, false, true)]
+    public async Task DirectDeadlinePolicy_GoogleHoldsEventWithoutVerifiedEditorAndRetriesWithoutDuplicates(
+        bool failFirstSave, bool selectedAdmin, bool? restrictedActor, bool delegatedCalendar)
     {
         await using var db = await CreateContextAsync();
         var user = await CreateUserAsync(db, "google-deadline-actor@example.test", "admin");
         var reviewer = await CreateUserAsync(db, "google-deadline-reviewer@example.test", "admin");
         await EnableGoogleSettingsAsync(db);
-        var connection = await CreateConnectionAsync(db, user.Id);
-        var calendar = await CreateCalendarAsync(db, connection.Id, "calendar-google-deadline", "PayPlanner задачи");
+        var connection = await CreateConnectionAsync(db, user.Id, delegatedCalendar ? "adminByAssignee" : "personal");
+        var calendar = await CreateCalendarAsync(db, connection.Id, "calendar-google-deadline", "PayPlanner задачи",
+            delegatedCalendar ? reviewer.Id : null);
         var original = DateTime.UtcNow.Date.AddDays(2).AddHours(8);
         var proposed = original.AddHours(4);
-        var task = await CreateTaskAsync(db, user.Id, "Срок в календаре", dueAt: original);
+        var task = await CreateTaskAsync(db, delegatedCalendar ? reviewer.Id : user.Id, "Срок в календаре", dueAt: original);
         task.AuthorUserId = user.Id;
         db.SystemSettings.AddRange(
             new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
             new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() },
             new SystemSetting { Key = "tasks.completionApprovalMode", Value = "selected" },
             new SystemSetting { Key = "tasks.completionApprovalRequiredUserIds", Value = $"[{user.Id}]" });
+        if (restrictedActor.HasValue)
+            db.SystemSettings.AddRange(
+                new SystemSetting { Key = "tasks.deadlineChangeRestrictionMode", Value = "selected" },
+                new SystemSetting { Key = "tasks.deadlineChangeRestrictedUserIds", Value = $"[{(restrictedActor.Value ? user.Id : reviewer.Id)}]" });
         if (selectedAdmin)
             db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{user.RoleId}]" });
         db.GoogleCalendarTaskLinks.Add(new GoogleCalendarTaskLink
@@ -73,6 +82,15 @@ public partial class GoogleCalendarSyncServiceTests
         }
 
         await Sync();
+        if (restrictedActor == false)
+        {
+            Assert.Empty(await db.TaskJournalDeadlineChangeRequests.AsNoTracking().ToListAsync());
+            Assert.Equal(delegatedCalendar ? original : proposed, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).DueAt);
+            if (delegatedCalendar)
+                Assert.True(await db.GoogleCalendarSyncLogs.AnyAsync(log =>
+                    log.Operation == "deadline-request" && log.Status == "skip" && log.TaskJournalItemId == task.Id));
+            return;
+        }
         await Sync();
         var pending = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
         Assert.Equal(user.Id, pending.RequestedByUserId);

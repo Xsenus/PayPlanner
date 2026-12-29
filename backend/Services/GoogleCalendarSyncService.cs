@@ -1200,7 +1200,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                         || !await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(actor.Visibility, _db)
                             .AnyAsync(item => item.Id == task.Id, cancellationToken)) return false;
 
-                    var calendarOwner = await _db.GoogleCalendarSyncCalendars.AsNoTracking().Where(item => item.Id == calendar.Id)
+                    // Check the actual linked calendar before applying any exemption for the connection owner.
+                    var calendarOwner = await _db.GoogleCalendarSyncCalendars.AsNoTracking()
+                        .Where(item => item.Id == calendar.Id && item.ConnectionId == connection.Id && item.Id == link.CalendarSyncCalendarId)
                         .Select(item => new { item.OwnerUserId }).SingleOrDefaultAsync(cancellationToken);
                     if (calendarOwner is null) return false;
                     var isExecutor = TaskDeadlinePolicy.IsExecutor(freshTask, connection.UserId);
