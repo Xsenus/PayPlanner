@@ -1,59 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiService } from '../services/api';
 import type { ClientRole, SummaryStats, PeriodKey, SummaryStatus } from '../types';
 
 export function useSummaryStats(params: {
   clientId?: number;
   caseId?: number;
+  contractId?: number;
+  invoiceId?: number;
+  actId?: number;
+  filterScope?: 'calendar' | 'payments';
   from?: string;
   to?: string;
   period?: PeriodKey;
   type?: 'Income' | 'Expense';
   status?: SummaryStatus;
+  partialOnly?: boolean;
   clientRole?: ClientRole;
   q?: string;
   reloadToken?: number;
 }) {
-  const { clientId, caseId, from, to, period, type, status, clientRole, q, reloadToken } = params;
+  const {
+    clientId, caseId, contractId, invoiceId, actId, filterScope,
+    from, to, period, type, status, partialOnly, clientRole, q, reloadToken,
+  } = params;
 
-  const [data, setData] = useState<SummaryStats | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const query = useMemo(() => ({
+    clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, partialOnly, clientRole, q,
+    r: typeof reloadToken === 'number' ? reloadToken : undefined,
+  }), [clientId, caseId, contractId, invoiceId, actId, filterScope, from, to, period, type, status, partialOnly, clientRole, q, reloadToken]);
+  const [result, setResult] = useState<{
+    query: typeof query;
+    data: SummaryStats | null;
+    error: string | null;
+  } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const fetch = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
-    setError(null);
+    setResult(null);
     try {
-      const res = await apiService.getSummaryStats({
-        clientId,
-        caseId,
-        from,
-        to,
-        period,
-        type,
-        status,
-        clientRole,
-        q,
-        r: typeof reloadToken === 'number' ? reloadToken : undefined, // ← cache-buster
-      }, { signal: controller.signal });
+      const res = await apiService.getSummaryStats(query, { signal: controller.signal });
       if (controller.signal.aborted) return;
-      setData(res);
+      setResult({ query, data: res ?? null, error: null });
     } catch (e: unknown) {
       if (controller.signal.aborted) return;
-      setError(e instanceof Error ? e.message : 'Failed to fetch summary');
+      setResult({ query, data: null, error: e instanceof Error ? e.message : 'Failed to fetch summary' });
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
     }
-  }, [clientId, caseId, from, to, period, type, status, clientRole, q, reloadToken]);
+  }, [query]);
 
   useEffect(() => {
     void fetch();
@@ -62,5 +61,7 @@ export function useSummaryStats(params: {
     };
   }, [fetch]);
 
-  return { data, loading, error, refresh: fetch };
+  // Hide the previous selection on the first render, before the new effect runs.
+  const current = result?.query === query ? result : null;
+  return { data: current?.data ?? null, loading: !current, error: current?.error ?? null, refresh: fetch };
 }

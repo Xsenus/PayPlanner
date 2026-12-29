@@ -13,65 +13,49 @@ type UsePaymentsOptions = {
   sortDir?: 'asc' | 'desc';
 };
 
-type Mode = 'initial' | 'background';
+const emptyPayments: Payment[] = [];
 
-function signature(arr: Payment[]): string {
-  if (!arr?.length) return 'empty';
-  return arr
-    .map((p) =>
-      `${p.id}:${p.amount}:${p.paidAmount}:${p.outstandingAmount}:${p.status}:${p.type}:${p.date}:${p.plannedDate}:${p.invoiceId ?? 'none'}:${p.account ?? ''}:${p.accountDate ?? ''}:${p.documentKind ?? ''}`,
-    )
-    .sort()
-    .join('|');
+// Keep the previous list on an unchanged poll. Search fields can change without
+// changing the amount, status or payment timestamp (e.g. a renamed client).
+function sameCalendarRows(previous: Payment[], next: Payment[]) {
+  return previous.length === next.length && previous.every((p, i) => {
+    const row = next[i];
+    return p.id === row.id && p.amount === row.amount && p.paidAmount === row.paidAmount
+      && p.outstandingAmount === row.outstandingAmount && p.status === row.status && p.type === row.type
+      && p.date === row.date && p.plannedDate === row.plannedDate && p.invoiceId === row.invoiceId
+      && p.account === row.account && p.accountDate === row.accountDate && p.documentKind === row.documentKind
+      && p.description === row.description && p.notes === row.notes && p.client?.name === row.client?.name
+      && p.dealType?.name === row.dealType?.name && p.incomeType?.name === row.incomeType?.name
+      && p.paymentSource?.name === row.paymentSource?.name && p.updatedAt === row.updatedAt;
+  });
 }
 
 export function usePayments(from?: string, to?: string, opts?: UsePaymentsOptions) {
-  const [payments, setPayments] = useState<Payment[]>([]);
-  const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState<{ key: string; rows: Payment[] } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  const [pending, setPending] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const timerRef = useRef<number | null>(null);
-  const inflightRef = useRef(false);
-  const hasLoadedRef = useRef(false);
-  const sigRef = useRef<string>('init');
-  const requestIdRef = useRef(0);
+  const activeKey = useRef<string | null>(null);
+  const enabled = opts?.enabled !== false;
 
   const paramsKey = JSON.stringify({
-    enabled: opts?.enabled ?? true,
+    enabled,
     from: from ?? '',
     to: to ?? '',
     clientId: opts?.clientId ?? null,
     caseId: opts?.caseId ?? null,
-    excludeInstallmentParents: opts?.excludeInstallmentParents ?? false,
+    excludeInstallmentParents: opts?.excludeInstallmentParents ?? null,
     sortBy: opts?.sortBy ?? 'date',
     sortDir: opts?.sortDir ?? 'asc',
   });
 
-  const fetchOnce = useCallback(
-    async (mode?: Mode) => {
-      if (inflightRef.current) {
-        if (abortRef.current?.signal.aborted) {
-          inflightRef.current = false;
-        } else {
-          return;
-        }
-      }
-
-      const effectiveMode: Mode = mode ?? (hasLoadedRef.current ? 'background' : 'initial');
-      const previousController = abortRef.current;
+  const refresh = useCallback(
+    async () => {
+      if (activeKey.current !== paramsKey || abortRef.current) return;
       const ac = new AbortController();
       abortRef.current = ac;
-      previousController?.abort();
-
-      inflightRef.current = true;
-      const requestId = requestIdRef.current + 1;
-      requestIdRef.current = requestId;
-
-      setError(null);
-      if (effectiveMode === 'initial') setLoadingInitial(true);
-      else setRefreshing(true);
+      setPending(true);
 
       try {
         const res = await apiService.getPayments(
@@ -87,75 +71,51 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
           { signal: ac.signal },
         );
 
-        if (!ac.signal.aborted) {
-          const next = res ?? [];
-          const nextSig = signature(next);
-          if (sigRef.current !== nextSig) {
-            sigRef.current = nextSig;
-            setPayments(next);
-          }
-          hasLoadedRef.current = true;
-        }
+        if (ac.signal.aborted) return;
+        if (!Array.isArray(res)) throw new Error('Не удалось загрузить платежи.');
+        setFailure(null);
+        setPage(previous => previous?.key === paramsKey && sameCalendarRows(previous.rows, res)
+          ? previous
+          : { key: paramsKey, rows: res });
       } catch (e: unknown) {
         if (!ac.signal.aborted) {
-          setError(e instanceof Error ? e.message : 'Failed to fetch payments');
+          setFailure({ key: paramsKey, message: e instanceof Error && e.message ? e.message : 'Не удалось загрузить платежи.' });
         }
       } finally {
-        if (!ac.signal.aborted) {
-          if (effectiveMode === 'initial') setLoadingInitial(false);
-          else setRefreshing(false);
-        }
-
-        if (requestIdRef.current === requestId && abortRef.current === ac) {
-          inflightRef.current = false;
+        if (abortRef.current === ac) {
+          abortRef.current = null;
+          setPending(false);
         }
       }
     },
-    [from, to, opts?.clientId, opts?.caseId, opts?.excludeInstallmentParents, opts?.sortBy, opts?.sortDir],
+    [paramsKey, from, to, opts?.clientId, opts?.caseId, opts?.excludeInstallmentParents, opts?.sortBy, opts?.sortDir],
   );
 
   useEffect(() => {
-    hasLoadedRef.current = false;
-    sigRef.current = 'init';
-
-    abortRef.current?.abort();
-    if (opts?.enabled === false) {
-      setPayments([]);
-      setError(null);
-      setLoadingInitial(false);
-      setRefreshing(false);
+    // An A → B → A switch must wait for fresh data even when B never settled.
+    setPage(null);
+    setFailure(null);
+    if (!enabled) {
+      setPending(false);
       return;
     }
 
-    void fetchOnce('initial');
+    activeKey.current = paramsKey;
+    void refresh();
 
     return () => {
+      activeKey.current = null;
       abortRef.current?.abort();
+      abortRef.current = null;
     };
-  }, [fetchOnce, opts?.enabled, paramsKey]);
+  }, [enabled, paramsKey, refresh]);
 
   useEffect(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-    const iv = opts?.enabled === false ? 0 : opts?.pollInterval ?? 0;
-    if (iv > 0) {
-      timerRef.current = window.setInterval(() => {
-        void fetchOnce('background');
-      }, iv);
-    }
-    return () => {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-  }, [fetchOnce, opts?.enabled, opts?.pollInterval, paramsKey]);
-
-  const refresh = useCallback(async () => {
-    await fetchOnce('background');
-  }, [fetchOnce]);
+    const interval = opts?.pollInterval ?? 0;
+    if (!enabled || interval <= 0) return;
+    const timer = window.setInterval(() => void refresh(), interval);
+    return () => window.clearInterval(timer);
+  }, [enabled, opts?.pollInterval, refresh]);
 
   const createPayment = useCallback(async (p: PaymentPayload, context?: PaymentCreateContext) => apiService.createPayment(p, context), []);
   const updatePayment = useCallback(
@@ -164,7 +124,13 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
   );
   const deletePayment = useCallback(async (id: number) => apiService.deletePayment(id), []);
 
-  const loading = loadingInitial && payments.length === 0;
+  // A successful empty page stays visible on polls. An unanswered query has no page yet.
+  const current = enabled && page?.key === paramsKey ? page : null;
+  const payments = current?.rows ?? emptyPayments;
+  // Retry an initial failure as loading, but keep the warning beside stale results.
+  const error = enabled && (!pending || current !== null) && failure?.key === paramsKey ? failure.message : null;
+  const loading = enabled && !current && error === null;
+  const refreshing = pending && current !== null;
 
   return {
     payments,

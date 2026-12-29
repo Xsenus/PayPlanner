@@ -7206,6 +7206,7 @@ export class ApiService {
       categoryTokens?: string;
       type?: PaymentKind;
       status?: PaymentStatus;
+      partialOnly?: boolean;
       advanceReviewStatus?: PaymentAdvanceReviewStatus;
       minAmount?: number;
       maxAmount?: number;
@@ -10159,6 +10160,10 @@ export class ApiService {
    * Параметр r — cache-buster (передаём reloadToken).
    */
   async getSummaryStats(params?: {
+    contractId?: number;
+    invoiceId?: number;
+    actId?: number;
+    filterScope?: 'calendar' | 'payments';
     clientId?: number;
     caseId?: number;
     from?: string;
@@ -10166,6 +10171,7 @@ export class ApiService {
     period?: PeriodKey;
     type?: 'Income' | 'Expense';
     status?: SummaryStatus;
+    partialOnly?: boolean;
     clientRole?: ClientRole;
     q?: string;
     r?: number;
@@ -10733,6 +10739,10 @@ export class ApiService {
   async getClientSummaryStats(
     clientId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;
@@ -10750,6 +10760,10 @@ export class ApiService {
   async getCaseSummaryStats(
     caseId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;

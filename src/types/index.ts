@@ -5262,7 +5262,7 @@ export interface InstallmentPlanInput {
   items: InstallmentPlanItemInput[];
 }
 
-export type SummaryStatus = 'Pending' | 'Completed' | 'Overdue';
+export type SummaryStatus = 'Pending' | 'Completed' | 'Overdue' | 'Processing';
 
 export type PeriodKey =
   | 'today'
@@ -5281,6 +5281,7 @@ export type PeriodKey =
   | 'ytd';
 
 export type SummaryBucket = {
+  hasInvoicePaymentMismatch?: boolean;
   totalAmount: number;
   totalCount: number;
   collectedAmount: number;
