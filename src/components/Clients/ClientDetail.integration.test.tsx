@@ -113,6 +113,7 @@ const {
     refresh: vi.fn(),
   },
   emptyPaymentsResult: {
+    hasCurrentTotal: true,
     payments: [] as unknown[],
     total: 0,
     loading: false,
@@ -3850,7 +3851,8 @@ describe('ClientDetail integration', () => {
 
     render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="payments" />);
 
-    await user.selectOptions(await screen.findByLabelText('Вид платежей клиента'), 'expenseClient');
+    await user.selectOptions(await screen.findByLabelText('Тип платежей клиента'), 'Income');
+    await user.selectOptions(screen.getByLabelText('Вид платежей клиента'), 'expenseClient');
 
     await waitFor(() => {
       const lastQuery = usePaymentsPagedMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
@@ -3867,9 +3869,15 @@ describe('ClientDetail integration', () => {
         expect.objectContaining({
           clientId: 1,
           clientRole: 'expenseClient',
+          type: 'Expense',
+          filterScope: 'payments',
         }),
       );
+      expect(screen.getByLabelText('Тип платежей клиента')).toHaveProperty('value', 'Expense');
     });
+    await user.selectOptions(screen.getByLabelText('Вид платежей клиента'), 'default');
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].type).toBe('Income');
+    expect(twoTypeStatsMock.mock.lastCall?.[0].type).toBe('Income');
   });
 
   it('defaults supplier cards to supplier payments and supplier invoices', async () => {
@@ -3903,6 +3911,8 @@ describe('ClientDetail integration', () => {
         expect.objectContaining({
           clientId: 1,
           clientRole: 'counterparty',
+          type: 'Expense',
+          filterScope: 'payments',
         }),
       );
     });
@@ -4159,7 +4169,36 @@ describe('ClientDetail integration', () => {
     });
   });
 
-  it('passes related document filters from the payment tab to the payments hook', async () => {
+  it('shows the paid and outstanding portions of a pending client payment', async () => {
+    const item = { ...clientPaymentRecord(), amount: 100, paidAmount: 40, outstandingAmount: 60, hasPartialPayment: true };
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments: [item], total: 1 });
+    render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="payments" />);
+    const row = (await screen.findByText(item.description)).closest('tr')!;
+    expect(within(row).getByText('Частично оплачено')).toBeTruthy();
+    expect(row.textContent?.replace(/\s/g, '')).toMatch(/100.*Осталосьоплатить:60.*Оплачено40/);
+  });
+
+  it('returns to the last available page after another user removes a payment', async () => {
+    const props = { clientId: 1, onBack: vi.fn(), initialSection: 'payments' as const };
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, payments: [clientPaymentRecord()], total: 21 });
+    const view = render(<ClientDetail {...props} />);
+    await screen.findByText('Платёж клиента 502');
+    const paging = tablePaginationPropsSpy.mock.calls.at(-1)?.[0] as Parameters<typeof import('../ui/TablePagination').TablePagination>[0];
+    act(() => paging.onPageChange(2));
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Задачи' }));
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, hasCurrentTotal: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Платежи' }));
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, loading: true });
+    view.rerender(<ClientDetail {...props} />);
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, total: paging.pageSize });
+    view.rerender(<ClientDetail {...props} />);
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(1);
+  });
+
+  it('shares document, type and partial payment filters between the client payment list and statistics', async () => {
     const user = userEvent.setup();
     mockRelatedDocumentLookups();
 
@@ -4168,17 +4207,24 @@ describe('ClientDetail integration', () => {
     await selectRelatedFilter('Договор', '11', user);
     await selectRelatedFilter('Счет', '22', user);
     await selectRelatedFilter('Акт', '33', user);
+    await user.selectOptions(screen.getByLabelText('Тип платежей клиента'), 'Income');
+    await user.selectOptions(screen.getByLabelText('Статус платежей клиента'), 'processing');
+    await user.type(screen.getByLabelText('Поиск платежей клиента'), '  оплата  ');
 
+    const filters = { clientId: 1, contractId: 11, invoiceId: 22, actId: 33, type: 'Income', search: 'оплата' };
     await waitFor(() => {
-      const lastCall = usePaymentsPagedMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-      expect(lastCall).toEqual(
-        expect.objectContaining({
-          clientId: 1,
-          contractId: 11,
-          invoiceId: 22,
-          actId: 33,
-        }),
-      );
+      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...filters, status: undefined, partialOnly: true });
+      expect(twoTypeStatsMock.mock.lastCall?.[0]).toMatchObject({
+        ...filters, statusFilter: 'Partial', filterScope: 'payments',
+      });
+      expect(screen.getByText('Статус: Частично оплачено')).toBeTruthy();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Сбросить все' }));
+    const cleared = { contractId: undefined, invoiceId: undefined, actId: undefined, type: undefined, search: undefined };
+    await waitFor(() => {
+      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...cleared, status: undefined });
+      expect(twoTypeStatsMock.mock.lastCall?.[0]).toMatchObject({ ...cleared, statusFilter: 'All' });
     });
   });
 

@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, TrendingDown, TrendingUp } from 'lucide-react';
-import type { ClientRole, PeriodKey, Payment } from '../../types';
+import type { ClientRole, PeriodKey, Payment, SummaryStatus } from '../../types';
 import { TypeStatsBlock } from './TypeStatsBlock';
 
-type StatusFilter = 'All' | 'Pending' | 'Completed' | 'Overdue';
+type StatusFilter = 'All' | 'Partial' | SummaryStatus;
 type GroupKind = 'Income' | 'Expense';
 type CollapsedState = Record<GroupKind, boolean>;
 
 type Props = {
   clientId?: number;
   caseId?: number;
+  contractId?: number;
+  invoiceId?: number;
+  actId?: number;
+  type?: GroupKind;
+  filterScope?: 'calendar' | 'payments';
   from?: string;
   to?: string;
   period?: PeriodKey;
@@ -98,27 +103,18 @@ function StatsGroup({
   );
 }
 
-export function TwoTypeStats({
-  clientId,
-  caseId,
-  from,
-  to,
-  period,
-  statusFilter,
-  clientRole,
-  search,
-  reloadToken,
-  rawPayments,
-  className = '',
-  storageKey,
-  onCardSelect,
-}: Props) {
+export function TwoTypeStats({ type, storageKey, ...props }: Props) {
+  // A client view with a fixed type must not inherit hidden calendar sections.
+  return <StatsPanels key={type ?? 'All'} type={type} storageKey={type ? undefined : storageKey} {...props} />;
+}
+
+function StatsPanels({ type, className = '', storageKey, ...filters }: Props) {
   const [tab, setTab] = useState<GroupKind>('Income');
   const [collapsed, setCollapsed] = useState<CollapsedState>(() => loadCollapsedState(storageKey));
 
   useEffect(() => {
-    setCollapsed(loadCollapsedState(storageKey));
-  }, [storageKey]);
+    if (!type) setCollapsed(loadCollapsedState(storageKey));
+  }, [storageKey, type]);
 
   useEffect(() => {
     if (!storageKey) {
@@ -138,6 +134,22 @@ export function TwoTypeStats({
       [kind]: !prev[kind],
     }));
   };
+
+  if (type) {
+    const income = type === 'Income';
+    return (
+      <div className={`w-full ${className}`}>
+        <StatsGroup
+          title={income ? 'Доходы' : 'Расходы'}
+          Icon={income ? TrendingUp : TrendingDown}
+          tone={income ? 'income' : 'expense'}
+          collapsed={collapsed[type]}
+          onToggle={() => toggleGroup(type)}>
+          <TypeStatsBlock kind={type} {...filters} />
+        </StatsGroup>
+      </div>
+    );
+  }
 
   return (
     <div className={`w-full ${className}`}>
@@ -183,20 +195,7 @@ export function TwoTypeStats({
             tone="income"
             collapsed={collapsed.Income}
             onToggle={() => toggleGroup('Income')}>
-            <TypeStatsBlock
-              kind="Income"
-              clientId={clientId}
-              caseId={caseId}
-              from={from}
-              to={to}
-              period={period}
-              statusFilter={statusFilter}
-              clientRole={clientRole}
-              search={search}
-              reloadToken={reloadToken}
-              rawPayments={rawPayments}
-              onCardSelect={onCardSelect}
-            />
+            <TypeStatsBlock kind="Income" {...filters} />
           </StatsGroup>
         ) : (
           <StatsGroup
@@ -205,20 +204,7 @@ export function TwoTypeStats({
             tone="expense"
             collapsed={collapsed.Expense}
             onToggle={() => toggleGroup('Expense')}>
-            <TypeStatsBlock
-              kind="Expense"
-              clientId={clientId}
-              caseId={caseId}
-              from={from}
-              to={to}
-              period={period}
-              statusFilter={statusFilter}
-              clientRole={clientRole}
-              search={search}
-              reloadToken={reloadToken}
-              rawPayments={rawPayments}
-              onCardSelect={onCardSelect}
-            />
+            <TypeStatsBlock kind="Expense" {...filters} />
           </StatsGroup>
         )}
       </div>
@@ -230,20 +216,7 @@ export function TwoTypeStats({
           tone="income"
           collapsed={collapsed.Income}
           onToggle={() => toggleGroup('Income')}>
-          <TypeStatsBlock
-            kind="Income"
-            clientId={clientId}
-            caseId={caseId}
-            from={from}
-            to={to}
-            period={period}
-            statusFilter={statusFilter}
-            clientRole={clientRole}
-            search={search}
-            reloadToken={reloadToken}
-            rawPayments={rawPayments}
-            onCardSelect={onCardSelect}
-          />
+          <TypeStatsBlock kind="Income" {...filters} />
         </StatsGroup>
 
         <StatsGroup
@@ -252,20 +225,7 @@ export function TwoTypeStats({
           tone="expense"
           collapsed={collapsed.Expense}
           onToggle={() => toggleGroup('Expense')}>
-          <TypeStatsBlock
-            kind="Expense"
-            clientId={clientId}
-            caseId={caseId}
-            from={from}
-            to={to}
-            period={period}
-            statusFilter={statusFilter}
-            clientRole={clientRole}
-            search={search}
-            reloadToken={reloadToken}
-            rawPayments={rawPayments}
-            onCardSelect={onCardSelect}
-          />
+          <TypeStatsBlock kind="Expense" {...filters} />
         </StatsGroup>
       </div>
     </div>

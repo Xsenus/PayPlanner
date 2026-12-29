@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { PaymentCard } from './PaymentCard';
 import { useTranslation } from '../../hooks/useTranslation';
 import type { Payment } from '../../types';
-import { CheckCircle, Clock, AlertTriangle } from 'lucide-react';
+import { Ban, CheckCircle, Clock, AlertTriangle } from 'lucide-react';
 import { toDateInputValue } from '../../utils/dateUtils';
 
 interface CalendarGridProps {
@@ -15,11 +15,13 @@ interface CalendarGridProps {
   onOpenUser?: (userId: number) => void;
 }
 
-type NormalizedStatus = 'completed' | 'pending' | 'overdue';
+type NormalizedStatus = 'completed' | 'pending' | 'overdue' | 'processing' | 'cancelled';
 type NormalizedType = 'income' | 'expense';
 
 function normalizeStatus(s?: string): NormalizedStatus {
   const v = (s ?? '').toLowerCase();
+  if (v.includes('process') || v.includes('частично оплач')) return 'processing';
+  if (v.includes('cancel') || v.includes('отмен')) return 'cancelled';
   if (v.includes('complete') || v.includes('выполн')) return 'completed';
   if (v.includes('overdue') || v.includes('проср')) return 'overdue';
   return 'pending';
@@ -28,7 +30,7 @@ function normalizeType(t?: Payment['type']): NormalizedType {
   return t === 'Income' ? 'income' : 'expense';
 }
 
-function styleByTypeAndStatus(p: Payment): {
+function styleByTypeAndStatus(p: Payment, t: ReturnType<typeof useTranslation>['t']): {
   icon: ReactNode;
   wrapperClass: string;
   stripeClass: string;
@@ -42,12 +44,21 @@ function styleByTypeAndStatus(p: Payment): {
       ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
       : 'bg-rose-50 border-rose-200 text-rose-900';
 
+  if (s === 'cancelled') {
+    return {
+      icon: <Ban className="h-4 w-4 text-slate-500" />,
+      wrapperClass: 'bg-slate-50 border-slate-200 text-slate-700',
+      stripeClass: 'bg-slate-400',
+      ariaLabel: t('cancelledStatus') ?? 'Отменено',
+    };
+  }
+
   if (s === 'overdue') {
     return {
       icon: <AlertTriangle className="h-4 w-4 text-purple-700" />,
       wrapperClass: 'bg-purple-50 border-purple-300 ring-1 ring-purple-300 text-purple-900',
       stripeClass: 'bg-purple-600',
-      ariaLabel: 'Просрочено',
+      ariaLabel: t('overdue') ?? 'Просрочено',
     };
   }
 
@@ -56,7 +67,7 @@ function styleByTypeAndStatus(p: Payment): {
       icon: <CheckCircle className="h-4 w-4 text-emerald-600" />,
       wrapperClass: `${base} ring-1 ring-emerald-300`,
       stripeClass: 'bg-emerald-600',
-      ariaLabel: 'Выполнено',
+      ariaLabel: t('statusCompleted') ?? t('completedStatus') ?? 'Выполнено',
     };
   }
 
@@ -64,7 +75,9 @@ function styleByTypeAndStatus(p: Payment): {
     icon: <Clock className="h-4 w-4 text-amber-600" />,
     wrapperClass: `${base} ring-1 ring-amber-200`,
     stripeClass: 'bg-amber-500',
-    ariaLabel: 'Ожидается',
+    ariaLabel: s === 'processing'
+      ? t('processingStatus') ?? 'Частично оплачено'
+      : t('pending') ?? 'Ожидается',
   };
 }
 
@@ -197,35 +210,19 @@ export function CalendarGrid({
 
                       {(() => {
                         const items = paymentsByDate[day] ?? [];
-                        const hasOverdue = items.some(
-                          (p) => normalizeStatus(p.status) === 'overdue',
-                        );
-                        const hasCompleted = items.some(
-                          (p) => normalizeStatus(p.status) === 'completed',
-                        );
-                        const hasPending = items.some(
-                          (p) => normalizeStatus(p.status) === 'pending',
-                        );
+                        const statuses = new Set(items.map((p) => normalizeStatus(p.status)));
+                        const marker = statuses.has('overdue')
+                          ? ['bg-purple-600', 'Есть просроченные']
+                          : statuses.has('processing')
+                          ? ['bg-amber-600', 'Есть частично оплаченные']
+                          : statuses.has('pending')
+                          ? ['bg-amber-600', 'Есть ожидающиеся']
+                          : statuses.has('completed')
+                          ? ['bg-emerald-600', statuses.has('cancelled') ? 'Есть выполненные' : 'Все выполнено']
+                          : undefined;
 
-                        const dotClass = hasOverdue
-                          ? 'bg-purple-600'
-                          : hasPending
-                          ? 'bg-amber-600'
-                          : hasCompleted
-                          ? 'bg-emerald-600'
-                          : '';
-
-                        return dotClass ? (
-                          <span
-                            className={`inline-block h-2 w-2 rounded-full ${dotClass}`}
-                            title={
-                              hasOverdue
-                                ? 'Есть просроченные'
-                                : hasPending
-                                ? 'Есть ожидающиеся'
-                                : 'Все выполнено'
-                            }
-                          />
+                        return marker ? (
+                          <span className={`inline-block h-2 w-2 rounded-full ${marker[0]}`} title={marker[1]} />
                         ) : null;
                       })()}
 
@@ -248,7 +245,7 @@ export function CalendarGrid({
                           const visible = isExpanded ? items : items.slice(0, perCellLimit);
                           return visible.map((payment, idx) => {
                             const isNew = !!newPaymentIds?.has(payment.id);
-                            const meta = styleByTypeAndStatus(payment);
+                            const meta = styleByTypeAndStatus(payment, t);
 
                             return (
                               <motion.div
@@ -272,6 +269,8 @@ export function CalendarGrid({
                                   .filter(Boolean)
                                   .join(' ')}
                                 whileHover={{ scale: 1.01 }}
+                                role="group"
+                                title={meta.ariaLabel}
                                 aria-label={meta.ariaLabel}>
                                 <div
                                   className={[
@@ -283,7 +282,7 @@ export function CalendarGrid({
 
                                 <div
                                   className="absolute right-1.5 top-1.5 pointer-events-none"
-                                  title={meta.ariaLabel}>
+                                  aria-hidden>
                                   {meta.icon}
                                 </div>
 

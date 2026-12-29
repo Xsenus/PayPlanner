@@ -18,6 +18,7 @@ type UsePaymentsPagedParams = {
   categoryTokens?: string[];
   type?: Payment['type'];
   status?: PaymentStatus;
+  partialOnly?: boolean;
   advanceReviewStatus?: PaymentAdvanceReviewStatus;
   minAmount?: number | null;
   maxAmount?: number | null;
@@ -63,6 +64,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
       categoryTokens: params.categoryTokens?.join(',') || undefined,
       type: params.type,
       status: params.status,
+      partialOnly: params.partialOnly,
       advanceReviewStatus: params.advanceReviewStatus,
       minAmount: params.minAmount ?? undefined,
       maxAmount: params.maxAmount ?? undefined,
@@ -92,10 +94,12 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
       params.sortBy,
       params.sortDir,
       params.status,
+      params.partialOnly,
       params.to,
       params.type,
     ],
   );
+  const [totalFor, setTotalFor] = useState<typeof requestParams | null>(null);
   const enabled = params.enabled ?? true;
   const readScope = readOwner?.scope;
   const captureReadOwner = readOwner?.capture;
@@ -104,6 +108,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
   resetReadScope.current = () => {
     abortRef.current?.abort(); abortRef.current = null;
     setPayments([]); setTotal(0); setSummary(EMPTY_SUMMARY); setError(null); setLoadingInitial(enabled); setRefreshing(false);
+    setTotalFor(null);
     setDataScope(readScope);
   };
   useLayoutEffect(() => {
@@ -123,6 +128,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
       if (!enabled) {
         setPayments([]);
         setTotal(0);
+        setTotalFor(null);
         setSummary(EMPTY_SUMMARY);
         setLoadingInitial(false);
         setRefreshing(false);
@@ -149,11 +155,13 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
         if (controller.signal.aborted || !isCurrent()) return;
         setPayments(data.items ?? []);
         setTotal(data.total ?? 0);
+        setTotalFor(Number.isSafeInteger(data.total) && data.total >= 0 ? requestParams : null);
         setSummary(data.summary ?? EMPTY_SUMMARY);
       } catch (err) {
         if (controller.signal.aborted || !isCurrent()) return;
         setPayments([]);
         setTotal(0);
+        setTotalFor(null);
         setSummary(EMPTY_SUMMARY);
         setError(err instanceof Error ? err.message : 'Не удалось загрузить платежи.');
       } finally {
@@ -194,6 +202,7 @@ export function usePaymentsPaged(params: UsePaymentsPagedParams, readOwner?: Doc
   return {
     payments: visible ? payments : [],
     total: visible ? total : 0,
+    hasCurrentTotal: visible && enabled && totalFor === requestParams,
     summary: visible ? summary : EMPTY_SUMMARY,
     loading: visible ? loadingInitial : enabled,
     refreshing: visible && refreshing,
