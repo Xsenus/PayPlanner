@@ -43,7 +43,7 @@ public static class MaxMessageTemplateCatalog
     internal static string CreateNotificationPayload(string notificationType, string? sourceKey = null)
         => PayloadPrefix + notificationType + (sourceKey is { Length: > 64 }
             && (CaseCourtNotificationDeliveryGuard.IsManaged(sourceKey) || CaseCourtLegacyKey.IsCandidate(sourceKey)
-                || notificationType == UserNotificationTypes.TaskCompleted
+                || notificationType is UserNotificationTypes.TaskCompleted or UserNotificationTypes.TaskChanged
                 || notificationType == UserNotificationTypes.TaskDeadlineChangeRequested
                 || notificationType == UserNotificationTypes.TaskReminder && IsSettlementReminderEvent(sourceKey)) ? "\n" + sourceKey : "");
 
@@ -218,8 +218,16 @@ public sealed class MaxOutboxService(
     TimeProvider timeProvider) : IMaxOutboxService
 {
     internal const string ProtectorPurpose = "PayPlanner.Notifications.Max.Outbox.v1";
+    internal const string TaskEndWaitingForQuota = "task-end-waiting-for-quota";
     private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector(ProtectorPurpose);
     private readonly ContractExpirationNotificationPolicy _contractExpiration = new(db, timeProvider);
+
+    internal static async Task<bool> IsTaskClosedAsync(PaymentContext context, int taskId, CancellationToken ct)
+    {
+        var status = await context.TaskJournalItems.AsNoTracking().Where(item => item.Id == taskId)
+            .Select(item => item.Status).SingleOrDefaultAsync(ct);
+        return status is not null && MaxTaskNotificationPresentation.IsClosed(status);
+    }
 
     public async Task<MaxOutboxMessage> QueueAsync(MaxQueueRequest request, CancellationToken ct)
     {
@@ -291,12 +299,14 @@ public sealed class MaxOutboxService(
                         && item.Status != MaxOutboxStatuses.Cancelled)
                     || (item.SentAt >= dayStartUtc && item.SentAt < dayEndUtc)
                     || item.Status == MaxOutboxStatuses.Processing), ct);
+        var deferTaskEnd = false;
         if (sentToday >= runtime.DailyLimitPerRecipient)
         {
             if (scenario != MaxMessengerScenarios.Notifications)
                 throw new InvalidOperationException("Достигнут дневной лимит MAX для получателя.");
             // Уведомление CRM уже сохранено и не будет создано повторно. Сохраняем
             // доставку MAX до следующих суток, а worker проверит свободный лимит.
+            deferTaskEnd = notificationType is UserNotificationTypes.TaskCompleted or UserNotificationTypes.TaskCancelled;
             nextAttemptAt = NextQuotaDayUtc(scheduledLocal, runtime, timeZone);
         }
 
@@ -319,11 +329,20 @@ public sealed class MaxOutboxService(
             IdempotencyKey = idempotencyKey,
             Status = MaxOutboxStatuses.Queued,
             NextAttemptAt = nextAttemptAt,
+            LastErrorCode = deferTaskEnd ? TaskEndWaitingForQuota : null,
             CreatedAt = now,
             UpdatedAt = now
         };
         if (!await DeadlineReviewerMaxDelivery.IsCurrentAsync(db, notificationType, request.EventKey.Trim(), request.RecipientUserId, actionUri, ct))
             throw new InvalidOperationException("Запрос переноса уже обработан или согласующий изменился.");
+        // Do not reserve the recipient's daily quota for an already closed task.
+        if (notificationType == UserNotificationTypes.TaskChanged && !runtime.ClosedTaskChangesEnabled
+            && actionUri is not null && MaxTaskNotificationPresentation.TryReadTaskPath(actionUri, out var changedTaskId)
+            && await IsTaskClosedAsync(db, changedTaskId, ct))
+        {
+            message.Status = MaxOutboxStatuses.Cancelled;
+            message.LastErrorCode = "task-no-longer-active";
+        }
         db.MaxOutboxMessages.Add(message);
         try
         {
@@ -609,6 +628,20 @@ public sealed class MaxOutboxProcessor(
                             continue;
                         }
                         sourceEventKey = originalSourceKey ?? message.EventKey;
+                        if (notificationType == UserNotificationTypes.TaskChanged && originalSourceKey is not null && originalSourceKey != message.EventKey)
+                        {
+                            var boundTask = await db.UserNotifications.AsNoTracking()
+                                .Where(item => item.RecipientUserId == userId && item.EventKey == originalSourceKey
+                                    && item.Type == UserNotificationTypes.TaskChanged)
+                                .Select(item => new
+                                {
+                                    TaskId = item.TaskJournalItemId ?? (item.ObjectType == "task" ? item.ObjectId : null),
+                                    Json = item.MetadataJson.Length <= MaxTaskNotificationPresentation.MaximumMetadataCharacters
+                                        ? item.MetadataJson : string.Empty,
+                                }).FirstOrDefaultAsync(ct);
+                            if (boundTask?.TaskId is int boundId)
+                                taskNotificationMetadata[(userId, message.EventKey)] = (boundId, boundTask.Json);
+                        }
                         var linkedCoalesced = coalescedKeys.Contains((userId, message.EventKey));
                         if (notificationType == UserNotificationTypes.TaskCompleted && originalSourceKey is not null && originalSourceKey != message.EventKey)
                         {
@@ -686,6 +719,8 @@ public sealed class MaxOutboxProcessor(
                 {
                     message.Status = MaxOutboxStatuses.Queued;
                     message.NextAttemptAt = MaxOutboxService.NextQuotaDayUtc(localNow, settings, timeZone);
+                    if (message.AttemptCount == 0 && resolvedNotificationType is UserNotificationTypes.TaskCompleted or UserNotificationTypes.TaskCancelled)
+                        message.LastErrorCode = MaxOutboxService.TaskEndWaitingForQuota;
                     message.UpdatedAt = now;
                     continue;
                 }
@@ -722,6 +757,7 @@ public sealed class MaxOutboxProcessor(
                     var remaining = TimeSpan.FromMilliseconds(500) - (timeProvider.GetUtcNow().UtcDateTime - lastSend);
                     if (remaining > TimeSpan.Zero) await Task.Delay(remaining, ct);
                 }
+                string? taskHtml = null;
                 var text = notificationType is null ? _protector.Unprotect(message.ProtectedText)
                     : MaxMessageTemplateCatalog.RenderNotification(notificationType);
                 var actionUrl = string.IsNullOrWhiteSpace(message.ProtectedActionUrl)
@@ -783,10 +819,9 @@ public sealed class MaxOutboxProcessor(
                                 await CancelAsync(message, "task-access-revoked", ct);
                                 continue;
                             }
-                            var taskStatus = currentTask.Status.Trim();
-                            if (notificationType == UserNotificationTypes.TaskReminder
-                                && (string.Equals(taskStatus, "done", StringComparison.OrdinalIgnoreCase)
-                                    || string.Equals(taskStatus, "cancelled", StringComparison.OrdinalIgnoreCase)))
+                            if (MaxTaskNotificationPresentation.IsClosed(currentTask.Status)
+                                && (notificationType == UserNotificationTypes.TaskReminder
+                                    || notificationType == UserNotificationTypes.TaskChanged && !await ClosedTaskChangesAllowedAsync(ct)))
                             {
                                 await CancelAsync(message, "task-no-longer-active", ct);
                                 continue;
@@ -822,9 +857,11 @@ public sealed class MaxOutboxProcessor(
                                         .Select(client => client.Name).SingleOrDefaultAsync(ct);
                             }
                             var metadata = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
-                            text = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
+                            var delivery = MaxTaskNotificationPresentation.Render(currentTask, notificationType, actionUrl!,
                                 taskRecipientTimeZones[message.RecipientUserId.Value], metadata.TaskId == taskId ? metadata.Json : null,
                                 message.ActionText, refundReminder ?? finalSendReminder, finalSignatureDays, visibleClientName);
+                            text = delivery.PlainText;
+                            taskHtml = delivery.Html;
                         }
                         else
                         {
@@ -833,6 +870,32 @@ public sealed class MaxOutboxProcessor(
                             {
                                 await CancelAsync(message, "task-link-invalid", ct);
                                 continue;
+                            }
+                            // A legacy entry may have a task reference only in the notification row.
+                            if (notificationType == UserNotificationTypes.TaskChanged)
+                            {
+                                var legacy = taskNotificationMetadata.GetValueOrDefault((message.RecipientUserId.Value, message.EventKey));
+                                var reference = legacy.TaskId ?? message.ObserverTaskId;
+                                if (reference is null && message.EventKey.StartsWith("sha256:", StringComparison.Ordinal))
+                                {
+                                    var legacyLookup = await FindLegacyTaskAsync(message.RecipientUserId.Value, message.EventKey, ct);
+                                    if (legacyLookup.Incomplete && !await ClosedTaskChangesAllowedAsync(ct))
+                                    {
+                                        await CancelAsync(message, "task-source-unresolved", ct);
+                                        continue;
+                                    }
+                                    reference = legacyLookup.TaskId;
+                                }
+                                if (reference is int legacyTaskId)
+                                {
+                                    var status = await db.TaskJournalItems.AsNoTracking().Where(item => item.Id == legacyTaskId)
+                                        .Select(item => item.Status).SingleOrDefaultAsync(ct);
+                                    if (status is null || MaxTaskNotificationPresentation.IsClosed(status) && !await ClosedTaskChangesAllowedAsync(ct))
+                                    {
+                                        await CancelAsync(message, "task-no-longer-active", ct);
+                                        continue;
+                                    }
+                                }
                             }
                             // Короткий контекст даёт нейтральное сообщение и прежний
                             // разрешённый вход в CRM без поиска по всей истории.
@@ -894,8 +957,9 @@ public sealed class MaxOutboxProcessor(
                     await CancelAsync(message, "deadline-reviewer-changed", ct);
                     continue;
                 }
-                var result = await apiClient.SendTextAsync(
-                    recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);
+                var result = taskHtml is not null && apiClient is IMaxTaskHtmlSender taskSender
+                    ? await taskSender.SendTaskHtmlAsync(recipientId, taskHtml, settings.BotToken, ct)
+                    : await apiClient.SendTextAsync(recipientId, text, settings.BotToken, message.ActionText, actionUrl, ct);
                 lastSendByRecipient[recipientId] = timeProvider.GetUtcNow().UtcDateTime;
                 if (result.Success)
                 {
@@ -924,11 +988,51 @@ public sealed class MaxOutboxProcessor(
         return messages.Count;
     }
 
+    // Old opaque links can lack the original event key. Only an exact, recipient-bound
+    // match supplies a task ID. An unbound template keeps its original neutral text.
+    private async Task<(int? TaskId, bool Incomplete)> FindLegacyTaskAsync(int recipientId, string key, CancellationToken ct)
+    {
+        const int limit = 32;
+        var recent = await db.UserNotifications.AsNoTracking()
+            .Where(item => item.RecipientUserId == recipientId && item.Type == UserNotificationTypes.TaskChanged
+                && item.EventKey.Length > 64 && (item.TaskJournalItemId.HasValue || item.ObjectType == "task" && item.ObjectId.HasValue))
+            .OrderByDescending(item => item.Id).Take(limit + 1)
+            .Select(item => new { item.EventKey, TaskId = item.TaskJournalItemId ?? (item.ObjectType == "task" ? item.ObjectId : null) })
+            .ToListAsync(ct);
+        var match = recent.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.EventKey) && MaxOutboxService.NormalizeEventKey(item.EventKey) == key);
+        return (match?.TaskId, match is null && recent.Count > limit);
+    }
+
+    // A batch may wait on previous deliveries. Refresh only the relevant setting.
+    private async Task<bool> ClosedTaskChangesAllowedAsync(CancellationToken ct)
+    {
+        var value = await db.SystemSettings.AsNoTracking()
+            .Where(item => item.Key == SystemMaxNotificationService.ClosedTaskChangesEnabledKey)
+            .Select(item => item.Value).SingleOrDefaultAsync(ct);
+        return bool.TryParse(value, out var enabled) && enabled;
+    }
+
     private async Task CancelAsync(MaxOutboxMessage message, string code, CancellationToken ct)
     {
         message.Status = MaxOutboxStatuses.Cancelled;
         message.LastErrorCode = code;
         message.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
+        if (code is "task-no-longer-active" or "task-source-unresolved")
+        {
+            // Only wake a first delivery explicitly deferred for quota. The worker
+            // still checks quiet hours, recipient preferences and actual usage.
+            var waiting = await db.MaxOutboxMessages
+                .Where(item => item.RecipientLinkId == message.RecipientLinkId
+                    && item.Status == MaxOutboxStatuses.Queued && item.AttemptCount == 0
+                    && item.LastErrorCode == MaxOutboxService.TaskEndWaitingForQuota && item.NextAttemptAt > message.UpdatedAt)
+                .OrderBy(item => item.NextAttemptAt).ThenBy(item => item.Id).FirstOrDefaultAsync(ct);
+            if (waiting is not null)
+            {
+                waiting.NextAttemptAt = message.UpdatedAt;
+                waiting.UpdatedAt = message.UpdatedAt;
+                waiting.LastErrorCode = null;
+            }
+        }
         await db.SaveChangesAsync(ct);
     }
 

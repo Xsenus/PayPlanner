@@ -135,6 +135,7 @@ public static class NotificationSettingsAudit
         AddIfChanged(changes, "MaxDocuments", FormatBoolean(previous.DocumentsEnabled), FormatBoolean(next.DocumentsEnabled));
         AddIfChanged(changes, "MaxCorrespondence", FormatBoolean(previous.CorrespondenceEnabled), FormatBoolean(next.CorrespondenceEnabled));
         AddIfChanged(changes, "MaxConfirmations", FormatBoolean(previous.ConfirmationsEnabled), FormatBoolean(next.ConfirmationsEnabled));
+        AddIfChanged(changes, "MaxClosedTaskChanges", FormatBoolean(previous.ClosedTaskChangesEnabled), FormatBoolean(next.ClosedTaskChangesEnabled));
         AddIfChanged(changes, "MaxQuietHoursEnabled", FormatBoolean(previous.QuietHoursEnabled), FormatBoolean(next.QuietHoursEnabled));
         AddIfChanged(changes, "MaxQuietHoursStart", previous.QuietHoursStart, next.QuietHoursStart);
         AddIfChanged(changes, "MaxQuietHoursEnd", previous.QuietHoursEnd, next.QuietHoursEnd);

@@ -6,6 +6,7 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 const getNotificationSettings = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const getWebPushDiagnostics = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 const getNotificationDeliveries = vi.hoisted(() => vi.fn().mockResolvedValue({ items: [], total: 0 }));
+const updateMaxNotificationSettings = vi.hoisted(() => vi.fn());
 const sendNotificationTest = vi.hoisted(() => vi.fn());
 vi.mock('../../hooks/useToast', () => ({ useToast: () => toast }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: vi.fn() }) }));
@@ -22,6 +23,7 @@ vi.mock('../../services/api', async (importOriginal) => ({
   getNotificationRolePreferences: vi.fn().mockResolvedValue({ roles: [] }),
   getNotificationDeliveries,
   sendNotificationTest,
+  updateMaxNotificationSettings,
   getMaxOutboxMessages: vi.fn().mockResolvedValue([]),
 } }));
 function expectVisible(element: HTMLElement) {
@@ -46,6 +48,34 @@ describe('notification settings contract recipient entry', () => {
     render(<NotificationSettings canEdit={canEdit} />);
     expect((await screen.findByTestId('contract-expiration-recipients-entry')).getAttribute('data-can-edit')).toBe(String(canEdit));
     expectVisible(screen.getByText('Каналы уведомлений'));
+  });
+});
+
+describe('MAX task notifications', () => {
+  const settings = (closedTaskChangesEnabled?: boolean) => ({
+    senders: [], purposes: [], templates: [], email: {}, telegram: {}, max: { closedTaskChangesEnabled },
+    sms: { providerKey: 'smsc-ru', eventTypes: [], providers: [] },
+  });
+  const label = /Отправлять в MAX изменения завершённых и отменённых задач/;
+
+  it('defaults to off, saves the selection and accepts the server response', async () => {
+    getNotificationSettings.mockResolvedValueOnce(settings());
+    updateMaxNotificationSettings.mockResolvedValueOnce(settings(true));
+    render(<NotificationSettings canEdit />);
+    const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: label });
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить MAX' }));
+    expect(updateMaxNotificationSettings).toHaveBeenCalledWith(expect.objectContaining({ closedTaskChangesEnabled: true }));
+    await screen.findByRole('button', { name: 'Сохранить MAX' });
+    expect(toggle.checked).toBe(true);
+  });
+
+  it('shows the saved value without granting write access', async () => {
+    getNotificationSettings.mockResolvedValueOnce(settings(true));
+    render(<NotificationSettings canEdit={false} />);
+    const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: label, checked: true });
+    expect(toggle.disabled).toBe(true);
   });
 });
 

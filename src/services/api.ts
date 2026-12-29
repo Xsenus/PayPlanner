@@ -1362,6 +1362,7 @@ export interface MaxNotificationDiagnosticsDto {
   documentsEnabled: boolean;
   correspondenceEnabled: boolean;
   confirmationsEnabled: boolean;
+  closedTaskChangesEnabled?: boolean;
   quietHoursEnabled: boolean;
   quietHoursStart: string;
   quietHoursEnd: string;
@@ -1573,6 +1574,7 @@ export interface UpdateMaxNotificationSettingsRequest {
   documentsEnabled: boolean;
   correspondenceEnabled: boolean;
   confirmationsEnabled: boolean;
+  closedTaskChangesEnabled?: boolean;
   emergencyStop: boolean;
   quietHoursEnabled: boolean;
   quietHoursStart?: string | null;

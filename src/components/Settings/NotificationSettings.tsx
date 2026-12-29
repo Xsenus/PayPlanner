@@ -105,6 +105,7 @@ type MaxSettingsForm = {
   documentsEnabled: boolean;
   correspondenceEnabled: boolean;
   confirmationsEnabled: boolean;
+  closedTaskChangesEnabled: boolean;
   emergencyStop: boolean;
   quietHoursEnabled: boolean;
   quietHoursStart: string;
@@ -284,6 +285,7 @@ function maxFormFromSettings(settings?: NotificationSettingsDto | null): MaxSett
     documentsEnabled: settings?.max.documentsEnabled ?? false,
     correspondenceEnabled: settings?.max.correspondenceEnabled ?? false,
     confirmationsEnabled: settings?.max.confirmationsEnabled ?? false,
+    closedTaskChangesEnabled: settings?.max.closedTaskChangesEnabled ?? false,
     emergencyStop: settings?.max.emergencyStop ?? false,
     quietHoursEnabled: settings?.max.quietHoursEnabled ?? true,
     quietHoursStart: settings?.max.quietHoursStart ?? '20:00',
@@ -733,6 +735,7 @@ export function NotificationSettings({ canEdit = true }: NotificationSettingsPro
         documentsEnabled: maxForm.documentsEnabled,
         correspondenceEnabled: maxForm.correspondenceEnabled,
         confirmationsEnabled: maxForm.confirmationsEnabled,
+        closedTaskChangesEnabled: maxForm.closedTaskChangesEnabled,
         emergencyStop: maxForm.emergencyStop,
         quietHoursEnabled: maxForm.quietHoursEnabled,
         quietHoursStart: maxForm.quietHoursStart,
@@ -2529,6 +2532,20 @@ function MaxDiagnosticsPanel({
           );
         })}
       </div>
+
+      <label className="mt-3 flex items-start gap-2 text-sm text-gray-700">
+        <SystemCheckbox
+          checked={form.closedTaskChangesEnabled}
+          disabled={!canEdit || saving}
+          onChange={(event) => setForm((prev) => ({ ...prev, closedTaskChangesEnabled: event.target.checked }))}
+        />
+        <span>
+          Отправлять в MAX изменения завершённых и отменённых задач
+          <span className="mt-1 block text-xs text-gray-500">
+            По умолчанию выключено. На уведомления о самом завершении, отмене и новых комментариях эта настройка не влияет.
+          </span>
+        </span>
+      </label>
 
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700">

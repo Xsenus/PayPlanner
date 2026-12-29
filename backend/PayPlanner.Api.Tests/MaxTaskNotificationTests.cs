@@ -38,6 +38,103 @@ public sealed partial class MaxOutboxServiceTests
     private static MaxQueueRequest TaskRequest(Fixture fixture, TaskJournalItem task, string type = UserNotificationTypes.TaskAssigned) =>
         fixture.Request() with { NotificationType = type, ActionUrl = $"https://crm.example.test/tasks/{task.Id}", ActionText = "Открыть задачу" };
 
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskAssigned)]
+    [InlineData(UserNotificationTypes.TaskChanged)]
+    [InlineData(UserNotificationTypes.TaskReminder)]
+    [InlineData(UserNotificationTypes.TaskCancelled)]
+    public void MaxTaskHtml_UsesSevenLinesWithVisibleClientAndOneSeparator(string type)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Novosibirsk");
+        var task = new MaxTaskNotificationPresentation.TaskData(42, "ПРИМЕРОВ А.Б. - Проверить\nдоговор",
+            new DateTime(2026, 12, 29, 3, 0, 0, DateTimeKind.Utc), "inProgress", "normal", "Иван & Пётр", 1);
+        var result = MaxTaskNotificationPresentation.Render(task, type, new Uri("https://crm.example.test/tasks/42"),
+            zone, """{"changeLabels":["Статус: private"]}""", visibleClientName: "Примеров Алексей Борисович");
+        var lines = result.Html!.Split('\n');
+        Assert.Equal(8, lines.Length);
+        Assert.StartsWith("<b>", lines[0], StringComparison.Ordinal);
+        const string client = "Клиент: <b>Примеров А.Б.</b>";
+        const string subject = "<b>Задача №42 — Проверить договор</b>";
+        if (type == UserNotificationTypes.TaskReminder)
+        {
+            Assert.Equal(client, lines[1]);
+            Assert.Equal(subject, lines[2]);
+            Assert.DoesNotContain("<b>Суть:</b>", result.Html, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal($"{client} · {subject}", lines[1]);
+            Assert.StartsWith("<b>Суть:</b> ", lines[2], StringComparison.Ordinal);
+        }
+        Assert.StartsWith("<b>Действие:</b> ", lines[3], StringComparison.Ordinal);
+        Assert.Equal("<b>Срок:</b> 29.12.2026 10:00 (Asia/Novosibirsk) · Статус: В работе · Приоритет: Обычный", System.Net.WebUtility.HtmlDecode(lines[4]));
+        Assert.Equal("<b>Исполнитель:</b> Иван &amp; Пётр", lines[5]);
+        Assert.Empty(lines[6]);
+        Assert.Equal("<a href=\"https://crm.example.test/tasks/42\">Открыть задачу</a>", lines[7]);
+        Assert.DoesNotContain("private", result.Html, StringComparison.Ordinal);
+        if (type == UserNotificationTypes.TaskChanged)
+            Assert.Equal("<b>Суть:</b> Изменены поля: статус", lines[2]);
+    }
+
+    public static TheoryData<string, string, string, string> MaxTaskEventCases => new()
+    {
+        { UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения" },
+        { UserNotificationTypes.TaskReminder, " — СРОЧНО", "", "Проверить выполнение задачи и действующий срок" },
+        { UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи" },
+        { UserNotificationTypes.TaskComment, "", "В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи" },
+        { UserNotificationTypes.TaskCompleted, "", "Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи" },
+        { UserNotificationTypes.TaskCancelled, " — ВЫСОКИЙ", "Задача отменена.", "не требуется" },
+        { UserNotificationTypes.TaskScheduleConflict, " — ВЫСОКИЙ", "Обнаружено пересечение задач в расписании.", "Проверить расписание и сроки задач" },
+        { UserNotificationTypes.TaskApprovalRequested, " — ВЫСОКИЙ", "Задача передана на согласование.", "Принять решение в карточке задачи" },
+        { UserNotificationTypes.TaskApproved, "", "Задача согласована.", "не требуется" },
+        { UserNotificationTypes.TaskRevisionRequested, " — ВЫСОКИЙ", "Запрошена доработка задачи.", "Ознакомиться с замечаниями и доработать задачу" },
+        { UserNotificationTypes.TaskDeadlineChangeRequested, " — ВЫСОКИЙ", "Запрошен перенос срока задачи.", "Рассмотреть запрос в карточке задачи" },
+        { UserNotificationTypes.TaskDeadlineChangeApproved, "", "Перенос срока задачи согласован.", "Ознакомиться с новым сроком задачи" },
+        { UserNotificationTypes.TaskDeadlineChangeRejected, " — ВЫСОКИЙ", "Запрос переноса срока задачи отклонён.", "Проверить действующий срок и решение в карточке задачи" },
+        { UserNotificationTypes.TaskApprovalOverdue, " — СРОЧНО", "Срок согласования задачи истёк.", "Рассмотреть задачу в карточке согласования" },
+    };
+
+    [Theory]
+    [MemberData(nameof(MaxTaskEventCases))]
+    public async Task MaxTaskDelivery_FormatsOnlyVisibleFieldsAndUsesOneTrustedTaskLink(
+        string type, string prioritySuffix, string summary, string action)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture, "Ответить <b>срочно</b> & проверить");
+        task.AssigneeName = "Тест <a>\n";
+        task.Priority = "urgent";
+        await fixture.Db.SaveChangesAsync();
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type), default);
+        var handler = new MaxMessengerServiceTests.RecordingHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"message":{"body":{"mid":"mid.43"}}}"""),
+        });
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") };
+        await fixture.Processor(new MaxApiClient(http), TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Sent, queued.Status);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Contains("disable_link_preview=true", handler.RequestUri!.Query, StringComparison.Ordinal);
+        using var body = System.Text.Json.JsonDocument.Parse(handler.RequestBody);
+        var json = body.RootElement;
+        Assert.Equal("html", json.GetProperty("format").GetString());
+        Assert.False(json.TryGetProperty("attachments", out _));
+        var html = json.GetProperty("text").GetString()!;
+        Assert.Contains($"<b>Задача №{task.Id} — Ответить &lt;b&gt;срочно&lt;/b&gt; &amp; проверить</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<b>Действие:</b>", html, StringComparison.Ordinal);
+        Assert.Contains("<b>Срок:</b> 01.08.2026 19:00 (Europe/Moscow) · Статус: Новая · Приоритет: Срочно", System.Net.WebUtility.HtmlDecode(html), StringComparison.Ordinal);
+        Assert.Contains("<b>Исполнитель:</b> Тест &lt;a&gt;", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("PRIVATE", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Клиент:", html, StringComparison.Ordinal);
+        var lines = System.Net.WebUtility.HtmlDecode(html).Split('\n');
+        Assert.Equal($"<b>{UserNotificationTypes.Find(type)!.Label}{prioritySuffix}</b>", lines[0]);
+        Assert.Equal(summary.Length == 0 ? 7 : 8, lines.Length);
+        if (summary.Length > 0)
+            Assert.Equal($"<b>Суть:</b> {summary}", lines[2]);
+        Assert.Equal($"<b>Действие:</b> {action}", lines[^5]);
+        Assert.Equal(2, html.Split("https://", StringSplitOptions.None).Length);
+        Assert.EndsWith($"<a href=\"https://crm.example.test/tasks/{task.Id}\">Открыть задачу</a>", html, StringComparison.Ordinal);
+    }
+
     private static async Task SeedLongMaxTaskIdsAsync(Fixture fixture)
     {
         fixture.Db.TaskJournalItems.Add(new TaskJournalItem { Id = 2_000_000_000, Title = "Синтетический номер задачи" });
@@ -338,20 +435,7 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData(UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения")]
-    [InlineData(UserNotificationTypes.TaskReminder, " — СРОЧНО", "", "Проверить выполнение задачи и действующий срок")]
-    [InlineData(UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskComment, "", "В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskCompleted, "", "Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskCancelled, " — ВЫСОКИЙ", "Задача отменена.", "не требуется")]
-    [InlineData(UserNotificationTypes.TaskScheduleConflict, " — ВЫСОКИЙ", "Обнаружено пересечение задач в расписании.", "Проверить расписание и сроки задач")]
-    [InlineData(UserNotificationTypes.TaskApprovalRequested, " — ВЫСОКИЙ", "Задача передана на согласование.", "Принять решение в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskApproved, "", "Задача согласована.", "не требуется")]
-    [InlineData(UserNotificationTypes.TaskRevisionRequested, " — ВЫСОКИЙ", "Запрошена доработка задачи.", "Ознакомиться с замечаниями и доработать задачу")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRequested, " — ВЫСОКИЙ", "Запрошен перенос срока задачи.", "Рассмотреть запрос в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeApproved, "", "Перенос срока задачи согласован.", "Ознакомиться с новым сроком задачи")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRejected, " — ВЫСОКИЙ", "Запрос переноса срока задачи отклонён.", "Проверить действующий срок и решение в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskApprovalOverdue, " — СРОЧНО", "Срок согласования задачи истёк.", "Рассмотреть задачу в карточке согласования")]
+    [MemberData(nameof(MaxTaskEventCases))]
     public async Task TaskNotification_RendersFreshTitleEventAndCanonicalLink(string type, string prioritySuffix, string summary, string action)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -572,6 +656,172 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
+    [InlineData("done", false, false)]
+    [InlineData("cancelled", false, false)]
+    [InlineData(" DONE ", true, false)]
+    [InlineData(" Cancelled ", true, false)]
+    [InlineData("inProgress", false, true)]
+    [InlineData("approved", true, true)]
+    public async Task MaxChangedTask_DefaultChecksStatusImmediatelyBeforeDelivery(string status, bool legacy, bool send)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged), default);
+        if (legacy)
+        {
+            fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskChanged));
+            await fixture.Db.SaveChangesAsync();
+        }
+        var retry = new RecordingApiClient(transientFailure: true);
+        await fixture.Processor(retry, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Failed, queued.Status);
+        task.Status = status;
+        await fixture.Db.SaveChangesAsync();
+        fixture.MoveTimeTo(new DateTimeOffset(queued.NextAttemptAt, TimeSpan.Zero));
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        if (send)
+        {
+            Assert.Single(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Sent, queued.Status);
+        }
+        else
+        {
+            Assert.Empty(api.Messages);
+            Assert.Equal(MaxOutboxStatuses.Cancelled, queued.Status);
+            Assert.Equal("task-no-longer-active", queued.LastErrorCode);
+            Assert.Null(queued.SentAt);
+        }
+    }
+
+    [Fact]
+    public async Task MaxChangedTask_ClosedChangeDoesNotConsumeCompletionQuota()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.ConfigureLimitsAsync(false, 1);
+        var task = await AddMaxTaskAsync(fixture);
+        task.Status = "done";
+        await fixture.Db.SaveChangesAsync();
+        var skipped = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged), default);
+        var completed = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskCompleted)
+            with
+        { EventKey = "task:completed" }, default);
+
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, skipped.Status);
+        Assert.Equal(0, skipped.AttemptCount);
+        Assert.Equal(MaxOutboxStatuses.Sent, completed.Status);
+        Assert.Single(api.Messages);
+    }
+
+    [Theory]
+    [InlineData("done", UserNotificationTypes.TaskCompleted)]
+    [InlineData("cancelled", UserNotificationTypes.TaskCancelled)]
+    public async Task MaxChangedTask_ClosingAfterQueueRestoresEndNotificationWithoutBypassingQuota(string status, string type)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.ConfigureLimitsAsync(false, 1);
+        var task = await AddMaxTaskAsync(fixture);
+        var changed = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged), default);
+        task.Status = status;
+        await fixture.Db.SaveChangesAsync();
+        var end = TaskRequest(fixture, task, type);
+        var completed = await fixture.Outbox.QueueAsync(end with { EventKey = "task:end" }, default);
+        var another = await fixture.Outbox.QueueAsync(end with { EventKey = "task:another" }, default);
+        Assert.True(completed.NextAttemptAt > fixture.Now);
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, changed.Status);
+        Assert.Equal(fixture.Now, completed.NextAttemptAt);
+        Assert.True(another.NextAttemptAt > fixture.Now);
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Sent, completed.Status);
+        Assert.Equal(MaxOutboxStatuses.Queued, another.Status);
+        Assert.Single(api.Messages);
+    }
+
+    [Fact]
+    public async Task MaxChangedTask_LegacyLookupDoesNotAssumeIncompleteHistoryIsAnUnboundTemplate()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var key = new string('k', 75);
+        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with { NotificationType = UserNotificationTypes.TaskChanged, EventKey = key }, default);
+        fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskChanged));
+        for (var i = 0; i < 36; i++)
+        {
+            fixture.Db.UserNotifications.Add(new UserNotification
+            {
+                RecipientUserId = fixture.UserId,
+                Type = UserNotificationTypes.TaskChanged,
+                EventKey = i == 0 ? key : key + i,
+                TaskJournalItemId = task.Id,
+                Title = "Test",
+                BodyPreview = "Test",
+            });
+        }
+        task.Status = "done";
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Empty(api.Messages);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, queued.Status);
+        Assert.Equal("task-source-unresolved", queued.LastErrorCode);
+    }
+
+    [Fact]
+    public async Task MaxChangedTask_RespectsSettingsDisabledDuringDelivery()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.ConfigureLimitsAsync(false, 20, closedTaskChangesEnabled: true);
+        var task = await AddMaxTaskAsync(fixture);
+        task.Status = "done";
+        await fixture.Db.SaveChangesAsync();
+        var first = await fixture.Outbox.QueueAsync(fixture.Request(), default);
+        var next = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, UserNotificationTypes.TaskChanged)
+            with
+        { EventKey = "task:second" }, default);
+        var api = new RecordingApiClient
+        {
+            BeforeSend = () => fixture.ConfigureLimitsAsync(false, 20, closedTaskChangesEnabled: false),
+        };
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Equal(MaxOutboxStatuses.Sent, first.Status);
+        Assert.Equal(MaxOutboxStatuses.Cancelled, next.Status);
+        Assert.Single(api.Messages);
+    }
+
+    [Theory]
+    [InlineData(64, false)]
+    [InlineData(65, false)]
+    [InlineData(65, true)]
+    public async Task MaxChangedTask_NoTaskLinkStillChecksBoundNotification(int length, bool legacy)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var task = await AddMaxTaskAsync(fixture);
+        var key = new string('k', length);
+        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with { NotificationType = UserNotificationTypes.TaskChanged, EventKey = key }, default);
+        if (legacy) fixture.SetPayload(queued, MaxMessageTemplateCatalog.RenderNotification(UserNotificationTypes.TaskChanged));
+        fixture.Db.UserNotifications.Add(new UserNotification
+        {
+            RecipientUserId = fixture.UserId,
+            Type = UserNotificationTypes.TaskChanged,
+            EventKey = key,
+            TaskJournalItemId = task.Id,
+            Title = "Test",
+            BodyPreview = "Test",
+        });
+        task.Status = "done";
+        await fixture.Db.SaveChangesAsync();
+        var api = new RecordingApiClient();
+        await fixture.Processor(api, TaskFrontend).ProcessBatchAsync(default);
+        Assert.Empty(api.Messages);
+        Assert.Equal("task-no-longer-active", queued.LastErrorCode);
+    }
+
+    [Theory]
+    [InlineData(UserNotificationTypes.TaskCancelled, "cancelled")]
     [InlineData(UserNotificationTypes.TaskCompleted, "done")]
     [InlineData(UserNotificationTypes.TaskCompleted, "cancelled")]
     [InlineData(UserNotificationTypes.TaskComment, "done")]
@@ -583,6 +833,8 @@ public sealed partial class MaxOutboxServiceTests
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture);
         var queued = await fixture.Outbox.QueueAsync(TaskRequest(fixture, task, type), CancellationToken.None);
+        if (type == UserNotificationTypes.TaskChanged)
+            await fixture.ConfigureLimitsAsync(quietHoursEnabled: false, dailyLimit: 20, closedTaskChangesEnabled: true);
         task.Status = status;
         await fixture.Db.SaveChangesAsync();
         var api = new RecordingApiClient();

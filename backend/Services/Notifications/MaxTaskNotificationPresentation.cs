@@ -40,7 +40,12 @@ internal static class MaxTaskNotificationPresentation
             && taskId > 0 && uri.AbsolutePath == $"/tasks/{taskId.ToString(CultureInfo.InvariantCulture)}";
     }
 
-    internal static string Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
+    internal sealed record Delivery(string PlainText, string? Html);
+
+    internal static bool IsClosed(string status)
+        => status.Trim().ToLowerInvariant() is "done" or "cancelled";
+
+    internal static Delivery Render(TaskData task, string notificationType, Uri uri, TimeZoneInfo timeZone,
         string? metadataJson = null, string? actionText = "Открыть задачу", string? controlReminder = null, int? finalSignatureDays = null,
         string? visibleClientName = null)
     {
@@ -105,8 +110,12 @@ internal static class MaxTaskNotificationPresentation
         };
         if (notificationType == UserNotificationTypes.TaskChanged && ReadChanges(metadataJson) is { } changes)
             summary = changes;
+        if (notificationType == UserNotificationTypes.TaskChanged && IsClosed(task.Status))
+            action = $"не требуется, задача {status.ToLowerInvariant()}";
         var client = ShortClientName(visibleClientName);
-        var taskLine = $"Задача №{task.Id.ToString(CultureInfo.InvariantCulture)} — {NormalizeLine(task.Title, 160, "Без названия")}";
+        var taskNumber = $"Задача №{task.Id.ToString(CultureInfo.InvariantCulture)}";
+        var title = NormalizeLine(task.Title, 160, "Без названия");
+        var taskLine = $"{taskNumber} — {title}";
         var heading = label + PrioritySuffix(definition);
         var subject = (client is null ? "" : $"Клиент: {client} · ") + taskLine;
         var next = $"Действие: {action}";
@@ -116,7 +125,45 @@ internal static class MaxTaskNotificationPresentation
         string[] lines = summary.Length == 0
             ? [heading, subject, next, due, assignee, details, ""]
             : [heading, subject, $"Суть: {summary}", next, $"{due} · {details}", assignee, ""];
-        return WithLink(lines, 6, uri, actionText);
+        var plainText = WithLink(lines, 6, uri, actionText);
+        if (uri.Scheme != Uri.UriSchemeHttps || uri.AbsoluteUri.Length > MaxApiClient.MaxTextLength)
+            return new(plainText, null);
+
+        // Format only the approved fields, never the saved outbox text or a custom template.
+        static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
+        // The heading describes the event. The task has its own priority next to its deadline.
+        var formatted = new List<string> { $"<b>{Escape(heading)}</b>" };
+        if (client is not null)
+        {
+            foreach (var separator in new[] { " — ", " - ", " – " })
+            {
+                var prefix = client + separator;
+                if (title.Length > prefix.Length && title.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    title = title[prefix.Length..];
+                    break;
+                }
+            }
+        }
+        var taskHeading = $"<b>{Escape(taskNumber)} — {Escape(title)}</b>";
+        if (client is not null)
+        {
+            var clientLine = $"Клиент: <b>{Escape(client)}</b>";
+            if (summary.Length == 0)
+                formatted.Add(clientLine);
+            else
+                taskHeading = $"{clientLine} · {taskHeading}";
+        }
+        formatted.Add(taskHeading);
+        if (summary.Length > 0)
+            formatted.Add($"<b>Суть:</b> {Escape(summary)}");
+        formatted.Add($"<b>Действие:</b> {Escape(action)}");
+        formatted.Add($"<b>Срок:</b> {dueAt} ({Escape(NormalizeLine(timeZone.Id, 64, "UTC"))}) · {Escape(details)}");
+        formatted.Add($"<b>Исполнитель:</b> {Escape(NormalizeLine(task.AssigneeName, 80, "не назначен"))}");
+        formatted.Add(string.Empty);
+        formatted.Add($"<a href=\"{Escape(uri.AbsoluteUri)}\">Открыть задачу</a>");
+        var html = string.Join('\n', formatted);
+        return new(plainText, html.Length <= MaxApiClient.MaxTextLength ? html : null);
     }
 
     private static string? ShortClientName(string? name)

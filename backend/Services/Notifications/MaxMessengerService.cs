@@ -79,7 +79,12 @@ public interface IMaxApiClient
         CancellationToken cancellationToken = default);
 }
 
-public sealed class MaxApiClient(HttpClient httpClient) : IMaxApiClient
+internal interface IMaxTaskHtmlSender
+{
+    Task<MaxApiResult> SendTaskHtmlAsync(long userId, string html, string botToken, CancellationToken cancellationToken);
+}
+
+public sealed class MaxApiClient(HttpClient httpClient) : IMaxApiClient, IMaxTaskHtmlSender
 {
     public const int MaxTextLength = 4000;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -100,13 +105,20 @@ public sealed class MaxApiClient(HttpClient httpClient) : IMaxApiClient
             : ClassifyFailure(response.StatusCode);
     }
 
-    public async Task<MaxApiResult> SendTextAsync(
+    public Task<MaxApiResult> SendTextAsync(
         long userId,
         string text,
         string botToken,
         string? actionText = null,
         Uri? actionUrl = null,
         CancellationToken cancellationToken = default)
+        => SendMessageAsync(userId, text, botToken, actionText, actionUrl, false, cancellationToken);
+
+    Task<MaxApiResult> IMaxTaskHtmlSender.SendTaskHtmlAsync(long userId, string html, string botToken, CancellationToken cancellationToken)
+        => SendMessageAsync(userId, html, botToken, null, null, true, cancellationToken);
+
+    private async Task<MaxApiResult> SendMessageAsync(long userId, string text, string botToken,
+        string? actionText, Uri? actionUrl, bool taskHtml, CancellationToken cancellationToken)
     {
         if (userId <= 0)
         {
@@ -158,14 +170,11 @@ public sealed class MaxApiClient(HttpClient httpClient) : IMaxApiClient
 
         using var request = CreateRequest(
             HttpMethod.Post,
-            $"messages?user_id={userId}",
+            $"messages?user_id={userId}" + (taskHtml ? "&disable_link_preview=true" : string.Empty),
             botToken,
-            JsonContent.Create(new
-            {
-                text = normalizedText,
-                attachments,
-                notify = true,
-            }, options: JsonOptions));
+            taskHtml
+                ? JsonContent.Create(new { text = normalizedText, format = "html", notify = true }, options: JsonOptions)
+                : JsonContent.Create(new { text = normalizedText, attachments, notify = true }, options: JsonOptions));
         using var response = await httpClient.SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
@@ -288,6 +297,7 @@ public sealed record MaxRuntimeSettings(
     int DailyLimitPerRecipient,
     int TechnicalPayloadRetentionDays)
 {
+    public bool ClosedTaskChangesEnabled { get; init; }
     public bool Ready => Enabled && !EmergencyStop
                          && !string.IsNullOrWhiteSpace(BotToken)
                          && !string.IsNullOrWhiteSpace(WebhookSecret);
@@ -306,6 +316,7 @@ public sealed class SystemMaxNotificationService(
     public const string DocumentsEnabledKey = "notifications.max.scenarios.documents";
     public const string CorrespondenceEnabledKey = "notifications.max.scenarios.correspondence";
     public const string ConfirmationsEnabledKey = "notifications.max.scenarios.confirmations";
+    public const string ClosedTaskChangesEnabledKey = "notifications.max.tasks.closedChanges";
     public const string EmergencyStopKey = "notifications.max.emergencyStop";
     public const string QuietHoursEnabledKey = "notifications.max.quietHours.enabled";
     public const string QuietHoursStartKey = "notifications.max.quietHours.start";
@@ -322,6 +333,7 @@ public sealed class SystemMaxNotificationService(
         DocumentsEnabledKey,
         CorrespondenceEnabledKey,
         ConfirmationsEnabledKey,
+        ClosedTaskChangesEnabledKey,
         EmergencyStopKey,
         QuietHoursEnabledKey,
         QuietHoursStartKey,
@@ -390,6 +402,8 @@ public sealed class SystemMaxNotificationService(
         Upsert(existing, DocumentsEnabledKey, request.DocumentsEnabled ? "true" : "false", now);
         Upsert(existing, CorrespondenceEnabledKey, request.CorrespondenceEnabled ? "true" : "false", now);
         Upsert(existing, ConfirmationsEnabledKey, request.ConfirmationsEnabled ? "true" : "false", now);
+        if (request.ClosedTaskChangesEnabled is bool closedChanges)
+            Upsert(existing, ClosedTaskChangesEnabledKey, closedChanges ? "true" : "false", now);
         Upsert(existing, EmergencyStopKey, request.EmergencyStop ? "true" : "false", now);
         var quietStart = ParseTime(request.QuietHoursStart, new TimeOnly(20, 0));
         var quietEnd = ParseTime(request.QuietHoursEnd, new TimeOnly(9, 0));
@@ -427,7 +441,10 @@ public sealed class SystemMaxNotificationService(
             ParseTime(settings.GetValueOrDefault(QuietHoursEndKey), new TimeOnly(9, 0)),
             NormalizeTimeZone(settings.GetValueOrDefault(QuietHoursTimeZoneKey)),
             ParseLimit(settings.GetValueOrDefault(DailyLimitPerRecipientKey)),
-            ParseRetention(settings.GetValueOrDefault(TechnicalPayloadRetentionDaysKey)));
+            ParseRetention(settings.GetValueOrDefault(TechnicalPayloadRetentionDaysKey)))
+        {
+            ClosedTaskChangesEnabled = ParseBool(settings.GetValueOrDefault(ClosedTaskChangesEnabledKey)),
+        };
     }
 
     private MaxNotificationDiagnosticsDto Build(IReadOnlyDictionary<string, string> settings)
@@ -473,6 +490,7 @@ public sealed class SystemMaxNotificationService(
             DocumentsEnabled = documents,
             CorrespondenceEnabled = correspondence,
             ConfirmationsEnabled = confirmations,
+            ClosedTaskChangesEnabled = ParseBool(settings.GetValueOrDefault(ClosedTaskChangesEnabledKey)),
             QuietHoursEnabled = ParseBool(settings.GetValueOrDefault(QuietHoursEnabledKey), fallback: true),
             QuietHoursStart = ParseTime(settings.GetValueOrDefault(QuietHoursStartKey), new TimeOnly(20, 0)).ToString("HH:mm"),
             QuietHoursEnd = ParseTime(settings.GetValueOrDefault(QuietHoursEndKey), new TimeOnly(9, 0)).ToString("HH:mm"),
