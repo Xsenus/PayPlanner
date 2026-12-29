@@ -578,7 +578,7 @@ public sealed partial class MaxOutboxServiceTests
         public MaxOutboxProcessor Processor(IMaxApiClient api, Microsoft.Extensions.Configuration.IConfiguration? configuration = null) => new(
             Db, _settings, api, _protection, _time, NullLogger<MaxOutboxProcessor>.Instance, configuration);
 
-        public async Task ConfigureLimitsAsync(bool quietHoursEnabled, int dailyLimit, string timeZone = "Asia/Novosibirsk") => await _settings.UpdateSettingsAsync(new UpdateMaxNotificationSettingsRequest
+        public async Task ConfigureLimitsAsync(bool quietHoursEnabled, int dailyLimit, string timeZone = "Asia/Novosibirsk", bool? closedTaskChangesEnabled = null) => await _settings.UpdateSettingsAsync(new UpdateMaxNotificationSettingsRequest
         {
             Enabled = true,
             KeepExistingBotToken = true,
@@ -586,6 +586,7 @@ public sealed partial class MaxOutboxServiceTests
             NotificationsEnabled = true,
             DocumentsEnabled = true,
             QuietHoursEnabled = quietHoursEnabled,
+            ClosedTaskChangesEnabled = closedTaskChangesEnabled,
             QuietHoursStart = "20:00",
             QuietHoursEnd = "09:00",
             QuietHoursTimeZone = timeZone,

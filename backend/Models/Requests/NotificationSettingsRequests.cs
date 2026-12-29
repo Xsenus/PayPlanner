@@ -61,6 +61,7 @@ public class UpdateMaxNotificationSettingsRequest
     public bool DocumentsEnabled { get; set; }
     public bool CorrespondenceEnabled { get; set; }
     public bool ConfirmationsEnabled { get; set; }
+    public bool? ClosedTaskChangesEnabled { get; set; }
     public bool EmergencyStop { get; set; }
     public bool QuietHoursEnabled { get; set; } = true;
     public string? QuietHoursStart { get; set; } = "20:00";

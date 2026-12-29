@@ -33,6 +33,7 @@ public sealed class MaxMessengerServiceTests
         Assert.Equal("mid.42", result.ExternalMessageId);
         Assert.Equal("secret.bot.token", handler.Authorization);
         Assert.DoesNotContain("secret.bot.token", handler.RequestUri?.AbsoluteUri ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"format\"", handler.RequestBody, StringComparison.Ordinal);
         Assert.Contains("\"type\":\"link\"", handler.RequestBody, StringComparison.Ordinal);
         Assert.Contains("https://crm.example.test/open/opaque", handler.RequestBody, StringComparison.Ordinal);
     }
@@ -104,6 +105,16 @@ public sealed class MaxMessengerServiceTests
             Assert.Equal("Asia/Novosibirsk", settings.QuietHoursTimeZone);
             Assert.Equal(100, settings.DailyLimitPerRecipient);
             Assert.Equal(4, settings.Scenarios.Count);
+            Assert.False(settings.ClosedTaskChangesEnabled);
+            Assert.False((await service.GetRuntimeSettingsAsync()).ClosedTaskChangesEnabled);
+            var changed = await service.UpdateSettingsAsync(new() { ClosedTaskChangesEnabled = true });
+            Assert.True(changed.ClosedTaskChangesEnabled);
+            Assert.True((await service.GetRuntimeSettingsAsync()).ClosedTaskChangesEnabled);
+            // Saving settings from an older client must not overwrite this choice.
+            await service.UpdateSettingsAsync(new());
+            Assert.True((await service.GetSettingsAsync()).ClosedTaskChangesEnabled);
+            await service.UpdateSettingsAsync(new() { ClosedTaskChangesEnabled = false });
+            Assert.False((await service.GetRuntimeSettingsAsync()).ClosedTaskChangesEnabled);
             var storedSecrets = await context.SystemSettings
                 .Where(item => item.Key == SystemMaxNotificationService.BotTokenKey
                     || item.Key == SystemMaxNotificationService.WebhookSecretKey)
@@ -125,7 +136,7 @@ public sealed class MaxMessengerServiceTests
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
         };
 
-    private sealed class RecordingHandler(
+    internal sealed class RecordingHandler(
         Func<HttpRequestMessage, HttpResponseMessage> responseFactory) : HttpMessageHandler
     {
         public int CallCount { get; private set; }
