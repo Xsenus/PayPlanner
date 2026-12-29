@@ -182,9 +182,15 @@ function ContactValueRows({ kind, value, required, onChange }: {
   );
 }
 
+function ambiguousContactNumber(value?: string) {
+  const digits = value?.trim() ?? '';
+  return /^\d{10}$/.test(digits) ? digits : '';
+}
+
 function initialContactForm(contact: ContactDirectoryItemDto | null, initialSearch?: string): ContactFormState {
   if (!contact) {
     const search = initialSearch?.trim() ?? '';
+    if (ambiguousContactNumber(search)) return { ...DEFAULT_FORM };
     if (/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(search)) return { ...DEFAULT_FORM, emailsText: search };
     if (/^\+?[\d ()-]+$/.test(search) && /^[78]?\d{10}$/.test(search.replace(/\D/g, ''))) {
       return { ...DEFAULT_FORM, phonesText: search };
@@ -267,6 +273,8 @@ function ContactEditorScreen({
   });
   const [form, setForm] = useState<ContactFormState>(() =>
     initialContactForm(contact, mode === 'create-external' ? initialSearch : undefined));
+  const [unassignedNumber, setUnassignedNumber] = useState(() =>
+    mode === 'create-external' && !contact ? ambiguousContactNumber(initialSearch) : '');
   const currentDraft = useRef<ContactFormState | null>(form);
   useLayoutEffect(() => {
     currentDraft.current = form;
@@ -301,6 +309,19 @@ function ContactEditorScreen({
   const updateValues = (field: 'phonesText' | 'emailsText', value: string) => {
     if (saving || !captureCurrent()) return;
     setForm(previous => ({ ...previous, [field]: value }));
+  };
+
+  const placeNumber = (target: 'phone' | 'inn') => {
+    if (!unassignedNumber || saving || !allowSave || !captureCurrent()) return;
+    if (target === 'inn') {
+      if (form.contactType !== 'Organization' || form.inn.trim()) return;
+      setForm(previous => ({ ...previous, inn: unassignedNumber }));
+    } else {
+      if (form.phonesText.trim()) return;
+      setForm(previous => ({ ...previous, phonesText: unassignedNumber }));
+    }
+    setUnassignedNumber('');
+    nameRef.current?.focus();
   };
 
   const save = async () => {
@@ -425,6 +446,24 @@ function ContactEditorScreen({
 
         <div className="min-h-0 overflow-y-auto px-6 py-6">
           <fieldset data-testid="contact-editor-fields" disabled={saving || !allowSave || !mutationOwner.capture()} className="m-0 min-w-0 border-0 p-0">
+            {unassignedNumber && (
+              <div className="mb-4 rounded-lg bg-blue-50 p-3 text-sm text-slate-700">
+                <p>Число из поиска <strong>{unassignedNumber}</strong> может быть телефоном или ИНН.
+                  {form.contactType !== 'Organization' && ' Для ИНН выберите тип «Организация».'}</p>
+                <div className="flex flex-wrap gap-x-4">
+                  {!form.phonesText.trim() && (
+                    <button type="button" className="py-2 font-medium text-blue-800 underline" onClick={() => placeNumber('phone')}>
+                      Вставить в телефон
+                    </button>
+                  )}
+                  {form.contactType === 'Organization' && !form.inn.trim() && (
+                    <button type="button" className="py-2 font-medium text-blue-800 underline" onClick={() => placeNumber('inn')}>
+                      Вставить в ИНН
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="grid gap-5 md:grid-cols-2">
               {mode !== 'edit-client' ? (
                 <label className="block">

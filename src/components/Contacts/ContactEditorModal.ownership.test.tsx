@@ -31,6 +31,26 @@ describe('Contact editor operation owner', () => {
    expect(p.onBeforeCreate).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps ten digits unassigned until a phone or organization INN is chosen (INN %s)', async inn => {
+   const p = createProps();
+   const search = '1234567890';
+   p.onBeforeCreate.mockResolvedValue(false);
+   render(<ContactEditorModal {...p} compactParticipant initialSearch={search} />);
+   expect(screen.getByLabelText(/^ФИО/)).toHaveProperty('value', '');
+   expect(screen.getByLabelText('Телефоны')).toHaveProperty('value', '');
+   if (inn) {
+    fireEvent.change(screen.getByLabelText('Тип контакта'), { target: { value: 'Organization' } });
+    expect(screen.getByLabelText('ИНН')).toHaveProperty('value', '');
+   }
+   fireEvent.click(screen.getByRole('button', { name: inn ? 'Вставить в ИНН' : 'Вставить в телефон' }));
+   fireEvent.change(screen.getByLabelText(inn ? /^Название организации/ : /^ФИО/), { target: { value: 'Пример' } });
+   save();
+   await waitFor(() => expect(p.onBeforeCreate).toHaveBeenCalledWith(expect.objectContaining({
+    fullName: 'Пример', inn: inn ? search : null, phone: inn ? null : search, phones: inn ? [] : [search],
+   })));
+   expect(apiService.createExternalContact).not.toHaveBeenCalled();
+  });
+
   it('seeds a new draft only once and leaves every edit in place when a match stops creation', async () => {
    const p = createProps();
    p.onBeforeCreate.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
