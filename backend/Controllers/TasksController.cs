@@ -4963,15 +4963,19 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = revisionDueAtValidation });
         }
 
+        // A full card can echo imported minutes outside the editor grid or above its eight-hour limit.
+        var previousDuration = TaskCalendarAvailability.StoredDuration(entity.PlannedDurationMinutes);
+        var nextDuration = request.PlannedDurationMinutes == entity.PlannedDurationMinutes
+            ? previousDuration
+            : NormalizeTaskDuration(request.PlannedDurationMinutes);
         IReadOnlyList<TaskJournalItem>? calendarConflicts = null;
         if (request.CalendarChange is { } change && ActiveTaskStatuses.Contains(nextStatus))
         {
-            var duration = NormalizeTaskDuration(request.PlannedDurationMinutes);
             var executors = TaskCalendarAvailability.Executors(participants.PrimaryAssigneeUserId, participants.PrimaryAssigneeName,
                 participants.Items.Where(p => p.Role == "assignee").Select(p => (p.UserId, p.DisplayName, p.Email)));
-            var checkAvailability = requestDueAt != entity.DueAt || duration > TaskCalendarAvailability.StoredDuration(entity.PlannedDurationMinutes)
+            var checkAvailability = requestDueAt != entity.DueAt || nextDuration > previousDuration
                 || !ActiveTaskStatuses.Contains(previousStatus) || !executors.SetEquals(TaskCalendarAvailability.Executors(entity));
-            var check = await CheckCalendarSlotAsync(change, access, id, requestDueAt, duration, executors, checkAvailability, ct);
+            var check = await CheckCalendarSlotAsync(change, access, id, requestDueAt, nextDuration, executors, checkAvailability, ct);
             if (check.Error is not null) return check.Error;
             calendarConflicts = check.Conflicts;
         }
@@ -4981,7 +4985,7 @@ public class TasksController : ControllerBase
         var previousAssigneeUserId = entity.AssigneeUserId;
         var previousAssigneeName = entity.AssigneeName;
         var previousContractorPaymentInputs = GetContractorPaymentInputs(entity);
-        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus).ToList();
+        var changeLabels = BuildTaskChangeLabels(entity, request, binding, participants, nextStatus, nextDuration).ToList();
         var applyCancellationDefault = becameCancelled && TaskBillingDefaults.IsUndecidedWithoutLinks(entity);
         if (newBindingBilling is not null)
         {
@@ -5010,7 +5014,7 @@ public class TasksController : ControllerBase
         entity.AuthorName = nextAuthorName;
         entity.DueAt = requestDueAt;
         entity.ApprovalDueAt = approvalDueAt;
-        entity.PlannedDurationMinutes = NormalizeTaskDuration(request.PlannedDurationMinutes);
+        entity.PlannedDurationMinutes = nextDuration;
         entity.ContractorPaymentEnabled = request.ContractorPaymentEnabled;
         entity.ContractorPaymentAmount = NormalizeMoneyAmount(request.ContractorPaymentAmount);
         entity.ContractorPaymentDueDate = NormalizeDateOnly(request.ContractorPaymentDueDate);
@@ -11759,7 +11763,8 @@ public class TasksController : ControllerBase
         UpsertTaskJournalItemRequest request,
         TaskClientBinding binding,
         TaskParticipantsResolution participants,
-        string nextStatus)
+        string nextStatus,
+        int nextDuration)
     {
         var changes = new List<string>();
 
@@ -11782,7 +11787,6 @@ public class TasksController : ControllerBase
         {
             changes.Add($"Срок согласования: {FormatOptionalDateTime(entity.ApprovalDueAt)} -> {FormatOptionalDateTime(nextApprovalDueAt)}");
         }
-        var nextDuration = NormalizeTaskDuration(request.PlannedDurationMinutes);
         if (entity.PlannedDurationMinutes != nextDuration)
         {
             changes.Add($"Длительность: {FormatDurationMinutes(entity.PlannedDurationMinutes)} -> {FormatDurationMinutes(nextDuration)}");

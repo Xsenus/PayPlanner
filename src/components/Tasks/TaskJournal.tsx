@@ -1046,8 +1046,15 @@ function formatTotalDuration(minutes: number) {
 
 const TASK_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480];
 
-function taskDurationOptions(value: number | null | undefined) {
-  return [...new Set([...TASK_DURATION_PRESETS, normalizeTaskDuration(value)])].sort((a, b) => a - b);
+function editorDuration(value: number | null | undefined, original?: TaskJournalItem) {
+  // A change of date or title must not resize an imported event to the editor grid.
+  if (original && value === storedTaskDuration(original.plannedDurationMinutes)) return value;
+  return normalizeTaskDuration(value);
+}
+
+function taskDurationOptions(minutes: number, original?: TaskJournalItem) {
+  const saved = original ? [storedTaskDuration(original.plannedDurationMinutes)] : [];
+  return [...new Set([...TASK_DURATION_PRESETS, ...saved, minutes])].sort((a, b) => a - b);
 }
 
 function formatRecurrenceTime(minutes: number | null | undefined) {
@@ -2783,7 +2790,7 @@ function taskMatchesAssignee(task: TaskJournalItem, assigneeUserId?: number | nu
 }
 
 function formatTimeRange(start: Date, durationMinutes: number) {
-  const end = new Date(start.getTime() + normalizeTaskDuration(durationMinutes) * 60 * 1000);
+  const end = new Date(start.getTime() + storedTaskDuration(durationMinutes) * 60 * 1000);
   return `${formatTimeOnly(start)}-${formatTimeOnly(end)}`;
 }
 
@@ -6056,7 +6063,7 @@ export function TaskJournal({
         ? form.expectedDueAt
         : fromLocalInputValue(form.dueAt),
       approvalDueAt: form.approvalDueAt ? fromLocalInputValue(form.approvalDueAt) : null,
-      plannedDurationMinutes: normalizeTaskDuration(form.plannedDurationMinutes),
+      plannedDurationMinutes: editorDuration(form.plannedDurationMinutes, original),
       contractorPaymentEnabled: Boolean(form.contractorPaymentEnabled),
       contractorPaymentAmount: form.contractorPaymentEnabled ? Number(form.contractorPaymentAmount) : null,
       contractorPaymentDueDate: form.contractorPaymentEnabled && form.contractorPaymentDueDate
@@ -6086,7 +6093,7 @@ export function TaskJournal({
     // Обе карточки передают версию, по которой открыли форму, до фоновых обновлений учёта.
     const executors = getTaskAssigneeConflictKeys(normalized);
     const changedSchedule = original
-      ? original.dueAt !== normalized.dueAt || normalizeTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
+      ? original.dueAt !== normalized.dueAt || storedTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
         || getTaskAssigneeConflictKeys(original).sort().join('\n') !== executors.sort().join('\n')
       : !taskId && executors.length > 0;
     if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView || shouldUseCalendarVisibility)) {
@@ -6709,7 +6716,9 @@ export function TaskJournal({
     task: TaskJournalItem,
     change: { operation: 'move'; dueAt: string } | { operation: 'resize'; plannedDurationMinutes: number },
   ) => taskToPayload(task, {
-    ...(change.operation === 'move' ? { dueAt: change.dueAt } : { plannedDurationMinutes: change.plannedDurationMinutes }),
+    ...(change.operation === 'move'
+      ? { dueAt: change.dueAt, plannedDurationMinutes: storedTaskDuration(task.plannedDurationMinutes) }
+      : { plannedDurationMinutes: change.plannedDurationMinutes }),
     // Поля оплаты сохраняются при переносе и изменении длительности, но не попадают в дубликат задачи.
     contractorPaymentEnabled: task.contractorPaymentEnabled,
     contractorPaymentAmount: task.contractorPaymentAmount,
@@ -11847,7 +11856,7 @@ export function TaskDaySchedulePanel({
   currentTaskId: number | null;
 }) {
   const selectedDate = useMemo(() => parseLocalInputDate(selectedDueAt), [selectedDueAt]);
-  const plannedDuration = normalizeTaskDuration(plannedDurationMinutes);
+  const plannedDuration = storedTaskDuration(plannedDurationMinutes);
   const assigneeLabel = assigneeName?.trim() || 'Исполнитель не выбран';
   const hasAssigneeFilter = Boolean(assigneeUserId || assigneeName?.trim());
 
@@ -12096,7 +12105,7 @@ function TaskWeekScheduleDialog({
 }) {
   const initialDate = parseLocalInputDate(selectedDueAt) ?? new Date();
   const [draftDate, setDraftDate] = useState(initialDate);
-  const [draftDuration, setDraftDuration] = useState(normalizeTaskDuration(plannedDurationMinutes));
+  const [draftDuration, setDraftDuration] = useState(storedTaskDuration(plannedDurationMinutes));
   const [weekAnchor, setWeekAnchor] = useState(() => getCalendarDateForTaskValue(initialDate));
   const [scheduleState, setScheduleState] = useState<{
     key: string;
@@ -12109,7 +12118,9 @@ function TaskWeekScheduleDialog({
   const weekFrom = fromTimeZoneDateTimeInput(`${toLocalDateKey(weekStart)}T00:00`, activeTaskJournalTimeZoneId);
   const weekTo = fromTimeZoneDateTimeInput(`${toLocalDateKey(addDays(weekStart, 7))}T00:00`, activeTaskJournalTimeZoneId);
   const assigneeKeysJson = JSON.stringify([...new Set(assigneeConflictKeys)].sort());
-  const requestKey = JSON.stringify([weekFrom, weekTo, assigneeKeysJson, calendarView, reloadVersion]);
+  // A retained multi-day duration can reach beyond the editor's normal eight-hour range.
+  const endBuffer = Math.max(MAX_TASK_DURATION_MINUTES, storedTaskDuration(plannedDurationMinutes));
+  const requestKey = JSON.stringify([weekFrom, weekTo, endBuffer, assigneeKeysJson, calendarView, reloadVersion]);
   const loadingSchedule = scheduleState.key !== requestKey;
   const scheduleError = !loadingSchedule ? scheduleState.error : null;
   const hasAssignees = assigneeConflictKeys.length > 0;
@@ -12119,7 +12130,7 @@ function TaskWeekScheduleDialog({
     // request a stale week left over from the initial mount or previous visit.
     const nextDate = parseLocalInputDate(selectedDueAt) ?? new Date();
     setDraftDate(nextDate);
-    setDraftDuration(normalizeTaskDuration(plannedDurationMinutes));
+    setDraftDuration(storedTaskDuration(plannedDurationMinutes));
     setWeekAnchor(getCalendarDateForTaskValue(nextDate));
   }, [open, plannedDurationMinutes, selectedDueAt]);
 
@@ -12133,7 +12144,7 @@ function TaskWeekScheduleDialog({
     // an existing task can start before Monday, and a draft can end after Sunday.
     void loadTaskWeekSchedule({
       from: new Date(Date.parse(weekFrom) - MAX_TASK_DURATION_MINUTES * 60_000).toISOString(),
-      to: new Date(Date.parse(weekTo) + MAX_TASK_DURATION_MINUTES * 60_000 - 1).toISOString(),
+      to: new Date(Date.parse(weekTo) + endBuffer * 60_000 - 1).toISOString(),
       assigneeKeys: JSON.parse(assigneeKeysJson) as string[],
       calendarView,
       signal: controller.signal,
@@ -12145,7 +12156,7 @@ function TaskWeekScheduleDialog({
       }
     });
     return () => controller.abort();
-  }, [open, weekFrom, weekTo, assigneeKeysJson, calendarView, requestKey]);
+  }, [open, weekFrom, weekTo, endBuffer, assigneeKeysJson, calendarView, requestKey]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -12153,7 +12164,7 @@ function TaskWeekScheduleDialog({
       const resizeState = resizeStateRef.current;
       if (!resizeState) return;
       const minuteDelta = Math.round(((event.clientY - resizeState.startY) / TIMELINE_MINUTE_HEIGHT) / TIMELINE_SNAP_MINUTES) * TIMELINE_SNAP_MINUTES;
-      setDraftDuration(Math.min(8 * 60, Math.max(TIMELINE_SNAP_MINUTES, resizeState.duration + minuteDelta)));
+      setDraftDuration(minuteDelta === 0 ? resizeState.duration : normalizeTaskDuration(resizeState.duration + minuteDelta));
     };
     const handlePointerUp = () => {
       resizeStateRef.current = null;
@@ -12310,8 +12321,8 @@ function TaskWeekScheduleDialog({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2">
-            <button type="button" disabled={readOnly || draftDuration <= 15} onClick={() => setDraftDuration((value) => Math.max(15, value - 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">− 15 мин</button>
-            <button type="button" disabled={readOnly || draftDuration >= 480} onClick={() => setDraftDuration((value) => Math.min(480, value + 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">+ 15 мин</button>
+            <button type="button" disabled={readOnly || draftDuration <= 15} onClick={() => setDraftDuration((value) => normalizeTaskDuration(value - 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">− 15 мин</button>
+            <button type="button" disabled={readOnly || draftDuration >= 480} onClick={() => setDraftDuration((value) => normalizeTaskDuration(value + 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">+ 15 мин</button>
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Отмена</button>
@@ -12916,7 +12927,7 @@ function TaskModal({
         status: state.task.status,
         isUnderControl: Boolean(state.task.isUnderControl),
         result: state.task.result,
-        plannedDurationMinutes: normalizeTaskDuration(state.task.plannedDurationMinutes),
+        plannedDurationMinutes: storedTaskDuration(state.task.plannedDurationMinutes),
         reminders: state.task.reminders,
         channels: state.task.channels,
         tags: state.task.tags,
@@ -13411,6 +13422,7 @@ function TaskModal({
     update('authorUserId', authorUserId);
   };
 
+  const durationMinutes = editorDuration(form.plannedDurationMinutes, originalScheduleTask);
   const scheduleAssignees = getTaskAssigneeConflictKeys(form);
   const schedule = useNewTaskScheduleCheck(form, scheduleAssignees,
     Boolean(state && !taskId && !isReadOnly && !directDeadlineBlocked && !scheduleOpen), calendarView, calendarConflictPolicy);
@@ -15007,7 +15019,7 @@ function TaskModal({
       open={scheduleOpen}
       calendarView={calendarView}
       selectedDueAt={form.dueAt}
-      plannedDurationMinutes={form.plannedDurationMinutes}
+      plannedDurationMinutes={durationMinutes}
       assigneeUserId={form.assigneeUserId}
       assigneeName={selectedAssignee?.name || form.assigneeName}
       assigneeConflictKeys={scheduleAssignees}
@@ -15521,12 +15533,12 @@ function TaskModal({
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
                         <div className="flex items-center gap-2 text-sm font-semibold text-amber-900"><TimerReset className="h-4 w-4" />Плановая длительность</div>
-                        <div className="mt-2 text-2xl font-bold text-amber-950">{formatDuration(form.plannedDurationMinutes)}</div>
+                        <div className="mt-2 text-2xl font-bold text-amber-950">{formatDuration(durationMinutes)}</div>
                         <p className="mt-1 text-xs leading-5 text-amber-800">Используется календарём и расчётом нагрузки исполнителя.</p>
                       </div>
                       <label className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
                         Длительность, минут
-                        <input type="number" min={15} max={480} step={15} value={normalizeTaskDuration(form.plannedDurationMinutes)} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
+                        <input type="number" min={15} max={Math.max(MAX_TASK_DURATION_MINUTES, durationMinutes)} step={durationMinutes % 15 ? 1 : 15} value={durationMinutes} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
                       </label>
                     </div>
                     </div>
@@ -15640,12 +15652,13 @@ function TaskModal({
                   </ModernTaskQuickField>
                   <ModernTaskQuickField icon={<Clock3 className="h-4 w-4" />} label="Длительность" embedded>
                     <SystemSelect
-                      value={normalizeTaskDuration(form.plannedDurationMinutes)}
+                      data-testid="task-duration-input"
+                      value={durationMinutes}
                       onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
                       disabled={isReadOnly}
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-center text-sm outline-none focus:border-blue-400 focus:bg-white"
                     >
-                      {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
+                      {taskDurationOptions(durationMinutes, originalScheduleTask).map((minutes) => (
                         <option key={minutes} value={minutes}>{formatDuration(minutes)}</option>
                       ))}
                     </SystemSelect>
@@ -16396,12 +16409,13 @@ function TaskModal({
             </Field>
             <Field label="Длительность">
               <SystemSelect
-                value={normalizeTaskDuration(form.plannedDurationMinutes)}
+                data-testid="task-duration-input"
+                value={durationMinutes}
                 onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
                 disabled={isReadOnly}
                 className="form-input"
               >
-                {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
+                {taskDurationOptions(durationMinutes, originalScheduleTask).map((minutes) => (
                   <option key={minutes} value={minutes}>{formatDuration(minutes)}</option>
                 ))}
               </SystemSelect>

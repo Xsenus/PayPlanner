@@ -19,6 +19,65 @@ describe('TaskJournal', () => {
     expect(within(card).getByDisplayValue('Обсудить рабочий план')).toBeTruthy();
   });
 
+  describe.each(['legacy', 'modern'] as const)('imported duration in the %s card', (taskCardWindowMode) => {
+    const openImportedTask = async (plannedDurationMinutes: number) => {
+      const task = createTask({
+        title: 'Встреча из Яндекс.Календаря', plannedDurationMinutes,
+        clientId: null, clientName: undefined, legalEntityId: null, clientCaseId: null, clientCaseTitle: undefined,
+        isInternal: true, clientBillingClassification: 'internal', billingStatus: 'internal',
+        updatedAt: '2026-05-01T12:00:00.1234560Z',
+      });
+      apiMock.getTaskJournalItem.mockResolvedValue(task);
+      await renderJournal([task], { settings: { taskCardWindowMode } });
+      await openFirstTaskForEdit();
+      const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+      const duration = card.getByTestId('task-duration-input');
+      expect(duration).toHaveProperty('value', String(plannedDurationMinutes));
+      const save = async () => {
+        fireEvent.click(card.getByRole('button', { name: 'Сохранить' }));
+        await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+        const [id, payload] = apiMock.updateTaskJournalItem.mock.calls[0];
+        expect(id).toBe(task.id);
+        return payload;
+      };
+      return { task, card, duration, save };
+    };
+
+    it.each([53, 65, 1500])('keeps %i minutes without a calendar change when only the title changes', async minutes => {
+      const { task, card, save } = await openImportedTask(minutes);
+      fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Уточнённый план встречи' } });
+      const payload = await save();
+      expect(payload).toMatchObject({
+        title: 'Уточнённый план встречи', plannedDurationMinutes: minutes, dueAt: task.dueAt, expectedDueAt: task.dueAt,
+      });
+      expect(payload.calendarChange).toBeUndefined();
+    });
+
+    it('moves a 25-hour event without truncating it to the editor limit', async () => {
+      const { task, card, save } = await openImportedTask(1500);
+      fireEvent.change(card.getByTestId('task-due-at-input'), { target: { value: '2030-05-10T13:45' } });
+      const payload = await save();
+      expect(payload.dueAt).not.toBe(task.dueAt);
+      expect(payload).toMatchObject({
+        plannedDurationMinutes: 1500, expectedDueAt: task.dueAt,
+        calendarChange: { expectedUpdatedAt: task.updatedAt, calendarView: false, conflictPolicy: 'warn' },
+      });
+    });
+
+    it.each(['warn', 'block'] as const)('checks a deliberate extension from 53 to 60 minutes in %s mode', async conflictPolicy => {
+      window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+        quickFilter: 'all', viewMode: 'list', periodMode: 'all', calendarConflictPolicy: conflictPolicy,
+      }));
+      const { task, duration, save } = await openImportedTask(53);
+      fireEvent.change(duration, { target: { value: '60' } });
+      expect(duration).toHaveProperty('value', '60');
+      expect(await save()).toMatchObject({
+        plannedDurationMinutes: 60, dueAt: task.dueAt, expectedDueAt: task.dueAt,
+        calendarChange: { expectedUpdatedAt: task.updatedAt, calendarView: false, conflictPolicy },
+      });
+    });
+  });
+
   it.each(['legacy', 'modern'] as const)('marks a task assignment read only after opening the %s card', async (mode) => {
     apiMock.markTaskAssignmentRead.mockResolvedValueOnce({ updatedCount: 1 });
     const onChanged = vi.fn();
