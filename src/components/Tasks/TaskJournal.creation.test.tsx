@@ -335,7 +335,7 @@ describe('TaskJournal', () => {
 
   it.each(['legacy', 'modern'] as const)('asks once about a server-only conflict and sends materials once in the %s card', async mode => {
     const { card, submit } = await openScheduledDraft(mode);
-    fireEvent.change(card.getByPlaceholderText('Введите первый комментарий'), { target: { value: 'Уточнить время' } });
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Уточнить время' } });
     apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockResolvedValueOnce(createTask({ calendarConflict: true }));
     let accept!: (value: boolean) => void;
     dialogMock.confirm.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
@@ -359,7 +359,7 @@ describe('TaskJournal', () => {
 
   it.each(['legacy', 'modern'] as const)('keeps the %s draft when the user accepts a failed lookup but declines the server conflict', async mode => {
     const { card, submit } = await openScheduledDraft(mode);
-    fireEvent.change(card.getByPlaceholderText('Введите первый комментарий'), { target: { value: 'Оставить в черновике' } });
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Оставить в черновике' } });
     const file = new File(['draft'], 'черновик.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByTestId(`task-${mode}-card-window`).querySelector('input[type="file"][multiple]')!, {
       target: { files: [file] },
@@ -423,7 +423,7 @@ describe('TaskJournal', () => {
     apiMock.createTaskJournalItem.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPost = reject; }));
     submit();
     await waitFor(() => expect(rejectPost).toBeDefined());
-    fireEvent.change(card.getByPlaceholderText('Введите первый комментарий'), { target: { value: 'Дополнение' } });
+    fireEvent.change(card.getByPlaceholderText('Напишите комментарий...'), { target: { value: 'Дополнение' } });
     rejectPost(serverConflict());
     await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
     expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
