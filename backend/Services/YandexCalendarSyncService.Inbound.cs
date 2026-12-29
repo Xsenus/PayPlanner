@@ -292,6 +292,8 @@ public sealed partial class YandexCalendarSyncService
 
     private static bool CanProposeYandexDeadline(TaskDeadlinePolicy policy, YandexCalendarSyncLog proposal, TaskJournalItem task, int userId)
     {
+        // Removing the executor from the deadline list does not give them permission
+        // to edit the card. Keep an existing calendar proposal visible for review or rejection.
         if (!policy.Restrict || !TaskDeadlinePolicy.IsExecutor(task, userId)) return false;
         var review = ReadYandexReview(proposal);
         return !review.Deleted && review.StartAt.HasValue && review.StartAt.Value != task.DueAt;
@@ -346,9 +348,10 @@ public sealed partial class YandexCalendarSyncService
 
         await using var transaction = await BeginYandexImportTransactionAsync(connection.Id, ct);
         if (!await IsYandexConnectionActiveAsync(connection.Id, ct)) throw new KeyNotFoundException();
-        var calendarAccess = await ResolveConnectionCalendarVisibilityAsync(userId, ct);
-        var taskAccess = await ResolveYandexTaskAccessAsync(userId, ct);
-        if (calendarAccess is null || taskAccess is null) throw new KeyNotFoundException();
+        // Reject a revoked connection owner before looking up or locking the proposed task.
+        if (await ResolveConnectionCalendarVisibilityAsync(userId, ct) is null
+            || await ResolveYandexTaskAccessAsync(userId, ct) is null)
+            throw new KeyNotFoundException();
 
         var proposal = await _db.YandexCalendarSyncLogs.SingleOrDefaultAsync(log => log.Id == proposalId &&
             log.ConnectionId == connection.Id && log.Operation == YandexReviewOperation, ct)
@@ -360,16 +363,22 @@ public sealed partial class YandexCalendarSyncService
             await _db.Database.ExecuteSqlInterpolatedAsync(
                 $"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE", ct);
         }
+        // Access can change while the resolver waits for the task row lock.
+        var calendarAccess = await ResolveConnectionCalendarVisibilityAsync(userId, ct);
+        var taskAccess = await ResolveYandexTaskAccessAsync(userId, ct);
+        if (calendarAccess is null || taskAccess is null) throw new KeyNotFoundException();
+
         var task = await _db.TaskJournalItems.ApplyTaskVisibility(taskAccess.Visibility, _db)
             .Include(item => item.Participants).SingleOrDefaultAsync(item => item.Id == taskId, ct);
+        if (task is null) throw new KeyNotFoundException();
+        await _db.Entry(task).ReloadAsync(ct);
         var deadlinePolicy = await TaskDeadlinePolicy.ReadAsync(_db, ct);
-        if (task is null || (!CanReviewTask(taskAccess, task) && !CanProposeYandexDeadline(deadlinePolicy, proposal, task, userId))
+        if ((!CanReviewTask(taskAccess, task) && !CanProposeYandexDeadline(deadlinePolicy, proposal, task, userId))
             || !CanSyncTaskForConnection(connection, task, calendarAccess))
         {
             throw new KeyNotFoundException();
         }
 
-        await _db.Entry(task).ReloadAsync(ct);
         if (proposal.Status == (accept ? "accepted" : "rejected")) return true;
         if (proposal.Status != "pending" ||
             CalendarTimeZoneHelper.NormalizeUtcInstant(task.UpdatedAt ?? task.CreatedAt) != crmVersion)
@@ -387,14 +396,17 @@ public sealed partial class YandexCalendarSyncService
         if (deadlinePolicy.Restrict && scheduleChanged)
         {
             if (await TaskDeadlinePolicy.ResolveTaskAccessAsync(_db, userId, ct) is null) throw new KeyNotFoundException();
-            var delegated = await _db.YandexCalendarSyncCalendars.AsNoTracking().AnyAsync(
-                item => item.Id == link.CalendarSyncCalendarId && item.OwnerUserId.HasValue && item.OwnerUserId != userId, ct);
-            if (delegated)
+            // There is no verified editor for delegated calendars, even if the connection owner is unrestricted.
+            var calendar = await _db.YandexCalendarSyncCalendars.AsNoTracking()
+                .Where(item => item.Id == link.CalendarSyncCalendarId && item.ConnectionId == connection.Id)
+                .Select(item => new { item.OwnerUserId }).SingleOrDefaultAsync(ct);
+            if (calendar is null || TaskDeadlinePolicy.IsDelegatedCalendar(userId, calendar.OwnerUserId))
                 throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.DelegatedCalendarMessage);
             var hasAdminException = await deadlinePolicy.HasAdminExceptionAsync(_db, userId, ct);
-            if (deadlinePolicy.RestrictsDirectMove(task, userId, hasAdminException))
+            var cannotEditTask = !CanReviewTask(taskAccess, task);
+            if (cannotEditTask || deadlinePolicy.RestrictsDirectMove(task, userId, hasAdminException))
             {
-                queuedDeadline = await deadlinePolicy.QueueCalendarRequestAsync(_db, task, userId, review.StartAt!.Value, "Яндекс Календаре", ct);
+                queuedDeadline = await deadlinePolicy.QueueCalendarRequestAsync(_db, task, userId, review.StartAt!.Value, "Яндекс Календаре", ct, executorCannotEdit: cannotEditTask);
                 if (!queuedDeadline) throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.CalendarRequestUnavailable);
             }
         }

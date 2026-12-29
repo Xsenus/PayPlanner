@@ -1200,7 +1200,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                         || !await _db.TaskJournalItems.AsNoTracking().ApplyTaskVisibility(actor.Visibility, _db)
                             .AnyAsync(item => item.Id == task.Id, cancellationToken)) return false;
 
-                    var calendarOwner = await _db.GoogleCalendarSyncCalendars.AsNoTracking().Where(item => item.Id == calendar.Id)
+                    // Check the actual linked calendar before applying any exemption for the connection owner.
+                    var calendarOwner = await _db.GoogleCalendarSyncCalendars.AsNoTracking()
+                        .Where(item => item.Id == calendar.Id && item.ConnectionId == connection.Id && item.Id == link.CalendarSyncCalendarId)
                         .Select(item => new { item.OwnerUserId }).SingleOrDefaultAsync(cancellationToken);
                     if (calendarOwner is null) return false;
                     var isExecutor = TaskDeadlinePolicy.IsExecutor(freshTask, connection.UserId);
@@ -1214,11 +1216,15 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                         (isAuthor || isExecutor ? actor.Permission?.CanEdit == true : actor.Permission?.CanEditOthers == true)));
                     // The event feed identifies the connection, but contains no verified editor for this change.
                     var requiresRequest = policy.RestrictsDirectMove(freshTask, connection.UserId, hasAdminException: false);
+                    // Removing the deadline restriction does not grant permission to edit another author's task.
+                    // Keep the executor's request path available without importing the rest of the event.
+                    var executorCannotEdit = !requiresRequest && isExecutor && !isAuthor && !isDelegated && !canApplyOtherFields
+                        && !CalendarSyncProviderRegistry.IsClosedTaskStatus(freshTask.Status);
                     canApplyDeadline = canApplyOtherFields && !requiresRequest;
-                    if (requiresRequest || isDelegated)
+                    if (requiresRequest || executorCannotEdit || isDelegated)
                     {
                         holdDeadline = !isDelegated && await policy.QueueCalendarRequestAsync(_db, freshTask, connection.UserId,
-                            importedStartAt.Value, "Google Calendar", cancellationToken);
+                            importedStartAt.Value, "Google Calendar", cancellationToken, executorCannotEdit: executorCannotEdit);
                         if (holdDeadline)
                         {
                             task.UpdatedAt = freshTask.UpdatedAt;

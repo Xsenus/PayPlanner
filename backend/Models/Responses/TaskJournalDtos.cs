@@ -31,6 +31,8 @@ public class TaskJournalItemDto
     public string AssigneeName { get; set; } = string.Empty;
     public int? AuthorUserId { get; set; }
     public string AuthorName { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CalendarConflict { get; set; }
     public string DueAt { get; set; } = string.Empty;
     public string? ApprovalDueAt { get; set; }
     public bool? CompletionApprovalRequired { get; set; }
@@ -170,6 +172,7 @@ public class TaskJournalDeadlineChangeRequestDto
 {
     public int Id { get; set; }
     public bool RequiresIndependentReviewer { get; set; }
+    public bool? DeadlineRestrictionAppliesToRequester { get; set; }
     public int TaskJournalItemId { get; set; }
     public int? RequestedByUserId { get; set; }
     public string RequestedByName { get; set; } = string.Empty;
@@ -344,6 +347,9 @@ public class TaskJournalSettingsDto
     public bool RestrictExecutorEditing { get; set; } = true;
     public bool AllowExecutorDeadlineChangeRequests { get; set; } = true;
     public bool RestrictExecutorDeadlineChanges { get; set; }
+    public string? DeadlineChangeRestrictionMode { get; set; }
+    public List<int>? DeadlineChangeRestrictedUserIds { get; set; }
+    public bool ExecutorDeadlineRestrictionApplies { get; set; }
     public int? DeadlineChangeReviewerUserId { get; set; }
     public List<int>? DeadlineChangeAdminExceptionRoleIds { get; set; }
     public List<int>? DeadlineChangeAdminOtherAuthorRoleIds { get; set; }

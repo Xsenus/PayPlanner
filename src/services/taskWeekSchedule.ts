@@ -33,7 +33,7 @@ export async function loadTaskWeekSchedule({
     while (true) {
       signal.throwIfAborted();
       const params: TaskJournalListParams = {
-        status: 'active', from, to, assigneeUserId, calendarView,
+        status: 'active', from, to, assigneeUserId, calendarView, includeOngoing: true,
         page, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
       };
       const response = await apiService.getTaskJournalItems(params, { signal });

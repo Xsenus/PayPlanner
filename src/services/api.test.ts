@@ -2562,17 +2562,31 @@ describe('apiService case calendar', () => {
     expect(options?.cache).toBe('no-store');
   });
 
+  it('preserves the structured calendar conflict without interpreting the message', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'calendarConflict', message: 'Занято' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ message: 'calendarConflict' }, { status: 409 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiService.getTaskJournalItems()).rejects.toMatchObject({
+      status: 409, code: 'calendarConflict', message: expect.stringContaining('Занято'),
+    });
+    await expect(apiService.getTaskJournalItems()).rejects.toMatchObject({ status: 409, code: undefined });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('passes calendar visibility flag to task journal endpoints', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [], total: 0, page: 1, pageSize: 100 }), {
       headers: { 'Content-Type': 'application/json' },
     }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiService.getTaskJournalItems({ calendarView: true });
+    await apiService.getTaskJournalItems({ calendarView: true, includeOngoing: true });
 
     const [itemsUrl] = fetchMock.mock.calls[0];
     expect(String(itemsUrl)).toContain('/tasks?');
     expect(String(itemsUrl)).toContain('calendarView=true');
+    expect(String(itemsUrl)).toContain('includeOngoing=true');
 
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), {
       headers: { 'Content-Type': 'application/json' },

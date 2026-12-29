@@ -28,7 +28,7 @@ describe('loadTaskWeekSchedule', () => {
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(3);
     expect(apiMock.getTaskJournalItems).toHaveBeenNthCalledWith(1, {
       from: params.from, to: params.to, status: 'active', assigneeUserId: 7,
-      calendarView: true, page: 1, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
+      calendarView: true, includeOngoing: true, page: 1, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
     }, { signal: params.signal });
     expect(apiMock.getTaskJournalItems.mock.calls[1][0]).toMatchObject({ assigneeUserId: 7, page: 2 });
     expect(apiMock.getTaskJournalItems.mock.calls[2][0]).toMatchObject({ assigneeUserId: 8, page: 1 });

@@ -138,6 +138,21 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('checks changed deadlines against the saved version in the %s card', async taskCardWindowMode => {
+    const task = createTask({ updatedAt: '2026-05-01T12:00:00.1234560Z' });
+    await renderJournal([task], { settings: { taskCardWindowMode } });
+    await openFirstTaskForEdit();
+    const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.change(within(card).getByTestId('task-due-at-input'), { target: { value: '2030-05-10T13:45' } });
+    apiMock.updateTaskJournalItem.mockResolvedValueOnce({ ...task, calendarConflict: true });
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      expectedDueAt: task.dueAt,
+      calendarChange: { expectedUpdatedAt: task.updatedAt, calendarView: false, conflictPolicy: 'warn' },
+    })));
+    expect(toastMock.success).toHaveBeenCalledWith('Задача обновлена, но у исполнителя есть пересечение по времени.', 'Журнал задач');
+  });
+
   it.each(['legacy', 'modern'] as const)('opens the weekly schedule, blocks overlaps and applies a free slot in the %s card', async (taskCardWindowMode) => {
     const busySlot = new Date();
     const daysUntilTuesday = (2 - busySlot.getDay() + 7) % 7 || 7;
@@ -213,6 +228,9 @@ describe('TaskJournal', () => {
     expect(screen.queryByText('Скрытая фильтром занятость')).toBeNull();
     await openNewTaskFormAsGlobalInternal();
     fireEvent.change(screen.getByTestId('task-due-at-input'), { target: { value: toDatetimeLocalInputValue(busySlot) } });
+    expect(await screen.findByText('У исполнителя уже есть задача на это время.', {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.queryByText('Скрытая фильтром занятость')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Посмотреть неделю' })).toBeTruthy();
     fireEvent.click(screen.getByTestId(taskCardWindowMode === 'modern' ? 'task-week-schedule-toggle' : 'task-day-schedule-toggle'));
     const dialog = screen.getByTestId('task-week-schedule-dialog');
     expect(await within(dialog).findByText('Скрытая фильтром занятость')).toBeTruthy();
@@ -268,6 +286,275 @@ describe('TaskJournal', () => {
     expect(durationSelect).not.toBeNull();
     expect(durationSelect?.value).toBe('75');
     expect(durationSelect?.selectedOptions[0]?.textContent).toBe('1 ч 15 мин');
+  });
+
+  it.each(['legacy', 'modern'] as const)('checks the latest time before a fast save and keeps the %s card on refusal', async (taskCardWindowMode) => {
+    const busySlot = new Date();
+    busySlot.setHours(14, 0, 0, 0);
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode } });
+    await openNewTaskFormAsGlobalInternal();
+    fireEvent.change(screen.getByTestId('task-title-input'), { target: { value: 'Обсудить сроки' } });
+    let resolve: (value: unknown) => void = () => undefined;
+    const schedule = vi.fn(() => new Promise(done => { resolve = done; }));
+    apiMock.getTaskJournalItems.mockImplementationOnce(schedule);
+    dialogMock.confirm.mockResolvedValueOnce(false);
+    fireEvent.change(screen.getByTestId('task-due-at-input'), { target: { value: toDatetimeLocalInputValue(busySlot) } });
+    const submit = () => fireEvent.click(screen.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!);
+    submit();
+    await waitFor(() => expect(schedule).toHaveBeenCalledTimes(1));
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+    resolve({ items: [createTask({ dueAt: busySlot.toISOString() })], total: 1 });
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: 'У исполнителя уже есть задача на это время.',
+    })));
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Обсудить сроки')).toBeTruthy();
+    dialogMock.confirm.mockResolvedValueOnce(true);
+    apiMock.createTaskJournalItem.mockResolvedValueOnce(createTask({ calendarConflict: true }));
+    submit();
+    await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1));
+    expect(apiMock.createTaskJournalItem.mock.calls[0][0].calendarChange).toEqual({
+      conflictPolicy: 'warn', calendarView: false, expectedUpdatedAt: null,
+    });
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    expect(toastMock.info).not.toHaveBeenCalledWith(expect.stringContaining('пересечение по времени'), 'Журнал задач');
+  });
+
+  const serverConflict = () => Object.assign(new Error('Занято'), { status: 409, code: 'calendarConflict' });
+  const openScheduledDraft = async (taskCardWindowMode: 'legacy' | 'modern') => {
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode, requireCompletionResult: true } });
+    await openNewTaskFormAsGlobalInternal();
+    const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Проверка срока' } });
+    return {
+      card,
+      submit: () => fireEvent.click(card.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!),
+    };
+  };
+
+  it.each(['legacy', 'modern'] as const)('asks once about a server-only conflict and sends materials once in the %s card', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Уточнить время' } });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockResolvedValueOnce(createTask({ calendarConflict: true }));
+    let accept!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    submit();
+    await waitFor(() => expect(accept).toBeDefined());
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      calendarChange: { conflictPolicy: 'block', calendarView: false, expectedUpdatedAt: null },
+    }));
+    expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'У исполнителя уже есть задача на это время.', confirmLabel: 'Создать всё равно',
+    }));
+    accept(true);
+    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(1));
+    const [[first], [retry]] = apiMock.createTaskJournalItem.mock.calls;
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(2);
+    expect(retry).toEqual({ ...first, calendarChange: { ...first.calendarChange, conflictPolicy: 'warn' } });
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(toastMock.info).not.toHaveBeenCalledWith(expect.stringContaining('пересечение по времени'), 'Журнал задач');
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps the %s draft when the user accepts a failed lookup but declines the server conflict', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Оставить в черновике' } });
+    const file = new File(['draft'], 'черновик.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId(`task-${mode}-card-window`).querySelector('input[type="file"][multiple]')!, {
+      target: { files: [file] },
+    });
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Ошибка загрузки'));
+    fireEvent.change(card.getByTestId('task-due-at-input'), { target: { value: '2030-05-10T13:45' } });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    submit();
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(2));
+    expect(dialogMock.confirm).toHaveBeenNthCalledWith(1, expect.objectContaining({ description: 'Не удалось проверить занятость.' }));
+    expect(dialogMock.confirm).toHaveBeenNthCalledWith(2, expect.objectContaining({ description: 'У исполнителя уже есть задача на это время.' }));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      calendarChange: expect.objectContaining({ conflictPolicy: 'block' }),
+    }));
+    expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Оставить в черновике')).toBeTruthy();
+    expect(card.getByTestId('task-pending-files').textContent).toContain(file.name);
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps the approval result on refusal and confirms a new attempt in the %s card', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByTestId('task-editor-status-select'), { target: { value: 'onApproval' } });
+    submit();
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Срок проверен' } });
+    const send = prompt.getByRole('button', { name: 'Отправить на согласование' });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    fireEvent.click(send);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(prompt.getByDisplayValue('Срок проверен')).toBeTruthy();
+    expect(prompt.queryByText(/Не удалось подтвердить сохранение/)).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(3));
+    expect(apiMock.createTaskJournalItem.mock.calls.map(([draft]) => draft.calendarChange.conflictPolicy)).toEqual(['block', 'block', 'warn']);
+    expect(apiMock.createTaskJournalItem.mock.calls[2][0]).toMatchObject({ status: 'onApproval', result: 'Срок проверен' });
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['legacy', 'modern'] as const)('does not retry with obsolete data after editing the %s draft during confirmation', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict());
+    let accept!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    submit();
+    await waitFor(() => expect(accept).toBeDefined());
+    fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Новая редакция' } });
+    accept(true);
+    await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(card.getByDisplayValue('Новая редакция')).toBeTruthy();
+  });
+
+  it('ignores a late server conflict when the draft was edited during the first POST', async () => {
+    const { card, submit } = await openScheduledDraft('modern');
+    let rejectPost!: (error: Error) => void;
+    apiMock.createTaskJournalItem.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPost = reject; }));
+    submit();
+    await waitFor(() => expect(rejectPost).toBeDefined());
+    fireEvent.change(card.getByPlaceholderText('Напишите комментарий...'), { target: { value: 'Дополнение' } });
+    rejectPost(serverConflict());
+    await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Дополнение')).toBeTruthy();
+  });
+
+  it('never retries a second failure after the conflict was accepted', async () => {
+    const { card, submit } = await openScheduledDraft('legacy');
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(true);
+    submit();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(apiMock.createTaskJournalItem.mock.calls.map(([draft]) => draft.calendarChange.conflictPolicy)).toEqual(['block', 'warn']);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
+  });
+
+  it.each([
+    { reason: 'network', error: new Error('HTTP 409 calendarConflict'), block: false },
+    { reason: 'other conflict', error: Object.assign(new Error('calendarConflict'), { status: 409, code: 'staleTask' }), block: false },
+    { reason: 'forbidden', error: Object.assign(new Error('Доступ запрещён'), { status: 403, code: 'calendarConflict' }), block: false },
+    { reason: 'block mode', error: serverConflict(), block: true },
+  ])('does not offer a retry on $reason', async ({ error, block }) => {
+    if (block) window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      quickFilter: 'all', viewMode: 'list', calendarConflictPolicy: 'block',
+    }));
+    const { card, submit } = await openScheduledDraft('legacy');
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(error);
+    submit();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
+  });
+
+  it.each([
+    { taskCardWindowMode: 'legacy', edit: 'title' },
+    { taskCardWindowMode: 'modern', edit: 'title' },
+    { taskCardWindowMode: 'legacy', edit: 'comment' },
+    { taskCardWindowMode: 'modern', edit: 'file' },
+  ] as const)('keeps a $taskCardWindowMode creation draft when its $edit changes during the schedule check', async ({ taskCardWindowMode, edit }) => {
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode } });
+    await openNewTaskFormAsGlobalInternal();
+    const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
+    const title = within(card).getByTestId('task-title-input');
+    fireEvent.change(title, { target: { value: 'Первая версия' } });
+    const slot = new Date();
+    slot.setHours(14, 0, 0, 0);
+    let finish!: () => void;
+    apiMock.getTaskJournalItems.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [], total: 0 });
+    }));
+    fireEvent.change(within(card).getByTestId('task-due-at-input'), { target: { value: toDatetimeLocalInputValue(slot) } });
+    const submit = () => fireEvent.click(screen.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!);
+    submit();
+    await waitFor(() => expect(finish).toBeDefined());
+    if (edit === 'title') {
+      fireEvent.change(title, { target: { value: 'Уточнённая версия' } });
+    } else if (edit === 'comment') {
+      fireEvent.change(within(card).getByPlaceholderText('Введите первый комментарий'), { target: { value: 'Важное дополнение' } });
+    } else {
+      fireEvent.change(card.querySelector('input[type="file"][multiple]')!, {
+        target: { files: [new File(['draft'], 'черновик.txt', { type: 'text/plain' })] },
+      });
+    }
+    finish();
+    await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`task-${taskCardWindowMode}-card-window`)).toBe(card);
+    if (edit === 'file') {
+      expect(within(card).getByTestId('task-pending-files').textContent).toContain('черновик.txt');
+    } else if (edit === 'comment') {
+      expect(within(card).getByDisplayValue('Важное дополнение')).toBeTruthy();
+    } else {
+      expect(title).toHaveProperty('value', 'Уточнённая версия');
+      submit();
+      await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'Уточнённая версия',
+      })));
+    }
+  });
+
+  it('keeps a blocked creation draft without offering an override, then checks the same time again', async () => {
+    window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      quickFilter: 'all', viewMode: 'list', calendarConflictPolicy: 'block',
+    }));
+    await renderJournal([], { waitForTitle: null });
+    await openNewTaskFormAsGlobalInternal();
+    const due = new Date();
+    due.setHours(14, 0, 0, 0);
+    fireEvent.change(screen.getByTestId('task-title-input'), { target: { value: 'Сверка сроков' } });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ dueAt: due.toISOString() })], total: 1 });
+    fireEvent.change(screen.getByTestId('task-due-at-input'), { target: { value: toDatetimeLocalInputValue(due) } });
+    const submit = () => fireEvent.click(screen.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!);
+    submit();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('Выберите другое время'), 'Журнал задач'));
+    expect(dialogMock.confirm).not.toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: 'Создать всё равно' }));
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Сверка сроков')).toBeTruthy();
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [], total: 0 });
+    submit();
+    await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      calendarChange: { conflictPolicy: 'block', calendarView: false, expectedUpdatedAt: null },
+    })));
+  });
+
+  it('warns in the creation form, discards an obsolete result and can open the week on a lookup error', async () => {
+    await renderJournal([], { waitForTitle: null });
+    await openNewTaskFormAsGlobalInternal();
+    const due = screen.getByTestId('task-due-at-input');
+    const first = new Date();
+    first.setHours(14, 0, 0, 0);
+    const second = new Date(first.getTime() + 60 * 60_000);
+    let finish: (value: unknown) => void = () => undefined;
+    let request: AbortSignal | undefined;
+    apiMock.getTaskJournalItems.mockImplementationOnce((_params, options) => {
+      request = options.signal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    fireEvent.change(due, { target: { value: toDatetimeLocalInputValue(first) } });
+    await waitFor(() => expect(request).toBeDefined(), { timeout: 3000 });
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Synthetic schedule error'));
+    fireEvent.change(due, { target: { value: toDatetimeLocalInputValue(second) } });
+    expect(request?.aborted).toBe(true);
+    expect(await screen.findByText('Не удалось проверить занятость.', {}, { timeout: 3000 })).toBeTruthy();
+    finish({ items: [createTask({ dueAt: first.toISOString() })], total: 1 });
+    expect(screen.queryByText('У исполнителя уже есть задача на это время.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Посмотреть неделю' }));
+    expect(await within(screen.getByTestId('task-week-schedule-dialog')).findByText('Время свободно')).toBeTruthy();
+    expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
   });
 
   it('does not claim a free slot while loading or after a schedule error, and allows retry', async () => {
@@ -1054,7 +1341,9 @@ describe('TaskJournal', () => {
 
   it('duplicates a task from the task actions menu', async () => {
     apiMock.createTaskJournalItem.mockResolvedValue(createTask({ id: 202, title: 'Тестовая задача (копия)' }));
-    await renderJournal();
+    await renderJournal([createTask({
+      contractorPaymentEnabled: true, contractorPaymentAmount: 700, contractorPaymentDueDate: '2026-06-10',
+    })]);
 
     await openFirstTaskForEdit();
 
@@ -1075,6 +1364,9 @@ describe('TaskJournal', () => {
       title: 'Тестовая задача (копия)',
       status: 'new',
       result: '',
+      contractorPaymentEnabled: false,
+      contractorPaymentAmount: null,
+      contractorPaymentDueDate: null,
       recurrenceEnabled: false,
     }));
   });
