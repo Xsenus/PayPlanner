@@ -149,6 +149,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
   const initialDate = validDateParts(initialParts.date);
   const [open, setOpen] = useState(false);
   const edited = useRef(false);
+  const focusOnOpen = useRef(false);
   const [draftDate, setDraftDate] = useState(initialParts.date);
   const [draftHour, setDraftHour] = useState(initialParts.hour);
   const [draftMinute, setDraftMinute] = useState(initialParts.minute);
@@ -183,6 +184,17 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
     setCalendarView('days');
     setOpen(true);
   }, [currentValue, disabled, readOnly, today, type]);
+
+  // The portal follows the form in DOM order. Move keyboard focus inside before
+  // the first Tab can reach a form action and commit an unfinished deadline.
+  useLayoutEffect(() => {
+    if (!open || !focusOnOpen.current) return;
+    focusOnOpen.current = false;
+    const panel = panelRef.current;
+    const target = panel?.querySelector<HTMLElement>('button[aria-pressed="true"]:enabled')
+      ?? panel?.querySelector<HTMLElement>('button:enabled, input:enabled');
+    target?.focus({ preventScroll: true });
+  }, [open]);
 
   const emitChange = useCallback((nextValue: string) => {
     if (disabled || readOnly) return;
@@ -402,6 +414,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
                     key={day.key}
                     type="button"
                     aria-label={formatDisplayValue(day.key, 'date', day.key)}
+                    aria-pressed={selected}
                     disabled={unavailable}
                     onClick={() => { edited.current = true; setDraftDate(day.key); }}
                     className={[
@@ -501,6 +514,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
+            focusOnOpen.current = commitOnBlur && !open && !disabled && !readOnly;
             openPicker();
           }
         }}
