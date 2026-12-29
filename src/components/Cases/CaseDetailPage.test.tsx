@@ -10825,6 +10825,73 @@ describe('CaseDetailPage', () => {
       expectDraft();
     });
 
+    it('checks distinct name, telephone and email results before one private duplicate warning', async () => {
+      await start();
+      const phone = '+70000000001';
+      const email = 'search@local.invalid';
+      change(editor().getByLabelText('Телефоны'), phone);
+      change(editor().getByLabelText('Email'), email);
+      const byName = { ...directoryContact(81), fullName: search };
+      const byPhone = { ...directoryContact(82), phones: [phone] };
+      const byEmail = { ...directoryContact(83), emails: [email] };
+      let finish!: (rows: ContactDirectoryItemDto[]) => void;
+      const lookups = vi.mocked(apiService.getContacts).mockClear()
+        .mockResolvedValueOnce([byName])
+        .mockResolvedValueOnce([byPhone])
+        .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      save();
+      await waitFor(() => expect(lookups).toHaveBeenCalledTimes(3));
+      expect(lookups.mock.calls.map(([params]) => params?.search)).toEqual([search, phone, email]);
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      await act(async () => finish([byEmail]));
+      expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        title: 'Возможный повтор контакта',
+        description: expect.stringContaining('«ФИО», «Телефоны», «Email» нашёл разные контакты'),
+        signal: expect.any(AbortSignal),
+      }));
+      const description = dialogMock.confirm.mock.calls[0][0].description;
+      for (const value of [search, phone, email, byPhone.fullName, byEmail.fullName]) expect(description).not.toContain(value);
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expect(editor().getByLabelText('Телефоны')).toHaveProperty('value', phone);
+      expect(editor().getByLabelText('Email')).toHaveProperty('value', email);
+      expectDraft();
+    });
+
+    it('counts the same contact once across matching inputs and creates once after confirmation', async () => {
+      await start();
+      const phone = '+70000000002';
+      change(editor().getByLabelText('Телефоны'), phone);
+      const existing = { ...directoryContact(82), fullName: search, phones: [phone] };
+      vi.mocked(apiService.getContacts).mockClear()
+        .mockResolvedValueOnce([existing]).mockResolvedValueOnce([existing]).mockResolvedValue([contact]);
+      dialogMock.confirm.mockResolvedValueOnce(true);
+      save();
+      await waitFor(() => expect(picker()).toHaveProperty('value', '76'));
+      expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        description: expect.stringContaining('«ФИО», «Телефоны» нашёл один контакт'),
+      }));
+      expect(apiService.createExternalContact).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fullName: search, phones: [phone] }));
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expectDraft();
+    });
+
+    it('does not let an earlier name match mask a failed email check', async () => {
+      await start();
+      change(editor().getByLabelText('Email'), 'check@local.invalid');
+      const lookups = vi.mocked(apiService.getContacts).mockClear()
+        .mockResolvedValueOnce([contact]).mockRejectedValueOnce(new Error('Нет связи со справочником'));
+      save();
+      await waitFor(() => expect(editor().getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', false));
+      expect(lookups.mock.calls.map(([params]) => params?.search)).toEqual([search, 'check@local.invalid']);
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiService.createExternalContact).not.toHaveBeenCalled();
+      expect(editor().getByLabelText('Email')).toHaveProperty('value', 'check@local.invalid');
+      expectDraft();
+    });
+
     it('does not interpret a lookup failure as permission to create', async () => {
       await open();
       vi.mocked(apiService.getContacts).mockRejectedValueOnce(new Error('Unavailable'));

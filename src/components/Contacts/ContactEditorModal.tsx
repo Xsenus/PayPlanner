@@ -184,7 +184,7 @@ function ContactValueRows({ kind, value, required, onChange }: {
 
 function ambiguousContactNumber(value?: string) {
   const digits = value?.trim() ?? '';
-  return /^\d{10}$/.test(digits) ? digits : '';
+  return /^(?:\d{10}|\d{12})$/.test(digits) ? digits : '';
 }
 
 function initialContactForm(contact: ContactDirectoryItemDto | null, initialSearch?: string): ContactFormState {
@@ -423,7 +423,11 @@ function ContactEditorScreen({
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/45 px-4 py-8">
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => {
-        if (participantCreate && event.key === 'Escape') event.stopPropagation();
+        if (participantCreate && event.key === 'Escape') {
+          event.stopPropagation();
+          // SystemSelect already handled Escape when closing its menu, including the portal.
+          if (event.defaultPrevented) return;
+        }
         onKeyDown(event);
       }} className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-start justify-between border-b border-slate-200 px-6 py-5">

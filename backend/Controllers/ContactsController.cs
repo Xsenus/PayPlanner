@@ -132,16 +132,16 @@ public partial class ContactsController : ControllerBase
                 var phoneMatches = await MatchingPhoneIdsAsync(externalQuery, normalizedSearch, ct);
                 externalQuery = externalQuery.Where(x =>
                     phoneMatches.Contains(x.Id)
-                    || x.FullName.ToLower().Contains(normalizedSearch)
-                    || (x.Inn ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.Position ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.PowerOfAttorney ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.Phone ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.Email ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.PhonesJson ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.EmailsJson ?? string.Empty).ToLower().Contains(normalizedSearch)
-                    || (x.LegalEntity != null && x.LegalEntity.ShortName.ToLower().Contains(normalizedSearch))
-                    || (x.ParentContact != null && x.ParentContact.FullName.ToLower().Contains(normalizedSearch)));
+                    || CaseSearchText.Lower(x.FullName)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.Inn ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.Position ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.PowerOfAttorney ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.Phone ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.Email ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.PhonesJson ?? string.Empty)!.Contains(normalizedSearch)
+                    || CaseSearchText.Lower(x.EmailsJson ?? string.Empty)!.Contains(normalizedSearch)
+                    || (x.LegalEntity != null && CaseSearchText.Lower(x.LegalEntity.ShortName)!.Contains(normalizedSearch))
+                    || (x.ParentContact != null && CaseSearchText.Lower(x.ParentContact.FullName)!.Contains(normalizedSearch)));
             }
 
             if (paged)
