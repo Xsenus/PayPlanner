@@ -747,6 +747,31 @@ describe('apiService client cases', () => {
 });
 
 describe('apiService summary stats', () => {
+  it('sends only the selected document filters and preserves the caller’s search context', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => new Response('{}', {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    await apiService.getSummaryStats({
+      clientId: 17, caseId: 5, contractId: 13, invoiceId: 26, actId: 39,
+      type: 'Expense', status: 'Processing', filterScope: 'payments', q: 'Оплата & услуги',
+    });
+    await apiService.getSummaryStats({ filterScope: 'calendar', q: 'Completed' });
+    await apiService.getClientSummaryStats(17, { filterScope: 'payments', contractId: 13 });
+    await apiService.getCaseSummaryStats(5, { filterScope: 'payments', actId: 39 });
+    const requests = fetchMock.mock.calls.map(([url]) => Object.fromEntries(new URL(String(url), 'https://local.test').searchParams));
+    expect(requests[0]).toMatchObject({
+      clientId: '17', caseId: '5', contractId: '13', invoiceId: '26', actId: '39',
+      type: 'Expense', status: 'Processing', filterScope: 'payments', q: 'Оплата & услуги',
+    });
+    expect(requests[1]).toMatchObject({ filterScope: 'calendar', q: 'Completed' });
+    for (const key of ['contractId', 'invoiceId', 'actId', 'clientId', 'caseId']) {
+      expect(requests[1]).not.toHaveProperty(key);
+    }
+    expect(requests[2]).toMatchObject({ filterScope: 'payments', clientId: '17', contractId: '13' });
+    expect(requests[3]).toMatchObject({ filterScope: 'payments', caseId: '5', actId: '39' });
+  });
+
   it('passes the abort signal to the summary request', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({}), {
       headers: { 'content-type': 'application/json' },

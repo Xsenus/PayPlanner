@@ -34,6 +34,27 @@ describe('usePaymentsPaged', () => {
     getPaymentsV2Mock.mockReset();
   });
 
+  it('does not confirm a cleared total when returning to the payments tab', async () => {
+    const pending: Array<(value: PaymentsResponse) => void> = [];
+    getPaymentsV2Mock.mockImplementation(() => new Promise(resolve => pending.push(resolve)));
+    const confirmed: boolean[] = [];
+    const { rerender, result } = renderHook((enabled: boolean) => {
+      const page = usePaymentsPaged({ page: 2, pageSize: 10, enabled });
+      if (enabled) confirmed.push(page.hasCurrentTotal);
+      return page;
+    }, { initialProps: true });
+    await act(async () => pending[0]({ items: [], total: 15, page: 2, pageSize: 10, summary }));
+    expect(result.current.hasCurrentTotal).toBe(true);
+    rerender(false);
+    confirmed.length = 0;
+    rerender(true);
+    expect(confirmed[0]).toBe(false);
+    expect(result.current.hasCurrentTotal).toBe(false);
+    await act(async () => pending[1]({ items: [], total: 0, page: 2, pageSize: 10, summary }));
+    expect(result.current.hasCurrentTotal).toBe(true);
+    expect(result.current.total).toBe(0);
+  });
+
   it('aborts the obsolete payments request and keeps the latest response', async () => {
     const signals: AbortSignal[] = [];
     const resolvers: Array<(value: PaymentsResponse) => void> = [];
