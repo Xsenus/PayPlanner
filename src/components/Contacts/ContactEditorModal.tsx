@@ -79,7 +79,11 @@ const contactSeparator = /[\r\n,;]+/;
 function toMultiline(values: string[], primary?: string | null) {
   const items = values.flatMap(value => value.split(contactSeparator)).map(item => item.trim()).filter(Boolean);
   const first = primary?.trim();
-  if (first && !items.some(item => item.toLowerCase() === first.toLowerCase())) items.unshift(first);
+  if (first) {
+    const index = items.findIndex(item => item.toLowerCase() === first.toLowerCase());
+    if (index >= 0) items.splice(index, 1);
+    items.unshift(first);
+  }
   return items.join('\n');
 }
 
@@ -133,11 +137,15 @@ function ContactValueRows({ kind, value, required, onChange }: {
           <Plus aria-hidden="true" className="h-4 w-4" />
         </button>
       </div>
+      <p id={firstId + '-primary'} className="mt-1 text-xs text-slate-600">
+        {phone ? 'Первый заполненный номер будет основным.' : 'Первый заполненный email будет основным.'}
+      </p>
       <div ref={list} className="mt-1 space-y-2">
         {rows.map((row, index) => (
           <div key={index} className="flex min-w-0 items-center gap-2">
             <input
               id={index === 0 ? firstId : undefined}
+              aria-describedby={firstId + '-primary'}
               aria-label={index === 0 ? label : `${phone ? 'Телефон' : 'Email'} ${index + 1}`}
               type={phone ? 'tel' : 'text'}
               inputMode={phone ? 'tel' : 'email'}
@@ -178,7 +186,7 @@ function initialContactForm(contact: ContactDirectoryItemDto | null, initialSear
   if (!contact) {
     const search = initialSearch?.trim() ?? '';
     if (/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(search)) return { ...DEFAULT_FORM, emailsText: search };
-    if (/^\+?[\d ()-]+$/.test(search) && /^(?:7|8)\d{10}$/.test(search.replace(/\D/g, ''))) {
+    if (/^\+?[\d ()-]+$/.test(search) && /^[78]?\d{10}$/.test(search.replace(/\D/g, ''))) {
       return { ...DEFAULT_FORM, phonesText: search };
     }
     return { ...DEFAULT_FORM, fullName: search };

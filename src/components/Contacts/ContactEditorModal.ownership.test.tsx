@@ -21,7 +21,7 @@ describe('Contact editor operation owner', () => {
   });
   const save = () => fireEvent.click(screen.getByRole('button', { name: /Сохранить/ }));
 
-  it.each([['user@example.test', 'Email'], ['+7 (000) 000-00-00', 'Телефоны']])('puts a search by %s into the correct field and still requires a name', (search, field) => {
+  it.each([['user@example.test', 'Email'], ['+7 (000) 000-00-00', 'Телефоны'], ['999 111-22-33', 'Телефоны']])('puts a search by %s into the correct field and still requires a name', (search, field) => {
    const p = createProps();
    render(<ContactEditorModal {...p} compactParticipant initialSearch={search} />);
    expect(screen.getByLabelText(field)).toHaveProperty('value', search);
@@ -230,6 +230,18 @@ describe('Contact editor operation owner', () => {
    await waitFor(() => expect(p.onSaved).toHaveBeenCalledTimes(1));
    expect(check).not.toHaveBeenCalled(); expect(apiService.createExternalContact).not.toHaveBeenCalled();
   });
+ });
+ it('puts an existing primary number and email first even when they were stored second', () => {
+  const p = props();
+  const item = { ...contact(1), phone: '222', phones: ['111', '222'],
+   email: 'two@local.invalid', emails: ['one@local.invalid', 'two@local.invalid'] };
+  render(<ContactEditorModal {...p} contact={item} />);
+  expect(screen.getByLabelText('Телефоны')).toHaveProperty('value', '222');
+  expect(screen.getByLabelText('Телефон 2')).toHaveProperty('value', '111');
+  expect(screen.getByLabelText('Email')).toHaveProperty('value', 'two@local.invalid');
+  expect(screen.getByLabelText('Email 2')).toHaveProperty('value', 'one@local.invalid');
+  expect(screen.getByText('Первый заполненный номер будет основным.')).toBeTruthy();
+  expect(p.onSaved).not.toHaveBeenCalled();
  });
  it.each(['edit-external', 'edit-client'] as const)('edits individual rows in %s and promotes the first remaining contact values', async mode => {
   const p = props();

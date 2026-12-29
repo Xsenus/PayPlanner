@@ -10702,6 +10702,22 @@ describe('CaseDetailPage', () => {
       expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
     });
 
+    it('explains existing links while keeping a matching namesake available by ID', async () => {
+      vi.mocked(apiService.getCaseRelatedParties).mockResolvedValue([{
+        id: 42, clientCaseId: 15, sourceType: 'externalContact', sourceId: 76, externalContactId: 76,
+        displayName: search, createdAt: '2026-05-01T10:00:00Z', isArchived: false,
+      }]);
+      await open();
+      vi.mocked(apiService.getContacts).mockResolvedValue([contact, { ...contact, sourceId: 77 }]);
+      change(screen.getByLabelText('Тип участника'), 'externalContact');
+      change(query(), search);
+      await screen.findByText(/Среди совпадений есть контакты/);
+      expect(Array.from((picker() as HTMLSelectElement).options, option => option.value)).toEqual(['', '77']);
+      expect(picker()).toHaveProperty('value', '');
+      expect(apiService.addCaseRelatedParty).not.toHaveBeenCalled();
+      expectDraft();
+    });
+
     it('offers visible search matches and requires an explicit choice for a single hit', async () => {
       await open();
       vi.mocked(apiService.getContacts).mockResolvedValue([contact]);
@@ -10711,7 +10727,11 @@ describe('CaseDetailPage', () => {
       const add = screen.getByRole('button', { name: 'Добавить' });
       expect(picker()).toHaveProperty('value', '');
       expect(add).toHaveProperty('disabled', true);
-      fireEvent.click(within(results).getByRole('button', { name: search }));
+      const user = setupDocumentUser();
+      const match = within(results).getByRole('button', { name: search });
+      match.focus();
+      await user.keyboard('{Enter}');
+      expect(document.activeElement).toBe(screen.getByLabelText('Роль участника'));
       expect(picker()).toHaveProperty('value', '76');
       expect(add).toHaveProperty('disabled', false);
       expectDraft();

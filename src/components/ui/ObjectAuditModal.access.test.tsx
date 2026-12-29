@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ObjectAuditLauncher } from './ObjectAuditModal';
@@ -51,6 +51,29 @@ describe('ObjectAuditLauncher access', () => {
     const link = screen.queryByRole('link', { name: 'События сеанса' });
     if (admin) expect(link?.getAttribute('href')).toBe('/?ppTab=settings&settingsSection=security-center#security-session=test%2Bid');
     else expect(link).toBeNull();
+  });
+
+  it('dismisses only the audit dialog and returns focus to its launcher inside a dirty editor', async () => {
+    testState.permissions.audit.canView = true;
+    const closeEditor = vi.fn();
+    render(
+      <div role="dialog" aria-label="Контакт" onKeyDown={event => { if (event.key === 'Escape') closeEditor(); }}>
+        <input aria-label="Телефон" defaultValue="" />
+        <ObjectAuditLauncher objectType="client" objectId={10} />
+      </div>,
+    );
+    const phone = screen.getByLabelText('Телефон');
+    fireEvent.change(phone, { target: { value: '9991112233' } });
+    const trigger = screen.getByRole('button', { name: 'История' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const close = await screen.findByRole('button', { name: 'Закрыть аудит' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: 'Закрыть аудит' })).toBeNull();
+    expect(closeEditor).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    expect(phone).toHaveProperty('value', '9991112233');
   });
 
   it('hides object history launcher without audit access', () => {

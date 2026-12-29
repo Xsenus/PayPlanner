@@ -161,6 +161,43 @@ public partial class CasesV2ControllerTests
         Assert.Equal(expectedCount, rows!.Count);
     }
 
+    [Theory]
+    [InlineData("89991112233")]
+    [InlineData("9991112233")]
+    [InlineData("+7 (999) 111 22 33")]
+    public async Task ContactDirectoryPaging_MatchesPhoneFormatsBeforePagingAndOnlyWithinScope(string search)
+    {
+        await using var db = await PassportBoundaryContextAsync();
+        var (actor, _, _, _) = await SeedClientContactBoundaryAsync(db);
+        var other = await CreateUserAsync(db, "phone-owner@example.local", "Другой владелец");
+        var permission = await db.RolePermissions.SingleAsync(x => x.RoleId == actor.RoleId && x.Section == RolePermissionCatalog.Clients);
+        permission.ViewScope = DataVisibilityScope.Own;
+        ExternalContact Row(string name) => new() { FullName = name, ResponsibleUserId = actor.Id, Phone = "+7 (999) 111-22-33" };
+        var hidden = Row("A");
+        hidden.ResponsibleUserId = other.Id;
+        var inactive = Row("B");
+        inactive.IsActive = false;
+        var split = Row("C");
+        split.Phone = null;
+        split.PhonesJson = """["99911","12233"]""";
+        var first = Row("D");
+        var second = Row("E");
+        second.Phone = "70000000002";
+        second.PhonesJson = """["70000000002","8 999 111-22-33"]""";
+        db.AddRange(hidden, inactive, split, first, second);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        using var server = ClientContactServer(db);
+        using var http = server.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Confirmation-User", actor.Id.ToString());
+        var url = "/api/contacts?scope=external&search=" + Uri.EscapeDataString(search);
+        var rows = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>(url + "&page=1&pageSize=10");
+        Assert.Equal(new[] { first.Id, second.Id }, rows!.Select(x => x.SourceId));
+        var page = await http.GetFromJsonAsync<List<ContactDirectoryItemDto>>(url + "&page=2&pageSize=1");
+        Assert.Equal(second.Id, Assert.Single(page!).SourceId);
+    }
+
     [Fact]
     public async Task ContactDirectoryPaging_AppliesVisibilityAndActiveSyncFiltersBeforeLimit()
     {

@@ -129,8 +129,10 @@ public partial class ContactsController : ControllerBase
 
             if (normalizedSearch is not null)
             {
+                var phoneMatches = await MatchingPhoneIdsAsync(externalQuery, normalizedSearch, ct);
                 externalQuery = externalQuery.Where(x =>
-                    x.FullName.ToLower().Contains(normalizedSearch)
+                    phoneMatches.Contains(x.Id)
+                    || x.FullName.ToLower().Contains(normalizedSearch)
                     || (x.Inn ?? string.Empty).ToLower().Contains(normalizedSearch)
                     || (x.Position ?? string.Empty).ToLower().Contains(normalizedSearch)
                     || (x.PowerOfAttorney ?? string.Empty).ToLower().Contains(normalizedSearch)
@@ -1496,6 +1498,34 @@ public partial class ContactsController : ControllerBase
         }
 
         return index;
+    }
+
+    private static async Task<int[]> MatchingPhoneIdsAsync(
+        IQueryable<ExternalContact> visible, string search, CancellationToken ct)
+    {
+        if (search.Any(ch => !(ch is >= '0' and <= '9' or '+' or '-' or '(' or ')' or '.' || char.IsWhiteSpace(ch)))
+            || RussianPhoneNumberCanonicalizer.NormalizeDigits(search) is not { Length: 11 } number
+            || number[0] != '7')
+        {
+            return Array.Empty<int>();
+        }
+
+        // Only compare each stored number after the SQL prefilter. A match must not span
+        // two adjacent JSON entries. Apply all visibility filters before reading phones.
+        var pattern = "%" + string.Join("%", number.Skip(1)) + "%";
+        var candidates = visible.AsNoTracking()
+            .Where(x => EF.Functions.Like(x.Phone!, pattern) || EF.Functions.Like(x.PhonesJson!, pattern))
+            .Select(x => new { x.Id, x.Phone, x.PhonesJson });
+        var ids = new List<int>();
+        await foreach (var item in candidates.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (RussianPhoneNumberCanonicalizer.NormalizeDigits(item.Phone) == number
+                || DeserializeStringList(item.PhonesJson).Any(phone => RussianPhoneNumberCanonicalizer.NormalizeDigits(phone) == number))
+            {
+                ids.Add(item.Id);
+            }
+        }
+        return ids.ToArray();
     }
 
     private static List<string> DeserializeStringList(string? rawJson, string? fallback = null)

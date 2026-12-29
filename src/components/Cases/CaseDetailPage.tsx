@@ -2021,6 +2021,7 @@ function CaseDetailScreen({
   const [participantSourceId, setParticipantSourceId] = useState('');
   const [pendingContactId, setPendingContactId] = useState<number | null>(null);
   const [participantSearch, setParticipantSearch] = useState('');
+  const participantRoleInput = useRef<HTMLInputElement>(null);
   const [participantRole, setParticipantRole] = useState(initialViewState.participantRole ?? '');
   const [participantNotes, setParticipantNotes] = useState('');
 
@@ -3060,10 +3061,11 @@ function CaseDetailScreen({
     ? relatedParties.find(party => party.sourceType === participantSourceType && getRelatedPartySourceId(party) === selectedPartyId)
     : undefined;
 
-  function chooseParticipant(id: string) {
+  function chooseParticipant(id: string, focusRole = false) {
     if (!captureParticipantDirectory() || participantDirectoryLoading || participantDirectoryError || pageBusy) return;
     setPendingContactId(null);
     setParticipantSourceId(id);
+    if (focusRole) participantRoleInput.current?.focus();
     setError(previous => previous === 'Выберите участника дела из текущего справочника.' ? null : previous);
   }
 
@@ -5420,6 +5422,13 @@ function CaseDetailScreen({
                         ))}
                       </SystemSelect>
                     </label>
+                    {participantSourceType === 'externalContact' && participantSearch.trim() && !participantSourceId
+                      && !pendingContactId && participantDirectoryCurrent && !participantsLoading && !participantsLoadError
+                      && !participantDirectoryLoading && !participantDirectoryError && participantOptions.length < participantDirectory.options.length ? (
+                        <p role="status" className="text-xs text-slate-600">
+                          Среди совпадений есть контакты, уже связанные с делом. Проверьте участников и архив связей.
+                        </p>
+                      ) : null}
                     {participantSearch.trim() && !participantSourceId && participantOptions.length > 0 && !pendingContactId
                       && !participantsLoading && !participantsLoadError && !participantDirectoryLoading && !participantDirectoryError ? (
                         <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-2">
@@ -5430,7 +5439,7 @@ function CaseDetailScreen({
                             {participantOptions.slice(0, 3).map(option => (
                               <li key={option.key}>
                                 <button type="button" className="block w-full rounded-md p-1 text-left text-sm text-blue-800 [overflow-wrap:anywhere] hover:bg-blue-100 focus-visible:outline focus-visible:outline-2"
-                                  onClick={() => chooseParticipant(String(option.sourceId))}>
+                                  onClick={() => chooseParticipant(String(option.sourceId), true)}>
                                   <span className="font-semibold">{option.label}</span>
                                   {option.description && canRevealCaseSensitiveData ? <span className="block text-xs text-slate-600">{option.description}</span> : null}
                                 </button>
@@ -5450,6 +5459,7 @@ function CaseDetailScreen({
                   <label className="text-sm font-medium text-slate-700">
                     <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Роль</span>
                     <input
+                      ref={participantRoleInput}
                       aria-label="Роль участника"
                       value={participantRole}
                       onChange={(event) => setParticipantRole(event.target.value)}
