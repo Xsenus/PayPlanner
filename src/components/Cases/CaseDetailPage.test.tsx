@@ -4982,7 +4982,10 @@ describe('CaseDetailPage', () => {
       expect(panel().getByText(/сентябрь 2026/u)).toBeTruthy();
       expect(panel().queryByText(/январь 2026/u)).toBeNull();
       expect(panel().getByText(/План: 595\s*000/u)).toBeTruthy();
-      expect(panel().getAllByText(/875\s*000/u)).toHaveLength(2);
+      const calendarSection = within(panel().getByRole('heading', { name: 'Календарь оплат' }).closest('section')!);
+      expect(calendarSection.getAllByText(/875\s*000/u)).toHaveLength(2);
+      const breakdown = within(panel().getByRole('region', { name: 'Суммы по платежам' }));
+      expect(breakdown.getAllByText(/875\s*000/u)).toHaveLength(2);
       expect(panel().getByText(/Показаны только доступные вам платежи/u)).toBeTruthy();
       expect(links()).toEqual(['/payments/25']);
       fireEvent.click(list.getByRole('combobox'));
@@ -5233,6 +5236,31 @@ describe('CaseDetailPage', () => {
         expect(stat('Просрочка')).toContain('30000');
         expect(stat('Остаток')).toContain('65000');
         expect(panel().queryByText('Взнос №4')).toBeNull();
+      });
+
+      it('shows the payment breakdown across pages and narrows it with the list without changing the overall totals', async () => {
+        const detail = await financeForMonths();
+        detail.payments[12] = { ...detail.payments[12], type: 'Expense', amount: 800, paidAmount: 125,
+          outstandingAmount: 675, status: 'Overdue' };
+        read.mockClear().mockResolvedValue({ ...detail, calendar: null, hasCompletePaymentVisibility: false });
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} />);
+        const summary = await screen.findByRole('region', { name: 'Суммы по платежам' });
+        const initial = summary.textContent;
+        const overall = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const before = overall.textContent;
+        const row = (name: string) => within(summary).getByRole('group', { name });
+        expect(initial).toContain('Только доступные платежи');
+        expect(row('Доходы').textContent?.replace(/\s/gu, '')).toContain('420000₽');
+        expect(row('Расходы').textContent?.replace(/\s/gu, '')).toContain('Просрочено675₽');
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        expect(summary.textContent).toBe(initial);
+        fireEvent.click(panel().getByRole('button', { name: 'Расходы' }));
+        expect(within(summary).queryByRole('group', { name: 'Доходы' })).toBeNull();
+        expect(row('Расходы').textContent?.replace(/\s/gu, '')).toContain('125₽');
+        fireEvent.change(panel().getByRole('searchbox', { name: 'Поиск по финансам' }), { target: { value: 'нет совпадений' } });
+        expect(panel().queryByRole('region', { name: 'Суммы по платежам' })).toBeNull();
+        expect(overall.textContent).toBe(before);
+        expect(read).toHaveBeenCalledTimes(1);
       });
 
       function observeDownload() {
