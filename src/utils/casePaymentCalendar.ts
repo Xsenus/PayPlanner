@@ -3,16 +3,19 @@ import type { ClientCaseFinancePayment } from '../types';
 export const paymentCalendarStates = ['planned', 'overdue', 'paid', 'cancelled', 'reversed'] as const;
 export type PaymentCalendarState = typeof paymentCalendarStates[number];
 
+// Match the entire label: "unpaid" and "оплачен частично" still have an open balance.
+const paidStatus = /^(?:completed?|(?:fully\s*)?paid|(?:полностью\s+)?оплачен[аоы]?(?:\s+полностью)?)$/u;
+
 export function getPaymentCalendarState(payment: ClientCaseFinancePayment): PaymentCalendarState {
   if (payment.status === 'ClosedByTermination') {
     return 'reversed';
   }
-  const status = String(payment.status ?? '').toLowerCase();
+  const status = String(payment.status ?? '').trim().toLowerCase();
   if (status.includes('cancel') || status.includes('отмен')) {
     return 'cancelled';
   }
 
-  if (status.includes('complete') || status.includes('paid') || status.includes('оплачен') || payment.outstandingAmount <= 0) {
+  if (payment.outstandingAmount <= 0 || paidStatus.test(status)) {
     return 'paid';
   }
 
