@@ -56,9 +56,172 @@ describe('Contact merge operation owner', () => {
     expect(screen.getByRole('combobox', { name: 'Основная карточка' })).toHaveProperty('value', '');
     expect(screen.getByRole('combobox', { name: 'Дубль в архив' })).toHaveProperty('value', '');
     expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.getContacts).toHaveBeenCalledWith(
+      { scope: 'all', includeLinkedProfiles: true, mergeCandidates: true },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(apiService.previewContactMerge).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
     expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('stops the current directory read, ignores a late result and runs a new search in place', async () => {
+    const old = deferred<ContactDirectoryItemDto[]>();
+    const next = deferred<ContactDirectoryItemDto[]>();
+    const getContacts = vi.mocked(apiService.getContacts);
+    getContacts.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const p = props();
+    render(<ContactMergeModal {...p} />);
+    const status = screen.getByRole('status', { name: 'Результат поиска дублей' });
+    fireEvent.click(screen.getByRole('button', { name: 'Остановить загрузку' }));
+    expect(getContacts.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(screen.getByText('Поиск остановлен.')).toBeTruthy();
+    expect(status.textContent).toBe('');
+    expect(p.onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Запустить поиск' }));
+    expect(getContacts).toHaveBeenCalledTimes(2);
+    await act(async () => old.resolve([contact(1)]));
+    expect(screen.getByText('Ищем возможные дубли…')).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /Контакт 1/ })).toBeNull();
+    expect(status.textContent).toBe('');
+    await act(async () => next.resolve([contact(2)]));
+    expect(status.textContent).toBe('Групп возможных совпадений: 0.');
+    expect(screen.getAllByRole('option', { name: /Контакт 2/ })).toHaveLength(2);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('refresh invalidates a pending preview, clears the selected pair and leaves no stale contacts on failure', async () => {
+    const pending = deferred<ContactMergePreviewDto>();
+    const read = deferred<ContactDirectoryItemDto[]>();
+    vi.mocked(apiService.previewContactMerge).mockReturnValueOnce(pending.promise);
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Проверяем связи и права…');
+    const signal = vi.mocked(apiService.previewContactMerge).mock.calls[0][1]?.signal;
+    vi.mocked(apiService.getContacts).mockReturnValueOnce(read.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить поиск' }));
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByRole('status', { name: 'Результат поиска дублей' }).textContent).toBe('');
+    expect(screen.queryByRole('option', { name: /Контакт 1/ })).toBeNull();
+    await act(async () => pending.resolve(preview));
+    expect(screen.queryByText(/Будет перенесено связей/)).toBeNull();
+    await act(async () => read.reject(new Error('Каталог недоступен')));
+    expect(screen.getByText('Каталог недоступен')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить контакты повторно' }));
+    await screen.findAllByRole('option', { name: /Контакт 1/ });
+    expect(screen.getByRole('combobox', { name: 'Основная карточка' })).toHaveProperty('value', '');
+    expect(screen.getByRole('combobox', { name: 'Дубль в архив' })).toHaveProperty('value', '');
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(apiService.previewContactMerge).toHaveBeenCalledTimes(1);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('blocks refresh, criteria changes and dismissals while a merge confirmation is open', async () => {
+    const approval = deferred<boolean>();
+    confirm.mockReturnValueOnce(approval.promise);
+    const emails = ['family@example.org'];
+    vi.mocked(apiService.getContacts).mockResolvedValue([{ ...contact(1), emails }, { ...contact(2), emails }]);
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Будет перенесено связей: 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    const refresh = screen.getByRole('button', { name: 'Обновить поиск' });
+    const email = screen.getByRole('checkbox', { name: 'Email' });
+    const hide = screen.getByRole('button', { name: /Скрыть пару/ });
+    for (const control of [refresh, email, hide]) expect(control).toHaveProperty('disabled', true);
+    await act(async () => approval.resolve(false));
+    expect(refresh).toHaveProperty('disabled', false);
+    expect(apiService.getContacts).toHaveBeenCalledTimes(1);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('swaps the actual pair, cancels the old preview and rechecks the reverse direction', async () => {
+    const old = deferred<ContactMergePreviewDto>();
+    const previewRequest = vi.mocked(apiService.previewContactMerge);
+    previewRequest.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
+      ...preview, primaryName: 'Контакт 2', duplicateName: 'Контакт 1', canMerge: false, conflicts: ['Конфликт при смене основной карточки'],
+    });
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Проверяем связи и права…');
+    fireEvent.click(screen.getByRole('button', { name: 'Поменять карточки местами' }));
+    await screen.findByText('Конфликт при смене основной карточки');
+    expect(previewRequest.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(previewRequest).toHaveBeenLastCalledWith({
+      primarySourceType: 'external', primarySourceId: 2, duplicateSourceType: 'external', duplicateSourceId: 1,
+    }, { signal: expect.any(AbortSignal) });
+    await act(async () => old.resolve(preview));
+    expect(screen.getByRole('combobox', { name: 'Основная карточка' })).toHaveProperty('value', 'external:2');
+    expect(screen.getByRole('combobox', { name: 'Дубль в архив' })).toHaveProperty('value', 'external:1');
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { affectedLinks: 8 }, { phones: ['79001002030'] }, { emails: ['new@example.test'] },
+    { primaryName: 'Новая основная' }, { duplicateName: 'Новый дубль' },
+  ])('requires fresh approval if the server preview changed after selection (%j)', async (changed) => {
+    const check = vi.mocked(apiService.previewContactMerge);
+    const updated = { ...preview, ...changed };
+    check.mockResolvedValueOnce(preview).mockResolvedValue(updated);
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Будет перенесено связей: 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    await screen.findByText(/Сведения изменились/);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+    expect(screen.getByText(`Будет перенесено связей: ${updated.affectedLinks}`)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    await waitFor(() => expect(apiService.mergeContacts).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[1][0].description).toContain(updated.primaryName);
+    expect(confirm.mock.calls[1][0].description).toContain(updated.duplicateName);
+    expect(check).toHaveBeenCalledTimes(3);
+  });
+
+  it('discards the previous approval when the last preview is forbidden', async () => {
+    vi.mocked(apiService.previewContactMerge).mockResolvedValueOnce(preview).mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Будет перенесено связей: 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    await screen.findByText('Недостаточно прав для выполнения действия.');
+    expect(screen.queryByText(/Будет перенесено связей/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('does not submit a merge if a conflict appears at the last check', async () => {
+    vi.mocked(apiService.previewContactMerge).mockResolvedValueOnce(preview).mockResolvedValueOnce({
+      ...preview, canMerge: false, conflicts: ['Данные карточек несовместимы'],
+    });
+    render(<ContactMergeModal {...props()} />);
+    await selectPair();
+    await screen.findByText('Будет перенесено связей: 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    await screen.findByText('Данные карточек несовместимы');
+    expect(screen.getByRole('button', { name: 'Объединить и архивировать' })).toHaveProperty('disabled', true);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+  });
+
+  it('aborts the last check when the owner changes and discards even a late approval', async () => {
+    const pending = deferred<ContactMergePreviewDto>();
+    const check = vi.mocked(apiService.previewContactMerge);
+    check.mockResolvedValueOnce(preview).mockReturnValueOnce(pending.promise);
+    const p = props();
+    const view = render(<ContactMergeModal {...p} />);
+    await selectPair();
+    await screen.findByText('Будет перенесено связей: 3');
+    fireEvent.click(screen.getByRole('button', { name: 'Объединить и архивировать' }));
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    const signal = check.mock.calls[1][1]?.signal;
+    view.rerender(<ContactMergeModal {...p} ownerScope="own" />);
+    await act(async () => pending.resolve(preview));
+    expect(signal?.aborted).toBe(true);
+    expect(apiService.mergeContacts).not.toHaveBeenCalled();
+    expect(p.onMerged).not.toHaveBeenCalled();
   });
 
   it('announces a genuine zero only after a successful retry, not during loading or on error', async () => {

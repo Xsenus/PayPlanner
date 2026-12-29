@@ -1,6 +1,7 @@
 import { TaskObserverPicker } from './TaskObserverPicker';
 import type { TaskObserverCandidate } from '../../services/api';
 import { calendarVisibleRange } from './calendarVisibleRange';
+import { TaskCalendarMoveDialog } from './TaskCalendarMoveDialog';
 import { TaskCalendarSelection } from './TaskCalendarSelection';
 import { normalizeCalendarSelection, resolveCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
@@ -1126,6 +1127,11 @@ function taskToPayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpse
     dueAt: task.dueAt,
     expectedDueAt: task.dueAt,
     approvalDueAt: task.approvalDueAt ?? null,
+    contractorPaymentEnabled: task.contractorPaymentEnabled,
+    contractorPaymentAmount: task.contractorPaymentAmount,
+    contractorPaymentDueDate: task.contractorPaymentDueDate,
+    contractorPaymentOnResult: task.contractorPaymentOnResult,
+    contractorPaymentResultDelayDays: task.contractorPaymentResultDelayDays,
     plannedDurationMinutes: normalizeTaskDuration(task.plannedDurationMinutes),
     type: task.type,
     priority: task.priority,
@@ -1679,7 +1685,7 @@ function getAutomationActivitySourceLabel(source?: string | null) {
   }
 }
 
-function getTaskParticipants(task: TaskJournalItem, role: TaskJournalParticipantRole) {
+function getTaskParticipants(task: Pick<TaskJournalItem, 'participants'>, role: TaskJournalParticipantRole) {
   return (task.participants ?? []).filter((participant) => participant.role === role);
 }
 
@@ -2422,7 +2428,7 @@ function getTaskAssigneeNames(task: TaskJournalItem) {
   return unique(participantNames.length > 0 ? participantNames : [task.assigneeName || 'Без исполнителя']);
 }
 
-function getTaskAssigneeConflictKeys(task: TaskJournalItem) {
+function getTaskAssigneeConflictKeys(task: Pick<TaskJournalItem, 'participants' | 'assigneeUserId' | 'assigneeName'>) {
   const keys = new Set<string>();
   if (task.assigneeUserId) {
     keys.add(`user:${task.assigneeUserId}`);
@@ -5314,6 +5320,15 @@ export function TaskJournal({
     [completedTaskCalendarAction, currentUserId, currentUserName, filteredTasks, visibleTaskCalendarUserIds],
   );
 
+  const [moveDraft, setMoveDraft] = useState<{ id: number; version: string | null; scope: string } | null>(null);
+  const moveTarget = moveDraft?.scope === calendarMoveScope && !modal && !offlineCalendarSnapshot
+    ? calendarTasks.find(task => task.id === moveDraft.id && task.updatedAt === moveDraft.version && isTaskJournalActive(task.status))
+    : undefined;
+  useEffect(() => { if (!moveTarget) setMoveDraft(null); }, [moveTarget]);
+  const openCalendarMove = (task: TaskJournalItem) => {
+    setMoveDraft({ id: task.id, version: task.updatedAt, scope: calendarMoveScope });
+  };
+
   useEffect(() => {
     setSelectedTaskIds((previous) => {
       const existingIds = new Set(tasks.map((task) => task.id));
@@ -5975,6 +5990,22 @@ export function TaskJournal({
         : null,
     };
 
+    // Both card layouts submit here. Keep ordinary non-schedule edits independent
+    // of the calendar preference, including edits to completed tasks.
+    const original = modal?.task?.id === taskId ? modal?.task : undefined;
+    const executors = getTaskAssigneeConflictKeys(normalized);
+    const changedSchedule = original
+      ? original.dueAt !== normalized.dueAt || normalizeTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
+        || getTaskAssigneeConflictKeys(original).sort().join('\n') !== executors.sort().join('\n')
+      : !taskId && executors.length > 0;
+    if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView)) {
+      normalized.calendarChange = {
+        conflictPolicy: calendarConflictPolicy,
+        calendarView: shouldUseCalendarVisibility,
+        expectedUpdatedAt: original?.updatedAt ?? null,
+      };
+    }
+
     if (normalized.status === 'revision' && !isFutureDateTime(normalized.dueAt)) {
       toast.error('Для статуса «На доработке» укажите новый срок позже текущего времени.', 'Журнал задач');
       return false;
@@ -5990,7 +6021,8 @@ export function TaskJournal({
       if (taskId) {
         const updated = await apiService.updateTaskJournalItem(taskId, normalized);
         reportSkippedObservers(updated);
-        toast.success('Задача обновлена.', 'Журнал задач');
+        toast.success(updated.calendarConflict ? 'Задача обновлена, но у исполнителя есть пересечение по времени.'
+          : 'Задача обновлена.', 'Журнал задач');
         if (routeTaskId === taskId) {
           setModal({ mode: 'view', task: updated });
           setHighlightedTaskId(updated.id);
@@ -6000,6 +6032,7 @@ export function TaskJournal({
       } else {
         const created = await apiService.createTaskJournalItem(normalized);
         reportSkippedObservers(created);
+        if (created.calendarConflict) toast.info('У исполнителя есть пересечение по времени.', 'Журнал задач');
         const materialOperations: Promise<unknown>[] = [];
         const materialLabels: string[] = [];
         const waitingMaterials: string[] = [];
@@ -6574,6 +6607,12 @@ export function TaskJournal({
     }
   };
 
+  const calendarChange = (task: TaskJournalItem) => ({
+    conflictPolicy: calendarConflictPolicy,
+    calendarView: shouldUseCalendarVisibility,
+    expectedUpdatedAt: task.updatedAt,
+  });
+
   const moveScheduledTask = async (task: TaskJournalItem, dueAt: string, selectedDay: Date, timeline: boolean) => {
     if (!taskSettingsReady || offlineCalendarSnapshot || calendarResizingTaskId !== null) return;
     const heading = timeline ? 'Календарь нагрузки' : 'Календарь задач';
@@ -6589,7 +6628,7 @@ export function TaskJournal({
       return;
     }
 
-    const payload = taskToPayload(task, { dueAt });
+    const payload = taskToPayload(task, { dueAt, calendarChange: calendarChange(task) });
     const move = beginCalendarMove(String(task.id));
     if (!move) return;
     const controller = new AbortController();
@@ -6608,11 +6647,12 @@ export function TaskJournal({
         return;
       }
 
-      await apiService.updateTaskJournalItem(task.id, payload);
+      const saved = await apiService.updateTaskJournalItem(task.id, payload);
       if (!move.isCurrent() || permissionSnapshotRef.current.revision !== permissionRevision) return;
+      setMoveDraft(null);
       setCalendarSelectedDate(selectedDay);
       const success = timeline ? 'Задача перенесена на шкале нагрузки.' : 'Задача перенесена в календаре.';
-      toast.success(!conflict ? success : namedConflict
+      toast.success(!(saved?.calendarConflict ?? conflict) ? success : namedConflict && conflict
         ? `Задача перенесена, но пересекается с "${conflict.title}".`
         : 'Задача перенесена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
@@ -6686,9 +6726,11 @@ export function TaskJournal({
         return;
       }
 
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { plannedDurationMinutes: nextDuration }));
+      const saved = await apiService.updateTaskJournalItem(task.id, taskToPayload(task, {
+        plannedDurationMinutes: nextDuration, calendarChange: calendarChange(task),
+      }));
       if (!isCurrent()) return;
-      toast.success(!conflict ? 'Длительность задачи обновлена.' : namedConflict
+      toast.success(!(saved?.calendarConflict ?? conflict) ? 'Длительность задачи обновлена.' : namedConflict && conflict
         ? `Длительность обновлена, но задача пересекается с "${conflict.title}".`
         : 'Длительность обновлена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
@@ -7980,6 +8022,7 @@ export function TaskJournal({
               onSelectDate={setCalendarSelectedDate}
               onCreateDate={canCreateTasks ? openTaskCreateForDate : undefined}
               onMoveTask={handleCalendarTaskMove}
+              onOpenMove={openCalendarMove}
               deadlinePolicyReady={taskSettingsReady}
               onResizeTask={handleCalendarTaskResize}
               onEdit={openTaskEditor}
@@ -8023,6 +8066,7 @@ export function TaskJournal({
               onToday={resetCalendarPeriod}
               onCreateDate={canCreateTasks ? openTaskCreateForDate : undefined}
               onMoveTask={handleTimelineTaskMove}
+              onOpenMove={openCalendarMove}
               deadlinePolicyReady={taskSettingsReady}
               onEdit={openTaskEditor}
               onDone={handleQuickTaskCompletion}
@@ -8037,6 +8081,13 @@ export function TaskJournal({
           </>
         )}
       </div>
+
+      {moveTarget ? (
+        <TaskCalendarMoveDialog task={moveTarget} timeZoneId={effectiveTaskJournalTimeZoneId}
+          busy={calendarMovingTaskId !== null} blockConflicts={calendarConflictPolicy === 'block'}
+          onClose={() => setMoveDraft(null)}
+          onMove={dueAt => void moveScheduledTask(moveTarget, dueAt, getCalendarDateForTaskValue(dueAt), viewMode === 'timeline')} />
+      ) : null}
 
       {bulkBilling.hasDraft && !activeReconciliation?.review ? <button type="button" onClick={bulkBilling.begin} disabled={bulkBilling.busy}
         className="rounded border px-3 py-1.5 text-sm disabled:opacity-50">Открыть зафиксированный учёт задач</button> : null}
@@ -10662,6 +10713,7 @@ function TaskTimelineCalendar({
   onToday,
   onCreateDate,
   onMoveTask,
+  onOpenMove,
   deadlinePolicyReady,
   onEdit,
   onDone,
@@ -10686,6 +10738,7 @@ function TaskTimelineCalendar({
   onToday: () => void;
   onCreateDate?: (date: Date) => void;
   onMoveTask: (task: TaskJournalItem, dueAt: Date) => void;
+  onOpenMove: (task: TaskJournalItem) => void;
   deadlinePolicyReady: boolean;
   onEdit: (task: TaskJournalItem) => void;
   onDone: (task: TaskJournalItem) => void;
@@ -11012,6 +11065,13 @@ function TaskTimelineCalendar({
                                   <span className="mt-0.5 block truncate opacity-90">{getTaskAssigneeNames(task).join(', ')}</span>
                                 ) : null}
                               </button>
+                              {canDrag && (task.clientId || task.legalEntityId) ? (
+                                <button type="button" onClick={() => onOpenMove(task)} title="Перенести задачу"
+                                  aria-label={`Перенести задачу «${task.title}»`}
+                                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/20 text-white hover:bg-white/30">
+                                  <CalendarClock className="h-3.5 w-3.5" />
+                                </button>
+                              ) : null}
                               {!isReadOnly && useSeparateApprovalAction ? (
                                 <button
                                   type="button"
@@ -11092,6 +11152,7 @@ function TaskCalendar({
   onSelectDate,
   onCreateDate,
   onMoveTask,
+  onOpenMove,
   deadlinePolicyReady,
   onResizeTask,
   onEdit,
@@ -11121,6 +11182,7 @@ function TaskCalendar({
   onSelectDate: (date: Date) => void;
   onCreateDate?: (date: Date) => void;
   onMoveTask: (task: TaskJournalItem, date: Date) => void;
+  onOpenMove: (task: TaskJournalItem) => void;
   deadlinePolicyReady: boolean;
   onResizeTask: (task: TaskJournalItem, deltaMinutes: -15 | 15) => void;
   onEdit: (task: TaskJournalItem) => void;
@@ -11582,6 +11644,14 @@ function TaskCalendar({
                         +15 мин
                       </button>
                     </div>
+                    {deadlinePolicyReady && !readOnly && isTaskJournalActive(task.status) && (task.clientId || task.legalEntityId)
+                      && !taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, taskPermissions) ? (
+                      <button type="button" onClick={() => onOpenMove(task)} disabled={movingTaskId !== null}
+                        aria-label={`Перенести задачу «${task.title}»`}
+                        className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50">
+                        <CalendarClock className="h-4 w-4" /> Перенести
+                      </button>
+                    ) : null}
                     {!isReadOnly && useSeparateApprovalAction ? (
                       <button
                         type="button"

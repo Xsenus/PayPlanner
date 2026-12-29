@@ -97,6 +97,7 @@ export interface TaskBillingInvoiceOption {
 }
 
 export interface TaskJournalItem {
+  calendarConflict?: boolean;
   completionApprovalRequired?: boolean | null;
   id: number;
   clientId?: number | null;
@@ -308,10 +309,15 @@ export interface TaskBillingContext {
 }
 
 export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
-  'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName'
+  'id' | 'createdAt' | 'updatedAt' | 'authorUserId' | 'authorName' | 'calendarConflict'
   | 'recurrenceNextAt' | 'recurrencePreviousTaskId' | 'recurrenceSequence'> & {
   changeComment?: string | null;
   cancellationReason?: string;
+  calendarChange?: {
+    conflictPolicy: 'warn' | 'block';
+    calendarView: boolean;
+    expectedUpdatedAt: string | null;
+  };
   expectedDueAt?: string;
   isInternal?: boolean;
   authorUserId?: number | null;

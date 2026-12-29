@@ -138,6 +138,21 @@ describe('TaskJournal', () => {
     }));
   });
 
+  it.each(['legacy', 'modern'] as const)('checks changed deadlines against the saved version in the %s card', async taskCardWindowMode => {
+    const task = createTask({ updatedAt: '2026-05-01T12:00:00.1234560Z' });
+    await renderJournal([task], { settings: { taskCardWindowMode } });
+    await openFirstTaskForEdit();
+    const card = screen.getByTestId(`task-${taskCardWindowMode}-card-window`);
+    fireEvent.change(within(card).getByTestId('task-due-at-input'), { target: { value: '2030-05-10T13:45' } });
+    apiMock.updateTaskJournalItem.mockResolvedValueOnce({ ...task, calendarConflict: true });
+    fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      expectedDueAt: task.dueAt,
+      calendarChange: { expectedUpdatedAt: task.updatedAt, calendarView: false, conflictPolicy: 'warn' },
+    })));
+    expect(toastMock.success).toHaveBeenCalledWith('Задача обновлена, но у исполнителя есть пересечение по времени.', 'Журнал задач');
+  });
+
   it.each(['legacy', 'modern'] as const)('opens the weekly schedule, blocks overlaps and applies a free slot in the %s card', async (taskCardWindowMode) => {
     const busySlot = new Date();
     const daysUntilTuesday = (2 - busySlot.getDay() + 7) % 7 || 7;

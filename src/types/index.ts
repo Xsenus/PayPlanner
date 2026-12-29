@@ -352,6 +352,8 @@ export interface SalesRequestCreateInput {
   newClientPhone?: string;
   newClientEmail?: string;
   clientCaseId?: number;
+  type?: SalesRequestType;
+  responsibleUserId?: number;
   summary: string;
   amount?: number;
   comment?: string;

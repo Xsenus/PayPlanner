@@ -1,5 +1,12 @@
 namespace PayPlanner.Api.Models.Requests;
 
+public sealed class TaskCalendarChange
+{
+    public required string ConflictPolicy { get; init; }
+    public required bool CalendarView { get; init; }
+    public required string? ExpectedUpdatedAt { get; init; }
+}
+
 public class UpsertTaskJournalItemRequest
 {
     public int? ClientId { get; set; }
@@ -17,6 +24,7 @@ public class UpsertTaskJournalItemRequest
     public int? AuthorUserId { get; set; }
     public DateTime DueAt { get; set; }
     public DateTime? ExpectedDueAt { get; set; }
+    public TaskCalendarChange? CalendarChange { get; set; }
     public DateTime? ApprovalDueAt { get; set; }
     public int? PlannedDurationMinutes { get; set; }
     public bool ContractorPaymentEnabled { get; set; }
