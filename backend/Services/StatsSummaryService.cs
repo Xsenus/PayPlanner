@@ -26,56 +26,38 @@ namespace PayPlanner.Api.Services
         public async Task<StatsSummary> GetAsync(int? clientId, int? caseId, DateTime? from, DateTime? to,
             string? period, PaymentType? type, PaymentStatus? status, string? q, string? clientRole,
             DataVisibilityAccess visibility, CancellationToken ct,
-            string? timeZoneId = null, DateTime? nowUtc = null)
+            string? timeZoneId = null, DateTime? nowUtc = null,
+            int? contractId = null, int? invoiceId = null, int? actId = null, string? filterScope = null)
         {
-            var (f, t) = PeriodHelper.Resolve(from, to, period, tzId: timeZoneId, nowUtc: nowUtc);
+            // A table passes both dates exactly as queried. In particular, an inverted
+            // range must stay empty, while legacy callers retain the period resolver.
+            var tableScope = filterScope is "calendar" or "payments";
+            var tableRange = tableScope && from.HasValue && to.HasValue;
+            var (f, t) = tableRange
+                ? (from!.Value.Date, to!.Value.Date)
+                : PeriodHelper.Resolve(from, to, period, tzId: timeZoneId, nowUtc: nowUtc);
+            var visibleQuery = _db.Payments.AsNoTracking().ApplyPaymentVisibility(visibility);
+            var qry = visibleQuery.ExcludeInstallmentParentInvoices(_db)
+                .ApplyPaymentDocumentFilters(_db, visibleQuery, contractId, invoiceId, actId);
 
-            var qry = _db.Payments
-                .AsNoTracking()
-                .ApplyPaymentVisibility(visibility)
-                .ExcludeInstallmentParentInvoices(_db)
-                .Where(x => x.Date >= f && x.Date <= t);
+            if (!tableRange)
+                qry = qry.Where(x => x.Date >= f && x.Date <= t);
 
-            if (clientId.HasValue)
+            if (tableScope)
             {
-                var selectedClientId = clientId.Value;
-                var normalizedClientRole = QueryExtensions.NormalizeClientRole(clientRole);
-                qry = normalizedClientRole switch
-                {
-                    "counterparty" => qry.Where(x => x.ClientId == selectedClientId),
-                    "expenseClient" => qry.Where(x => x.ExpenseClientId == selectedClientId),
-                    _ => qry.Where(x =>
-                        (x.Type == PaymentType.Income && x.ClientId == selectedClientId) ||
-                        (x.Type == PaymentType.Expense &&
-                            (x.ExpenseClientId == selectedClientId ||
-                             (x.ExpenseClientId == null && x.ClientId == selectedClientId)))),
-                };
+                qry = qry.ApplyPaymentFilters(tableRange ? from : null, tableRange ? to : null,
+                    clientId, caseId, filterScope == "payments" ? q : null, clientRole);
+                if (filterScope == "calendar" && !string.IsNullOrWhiteSpace(q))
+                    qry = ApplyCalendarSearch(qry, q);
             }
-
-            if (caseId.HasValue)
+            else
             {
-                qry = qry.Where(x =>
-                    x.ClientCaseId == caseId.Value ||
-                    x.InvoiceClientCases.Any(link => link.ClientCaseId == caseId.Value));
+                qry = ApplyLegacyFilters(qry, clientId, caseId, clientRole, q);
             }
 
             if (type.HasValue)
             {
                 qry = qry.Where(x => x.Type == type.Value);
-            }
-
-            if (!string.IsNullOrWhiteSpace(q))
-            {
-                var s = q.Trim().ToLower();
-
-                qry = qry.Where(p =>
-                    (p.Description ?? "").ToLower().Contains(s) ||
-                    (p.Notes ?? "").ToLower().Contains(s) ||
-                    (p.Client != null && (p.Client.Name ?? "").ToLower().Contains(s)) ||
-                    (p.DealType != null && (p.DealType.Name ?? "").ToLower().Contains(s)) ||
-                    (p.IncomeType != null && (p.IncomeType.Name ?? "").ToLower().Contains(s)) ||
-                    (p.PaymentSource != null && (p.PaymentSource.Name ?? "").ToLower().Contains(s))
-                );
             }
 
             var payments = await qry
@@ -142,6 +124,69 @@ namespace PayPlanner.Api.Services
                 Income = income,
                 Expense = expense
             };
+        }
+
+        // Calendar.tsx searches the six displayed text fields and the original enum names.
+        // Match the names before building the query so both providers compare enum values in SQL.
+        private static IQueryable<Payment> ApplyCalendarSearch(IQueryable<Payment> qry, string search)
+        {
+            var term = search.Trim().ToLowerInvariant();
+            var types = Enum.GetValues<PaymentType>()
+                .Where(value => value.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var statuses = Enum.GetValues<PaymentStatus>()
+                .Where(value => value.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+            return qry.Where(p =>
+                types.Contains(p.Type) || statuses.Contains(p.Status) ||
+                CaseSearchText.Lower(p.Description)!.Contains(term) ||
+                CaseSearchText.Lower(p.Notes)!.Contains(term) ||
+                (p.Client != null && CaseSearchText.Lower(p.Client.Name)!.Contains(term)) ||
+                (p.DealType != null && CaseSearchText.Lower(p.DealType.Name)!.Contains(term)) ||
+                (p.IncomeType != null && CaseSearchText.Lower(p.IncomeType.Name)!.Contains(term)) ||
+                (p.PaymentSource != null && CaseSearchText.Lower(p.PaymentSource.Name)!.Contains(term)));
+        }
+
+        private static IQueryable<Payment> ApplyLegacyFilters(IQueryable<Payment> qry,
+            int? clientId, int? caseId, string? clientRole, string? q)
+        {
+            if (clientId.HasValue)
+            {
+                var selectedClientId = clientId.Value;
+                var normalizedClientRole = QueryExtensions.NormalizeClientRole(clientRole);
+                qry = normalizedClientRole switch
+                {
+                    "counterparty" => qry.Where(x => x.ClientId == selectedClientId),
+                    "expenseClient" => qry.Where(x => x.ExpenseClientId == selectedClientId),
+                    _ => qry.Where(x =>
+                        (x.Type == PaymentType.Income && x.ClientId == selectedClientId) ||
+                        (x.Type == PaymentType.Expense &&
+                            (x.ExpenseClientId == selectedClientId ||
+                             (x.ExpenseClientId == null && x.ClientId == selectedClientId)))),
+                };
+            }
+
+            if (caseId.HasValue)
+            {
+                qry = qry.Where(x =>
+                    x.ClientCaseId == caseId.Value ||
+                    x.InvoiceClientCases.Any(link => link.ClientCaseId == caseId.Value));
+            }
+
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var s = q.Trim().ToLower();
+
+                qry = qry.Where(p =>
+                    (p.Description ?? "").ToLower().Contains(s) ||
+                    (p.Notes ?? "").ToLower().Contains(s) ||
+                    (p.Client != null && (p.Client.Name ?? "").ToLower().Contains(s)) ||
+                    (p.DealType != null && (p.DealType.Name ?? "").ToLower().Contains(s)) ||
+                    (p.IncomeType != null && (p.IncomeType.Name ?? "").ToLower().Contains(s)) ||
+                    (p.PaymentSource != null && (p.PaymentSource.Name ?? "").ToLower().Contains(s))
+                );
+            }
+
+            return qry;
         }
     }
 }

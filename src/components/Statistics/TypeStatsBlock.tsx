@@ -1,16 +1,19 @@
-import { useMemo } from 'react';
 import { TrendingUp, TrendingDown, Clock, AlertTriangle, Wallet, Banknote } from 'lucide-react';
 import { StatsCards, type StatCardItem } from './StatCardItem';
 import { useSummaryStats } from '../../hooks/useSummaryStats';
 import type { ClientRole, PeriodKey, Payment, SummaryStatus } from '../../types';
 import { formatCurrencySmart } from '../../utils/formatters';
 
-type StatusFilter = 'All' | 'Pending' | 'Completed' | 'Overdue';
+type StatusFilter = 'All' | SummaryStatus;
 
 type Props = {
   kind: 'Income' | 'Expense';
   clientId?: number;
   caseId?: number;
+  contractId?: number;
+  invoiceId?: number;
+  actId?: number;
+  filterScope?: 'calendar' | 'payments';
   from?: string;
   to?: string;
   period?: PeriodKey;
@@ -29,96 +32,37 @@ function mapServerStats(raw: unknown, kind: 'Income' | 'Expense') {
     kind === 'Income'
       ? ['income', 'incomes', 'in', 'incomeStats']
       : ['expense', 'expenses', 'outcome', 'outgo', 'expenseStats'];
-  let bucket: Record<string, unknown> = {};
-  for (const k of sectKeys) {
-    const v = s[k];
-    if (v && typeof v === 'object') {
-      bucket = v as Record<string, unknown>;
-      break;
+  const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  const bucket = sectKeys.map(key => s[key]).find(
+    (v): v is Record<string, unknown> => !!v && typeof v === 'object',
+  );
+  const amount = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = num(bucket?.[key]);
+      if (value !== undefined) return value;
     }
-  }
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
-
-  const completed = num(bucket['completedAmount']) ?? 0;
-  const pending = num(bucket['pendingAmount']) || num(bucket['expected']) || 0;
-  const overdue = num(bucket['overdueAmount']) || num(bucket['overdue']) || 0;
-  const overall = num(bucket['totalAmount']) || num(s['overall']) || 0;
-
-  let debtLeft = num(bucket['debtLeft']) || num(bucket['remaining']) || 0;
-  if (!debtLeft) debtLeft = pending + overdue;
-
-  return { sumByType: completed, expected: pending, overdue, overall, debtLeft };
-}
-
-function matchesSearch(p: Payment, q: string): boolean {
-  const s = q.trim().toLowerCase();
-  if (!s) return true;
-  const fields: Array<string | null | undefined> = [
-    p.description,
-    p.notes,
-    p.type,
-    p.status,
-    p.client?.name,
-    p.dealType?.name,
-    p.incomeType?.name,
-    p.paymentSource?.name,
-  ];
-  return fields.some((v) => (v ?? '').toLowerCase().includes(s));
-}
-
-function aggregateFromPayments(
-  payments: Payment[],
-  kind: 'Income' | 'Expense',
-  opts: { clientId?: number; caseId?: number; clientRole?: ClientRole; statusFilter?: StatusFilter; search?: string },
-) {
-  const filtered = payments.filter((p) => {
-    if (p.type !== kind) return false;
-    if (opts.clientId) {
-      if (opts.clientRole === 'counterparty' && p.clientId !== opts.clientId) return false;
-      if (opts.clientRole === 'expenseClient' && p.expenseClientId !== opts.clientId) return false;
-      if (!opts.clientRole) {
-        const belongsToClient =
-          (p.type === 'Income' && p.clientId === opts.clientId) ||
-          (p.type === 'Expense' &&
-            (p.expenseClientId === opts.clientId || (!p.expenseClientId && p.clientId === opts.clientId)));
-        if (!belongsToClient) return false;
-      }
-    }
-    if (opts.caseId && p.clientCaseId !== opts.caseId) return false;
-    if (opts.statusFilter && opts.statusFilter !== 'All' && p.status !== opts.statusFilter)
-      return false;
-    if (opts.search && !matchesSearch(p, opts.search)) return false;
-    return true;
-  });
-
-  let completed = 0;
-  let pending = 0;
-  let overdue = 0;
-  for (const p of filtered) {
-    const amt = typeof p.amount === 'number' ? p.amount : 0;
-    switch (p.status) {
-      case 'Completed':
-        completed += amt;
-        break;
-      case 'Overdue':
-        overdue += amt;
-        break;
-      case 'Pending':
-      default:
-        pending += amt;
-        break;
-    }
-  }
-
-  const overall = completed + pending + overdue;
-  const debtLeft = pending + overdue;
-  return { sumByType: completed, expected: pending, overdue, overall, debtLeft };
+    return undefined;
+  };
+  const pending = amount('pendingAmount', 'expected');
+  const overdue = amount('overdueAmount', 'overdue');
+  return {
+    sumByType: amount('completedAmount'),
+    expected: pending,
+    overdue,
+    overall: amount('totalAmount') ?? num(s['overall']),
+    debtLeft: amount('remainingAmount', 'debtLeft', 'remaining')
+      ?? (pending !== undefined && overdue !== undefined ? pending + overdue : undefined),
+  };
 }
 
 export function TypeStatsBlock({
   kind,
   clientId,
   caseId,
+  contractId,
+  invoiceId,
+  actId,
+  filterScope,
   from,
   to,
   period,
@@ -126,53 +70,29 @@ export function TypeStatsBlock({
   clientRole,
   search,
   reloadToken,
-  rawPayments,
   className = '',
   onCardSelect,
 }: Props) {
-  const apiStatus: SummaryStatus | undefined =
-    statusFilter && statusFilter !== 'All' ? (statusFilter as SummaryStatus) : undefined;
-
-  const { data, loading } = useSummaryStats({
+  const { data, loading, error } = useSummaryStats({
     clientId,
     caseId,
+    contractId,
+    invoiceId,
+    actId,
+    filterScope,
     from,
     to,
     period,
     type: kind,
-    status: apiStatus,
+    status: statusFilter === 'All' ? undefined : statusFilter,
     clientRole,
     q: search && search.trim() ? search.trim() : undefined,
     reloadToken,
   });
-  const mappedServer = useMemo(() => mapServerStats(data, kind), [data, kind]);
-
-  const mappedFallback = useMemo(
-    () =>
-      aggregateFromPayments(rawPayments ?? [], kind, {
-        clientId,
-        caseId,
-        clientRole,
-        statusFilter,
-        search,
-      }),
-    [rawPayments, kind, clientId, caseId, clientRole, statusFilter, search],
-  );
-
-  const useFallback =
-    !data ||
-    (mappedServer.sumByType === 0 &&
-      mappedServer.expected === 0 &&
-      mappedServer.overdue === 0 &&
-      mappedServer.overall === 0 &&
-      mappedServer.debtLeft === 0);
-
-  const m = useFallback ? mappedFallback : mappedServer;
-
-  const hasDataAlready = !!data || !!(rawPayments && rawPayments.length > 0);
-  const showLoading = loading && !hasDataAlready;
-
-  const fmt = (n: number) => formatCurrencySmart(n);
+  // Calendar rows load separately and may still belong to the previous period.
+  const m = mapServerStats(data, kind);
+  const missing = Object.values(m).some(value => value === undefined);
+  const fmt = (n: number | undefined) => n === undefined ? { full: '—' } : formatCurrencySmart(n);
   const title = kind === 'Income' ? 'Доходы' : 'Расходы';
   const headIcon = kind === 'Income' ? TrendingUp : TrendingDown;
   const headColor = kind === 'Income' ? 'text-emerald-600' : 'text-rose-600';
@@ -188,7 +108,7 @@ export function TypeStatsBlock({
       bg: headBg,
       hint: (
         <div className="text-xs leading-5">
-          Сумма платежей где статус равен 'Выполнено' в выбранном диапазоне дат
+          Фактически оплаченная сумма по выполненным платежам. Частичные оплаты сюда не входят.
         </div>
       ),
       onClick: onCardSelect
@@ -209,7 +129,7 @@ export function TypeStatsBlock({
       bg: 'bg-amber-50',
       hint: (
         <div className="text-xs leading-5">
-          Сумма платежей где статус равен 'Ожидается' в выбранном диапазоне дат
+          Неоплаченный остаток по ожидаемым и частично оплаченным платежам.
         </div>
       ),
       onClick: onCardSelect
@@ -230,7 +150,7 @@ export function TypeStatsBlock({
       bg: 'bg-purple-50',
       hint: (
         <div className="text-xs leading-5">
-          Сумма платежей где статус равен 'Просрочено' в выбранном диапазоне дат
+          Неоплаченный остаток по просроченным платежам.
         </div>
       ),
       onClick: onCardSelect
@@ -249,7 +169,7 @@ export function TypeStatsBlock({
       icon: Wallet,
       color: 'text-cyan-700',
       bg: 'bg-cyan-50',
-      hint: <div className="text-xs leading-5">Оплачено + Ожидается + Просрочено</div>,
+      hint: <div className="text-xs leading-5">Полная сумма платежей за период, включая уже оплаченную часть. Отменённые платежи исключены.</div>,
       onClick: onCardSelect
         ? () =>
             onCardSelect({
@@ -266,7 +186,7 @@ export function TypeStatsBlock({
       icon: Banknote,
       color: 'text-sky-700',
       bg: 'bg-sky-50',
-      hint: <div className="text-xs leading-5">Ожидается + Просрочено</div>,
+      hint: <div className="text-xs leading-5">Сумма остатков по ожидаемым, частично оплаченным и просроченным платежам.</div>,
       onClick: onCardSelect
         ? () =>
             onCardSelect({
@@ -285,8 +205,15 @@ export function TypeStatsBlock({
           Показаны только доступные вам платежи; общие суммы и количество операций могут быть больше.
         </p>
       ) : null}
+      {loading ? (
+        <p role="status" className="sr-only">Загружаются суммы за выбранный период.</p>
+      ) : missing ? (
+        <p role="status" className="text-xs text-gray-600">
+          {error ? 'Не удалось загрузить статистику. ' : ''}Прочерком отмечены суммы, которые не удалось получить.
+        </p>
+      ) : null}
       <div className="min-h-[120px]">
-        <StatsCards items={items} loading={showLoading} lgCols={items.length} />
+        <StatsCards items={items} loading={loading} lgCols={items.length} />
       </div>
     </div>
   );

@@ -15,18 +15,25 @@ type UsePaymentsOptions = {
 
 type Mode = 'initial' | 'background';
 
-function signature(arr: Payment[]): string {
-  if (!arr?.length) return 'empty';
-  return arr
-    .map((p) =>
-      `${p.id}:${p.amount}:${p.paidAmount}:${p.outstandingAmount}:${p.status}:${p.type}:${p.date}:${p.plannedDate}:${p.invoiceId ?? 'none'}:${p.account ?? ''}:${p.accountDate ?? ''}:${p.documentKind ?? ''}`,
-    )
-    .sort()
-    .join('|');
+const emptyPayments: Payment[] = [];
+
+// Keep the previous list on an unchanged poll. Search fields can change without
+// changing the amount, status or payment timestamp (e.g. a renamed client).
+function sameCalendarRows(previous: Payment[], next: Payment[]) {
+  return previous.length === next.length && previous.every((p, i) => {
+    const row = next[i];
+    return p.id === row.id && p.amount === row.amount && p.paidAmount === row.paidAmount
+      && p.outstandingAmount === row.outstandingAmount && p.status === row.status && p.type === row.type
+      && p.date === row.date && p.plannedDate === row.plannedDate && p.invoiceId === row.invoiceId
+      && p.account === row.account && p.accountDate === row.accountDate && p.documentKind === row.documentKind
+      && p.description === row.description && p.notes === row.notes && p.client?.name === row.client?.name
+      && p.dealType?.name === row.dealType?.name && p.incomeType?.name === row.incomeType?.name
+      && p.paymentSource?.name === row.paymentSource?.name && p.updatedAt === row.updatedAt;
+  });
 }
 
 export function usePayments(from?: string, to?: string, opts?: UsePaymentsOptions) {
-  const [payments, setPayments] = useState<Payment[]>([]);
+  const [page, setPage] = useState<{ key: string; rows: Payment[] } | null>(null);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,7 +42,6 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
   const timerRef = useRef<number | null>(null);
   const inflightRef = useRef(false);
   const hasLoadedRef = useRef(false);
-  const sigRef = useRef<string>('init');
   const requestIdRef = useRef(0);
 
   const paramsKey = JSON.stringify({
@@ -89,11 +95,9 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
 
         if (!ac.signal.aborted) {
           const next = res ?? [];
-          const nextSig = signature(next);
-          if (sigRef.current !== nextSig) {
-            sigRef.current = nextSig;
-            setPayments(next);
-          }
+          setPage(previous => previous?.key === paramsKey && sameCalendarRows(previous.rows, next)
+            ? previous
+            : { key: paramsKey, rows: next });
           hasLoadedRef.current = true;
         }
       } catch (e: unknown) {
@@ -111,16 +115,15 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
         }
       }
     },
-    [from, to, opts?.clientId, opts?.caseId, opts?.excludeInstallmentParents, opts?.sortBy, opts?.sortDir],
+    [paramsKey, from, to, opts?.clientId, opts?.caseId, opts?.excludeInstallmentParents, opts?.sortBy, opts?.sortDir],
   );
 
   useEffect(() => {
     hasLoadedRef.current = false;
-    sigRef.current = 'init';
 
     abortRef.current?.abort();
     if (opts?.enabled === false) {
-      setPayments([]);
+      setPage(null);
       setError(null);
       setLoadingInitial(false);
       setRefreshing(false);
@@ -164,6 +167,7 @@ export function usePayments(from?: string, to?: string, opts?: UsePaymentsOption
   );
   const deletePayment = useCallback(async (id: number) => apiService.deletePayment(id), []);
 
+  const payments = page?.key === paramsKey ? page.rows : emptyPayments;
   const loading = loadingInitial && payments.length === 0;
 
   return {

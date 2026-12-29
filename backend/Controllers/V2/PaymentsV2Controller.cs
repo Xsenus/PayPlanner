@@ -709,47 +709,8 @@ public class PaymentsV2Controller : ControllerBase
         var visiblePayments = _db.Payments.ApplyPaymentVisibility(visibility);
         var query = visiblePayments
             .ExcludeInstallmentParentInvoices(_db, excludeInstallmentParents)
-            .ApplyPaymentFilters(from, to, clientId, caseId, search, clientRole, legalEntityId);
-
-        if (contractId.HasValue)
-        {
-            query = query.Where(payment =>
-                payment.ContractId == contractId.Value
-                || _db.ContractPayments.Any(link => link.ContractId == contractId.Value && link.PaymentId == payment.Id)
-                || _db.ContractInvoices.Any(link => link.ContractId == contractId.Value && link.InvoiceId == payment.Id)
-                || (payment.InvoiceId.HasValue && visiblePayments.Any(invoicePayment =>
-                    invoicePayment.InvoiceId == payment.InvoiceId.Value
-                    && invoicePayment.DocumentKind == DocumentKind.Invoice
-                    && (invoicePayment.ContractId == contractId.Value
-                        || _db.ContractInvoices.Any(link => link.ContractId == contractId.Value && link.InvoiceId == invoicePayment.Id)))));
-        }
-
-        if (invoiceId.HasValue)
-        {
-            query = query.Where(payment =>
-                payment.Id == invoiceId.Value
-                || visiblePayments.Any(invoice =>
-                    invoice.Id == invoiceId.Value
-                    && invoice.InvoiceId.HasValue
-                    && payment.InvoiceId == invoice.InvoiceId.Value));
-        }
-
-        if (actId.HasValue)
-        {
-            query = query.Where(payment =>
-                _db.Acts.Any(act =>
-                    act.Id == actId.Value
-                    && (
-                        (act.InvoiceId.HasValue
-                            && (payment.Id == act.InvoiceId.Value
-                                || visiblePayments.Any(invoice =>
-                                    invoice.Id == act.InvoiceId.Value
-                                    && invoice.InvoiceId.HasValue
-                                    && payment.InvoiceId == invoice.InvoiceId.Value)))
-                        || (!act.InvoiceId.HasValue
-                            && act.InvoiceNumber != null
-                            && payment.Account == act.InvoiceNumber))));
-        }
+            .ApplyPaymentFilters(from, to, clientId, caseId, search, clientRole, legalEntityId)
+            .ApplyPaymentDocumentFilters(_db, visiblePayments, contractId, invoiceId, actId);
 
         if (excludeInvoiceDocuments)
         {

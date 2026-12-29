@@ -24,8 +24,8 @@ public class StatsV2Controller : ControllerBase
         _db = db;
     }
 
-    // Совместимость со старым фронтом:
-    // GET /api/v2/stats/summary?from=...&to=...&clientId=&caseId=&period=&type=&status=&q=&r=
+    // Optional filterScope selects the matching table's search and date semantics.
+    // Requests without it keep the original summary filters.
     [HttpGet("summary")]
     public async Task<IActionResult> Summary(
         [FromQuery] int? clientId,
@@ -37,7 +37,11 @@ public class StatsV2Controller : ControllerBase
         [FromQuery] PaymentStatus? status,
         [FromQuery] string? q,
         [FromQuery] string? clientRole,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromQuery] int? contractId = null,
+        [FromQuery] int? invoiceId = null,
+        [FromQuery] int? actId = null,
+        [FromQuery] string? filterScope = null)
     {
         var visibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
         if (visibility is null)
@@ -45,8 +49,14 @@ public class StatsV2Controller : ControllerBase
             return Forbid();
         }
 
+        if (filterScope is not (null or "calendar" or "payments"))
+        {
+            return BadRequest(new { message = "Неизвестный источник фильтров платежей." });
+        }
+
         var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
-        var res = await _svc.GetAsync(clientId, caseId, from, to, period, type, status, q, clientRole, visibility, ct, timeZone.Id);
+        var res = await _svc.GetAsync(clientId, caseId, from, to, period, type, status, q, clientRole, visibility, ct,
+            timeZone.Id, contractId: contractId, invoiceId: invoiceId, actId: actId, filterScope: filterScope);
         return Ok(res);
     }
 

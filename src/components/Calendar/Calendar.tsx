@@ -9,7 +9,7 @@ import { usePayments } from '../../hooks/usePayments';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useTranslation } from '../../hooks/useTranslation';
 import { MonthRangePicker, type MonthRange } from '../MonthRange/MonthRangePicker';
-import type { Payment, PaymentPayload } from '../../types';
+import type { Payment, PaymentPayload, SummaryStatus } from '../../types';
 import { formatLocalYMD } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { TwoTypeStats } from '../Statistics/TwoTypeStats';
@@ -23,7 +23,7 @@ import { isInvoiceManagedPayment, isPartialRemainderSourcePayment, isTransferred
 import { apiService } from '../../services/api';
 
 type SubmitDTO = PaymentPayload | ({ id: number } & PaymentPayload);
-type StatusFilter = 'All' | 'Pending' | 'Completed' | 'Overdue';
+type StatusFilter = 'All' | SummaryStatus;
 
 type StatMetric = 'completed' | 'pending' | 'overdue' | 'overall' | 'debt';
 type CalendarViewMode = 'calendar' | 'table';
@@ -64,10 +64,10 @@ type CalendarProps = {
 function makeStatsSignature(payments: Payment[]): string {
   if (!payments || payments.length === 0) return 'empty';
   return payments
-    .map(
-      (p) =>
-        `${p.id}:${p.amount}:${p.paidAmount}:${p.outstandingAmount}:${p.status}:${p.type}:${p.date}:${p.plannedDate}`,
-    )
+    .map((p) => JSON.stringify([
+      p.id, p.amount, p.paidAmount, p.outstandingAmount, p.status, p.type, p.date, p.plannedDate,
+      p.invoiceId, p.documentKind, p.account, p.accountDate,
+    ]))
     .sort()
     .join('|');
 }
@@ -246,15 +246,6 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
   });
 
   const [newIds, setNewIds] = useState<Set<number>>(new Set());
-
-  const prevStatsSigRef = useRef<string>('init');
-  useEffect(() => {
-    const sig = makeStatsSignature(payments);
-    if (prevStatsSigRef.current !== sig) {
-      prevStatsSigRef.current = sig;
-      bumpStats();
-    }
-  }, [payments]);
 
   const prevIdsRef = useRef<Set<number>>(new Set());
   useEffect(() => {
@@ -447,8 +438,9 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
     }
   };
 
+  const searchQuery = deferredSearch.trim();
   const filteredPayments = useMemo(() => {
-    const q = deferredSearch.trim().toLowerCase();
+    const q = searchQuery.toLowerCase();
     return payments.filter((p) => {
       const statusOk = statusFilter === 'All' || p.status === statusFilter;
       if (!q) return statusOk;
@@ -465,13 +457,27 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
       const match = fields.some((v) => (v ?? '').toLowerCase().includes(q));
       return statusOk && match;
     });
-  }, [payments, deferredSearch, statusFilter]);
+  }, [payments, searchQuery, statusFilter]);
+
+  // Сравниваем выборку до клика по показателю. Правка текста на сервере
+  // может добавить или убрать строку из поиска без изменения суммы и даты.
+  const prevStatsSigRef = useRef<{ signature: string; search: string; status: StatusFilter } | null>(null);
+  useEffect(() => {
+    const signature = makeStatsSignature(filteredPayments);
+    const previous = prevStatsSigRef.current;
+    prevStatsSigRef.current = { signature, search: searchQuery, status: statusFilter };
+    // При смене фильтра сводка уже перезапрашивается по новым параметрам.
+    if (!previous || (previous.search === searchQuery && previous.status === statusFilter && previous.signature !== signature)) {
+      bumpStats();
+    }
+  }, [filteredPayments, searchQuery, statusFilter]);
 
   const clearRange = () => setRange({});
 
   const tableFilteredPayments = useMemo(() => {
     if (!tableFilter) return filteredPayments;
     return filteredPayments.filter((p) => {
+      if (p.status === 'Cancelled') return false;
       if (tableFilter.type && p.type !== tableFilter.type) return false;
       if (tableFilter.statuses && tableFilter.statuses.length > 0) {
         return tableFilter.statuses.includes(p.status);
@@ -565,10 +571,10 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
     if (!calendarPermissions.canViewAnalytics) return;
     const statusesByMetric: Record<StatMetric, Payment['status'][] | undefined> = {
       completed: ['Completed'],
-      pending: ['Pending'],
+      pending: ['Pending', 'Processing'],
       overdue: ['Overdue'],
       overall: undefined,
-      debt: ['Pending', 'Overdue'],
+      debt: ['Pending', 'Processing', 'Overdue'],
     };
     const typeLabel =
       kind === 'Income'
@@ -726,6 +732,7 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
               aria-label={t('status') ?? 'Статус'}>
               <option value="All">{t('allStatuses') ?? 'All statuses'}</option>
               <option value="Pending">{t('pending') ?? 'Pending'}</option>
+              <option value="Processing">{t('processingStatus') ?? 'Частично оплачено'}</option>
               <option value="Completed">{t('completed') ?? 'Completed'}</option>
               <option value="Overdue">{t('overdue') ?? 'Overdue'}</option>
             </SystemSelect>
@@ -794,10 +801,11 @@ export function Calendar({ onOpenClient, onOpenUser }: CalendarProps) {
 
         {calendarPermissions.canViewAnalytics ? (
           <TwoTypeStats
+            filterScope="calendar"
             from={fromDateStr}
             to={toDateStr}
             statusFilter={statusFilter}
-            search={deferredSearch}
+            search={searchQuery}
             reloadToken={statsReloadKey}
             rawPayments={payments}
             storageKey={`pp.calendar.stats_panels.${user?.id ?? 'guest'}`}

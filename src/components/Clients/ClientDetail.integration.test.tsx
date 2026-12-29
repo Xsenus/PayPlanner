@@ -3850,7 +3850,8 @@ describe('ClientDetail integration', () => {
 
     render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="payments" />);
 
-    await user.selectOptions(await screen.findByLabelText('Вид платежей клиента'), 'expenseClient');
+    await user.selectOptions(await screen.findByLabelText('Тип платежей клиента'), 'Income');
+    await user.selectOptions(screen.getByLabelText('Вид платежей клиента'), 'expenseClient');
 
     await waitFor(() => {
       const lastQuery = usePaymentsPagedMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
@@ -3867,9 +3868,15 @@ describe('ClientDetail integration', () => {
         expect.objectContaining({
           clientId: 1,
           clientRole: 'expenseClient',
+          type: 'Expense',
+          filterScope: 'payments',
         }),
       );
+      expect(screen.getByLabelText('Тип платежей клиента')).toHaveProperty('value', 'Expense');
     });
+    await user.selectOptions(screen.getByLabelText('Вид платежей клиента'), 'default');
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].type).toBe('Income');
+    expect(twoTypeStatsMock.mock.lastCall?.[0].type).toBe('Income');
   });
 
   it('defaults supplier cards to supplier payments and supplier invoices', async () => {
@@ -3903,6 +3910,8 @@ describe('ClientDetail integration', () => {
         expect.objectContaining({
           clientId: 1,
           clientRole: 'counterparty',
+          type: 'Expense',
+          filterScope: 'payments',
         }),
       );
     });
@@ -4159,7 +4168,7 @@ describe('ClientDetail integration', () => {
     });
   });
 
-  it('passes related document filters from the payment tab to the payments hook', async () => {
+  it('shares document, type and partial payment filters between the client payment list and statistics', async () => {
     const user = userEvent.setup();
     mockRelatedDocumentLookups();
 
@@ -4168,17 +4177,24 @@ describe('ClientDetail integration', () => {
     await selectRelatedFilter('Договор', '11', user);
     await selectRelatedFilter('Счет', '22', user);
     await selectRelatedFilter('Акт', '33', user);
+    await user.selectOptions(screen.getByLabelText('Тип платежей клиента'), 'Income');
+    await user.selectOptions(screen.getByLabelText('Статус платежей клиента'), 'processing');
+    await user.type(screen.getByLabelText('Поиск платежей клиента'), '  оплата  ');
 
+    const filters = { clientId: 1, contractId: 11, invoiceId: 22, actId: 33, type: 'Income', search: 'оплата' };
     await waitFor(() => {
-      const lastCall = usePaymentsPagedMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
-      expect(lastCall).toEqual(
-        expect.objectContaining({
-          clientId: 1,
-          contractId: 11,
-          invoiceId: 22,
-          actId: 33,
-        }),
-      );
+      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...filters, status: 'Processing' });
+      expect(twoTypeStatsMock.mock.lastCall?.[0]).toMatchObject({
+        ...filters, statusFilter: 'Processing', filterScope: 'payments',
+      });
+      expect(screen.getByText('Статус: Частично оплачено')).toBeTruthy();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Сбросить все' }));
+    const cleared = { contractId: undefined, invoiceId: undefined, actId: undefined, type: undefined, search: undefined };
+    await waitFor(() => {
+      expect(usePaymentsPagedMock.mock.lastCall?.[0]).toMatchObject({ ...cleared, status: undefined });
+      expect(twoTypeStatsMock.mock.lastCall?.[0]).toMatchObject({ ...cleared, statusFilter: 'All' });
     });
   });
 

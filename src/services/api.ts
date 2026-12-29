@@ -10159,6 +10159,10 @@ export class ApiService {
    * Параметр r — cache-buster (передаём reloadToken).
    */
   async getSummaryStats(params?: {
+    contractId?: number;
+    invoiceId?: number;
+    actId?: number;
+    filterScope?: 'calendar' | 'payments';
     clientId?: number;
     caseId?: number;
     from?: string;
@@ -10733,6 +10737,10 @@ export class ApiService {
   async getClientSummaryStats(
     clientId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;
@@ -10750,6 +10758,10 @@ export class ApiService {
   async getCaseSummaryStats(
     caseId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;

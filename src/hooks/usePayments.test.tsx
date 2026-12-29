@@ -68,6 +68,44 @@ describe('usePayments', () => {
     expect(result.current.error).toBeNull();
   });
 
+  it.each([
+    ['description', 'Поставка'],
+    ['notes', 'Обновлённое примечание'],
+    ['client', { name: 'Другой клиент' }],
+    ['incomeType', { name: 'Возмещение' }],
+    ['dealType', { name: 'Сопровождение' }],
+    ['paymentSource', { name: 'Другая касса' }],
+  ] as const)('refreshes a change in the searchable %s field even with unchanged amounts', async (field, value) => {
+    const row = payment(1);
+    getPaymentsMock.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row }])
+      .mockResolvedValueOnce([{ ...row, [field]: value }]);
+    const { result } = renderHook(() => usePayments('2026-07-01', '2026-07-31'));
+    await waitFor(() => expect(result.current.payments).toEqual([row]));
+    const initial = result.current.payments;
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.payments).toBe(initial);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.payments[0]).toMatchObject({ [field]: value });
+    expect(result.current.payments).not.toBe(initial);
+  });
+
+  it('hides obsolete rows while another period loads and after its request fails', async () => {
+    let reject!: (error: Error) => void;
+    getPaymentsMock.mockResolvedValueOnce([payment(1)]).mockImplementationOnce(() =>
+      new Promise((_, fail) => { reject = fail; }));
+    const { result, rerender } = renderHook(({ from }) => usePayments(from, '2026-07-31'), {
+      initialProps: { from: '2026-07-01' },
+    });
+    await waitFor(() => expect(result.current.payments).toHaveLength(1));
+    rerender({ from: '2026-07-02' });
+    expect(result.current.payments).toEqual([]);
+    expect(result.current.loading).toBe(true);
+    await act(async () => reject(new Error('Нет данных')));
+    expect(result.current.payments).toEqual([]);
+    expect(result.current.error).toBe('Нет данных');
+    expect(result.current.loading).toBe(false);
+  });
+
   it('aborts the active calendar request when the hook unmounts', async () => {
     let signal: AbortSignal | undefined;
     getPaymentsMock.mockImplementation((_params, options) => {

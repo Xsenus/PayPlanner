@@ -95,6 +95,7 @@ import type {
   Payment,
   PaymentPayload,
   PaymentStatus,
+  SummaryStatus,
   ClientBalanceTransaction,
   PowerOfAttorney,
 } from "../../types";
@@ -181,7 +182,7 @@ interface ClientDetailProps {
 
 type PaymentUpsert = PaymentPayload | ({ id: number } & PaymentPayload);
 
-type NormalizedStatus = "completed" | "pending" | "overdue";
+type NormalizedStatus = "completed" | "pending" | "processing" | "overdue";
 type ClientCaseListStatus = "all" | "open" | "hold" | "closed" | "lost";
 type InvoiceViewMode = "income" | "expenseClient" | "supplier";
 type PaymentViewMode = "default" | "expenseClient" | "supplier";
@@ -637,6 +638,7 @@ function ClientSectionFilterField({
 
 function normalizeStatus(s?: string): NormalizedStatus {
   const v = (s ?? "").toLowerCase();
+  if (v.includes("process") || v.includes("частично оплач")) return "processing";
   if (v.includes("complete") || v.includes("выполн")) return "completed";
   if (v.includes("overdue") || v.includes("проср")) return "overdue";
   return "pending";
@@ -729,7 +731,7 @@ function caseAuditSummary(caseItem: ClientCase): string {
 
 function toStatsStatusFilter(
   s: "all" | NormalizedStatus,
-): "All" | "Pending" | "Completed" | "Overdue" {
+): "All" | SummaryStatus {
   switch (s) {
     case "completed":
       return "Completed";
@@ -737,6 +739,8 @@ function toStatsStatusFilter(
       return "Overdue";
     case "pending":
       return "Pending";
+    case "processing":
+      return "Processing";
     default:
       return "All";
   }
@@ -747,9 +751,10 @@ function toRuPaymentStatus(status?: string, fallback: string = "—"): string {
   const normalized = status.toLowerCase();
   if (normalized.includes("overdue") || normalized.includes("проср"))
     return "Просрочено";
+  if (normalized.includes("process") || normalized.includes("частично оплач"))
+    return "Частично оплачено";
   if (normalized.includes("complete") || normalized.includes("оплач"))
     return "Оплачено";
-  if (normalized.includes("process")) return "Частично оплачено";
   if (normalized.includes("cancel")) return "Отменено";
   if (normalized.includes("pending") || normalized.includes("ожид"))
     return "Ожидается";
@@ -758,21 +763,6 @@ function toRuPaymentStatus(status?: string, fallback: string = "—"): string {
   if (normalized.includes("fail") || normalized.includes("error"))
     return "Ошибка";
   return fallback;
-}
-
-function toPaymentStatusFilter(
-  s: "all" | NormalizedStatus,
-): PaymentStatus | undefined {
-  switch (s) {
-    case "completed":
-      return "Completed";
-    case "overdue":
-      return "Overdue";
-    case "pending":
-      return "Pending";
-    default:
-      return undefined;
-  }
 }
 
 const MIN_DATE = "1900-01-01";
@@ -3914,14 +3904,8 @@ function ClientDetailScreen({
     return { ...selected, clientRole, type } as const;
   }, [paymentTypeFilter, paymentViewMode]);
 
-  const {
-    payments,
-    total: paymentsTotal,
-    loading: loadingPayments,
-    error: paymentsError,
-    refresh: refreshPayments,
-  } = usePaymentsPaged({
-    enabled: paymentPermissions.canView && activeSection === "payments",
+  const paymentStatus = toStatsStatusFilter(statusFilter);
+  const paymentFilters = {
     from: fromDateStr,
     to: toDateStr,
     clientId,
@@ -3931,8 +3915,19 @@ function ClientDetailScreen({
     clientRole: paymentViewConfig.clientRole,
     caseId: caseIdForQuery,
     type: paymentViewConfig.type,
-    status: toPaymentStatusFilter(statusFilter),
     search: debouncedPaymentSearch || undefined,
+  };
+
+  const {
+    payments,
+    total: paymentsTotal,
+    loading: loadingPayments,
+    error: paymentsError,
+    refresh: refreshPayments,
+  } = usePaymentsPaged({
+    enabled: paymentPermissions.canView && activeSection === "payments",
+    ...paymentFilters,
+    status: paymentStatus === "All" ? undefined : paymentStatus,
     sortBy: "date",
     sortDir: "asc",
     page: paymentPage,
@@ -4359,6 +4354,7 @@ function ClientDetailScreen({
     if (statusFilter !== "all") {
       const statusLabels: Record<NormalizedStatus, string> = {
         pending: "Ожидается",
+        processing: "Частично оплачено",
         completed: "Выполнено",
         overdue: "Просрочено",
       };
@@ -7877,13 +7873,9 @@ function ClientDetailScreen({
         )) : activeSection === "payments" ? (
           <>
             <TwoTypeStats
-              clientId={clientId}
-              caseId={caseIdForQuery}
-              from={fromDateStr}
-              to={toDateStr}
-              statusFilter={toStatsStatusFilter(statusFilter)}
-              clientRole={paymentViewConfig.clientRole}
-              search={debouncedPaymentSearch || undefined}
+              {...paymentFilters}
+              filterScope="payments"
+              statusFilter={paymentStatus}
               reloadToken={statsReloadToken}
               storageKey={`pp.client-detail.stats_panels.${user?.id ?? "guest"}`}
               className="mb-6"
@@ -7936,6 +7928,7 @@ function ClientDetailScreen({
                   >
                     <option value="all">Все статусы</option>
                     <option value="pending">Ожидается</option>
+                    <option value="processing">Частично оплачено</option>
                     <option value="completed">Выполнено</option>
                     <option value="overdue">Просрочено</option>
                   </SystemSelect>
@@ -7944,7 +7937,7 @@ function ClientDetailScreen({
                 <div className="relative w-full sm:w-48">
                   <SystemSelect
                     aria-label="Тип платежей клиента"
-                    value={paymentTypeFilter}
+                    value={paymentViewConfig.type ?? "all"}
                     onChange={(event) =>
                       setPaymentTypeFilter(
                         event.target.value as "all" | Payment["type"],

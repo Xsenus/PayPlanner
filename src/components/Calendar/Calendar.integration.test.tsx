@@ -19,6 +19,15 @@ const permissionsState = vi.hoisted(() => ({
 }));
 
 const usePaymentsMock = vi.hoisted(() => vi.fn());
+const statsPropsMock = vi.hoisted(() => vi.fn());
+
+function payment(id: number, status: Payment['status'], type: Payment['type'] = 'Income'): Payment {
+  return {
+    id, type, status, date: '2026-04-30', plannedDate: '2026-04-30', description: 'Платёж', notes: '',
+    amount: 1000, paidAmount: 100, outstandingAmount: 900, hasPartialPayment: true, isPaid: false,
+    systemNotes: '', rescheduleCount: 0,
+  } as Payment;
+}
 
 function createPersistedTableSettings(
   columns: Array<{ key: string; defaultWidth?: number; defaultVisible?: boolean }>,
@@ -99,7 +108,7 @@ vi.mock('../../hooks/useRolePermissions', () => ({
 
 vi.mock('../../hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: () => undefined,
+    t: (key: string) => key.endsWith('day') ? key : undefined,
     formatMonth: () => 'Апрель 2026',
   }),
 }));
@@ -161,7 +170,9 @@ vi.mock('./PaymentModal', () => ({
 }));
 
 vi.mock('./PaymentsTable', () => ({
-  PaymentsTable: () => null,
+  PaymentsTable: ({ payments }: { payments: Payment[] }) => (
+    <div data-testid="calendar-table-ids">{payments.map(item => item.id).join(',')}</div>
+  ),
 }));
 
 vi.mock('../MonthRange/MonthRangePicker', () => ({
@@ -169,7 +180,20 @@ vi.mock('../MonthRange/MonthRangePicker', () => ({
 }));
 
 vi.mock('../Statistics/TwoTypeStats', () => ({
-  TwoTypeStats: () => <div data-testid="calendar-analytics">analytics</div>,
+  TwoTypeStats: (props: {
+    onCardSelect: (payload: { kind: Payment['type']; metric: string; title: string }) => void;
+  }) => {
+    statsPropsMock(props);
+    return (
+      <div data-testid="calendar-analytics">
+        {['pending', 'debt', 'overall', 'completed', 'overdue'].map(metric => (
+          <button type="button" key={metric} onClick={() => props.onCardSelect({ kind: 'Income', metric, title: metric })}>
+            {metric}
+          </button>
+        ))}
+      </div>
+    );
+  },
 }));
 
 vi.mock('../ui/TableColumnSettings', () => ({
@@ -193,8 +217,88 @@ describe('Calendar integration', () => {
     permissionsState.paymentsCanView = true;
     permissionsState.calendarCanViewAnalytics = true;
     usePaymentsMock.mockClear();
+    statsPropsMock.mockClear();
     localStorage.removeItem('pp.calendar_view');
     localStorage.removeItem('pp.calendar_section_mode');
+  });
+
+  it('labels a partially paid calendar entry and shows only the outstanding amount', async () => {
+    const { CalendarGrid } = await vi.importActual<typeof import('./CalendarGrid')>('./CalendarGrid');
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    try {
+      const partial = { ...payment(1, 'Processing'), date: '2026-04-15', amount: 100,
+        hasPartialPayment: true, paidAmount: 40, outstandingAmount: 60 };
+      const cancelled = { ...payment(2, 'Cancelled'), date: '2026-04-16', amount: 120 };
+      render(<CalendarGrid currentDate={new Date(2026, 3, 15)}
+        payments={[partial, cancelled, { ...payment(3, 'Pending'), date: '2026-04-17', amount: 80 }]}
+        onEditPayment={vi.fn()} />);
+      const card = screen.getByRole('group', { name: 'Частично оплачено' });
+      expect(card.getAttribute('title')).toBe('Частично оплачено');
+      expect(card.textContent).toContain('60 ₽');
+      expect(card.textContent).toContain('От общей суммы 100 ₽');
+      expect(screen.getByTitle('Есть частично оплаченные')).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Отменено' })).toBeTruthy();
+      expect(screen.getByRole('group', { name: 'Ожидается' }).textContent).toContain('80 ₽');
+      expect(screen.getAllByTitle('Есть ожидающиеся')).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['pending', '1,2'],
+    ['debt', '1,2,3'],
+    ['overall', '1,2,3,4'],
+    ['completed', '4'],
+    ['overdue', '3'],
+  ])('opens the matching table rows for %s without cancelled or opposite-type payments', (metric, expected) => {
+    paymentsResult.payments = [
+      payment(1, 'Pending'), payment(2, 'Processing'), payment(3, 'Overdue'),
+      payment(4, 'Completed'), payment(5, 'Cancelled'), payment(6, 'Processing', 'Expense'),
+    ];
+    render(<Calendar />);
+    fireEvent.click(screen.getByRole('button', { name: metric }));
+    expect(screen.getByTestId('calendar-table-ids').textContent).toBe(expected);
+    fireEvent.click(screen.getByRole('button', { name: 'Очистить' }));
+    expect(screen.getByTestId('calendar-table-ids').textContent).toBe('1,2,3,4,5,6');
+  });
+
+  it('intersects the selected card with the calendar status, dates and text search', async () => {
+    paymentsResult.payments = [
+      payment(1, 'Pending'), payment(2, 'Processing'), { ...payment(3, 'Processing'), description: 'Другое' },
+    ];
+    render(<Calendar />);
+    fireEvent.change(screen.getByLabelText('Статус'), { target: { value: 'Processing' } });
+    fireEvent.change(screen.getByLabelText('Search'), { target: { value: '  Платёж  ' } });
+    await waitFor(() => expect(statsPropsMock.mock.lastCall?.[0]).toMatchObject({
+      filterScope: 'calendar', statusFilter: 'Processing', search: 'Платёж',
+      from: usePaymentsMock.mock.lastCall?.[0], to: usePaymentsMock.mock.lastCall?.[1],
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'pending' }));
+    expect(screen.getByTestId('calendar-table-ids').textContent).toBe('2');
+  });
+
+  it('refreshes filtered statistics after a text-only server update without reloading for equivalent payments', async () => {
+    const row = payment(1, 'Processing');
+    paymentsResult.payments = [row, payment(2, 'Pending')];
+    const view = render(<Calendar />);
+    fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'доплата' } });
+    await waitFor(() => expect(statsPropsMock.mock.lastCall?.[0]).toMatchObject({ search: 'доплата' }));
+    const token = () => statsPropsMock.mock.lastCall?.[0].reloadToken as number;
+    const initial = token();
+    expect(screen.queryByRole('button', { name: 'open-payment-1' })).toBeNull();
+    paymentsResult.payments = [{ ...row, notes: 'Доплата' }, payment(2, 'Pending')];
+    view.rerender(<Calendar />);
+    await waitFor(() => expect(token()).toBeGreaterThan(initial));
+    expect(screen.getByRole('button', { name: 'open-payment-1' })).toBeTruthy();
+    const matched = token();
+    paymentsResult.payments = [payment(2, 'Pending'), { ...row, notes: 'Доплата' }];
+    view.rerender(<Calendar />);
+    expect(token()).toBe(matched);
+    paymentsResult.payments = [payment(2, 'Pending'), { ...row }];
+    view.rerender(<Calendar />);
+    await waitFor(() => expect(token()).toBeGreaterThan(matched));
+    expect(screen.queryByRole('button', { name: 'open-payment-1' })).toBeNull();
   });
 
   it('uses Russian accessible labels for month navigation', async () => {
