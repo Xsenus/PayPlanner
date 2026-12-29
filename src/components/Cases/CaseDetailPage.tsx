@@ -2,7 +2,8 @@ import { confirmedPaymentSelection, paymentExportLimit } from './caseFinancePaym
 import { buildCaseFinanceCsv } from '../../utils/caseFinanceCsv';
 import {
   type CaseFinanceFilters, filterCaseFinance, financePaymentDescription, formatDocumentKind, formatFinanceStatus,
-  formatFinanceType, getPaymentCalendarDate, paymentDocumentOptions, paymentOrders, sortCasePayments,
+  formatFinanceType, getPaymentCalendarDate, paymentOrders, sortCasePayments,
+  paymentDocumentOptions,
 } from '../../utils/caseFinanceFilters';
 import { downloadCsv } from '../../utils/csv';
 import { sumLineAmounts } from '../../utils/lineItemMoney';
