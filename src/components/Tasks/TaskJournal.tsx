@@ -6093,7 +6093,8 @@ export function TaskJournal({
     // Обе карточки передают версию, по которой открыли форму, до фоновых обновлений учёта.
     const executors = getTaskAssigneeConflictKeys(normalized);
     const changedSchedule = original
-      ? original.dueAt !== normalized.dueAt || storedTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
+      ? !isTaskJournalActive(original.status) || original.dueAt !== normalized.dueAt
+        || storedTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
         || getTaskAssigneeConflictKeys(original).sort().join('\n') !== executors.sort().join('\n')
       : !taskId && executors.length > 0;
     if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView || shouldUseCalendarVisibility)) {

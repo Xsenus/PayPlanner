@@ -20,9 +20,10 @@ describe('TaskJournal', () => {
   });
 
   describe.each(['legacy', 'modern'] as const)('imported duration in the %s card', (taskCardWindowMode) => {
-    const openImportedTask = async (plannedDurationMinutes: number) => {
+    const openImportedTask = async (plannedDurationMinutes: number, status?: 'done' | 'cancelled') => {
       const task = createTask({
         title: 'Встреча из Яндекс.Календаря', plannedDurationMinutes,
+        ...(status ? { status } : {}),
         clientId: null, clientName: undefined, legalEntityId: null, clientCaseId: null, clientCaseTitle: undefined,
         isInternal: true, clientBillingClassification: 'internal', billingStatus: 'internal',
         updatedAt: '2026-05-01T12:00:00.1234560Z',
@@ -42,6 +43,20 @@ describe('TaskJournal', () => {
       };
       return { task, card, duration, save };
     };
+
+    it.each(['done', 'cancelled'] as const)('checks availability on reactivation from %s with no schedule edits', async status => {
+      window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+        quickFilter: 'all', viewMode: 'list', periodMode: 'all', statusFilter: 'all', calendarConflictPolicy: 'block',
+      }));
+      const { task, card, save } = await openImportedTask(65, status);
+      const selector = card.getByTestId('task-editor-status-select');
+      expect(selector).toHaveProperty('value', status);
+      fireEvent.change(selector, { target: { value: 'inProgress' } });
+      expect(await save()).toMatchObject({
+        status: 'inProgress', plannedDurationMinutes: 65, dueAt: task.dueAt,
+        calendarChange: { expectedUpdatedAt: task.updatedAt, calendarView: false, conflictPolicy: 'block' },
+      });
+    });
 
     it.each([53, 65, 1500])('keeps %i minutes without a calendar change when only the title changes', async minutes => {
       const { task, card, save } = await openImportedTask(minutes);

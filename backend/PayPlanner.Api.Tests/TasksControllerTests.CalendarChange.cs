@@ -214,6 +214,32 @@ public partial class TasksControllerTests
     }
 
     [Theory]
+    [InlineData("done")]
+    [InlineData("cancelled")]
+    public async Task CalendarCardReactivationChecksExistingSlotBeforeReopening(string previous)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var start = DateTime.UtcNow.Date.AddDays(3);
+        var item = await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start, status: previous);
+        item.PlannedDurationMinutes = 65;
+        await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start.AddMinutes(64));
+        var request = CalendarMove(item, start, calendarView: false, operation: null);
+        request.Status = "inProgress";
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, new RecordingNotificationService(), actor)
+            .UpdateTask(item.Id, request, default);
+        Assert.Contains("calendarConflict", JsonSerializer.Serialize(Assert.IsType<ConflictObjectResult>(result.Result).Value));
+        var original = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == item.Id);
+        Assert.Equal(previous, original.Status);
+        Assert.Equal(start, original.DueAt);
+        Assert.Equal(65, original.PlannedDurationMinutes);
+        Assert.False(await db.TaskJournalComments.AnyAsync());
+    }
+
+    [Theory]
     [InlineData(53, 53, 53)]
     [InlineData(65, 65, 65)]
     [InlineData(1500, 1500, 1500)]
