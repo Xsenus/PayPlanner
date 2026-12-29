@@ -6,16 +6,28 @@ namespace PayPlanner.Api.Services;
 
 public static class TaskContractorPaymentBackfillService
 {
-    private const string ContractorPaymentMarker = "[PayPlanner:TaskContractorPayment]";
     private const string ContractorPaymentAutoNote = "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438 \u0441\u043e\u0437\u0434\u0430\u043d\u043e \u0438\u0437 \u0437\u0430\u0434\u0430\u0447\u0438.";
     private const string ContractorPaymentSystemNote = "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u043b\u0430\u0442\u0435\u0436 \u0438\u0441\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044e \u0438\u0437 \u0437\u0430\u0434\u0430\u0447\u0438.";
     private const string ContractorPaymentDescriptionPrefix = "\u041e\u043f\u043b\u0430\u0442\u0430 \u0438\u0441\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044e \u043f\u043e \u0437\u0430\u0434\u0430\u0447\u0435";
 
     public static async Task<int> EnsureGeneratedPaymentDetailsAsync(PaymentContext db, CancellationToken ct = default)
     {
+        // Serialize startup repairs before reading either side of the task-payment relationship.
+        // SQLite takes the writer lock at the beginning of this non-deferred transaction.
+        await using var transaction = db.Database.CurrentTransaction is null && db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(831040)", ct);
+        }
+        var changed = await RepairAsync(db, ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
+        return changed;
+    }
+
+    private static async Task<int> RepairAsync(PaymentContext db, CancellationToken ct)
+    {
         var tasks = await db.TaskJournalItems
-            .Include(task => task.ContractorPayment)
-                .ThenInclude(payment => payment!.Responsibles)
             .Where(task => task.ContractorPaymentEnabled)
             .ToListAsync(ct);
 
@@ -31,10 +43,12 @@ public static class TaskContractorPaymentBackfillService
             .ToListAsync(ct);
         var externalContractorIdSet = externalContractorIds.ToHashSet();
 
+        var links = await TaskContractorPaymentLinks.ResolveAsync(db, tasks, ct);
         var changed = 0;
         foreach (var task in tasks)
         {
-            var payment = task.ContractorPayment;
+            if (!links.TryGetValue(task.Id, out var link)) continue;
+            var payment = link.Payment;
             if (payment is null)
             {
                 if (!TryCreateMissingGeneratedPayment(task, externalContractorIdSet, out var createdPayment))
@@ -48,7 +62,20 @@ public static class TaskContractorPaymentBackfillService
                 continue;
             }
 
-            if (!IsGeneratedContractorPayment(task, payment))
+            if (!task.ContractorPaymentId.HasValue)
+            {
+                // Recover only a missing task link. A previously posted expense is final.
+                if (ShouldCreateGeneratedPayment(task, externalContractorIdSet))
+                {
+                    task.ContractorPayment = payment;
+                    task.ContractorPaymentId = payment.Id;
+                    if (link.Editable) EnsurePaymentDetails(task, payment);
+                    changed++;
+                }
+                continue;
+            }
+
+            if (!link.Editable || !IsGeneratedContractorPayment(task, payment))
             {
                 continue;
             }
@@ -100,7 +127,7 @@ public static class TaskContractorPaymentBackfillService
             Notes = ContractorPaymentAutoNote,
             SystemNotes = string.Join('\n', new[]
             {
-                BuildContractorPaymentMarker(task.Id),
+                TaskContractorPaymentLinks.Marker(task.Id),
                 ContractorPaymentSystemNote,
             }),
             ClientId = null,
@@ -221,7 +248,7 @@ public static class TaskContractorPaymentBackfillService
 
     private static bool IsGeneratedContractorPayment(TaskJournalItem task, Payment payment)
     {
-        if (ContainsMarker(payment.SystemNotes, task.Id))
+        if (TaskContractorPaymentLinks.HasExactMarker(payment.SystemNotes, task.Id))
         {
             return true;
         }
@@ -229,13 +256,6 @@ public static class TaskContractorPaymentBackfillService
         return payment.Description.Contains(ContractorPaymentDescriptionPrefix, StringComparison.OrdinalIgnoreCase)
             && payment.Notes.Contains(ContractorPaymentAutoNote, StringComparison.OrdinalIgnoreCase);
     }
-
-    private static bool ContainsMarker(string? systemNotes, int taskId)
-        => !string.IsNullOrWhiteSpace(systemNotes)
-           && systemNotes.Contains($"{ContractorPaymentMarker}:{taskId}", StringComparison.Ordinal);
-
-    private static string BuildContractorPaymentMarker(int taskId)
-        => $"{ContractorPaymentMarker}:{taskId}";
 
     private static string BuildContractorPaymentDescription(TaskJournalItem task)
     {

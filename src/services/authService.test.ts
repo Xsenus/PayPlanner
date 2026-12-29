@@ -9,6 +9,22 @@ afterEach(() => {
 });
 
 describe('authService', () => {
+  it('SAL-02 keeps balance dates and cancellation separate from the user identity', async () => {
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}));
+    vi.stubGlobal('fetch', request);
+    const { signal } = new AbortController();
+    await authService.getContractorBalance({ signal, from: '2026-06-10', to: '2026-06-30' });
+    await authService.getUserContractorBalance(17, { signal, to: '2026-07-12' });
+    await authService.getContractorBalance();
+    expect(request.mock.calls.map(([url]) => String(url).split('/api/').pop())).toEqual([
+      'profile/contractor-balance?from=2026-06-10&to=2026-06-30',
+      'users/17/contractor-balance?to=2026-07-12',
+      'profile/contractor-balance',
+    ]);
+    expect(request.mock.calls[0][1]?.signal).toBe(signal);
+    expect(request.mock.calls[1][1]?.signal).toBe(signal);
+  });
+
   it('keeps a second-factor challenge out of storage, Authorization and profile requests', async () => {
     const request = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ token: 'challenge.fixture', user: { id: 7 } }))

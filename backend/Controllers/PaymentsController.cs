@@ -1036,7 +1036,10 @@ public class PaymentsController : ControllerBase
         e.ContractId = model.ContractId;
         e.DealTypeId = model.DealTypeId;
         e.IncomeTypeId = model.IncomeTypeId;
-        e.ServiceId = model.ServiceId;
+        if (!await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, originalTransferPayment, model.ServiceId, ct))
+        {
+            e.ServiceId = model.ServiceId;
+        }
         e.PaymentSourceId = model.PaymentSourceId;
         e.PaymentStatusId = model.PaymentStatusId;
         e.InvoiceId = model.InvoiceId;
@@ -1151,7 +1154,7 @@ public class PaymentsController : ControllerBase
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
         await PaymentAdvanceReviewService.SyncBalanceAsync(_db, e, now, HttpContext, ct);
-        await SyncPaymentCashOrderAsync(e, now, ct);
+        await SyncPaymentCashOrderAsync(e, now, ct, originalTransferPayment);
         await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
         if (originalInvoiceId.HasValue
             && originalInvoiceId.Value > 0
@@ -1925,6 +1928,7 @@ public class PaymentsController : ControllerBase
                 || model.Status != PaymentStatus.Completed && model.Date.Date != e.Date.Date))
             return Conflict(new { message = ContractsController.LockedTerminationSchedule });
         var originalTransferPayment = (Payment)_db.Entry(e).CurrentValues.ToObject();
+        var preserveService = await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, originalTransferPayment, model.ServiceId, ct);
 
         if (model.IncomeTypeId.HasValue)
         {
@@ -1981,7 +1985,10 @@ public class PaymentsController : ControllerBase
         e.ContractId = model.ContractId;
         e.DealTypeId = model.DealTypeId;
         e.IncomeTypeId = model.IncomeTypeId;
-        e.ServiceId = model.ServiceId;
+        if (!preserveService)
+        {
+            e.ServiceId = model.ServiceId;
+        }
         e.PaymentSourceId = model.PaymentSourceId;
         e.PaymentStatusId = model.PaymentStatusId;
         e.PaidDate = model.PaidDate;
@@ -2015,7 +2022,7 @@ public class PaymentsController : ControllerBase
             e.Notes = originalNotes;
         }
 
-        if (await SyncInvoiceManagedPaymentBindingsAsync(e, ct, originalTransferPayment) is { } bindingError)
+        if (await SyncInvoiceManagedPaymentBindingsAsync(e, preserveService, ct, originalTransferPayment) is { } bindingError)
             return bindingError;
         await PopulateMissingExpenseAttributionFromCaseAsync(e, ct);
         var invoiceManagedValidationError = await ValidatePaymentAttributionAsync(e, ct);
@@ -2105,7 +2112,7 @@ public class PaymentsController : ControllerBase
         await ApplyPaymentOverpaymentHandlingAsync(e, rawPaidAmount, now, paymentTimeZone, ct, originalTransferPayment);
         if (e.PaidAmount + AmountTolerance < appliedCreditAmount)
             return BadRequest(new { message = "Оплата не может быть меньше зачтённого баланса контрагента." });
-        await SyncPaymentCashOrderAsync(e, now, ct);
+        await SyncPaymentCashOrderAsync(e, now, ct, originalTransferPayment);
         // Receipt dates do not enter invoice totals or the transferred payment schedule.
         if (!preserveTransferredReceiptPayment)
             await InvoicePaymentStateService.RefreshAfterPaymentChangeAsync(_db, e, now, ct);
@@ -2419,6 +2426,7 @@ public class PaymentsController : ControllerBase
 
         var originalDueDate = source.Date.Date;
         var originalPlannedDate = (source.PlannedDate == default ? source.Date : source.PlannedDate).Date;
+        var preserveService = await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, source, model.ServiceId, ct);
         var originalPaidAmount = source.PaidAmount;
         var originalStatus = source.Status;
         var originalRescheduleCount = Math.Max(0, source.RescheduleCount);
@@ -2460,7 +2468,10 @@ public class PaymentsController : ControllerBase
         source.ContractId = model.ContractId;
         source.DealTypeId = model.DealTypeId;
         source.IncomeTypeId = model.IncomeTypeId;
-        source.ServiceId = model.ServiceId;
+        if (!preserveService)
+        {
+            source.ServiceId = model.ServiceId;
+        }
         source.PaymentSourceId = model.PaymentSourceId;
         source.PaymentStatusId = model.PaymentStatusId;
         source.InvoiceId = model.InvoiceId;
@@ -2489,7 +2500,7 @@ public class PaymentsController : ControllerBase
                 source.Notes = originalNotes;
             }
 
-            if (await SyncInvoiceManagedPaymentBindingsAsync(source, ct) is { } bindingError)
+            if (await SyncInvoiceManagedPaymentBindingsAsync(source, preserveService, ct) is { } bindingError)
                 return bindingError;
         }
         else
@@ -3023,7 +3034,7 @@ public class PaymentsController : ControllerBase
 
             case PaymentOverpaymentHandling.Refund:
                 await ClientBalanceService.UpsertPaymentOverpaymentAsync(_db, payment, payment.Amount, now, HttpContext, ct);
-                await UpsertPaymentOverpaymentRefundOperationAsync(payment, overpaymentAmount, now, paymentTimeZone, ct);
+                await UpsertPaymentOverpaymentRefundOperationAsync(payment, overpaymentAmount, now, paymentTimeZone, ct, original);
                 break;
 
             case PaymentOverpaymentHandling.Advance:
@@ -3215,7 +3226,8 @@ public class PaymentsController : ControllerBase
         decimal overpaymentAmount,
         DateTime now,
         TimeZoneInfo paymentTimeZone,
-        CancellationToken ct)
+        CancellationToken ct,
+        Payment? original)
     {
         var matchComment = BuildPaymentOverpaymentRefundMatchComment(payment.Id);
         var paymentSourceName = await ResolvePaymentSourceNameAsync(payment, ct);
@@ -3271,7 +3283,7 @@ public class PaymentsController : ControllerBase
         existing.UpdatedAt = existing.Id > 0 ? now : null;
 
         await _db.SaveChangesAsync(ct);
-        await SyncRefundCashOrderAsync(existing, payment, source, refundDate, overpaymentAmount, purpose, comment, now, ct);
+        await SyncRefundCashOrderAsync(existing, payment, source, refundDate, overpaymentAmount, purpose, comment, now, ct, original);
 
         AppendOverpaymentDecisionNote(
             payment,
@@ -3340,7 +3352,8 @@ public class PaymentsController : ControllerBase
         string purpose,
         string? comment,
         DateTime now,
-        CancellationToken ct)
+        CancellationToken ct,
+        Payment? original = null)
     {
         var existingOrders = await _db.CashOrders
             .Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
@@ -3382,6 +3395,10 @@ public class PaymentsController : ControllerBase
             return;
         }
 
+        if (!CashOrderBasis.CanKeep(orderToUpdate, CashOrderType.Outgoing, payment, original))
+        {
+            orderToUpdate.Basis = purpose;
+        }
         orderToUpdate.Type = CashOrderType.Outgoing;
         orderToUpdate.Status = CashOrderStatus.Posted;
         orderToUpdate.Date = refundDate;
@@ -3392,12 +3409,11 @@ public class PaymentsController : ControllerBase
         orderToUpdate.InvoiceId = payment.InvoiceId;
         orderToUpdate.Account = operation.AccountName;
         orderToUpdate.ReceiverName = operation.CounterpartyName;
-        orderToUpdate.Basis = purpose;
         orderToUpdate.Comment = comment;
         orderToUpdate.UpdatedAt = now;
     }
 
-    private async Task SyncPaymentCashOrderAsync(Payment payment, DateTime now, CancellationToken ct)
+    private async Task SyncPaymentCashOrderAsync(Payment payment, DateTime now, CancellationToken ct, Payment? original = null)
     {
         if (payment.Id <= 0)
         {
@@ -3456,7 +3472,6 @@ public class PaymentsController : ControllerBase
         }
 
         var counterpartyName = await ResolvePaymentCounterpartyNameAsync(payment, ct);
-        var basis = BuildPaymentCashOrderBasis(payment);
         var clientId = payment.Type == PaymentType.Expense
             ? payment.ExpenseClientId
             : payment.ClientId;
@@ -3477,13 +3492,17 @@ public class PaymentsController : ControllerBase
                 Account = payment.Account,
                 PayerName = orderType == CashOrderType.Incoming ? counterpartyName : null,
                 ReceiverName = orderType == CashOrderType.Outgoing ? counterpartyName : null,
-                Basis = basis,
+                Basis = CashOrderBasis.ForPayment(payment),
                 Comment = payment.Notes,
                 CreatedAt = now,
             });
             return;
         }
 
+        if (!CashOrderBasis.CanKeep(orderToUpdate, orderType, payment, original))
+        {
+            orderToUpdate.Basis = CashOrderBasis.ForPayment(payment);
+        }
         orderToUpdate.Number = orderNumber;
         orderToUpdate.Type = orderType;
         orderToUpdate.Status = CashOrderStatus.Posted;
@@ -3496,7 +3515,6 @@ public class PaymentsController : ControllerBase
         orderToUpdate.Account = payment.Account;
         orderToUpdate.PayerName = orderType == CashOrderType.Incoming ? counterpartyName : null;
         orderToUpdate.ReceiverName = orderType == CashOrderType.Outgoing ? counterpartyName : null;
-        orderToUpdate.Basis = basis;
         orderToUpdate.Comment = payment.Notes;
         orderToUpdate.UpdatedAt = now;
     }
@@ -3533,20 +3551,6 @@ public class PaymentsController : ControllerBase
             order.Number == number &&
             (!currentOrderId.HasValue || order.Id != currentOrderId.Value),
             ct);
-
-    private static string BuildPaymentCashOrderBasis(Payment payment)
-    {
-        var action = payment.Type == PaymentType.Expense
-            ? "Выдача наличных"
-            : "Прием наличных";
-        var invoicePart = string.IsNullOrWhiteSpace(payment.Account)
-            ? null
-            : $"счет №{payment.Account.Trim()}";
-        var descriptionPart = Normalize(payment.Description);
-
-        return string.Join(". ", new[] { action, invoicePart, descriptionPart }
-            .Where(part => !string.IsNullOrWhiteSpace(part)));
-    }
 
     private async Task RemovePaymentOverpaymentRefundOperationAsync(int paymentId, CancellationToken ct)
     {
@@ -3675,10 +3679,10 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private static string BuildPaymentOverpaymentRefundMatchComment(int paymentId)
+    internal static string BuildPaymentOverpaymentRefundMatchComment(int paymentId)
         => $"Возврат переплаты по платежу #{paymentId}. payment-overpayment-refund:{paymentId}";
 
-    private static string BuildUnallocatedAdvanceRefundMatchComment(int paymentId)
+    internal static string BuildUnallocatedAdvanceRefundMatchComment(int paymentId)
         => $"Возврат нераспределенного аванса по платежу #{paymentId}. payment-unallocated-advance-refund-operation:{paymentId}";
 
     private static bool IsUnchangedCompletedReceipt(Payment original, Payment payment, decimal rawPaidAmount)
@@ -4107,7 +4111,8 @@ public class PaymentsController : ControllerBase
         }
     }
 
-    private async Task<ActionResult?> SyncInvoiceManagedPaymentBindingsAsync(Payment payment, CancellationToken ct, Payment? previous = null)
+    private async Task<ActionResult?> SyncInvoiceManagedPaymentBindingsAsync(
+        Payment payment, bool preserveService, CancellationToken ct, Payment? previous = null)
     {
         if (!(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment(payment)
               || InvoiceManagedPaymentRules.IsGeneratedInvoiceRemainderPayment(payment))
@@ -4179,7 +4184,11 @@ public class PaymentsController : ControllerBase
                 : representative.InvoiceClientCases.Select(link => link.ClientCaseId).ToArray(), ct);
         }
         payment.PaymentSourceId ??= representative.PaymentSourceId;
-        payment.ServiceId ??= representative.ServiceId;
+        // A recorded payment without a service must keep that null even when the invoice has one.
+        if (!preserveService)
+        {
+            payment.ServiceId ??= representative.ServiceId;
+        }
         payment.IncomeTypeId ??= representative.IncomeTypeId;
         payment.DealTypeId ??= representative.DealTypeId;
         payment.PaymentStatusId ??= representative.PaymentStatusId;

@@ -51,6 +51,7 @@ public sealed class SignalRRealtimeNotificationPublisher : IRealtimeNotification
         var groups = await RealtimeSessionGroups.ForRecipientsAsync(_db,
             _db.Users.Where(user => user.Id == notification.RecipientUserId), _clock.GetUtcNow().UtcDateTime, cancellationToken);
         if (groups.Length == 0) return;
+        if (!await InternalChatDeliveryGuard.CanSendAsync(_db, notification, cancellationToken)) return;
 
         var payload = new RealtimeUserNotificationDto(
             notification.Id,

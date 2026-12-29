@@ -63,6 +63,15 @@ const COLORS: Array<{ value: StickyNoteColor; label: string; className: string; 
 ];
 
 const DEFAULT_NOTE_SIZE = { width: 220, height: 180 };
+const RESIZE_KEYS = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'];
+
+function clampNoteSize(width: number, height: number) {
+  return {
+    width: Math.min(640, Math.max(140, width)),
+    height: Math.min(640, Math.max(120, height)),
+  };
+}
+
 const NOTE_SIZE_PRESETS = [
   { width: 220, height: 180, label: 'Компактный' },
   { width: 300, height: 240, label: 'Средний' },
@@ -197,6 +206,7 @@ export function StickyNotes() {
   const canEditActiveBoardRef = useRef(false);
   const activeBoardPermissionsRef = useRef({ deleteNote: false, deleteBoard: false });
   const autosaveTimersRef = useRef<Map<number, number>>(new Map());
+  const keyboardResizeRef = useRef<number | null>(null);
   const noteEditRevisionsRef = useRef<Map<number, number>>(new Map());
   const noteSavesInFlightRef = useRef<Map<number, symbol>>(new Map());
   const layoutSavesInFlightRef = useRef<Map<number, Set<symbol>>>(new Map());
@@ -267,7 +277,16 @@ export function StickyNotes() {
     }
   }, []);
 
+  const hasLocalDraft = useCallback((noteId: number) => (
+    autosaveTimersRef.current.has(noteId)
+    || composingNoteIdsRef.current.has(noteId)
+    || noteSavesInFlightRef.current.has(noteId)
+    || unsavedNoteIdsRef.current.has(noteId)
+    || keyboardResizeRef.current === noteId
+  ), []);
+
   const clearNoteTransientState = useCallback((noteId: number) => {
+    if (keyboardResizeRef.current === noteId) keyboardResizeRef.current = null;
     clearAutosaveTimer(noteId);
     noteEditRevisionsRef.current.delete(noteId);
     noteSavesInFlightRef.current.delete(noteId);
@@ -300,6 +319,7 @@ export function StickyNotes() {
       window.clearTimeout(timer);
     }
     autosaveTimersRef.current.clear();
+    keyboardResizeRef.current = null;
     noteEditRevisionsRef.current.clear();
     noteSavesInFlightRef.current.clear();
     layoutSavesInFlightRef.current.clear();
@@ -585,7 +605,7 @@ export function StickyNotes() {
           return;
         }
 
-        if (event.type === 'noteUpdated' && (autosaveTimersRef.current.has(event.note.id) || noteSavesInFlightRef.current.has(event.note.id) || layoutSavesInFlightRef.current.has(event.note.id) || composingNoteIdsRef.current.has(event.note.id) || unsavedNoteIdsRef.current.has(event.note.id))) {
+        if (event.type === 'noteUpdated' && (hasLocalDraft(event.note.id) || layoutSavesInFlightRef.current.has(event.note.id))) {
           const localNote = notesRef.current.find((note) => note.id === event.note!.id);
           if (localNote) {
             clearAutosaveTimer(event.note.id);
@@ -634,7 +654,7 @@ export function StickyNotes() {
       connectionRef.current = null;
       void stopNotesHubConnection(connection);
     };
-  }, [activeBoardId, clearActiveBoardState, clearAutosaveTimer, clearNoteTransientState, currentUserId, loadBoards, loadMembers, toast]);
+  }, [activeBoardId, clearActiveBoardState, clearAutosaveTimer, clearNoteTransientState, currentUserId, hasLocalDraft, loadBoards, loadMembers, toast]);
 
   useEffect(() => {
     const connection = connectionRef.current;
@@ -915,7 +935,7 @@ export function StickyNotes() {
   };
 
   const saveNoteLayout = async (note: StickyNoteItem) => {
-    if (!canEditActiveBoard) {
+    if (!canEditActiveBoardRef.current || note.boardId !== activeBoardIdRef.current || remoteConflictVersionsRef.current.has(note.id)) {
       return;
     }
 
@@ -940,14 +960,23 @@ export function StickyNotes() {
       if (activeBoardIdRef.current !== requestedBoardId || activeBoardEpochRef.current !== requestedBoardEpoch || saved.boardId !== requestedBoardId || (acceptedServerEpochRef.current.get(note.id) ?? 0) !== acceptedEpoch) {
         return;
       }
+      if (saved.id !== note.id) return;
       const currentNote = notesRef.current.find((item) => item.id === saved.id);
       if (!currentNote) return;
       const currentRevision = noteEditRevisionsRef.current.get(saved.id) ?? 0;
-      const nextNote = currentNote.version > saved.version
-        ? currentNote
-        : currentRevision !== requestedRevision
-          ? { ...saved, ...currentNote, version: saved.version }
-          : saved;
+      if (currentNote.version > saved.version) return;
+      // A layout acknowledgement cannot confirm text or formatting drafted before the request.
+      let nextNote = saved;
+      if (currentRevision !== requestedRevision) {
+        nextNote = { ...currentNote, version: saved.version };
+      } else if (hasLocalDraft(saved.id)) {
+        nextNote = {
+          ...currentNote,
+          x: saved.x, y: saved.y, width: saved.width, height: saved.height, zIndex: saved.zIndex,
+          version: saved.version, updatedAt: saved.updatedAt,
+          lastUpdatedByUserId: saved.lastUpdatedByUserId, lastUpdatedByUserName: saved.lastUpdatedByUserName,
+        };
+      }
       const nextNotes = sortNotes(notesRef.current.map((item) => (item.id === saved.id ? nextNote : item)));
       notesRef.current = nextNotes;
       setNotes(nextNotes);
@@ -988,6 +1017,7 @@ export function StickyNotes() {
     }
 
     const noteId = noteConflict.server.id;
+    if (keyboardResizeRef.current === noteId) keyboardResizeRef.current = null;
     acceptedServerEpochRef.current.set(noteId, (acceptedServerEpochRef.current.get(noteId) ?? 0) + 1);
     clearAutosaveTimer(noteId);
     pendingNoteSavesRef.current.delete(noteId);
@@ -1420,6 +1450,26 @@ export function StickyNotes() {
     window.addEventListener('pointerup', handleUp, { once: true });
   };
 
+  const resizeByKey = (noteId: number, key: string) => {
+    const latest = notesRef.current.find((item) => item.id === noteId);
+    if (!latest || !canEditActiveBoardRef.current || latest.boardId !== activeBoardIdRef.current) return;
+    const size = clampNoteSize(
+      latest.width + (key === 'ArrowRight' ? 10 : key === 'ArrowLeft' ? -10 : 0),
+      latest.height + (key === 'ArrowDown' ? 10 : key === 'ArrowUp' ? -10 : 0),
+    );
+    if (size.width === latest.width && size.height === latest.height) return;
+    keyboardResizeRef.current = noteId;
+    setSelectedNoteId(noteId);
+    patchNote(noteId, size);
+  };
+
+  const finishKeyboardResize = (noteId: number) => {
+    if (keyboardResizeRef.current !== noteId) return;
+    keyboardResizeRef.current = null;
+    const latest = notesRef.current.find((item) => item.id === noteId);
+    if (latest) void saveNoteLayout(latest);
+  };
+
   const startResize = (event: PointerEvent<HTMLButtonElement>, note: StickyNoteItem) => {
     if (!canEditActiveBoard) {
       return;
@@ -1434,10 +1484,7 @@ export function StickyNotes() {
     const initial = { width: note.width, height: note.height };
 
     const handleMove = (moveEvent: globalThis.PointerEvent) => {
-      patchNote(note.id, {
-        width: Math.min(640, Math.max(140, initial.width + moveEvent.clientX - startX)),
-        height: Math.min(640, Math.max(120, initial.height + moveEvent.clientY - startY)),
-      });
+      patchNote(note.id, clampNoteSize(initial.width + moveEvent.clientX - startX, initial.height + moveEvent.clientY - startY));
     };
 
     const handleUp = () => {
@@ -1767,7 +1814,19 @@ export function StickyNotes() {
           <button
             type="button"
             onPointerDown={(event) => startResize(event, note)}
-            className="absolute bottom-1 right-1 h-5 w-5 cursor-se-resize rounded-sm border-b-[3px] border-r-[3px] border-slate-600/70 bg-white/20 hover:bg-white/50"
+            onKeyDown={(event) => {
+              if (!RESIZE_KEYS.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+              event.preventDefault();
+              event.stopPropagation();
+              resizeByKey(note.id, event.key);
+            }}
+            onKeyUp={(event) => {
+              if (RESIZE_KEYS.includes(event.key)) finishKeyboardResize(note.id);
+            }}
+            onBlur={() => finishKeyboardResize(note.id)}
+            aria-keyshortcuts={RESIZE_KEYS.join(' ')}
+            aria-description={`Стрелки меняют размер с шагом 10 пикселей. Сейчас ${note.width} на ${note.height}.`}
+            className="absolute bottom-1 right-1 h-5 w-5 cursor-se-resize rounded-sm border-b-[3px] border-r-[3px] border-slate-600/70 bg-white/20 hover:bg-white/50 focus-visible:ring-2 focus-visible:ring-blue-700"
             title="Изменить размер"
           />
         ) : null}

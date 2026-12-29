@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -11,6 +12,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Notifications;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -71,6 +73,201 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Single(dto.ServiceCategories);
         Assert.Equal("Claim drafting", dto.Services.Single().Name);
         Assert.Equal(category.Id, dto.Services.Single().CategoryId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CreateReceipt_RetriesBeforeNumberResolutionEvenForImports(bool import)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Invoice author");
+        var client = await CreateClientAsync(db, "Customer");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var body = JsonSerializer.Serialize(new
+        {
+            clientRequestId = Guid.NewGuid(),
+            number = "RETRY-1", clientId = client, date = "2026-11-04", amount = 123.45m,
+            allowDuplicateNumberOnImport = import,
+        });
+        async Task<InvoiceDto> Submit()
+        {
+            var request = JsonSerializer.Deserialize<UpsertInvoiceRequest>(body, JsonSerializerOptions.Web)!;
+            var result = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+            var invoice = Assert.IsType<InvoiceDto>(result.Value);
+            Assert.Equal($"/api/invoices/{invoice.Id}", result.Location);
+            return invoice;
+        }
+
+        var first = await Submit();
+        db.ChangeTracker.Clear();
+        var retry = await Submit();
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Equal(first.InvoiceEntityId, retry.InvoiceEntityId);
+        Assert.Single(await db.Invoices.ToListAsync());
+        Assert.Single(await db.Payments.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateReceipt_RollsBackInvalidScheduleThenRecoversTheCommittedAggregateOnce()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Author");
+        var client = await CreateClientAsync(db, "Customer");
+        var caseId = await CreateClientCaseAsync(db, client, "Case");
+        var task = new TaskJournalItem
+        {
+            ClientId = client, ClientCaseId = caseId, ObjectName = "Case", Title = "Billable work",
+            AssigneeName = "Author", AuthorUserId = actor, AuthorName = "Author", DueAt = DateTime.UtcNow,
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual, BillingDecisionAt = DateTime.UtcNow,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        var notifications = DispatchProxy.Create<INotificationService, FailingInvoiceNotification>();
+        var controller = new InvoicesController(db, new NoopEmailService(), new NoopFormRequirementsService(),
+            notificationService: notifications)
+        {
+            ControllerContext = CreateController(db, isAdmin: true, userId: actor).ControllerContext,
+        };
+        var request = CreateRequest("RETRY-PLAN", client, new DateTime(2026, 11, 18), 50_000m);
+        request.ClientRequestId = Guid.NewGuid();
+        request.ResponsibleIds = [actor];
+        request.ClientCaseIds = [caseId];
+        request.BillingTaskIds = [task.Id];
+        request.LineItems = [new() { Name = "Work", Quantity = 1, Price = request.Amount }];
+        request.InstallmentPlan = CreateManualInstallmentPlanRequest();
+        request.InstallmentPlan.Items[1].Date = default;
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        Assert.False(await db.Invoices.AnyAsync());
+        Assert.False(await db.Payments.AnyAsync());
+        Assert.False(await db.InvoiceCreateReceipts.AnyAsync());
+        Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync()).BillingInvoiceId);
+
+        request.InstallmentPlan = CreateManualInstallmentPlanRequest();
+        await Assert.ThrowsAsync<IOException>(() => controller.Create(request, default));
+        db.ChangeTracker.Clear();
+        var receipt = await db.InvoiceCreateReceipts.AsNoTracking().SingleAsync();
+        Assert.Equal(request.ClientRequestId, receipt.RequestId);
+        Assert.Equal(actor, receipt.ActorUserId);
+        var result = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var dto = Assert.IsType<InvoiceDto>(result.Value);
+        Assert.Equal(receipt.InvoiceId, dto.InvoiceEntityId);
+        Assert.Equal(receipt.PaymentId, dto.Id);
+        Assert.Single(await db.Invoices.ToListAsync());
+        Assert.Single(await db.InvoiceLineItems.ToListAsync());
+        Assert.Equal(3, await db.Payments.CountAsync());
+        var linked = await db.TaskJournalItems.Include(item => item.Comments).SingleAsync();
+        Assert.Equal(dto.Id, linked.BillingInvoiceId);
+        Assert.Equal("history", Assert.Single(linked.Comments).Kind);
+        Assert.Equal(1, ((FailingInvoiceNotification)(object)notifications).Calls);
+    }
+
+    private class FailingInvoiceNotification : DispatchProxy
+    {
+        public int Calls { get; private set; }
+        protected override object Invoke(MethodInfo? method, object?[]? args)
+        {
+            Assert.Equal(nameof(INotificationService.NotifyInvoiceCreatedAsync), method?.Name);
+            Calls++;
+            return Task.FromException(new IOException("Simulated response loss after commit"));
+        }
+    }
+
+    [Fact]
+    public async Task CreateReceipt_RechecksActorPermissionsAndVisibilityAndNeverRecreatesDeletedInvoice()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Employee");
+        var other = await CreateUserAsync(db, "Other");
+        var client = await CreateClientAsync(db, "Customer");
+        var role = await db.Users.Where(user => user.Id == actor).Select(user => user.RoleId).SingleAsync();
+        db.RolePermissions.Add(new RolePermission
+        {
+            RoleId = role, Section = RolePermissionCatalog.Accounts, CanView = true, CanCreate = true,
+            ViewScope = DataVisibilityScope.All,
+        });
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, isAdmin: false, userId: actor);
+        var otherController = CreateController(db, isAdmin: true, userId: other);
+        var request = CreateRequest("RETRY-ACCESS", client, new DateTime(2026, 11, 4), 88m);
+        request.ClientRequestId = Guid.NewGuid();
+        request.ResponsibleIds = [other];
+        var initial = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var invoice = Assert.IsType<InvoiceDto>(initial.Value);
+        Assert.IsType<NotFoundResult>((await otherController.Create(request, default)).Result);
+        request.Amount++;
+        Assert.IsType<ConflictObjectResult>((await controller.Create(request, default)).Result);
+        request.Amount--;
+        var rights = db.RolePermissions.Where(row => row.RoleId == role);
+        await rights.ExecuteUpdateAsync(update => update.SetProperty(row => row.CanCreate, false));
+        Assert.IsType<ForbidResult>((await controller.Create(request, default)).Result);
+        await rights.ExecuteUpdateAsync(update => update.SetProperty(row => row.CanCreate, true)
+            .SetProperty(row => row.ViewScope, DataVisibilityScope.Own));
+        Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
+        await rights.ExecuteUpdateAsync(update => update.SetProperty(row => row.ViewScope, DataVisibilityScope.All));
+        await db.Users.Where(row => row.Id == actor).ExecuteUpdateAsync(update => update.SetProperty(row => row.IsApproved, false));
+        Assert.IsType<ForbidResult>((await controller.Create(request, default)).Result);
+        await db.Users.Where(row => row.Id == actor).ExecuteUpdateAsync(update => update.SetProperty(row => row.IsApproved, true));
+        await db.Payments.Where(row => row.Id == invoice.Id).ExecuteUpdateAsync(update => update.SetProperty(row => row.Description, "Edited"));
+        var latest = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal("Edited", Assert.IsType<InvoiceDto>(latest.Value).Description);
+        await db.Payments.Where(row => row.Id == invoice.Id).ExecuteDeleteAsync();
+        await db.Invoices.Where(row => row.Id == invoice.InvoiceEntityId).ExecuteDeleteAsync();
+        Assert.IsType<NotFoundResult>((await controller.Create(request, default)).Result);
+        Assert.False(await db.Invoices.AnyAsync());
+        Assert.Single(await db.InvoiceCreateReceipts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateReceipt_UsesTheSameDefaultsAsKeylessCreationForAnApprovedLegacyRole()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Employee without configured role permissions");
+        var client = await CreateClientAsync(db, "Customer");
+        var controller = CreateController(db, isAdmin: false, userId: actor);
+        var request = CreateRequest("LEGACY", client, new DateTime(2026, 11, 4), 42m);
+        request.ResponsibleIds = [actor];
+        Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        request.Number = "LEGACY-RETRY";
+        request.ClientRequestId = Guid.NewGuid();
+        var original = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var retry = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal(original.Location, retry.Location);
+        Assert.Equal(2, await db.Invoices.CountAsync());
+        Assert.Single(await db.InvoiceCreateReceipts.ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateReceipt_RequiresOneKeyAndKeepsLegacyCreditPayloadAndUpdatesCompatible()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Author");
+        var client = await CreateClientAsync(db, "Customer");
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("RETRY-EXPENSE", client, new DateTime(2026, 11, 4), 25m);
+        request.ClientRequestId = Guid.Empty;
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        request.ClientRequestId = Guid.NewGuid();
+        request.CreationCredit = new(Guid.NewGuid(), 1, 10m);
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+        request.ClientRequestId = null;
+        Assert.False(JsonSerializer.SerializeToElement(request).TryGetProperty("ClientRequestId", out _));
+        Assert.False(await db.InvoiceCreateReceipts.AnyAsync());
+        Assert.False(await db.BalanceApplicationReceipts.AnyAsync());
+        request.CreationCredit = null;
+        request.ClientRequestId = Guid.NewGuid();
+        request.Type = PaymentType.Expense;
+        request.ExpenseClientId = await CreateClientAsync(db, "Expense owner");
+        var created = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var id = Assert.IsType<InvoiceDto>(created.Value).Id;
+        var replay = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal(id, Assert.IsType<InvoiceDto>(replay.Value).Id);
+        Assert.IsType<BadRequestObjectResult>((await controller.Update(id, request, default)).Result);
+        request.ClientRequestId = null;
+        request.Description = "Changed";
+        Assert.IsType<OkObjectResult>((await controller.Update(id, request, default)).Result);
+        Assert.Single(await db.InvoiceCreateReceipts.ToListAsync());
     }
 
     [Fact]
@@ -270,6 +467,57 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
             .Select(item => item.UserId)
             .ToListAsync();
         Assert.Equal(new[] { responsibleId1, responsibleId2, responsibleId1, responsibleId2 }, installmentResponsibleIds);
+    }
+
+    [Fact]
+    public async Task Create_BillingTasksRemainAtomicIfOneWasCancelledAfterTheDraftWasPrepared()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Author");
+        var client = await CreateClientAsync(db, "Customer");
+        var caseId = await CreateClientCaseAsync(db, client, "Case");
+        TaskJournalItem Work(string title, string status) => new()
+        {
+            ClientId = client, ClientCaseId = caseId, ObjectName = "Case", Title = title,
+            AssigneeName = "Author", AuthorUserId = actor, AuthorName = "Author", DueAt = DateTime.UtcNow,
+            Status = status, ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual, BillingDecisionAt = DateTime.UtcNow,
+        };
+        var completed = Work("Report", "done");
+        var cancelled = Work("Review", "new");
+        db.TaskJournalItems.AddRange(completed, cancelled);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var request = CreateRequest("BILL-WORK", client, new DateTime(2026, 11, 4), 120m);
+        request.ClientCaseIds = [caseId];
+        request.BillingTaskIds = [completed.Id, cancelled.Id];
+        await db.TaskJournalItems.Where(item => item.Id == cancelled.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(item => item.Status, "cancelled"));
+        Assert.Equal("new", cancelled.Status);
+
+        foreach (var key in new Guid?[] { null, Guid.NewGuid() })
+        {
+            request.ClientRequestId = key;
+            Assert.IsType<BadRequestObjectResult>((await controller.Create(request, default)).Result);
+            Assert.False(await db.Invoices.AnyAsync());
+            Assert.False(await db.Payments.AnyAsync());
+            Assert.False(await db.InvoiceCreateReceipts.AnyAsync());
+            Assert.False(await db.TaskJournalItems.AnyAsync(item => item.BillingInvoiceId != null || item.Comments.Any()));
+        }
+
+        request.BillingTaskIds = [completed.Id];
+        var saved = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        var dto = Assert.IsType<InvoiceDto>(saved.Value);
+        var repeat = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+        Assert.Equal(dto.Id, Assert.IsType<InvoiceDto>(repeat.Value).Id);
+        var rows = await db.TaskJournalItems.AsNoTracking().Include(item => item.Comments).ToDictionaryAsync(item => item.Id);
+        Assert.Equal(dto.Id, rows[completed.Id].BillingInvoiceId);
+        Assert.Equal("done", rows[completed.Id].Status);
+        Assert.Single(rows[completed.Id].Comments);
+        Assert.Null(rows[cancelled.Id].BillingInvoiceId);
+        Assert.Empty(rows[cancelled.Id].Comments);
+        Assert.Equal("cancelled", rows[cancelled.Id].Status);
+        Assert.Single(await db.InvoiceCreateReceipts.ToListAsync());
     }
 
     [Fact]
@@ -2093,6 +2341,137 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Equal(new[] { expenseCaseId }, storedCaseIds);
     }
 
+    [Theory]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, false)]
+    public async Task ExpenseInvoice_MixedOwners_UsesExpenseCasesAndDefaultResponsible(
+        bool update, bool expenseIsCompany, bool sameId, bool withCase)
+    {
+        await using var db = await CreateContextAsync();
+        var scenario = await PrepareMixedExpenseInvoiceAsync(db, update, expenseIsCompany, sameId);
+        var request = scenario.Request;
+        int[] cases = withCase ? [scenario.ExpenseCase] : [];
+        request.ClientCaseIds = cases.ToList();
+
+        ObjectResult result = update
+            ? Assert.IsType<OkObjectResult>((await scenario.Controller.Update(scenario.Id, request, default)).Result)
+            : Assert.IsType<CreatedResult>((await scenario.Controller.Create(request, default)).Result);
+        var dto = Assert.IsType<InvoiceDto>(result.Value);
+        Assert.Equal(request.ClientId, dto.ClientId);
+        Assert.Equal(request.LegalEntityId, dto.LegalEntityId);
+        Assert.Equal(request.ExpenseClientId, dto.ExpenseClientId);
+        Assert.Equal(request.ExpenseLegalEntityId, dto.ExpenseLegalEntityId);
+        Assert.Equal(cases, dto.ClientCaseIds);
+        Assert.Equal(scenario.ExpenseResponsible, Assert.Single(dto.Responsibles).Id);
+
+        db.ChangeTracker.Clear();
+        var stored = await db.Payments.SingleAsync();
+        Assert.Equal(dto.Id, stored.Id);
+        Assert.Equal(request.ClientId, stored.ClientId);
+        Assert.Equal(request.LegalEntityId, stored.LegalEntityId);
+        Assert.Equal(request.ExpenseClientId, stored.ExpenseClientId);
+        Assert.Equal(request.ExpenseLegalEntityId, stored.ExpenseLegalEntityId);
+        Assert.Equal(withCase ? (int?)scenario.ExpenseCase : null, stored.ClientCaseId);
+        Assert.Equal(cases, await db.Set<InvoiceClientCase>().Select(link => link.ClientCaseId).ToArrayAsync());
+        Assert.Equal(scenario.ExpenseResponsible, (await db.Set<PaymentResponsible>().SingleAsync()).UserId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ExpenseInvoice_MixedOwners_RejectsOnlySupplierCaseWithoutChangingInvoice(
+        bool update, bool expenseIsCompany)
+    {
+        await using var db = await CreateContextAsync();
+        var scenario = await PrepareMixedExpenseInvoiceAsync(db, update, expenseIsCompany, sameId: true);
+        var request = scenario.Request;
+        request.ClientCaseIds = [scenario.ExpenseCase, scenario.SupplierCase];
+
+        var action = update
+            ? await scenario.Controller.Update(scenario.Id, request, default)
+            : await scenario.Controller.Create(request, default);
+        var rejected = Assert.IsType<BadRequestObjectResult>(action.Result);
+        Assert.Equal($"Дела не связаны с выбранным клиентом или юрлицом: {scenario.SupplierCase}", rejected.Value);
+
+        db.ChangeTracker.Clear();
+        if (!update)
+        {
+            Assert.False(await db.Payments.AnyAsync());
+            Assert.False(await db.Invoices.AnyAsync());
+            return;
+        }
+
+        var stored = await db.Payments.SingleAsync();
+        Assert.Equal(scenario.Id, stored.Id);
+        Assert.Null(stored.ExpenseClientId);
+        Assert.Null(stored.ExpenseLegalEntityId);
+        Assert.Equal(scenario.SupplierCase, stored.ClientCaseId);
+        Assert.Equal(scenario.SupplierCase, (await db.Set<InvoiceClientCase>().SingleAsync()).ClientCaseId);
+        Assert.Equal(scenario.SupplierResponsible, (await db.Set<PaymentResponsible>().SingleAsync()).UserId);
+    }
+
+    private static async Task<(InvoicesController Controller, UpsertInvoiceRequest Request, int Id,
+        int ExpenseCase, int SupplierCase, int ExpenseResponsible, int SupplierResponsible)>
+        PrepareMixedExpenseInvoiceAsync(PaymentContext db, bool update, bool expenseIsCompany, bool sameId)
+    {
+        await ConfigureInvoiceRulesAsync(db, maxClientCases: 2, maxActs: 2);
+        var actor = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var supplierResponsible = await CreateUserAsync(db, "Supplier manager");
+        var expenseResponsible = await CreateUserAsync(db, "Expense manager");
+        const int client = 71;
+        var company = sameId ? client : 72;
+        db.Clients.Add(new Client
+        {
+            Id = client, Name = "Individual", IsActive = true,
+            ResponsibleUserId = expenseIsCompany ? supplierResponsible : expenseResponsible,
+        });
+        db.LegalEntities.Add(new LegalEntity
+        {
+            Id = company, ShortName = "Company", FullName = "Company", CreatedAt = DateTime.UtcNow,
+            ResponsibleUserId = expenseIsCompany ? expenseResponsible : supplierResponsible,
+        });
+        var clientCase = await CreateClientCaseAsync(db, client, "Individual case");
+        var companyCase = new ClientCase { LegalEntityId = company, Title = "Company case", Status = ClientCaseStatus.Open };
+        db.ClientCases.Add(companyCase);
+        await db.SaveChangesAsync();
+
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        var date = new DateTime(2026, 4, 18);
+        var request = expenseIsCompany
+            ? CreateRequest("INV-EXP-MIX", client, date, 7500m)
+            : CreateLegalEntityRequest("INV-EXP-MIX", company, date, 7500m);
+        request.Type = PaymentType.Expense;
+        var supplierCase = expenseIsCompany ? clientCase : companyCase.Id;
+        var id = 0;
+        if (update)
+        {
+            // With no expense owner the supplier is the fallback for both fields.
+            request.ClientCaseIds = [supplierCase];
+            var created = Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result);
+            var original = Assert.IsType<InvoiceDto>(created.Value);
+            Assert.Equal(supplierResponsible, Assert.Single(original.Responsibles).Id);
+            id = original.Id;
+            db.ChangeTracker.Clear();
+        }
+
+        if (expenseIsCompany) request.ExpenseLegalEntityId = company;
+        else request.ExpenseClientId = client;
+        return (controller, request, id, expenseIsCompany ? companyCase.Id : clientCase,
+            supplierCase, expenseResponsible, supplierResponsible);
+    }
+
     [Fact]
     public async Task Update_ReplacesInvoiceGraph_AndResyncsInstallmentsAndRelations()
     {
@@ -2375,6 +2754,189 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
     }
 
     [Fact]
+    public async Task Update_ReversedInstallmentKeepsServiceWhileUnpaidSiblingInherits()
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invoice client");
+        var serviceId = await CreateServiceAsync(db, "Invoice service");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-REVERSED", clientId, date, 100m);
+        request.InstallmentPlan = CreateInstallmentPlanRequest(100m, date, date, date.AddMonths(1));
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        var rows = await db.Payments.Where(p => p.Id != dto.Id).OrderBy(p => p.Date).ToListAsync();
+        rows[0].PaidAmount = 10m;
+        await db.SaveChangesAsync();
+        rows[0].PaidAmount = 0m;
+        rows[1].Description = "Edited but never paid";
+        rows[1].Status = PaymentStatus.Processing;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var edit = CreateRequest("INV-REVERSED", clientId, date, 100m);
+        edit.ServiceId = serviceId;
+        Assert.IsType<OkObjectResult>((await controller.Update(dto.Id, edit, CancellationToken.None)).Result);
+        var saved = await db.Payments.AsNoTracking().ToDictionaryAsync(p => p.Id);
+        Assert.Null(saved[rows[0].Id].ServiceId);
+        Assert.Equal(serviceId, saved[rows[1].Id].ServiceId);
+    }
+
+    [Fact]
+    public async Task Update_StaleInvoiceCannotOverwriteConcurrentReceipt()
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invoice client");
+        var serviceId = await CreateServiceAsync(db, "Paid service");
+        var otherId = await CreateServiceAsync(db, "Requested service");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-STALE", clientId, date, 100m);
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        db.ChangeTracker.Clear();
+        // Keep the original tracked row and simulate a payment committed before the lock.
+        var tracked = await db.Payments.SingleAsync(p => p.Id == dto.Id);
+        await db.Payments.Where(p => p.Id == dto.Id).ExecuteUpdateAsync(setters => setters
+            .SetProperty(p => p.ServiceId, serviceId)
+            .SetProperty(p => p.PaidAmount, 100m)
+            .SetProperty(p => p.Status, PaymentStatus.Completed)
+            .SetProperty(p => p.IsPaid, true)
+            .SetProperty(p => p.PaidDate, date));
+        Assert.Null(tracked.ServiceId);
+
+        request.ServiceId = otherId;
+        var result = await controller.Update(dto.Id, request, CancellationToken.None);
+        Assert.IsType<ConflictObjectResult>(result.Result);
+        var saved = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == dto.Id);
+        Assert.Equal(serviceId, saved.ServiceId);
+        Assert.Equal(100m, saved.PaidAmount);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task Update_StandaloneInvoiceKeepsServiceAfterFirstReceipt(bool paidBefore, bool hadService, bool submitService)
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invoice client");
+        var initialId = await CreateServiceAsync(db, "Initial service");
+        var selectedId = await CreateServiceAsync(db, "Selected service");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-SINGLE", clientId, date, 100m);
+        request.ServiceId = hadService ? initialId : null;
+        if (paidBefore)
+        {
+            request.Status = PaymentStatus.Completed;
+            request.PaidDate = date;
+        }
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        var expected = paidBefore ? request.ServiceId : selectedId;
+        db.ChangeTracker.Clear();
+
+        request.Status = PaymentStatus.Completed;
+        request.PaidDate = date;
+        request.Description = "Edited invoice";
+        request.ServiceId = submitService ? selectedId : null;
+        var update = await controller.Update(dto.Id, request, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(update.Result);
+        var saved = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == dto.Id);
+        Assert.Equal(expected, saved.ServiceId);
+        Assert.Equal(request.Description, saved.Description);
+        Assert.Equal(100m, saved.PaidAmount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Update_OnlySummaryInvoiceCanChangeServiceWithPaidInstallments(bool legacyReceipt)
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Invoice admin", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Invoice client");
+        var serviceId = await CreateServiceAsync(db, "New service");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-PLAN", clientId, date, 100m);
+        request.InstallmentPlan = CreateInstallmentPlanRequest(100m, date, date, date.AddMonths(1));
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+        db.ChangeTracker.Clear();
+        var rows = await db.Payments.ToListAsync();
+        Assert.Equal(3, rows.Count);
+        foreach (var row in rows)
+        {
+            // In a converted schedule the invoice row itself is the final receipt.
+            if (legacyReceipt && row.Id != dto.Id) row.Amount = 75m;
+            row.PaidAmount = row.Amount;
+            row.PaidDate = row.Date;
+            row.IsPaid = true;
+            row.Status = PaymentStatus.Completed;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var edit = CreateRequest("INV-PLAN", clientId, date, 100m);
+        edit.ServiceId = serviceId;
+        edit.Status = PaymentStatus.Completed;
+        edit.PaidDate = date;
+        var update = await controller.Update(dto.Id, edit, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(update.Result);
+        var saved = await db.Payments.AsNoTracking().ToListAsync();
+        Assert.Equal(3, saved.Count);
+        Assert.Equal(legacyReceipt ? (int?)null : serviceId, saved.Single(p => p.Id == dto.Id).ServiceId);
+        Assert.All(saved.Where(p => p.Id != dto.Id), p => Assert.Null(p.ServiceId));
+    }
+
+    [Fact]
+    public async Task Update_WithoutReplacingPlan_OnlyUnpaidInstallmentsInheritInvoiceService()
+    {
+        await using var db = await CreateContextAsync();
+        var actorId = await CreateUserAsync(db, "Admin User", roleName: "admin");
+        var clientId = await CreateClientAsync(db, "Installment client");
+        var originalServiceId = await CreateServiceAsync(db, "Original service");
+        var newServiceId = await CreateServiceAsync(db, "New service");
+        var controller = CreateController(db, isAdmin: true, userId: actorId);
+        var date = new DateTime(2026, 4, 10);
+        var request = CreateRequest("INV-SERVICE", clientId, date, 12_000m);
+        request.ServiceId = originalServiceId;
+        request.InstallmentPlan = CreateInstallmentPlanRequest(12_000m, date, date, date.AddMonths(1), date.AddMonths(2));
+        var create = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(create.Result).Value);
+
+        db.ChangeTracker.Clear();
+        var invoiceId = (await db.Payments.SingleAsync(p => p.Id == dto.Id)).InvoiceId!.Value;
+        var rows = await db.Payments.Where(p => p.InvoiceId == invoiceId && p.Id != dto.Id)
+            .OrderBy(p => p.Date).ToListAsync();
+        Assert.Equal(3, rows.Count);
+        rows[0].PaidAmount = rows[0].Amount;
+        rows[0].IsPaid = true;
+        rows[0].PaidDate = date;
+        rows[0].Status = PaymentStatus.Completed;
+        rows[1].ServiceId = null;
+        rows[1].PaidAmount = 500m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var edit = CreateRequest("INV-SERVICE", clientId, date, 12_000m);
+        edit.ServiceId = newServiceId;
+        var update = await controller.Update(dto.Id, edit, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(update.Result);
+
+        var saved = await LoadInstallmentPaymentsAsync(db, invoiceId, dto.Id);
+        Assert.Equal(originalServiceId, saved.Single(p => p.Id == rows[0].Id).ServiceId);
+        Assert.Null(saved.Single(p => p.Id == rows[1].Id).ServiceId);
+        Assert.Equal(newServiceId, saved.Single(p => p.Id == rows[2].Id).ServiceId);
+    }
+
+    [Fact]
     public async Task Update_WithoutReplacingInstallmentPlan_SyncsGeneratedInstallmentCaseLinks()
     {
         await using var db = await CreateContextAsync();
@@ -2578,6 +3140,8 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Equal(PaymentStatus.Completed, linkedPayments[1].Status);
         Assert.Equal(new DateTime(2026, 5, 15), linkedPayments[1].PaidDate);
         Assert.Equal(new DateTime(2026, 5, 15), linkedPayments[1].LastPaymentDate);
+        Assert.Equal(serviceId, linkedPayments[0].ServiceId);
+        Assert.Null(linkedPayments[1].ServiceId);
         Assert.All(linkedPayments, payment =>
         {
             Assert.Null(payment.ClientId);
@@ -2585,7 +3149,6 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
             Assert.Equal("INV-LINKED-OWNER", payment.Account);
             Assert.Equal(new DateTime(2026, 4, 10), payment.AccountDate);
             Assert.Equal(paymentSourceId, payment.PaymentSourceId);
-            Assert.Equal(serviceId, payment.ServiceId);
         });
 
         var linkedResponsibleIds = await db.Set<PaymentResponsible>()
@@ -3032,6 +3595,7 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Equal(DocumentKind.Payment, preservedAdvance.DocumentKind);
         Assert.Equal(5_000m, preservedAdvance.Amount);
         Assert.Equal(5_000m, preservedAdvance.PaidAmount);
+        Assert.Equal(serviceId1, preservedAdvance.ServiceId);
         Assert.True(preservedAdvance.IsPaid);
         Assert.Equal(PaymentStatus.Completed, preservedAdvance.Status);
         Assert.Equal(new DateTime(2026, 4, 10), preservedAdvance.PaidDate);

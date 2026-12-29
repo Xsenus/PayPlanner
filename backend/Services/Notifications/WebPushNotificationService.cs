@@ -135,6 +135,7 @@ public class WebPushNotificationService : IWebPushNotificationService
 
         foreach (var (delivery, subscription) in pendingDeliveries)
         {
+            if (!await CheckChatDeliveryAsync(notification, delivery, cancellationToken)) continue;
             if (!await CaseCourtNotificationDeliveryGuard.CanSendAsync(_context, notification.EventKey, notification.RecipientUserId,
                 NotificationChannels.WebPush, cancellationToken))
             {
@@ -199,6 +200,16 @@ public class WebPushNotificationService : IWebPushNotificationService
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<bool> CheckChatDeliveryAsync(UserNotification notification, NotificationDelivery delivery, CancellationToken ct)
+    {
+        if (await InternalChatDeliveryGuard.CanSendAsync(_context, notification, ct)) return true;
+        delivery.Status = NotificationDeliveryStatus.Skipped;
+        delivery.Subject = string.Empty;
+        delivery.BodyPreview = string.Empty;
+        delivery.Error = "Чат больше не доступен получателю.";
+        return false;
     }
 
     private async Task<bool> CanSendContractExpirationAsync(UserNotification notification, string eventKey, CancellationToken ct)
@@ -296,6 +307,12 @@ public class WebPushNotificationService : IWebPushNotificationService
         };
         _context.NotificationDeliveries.Add(retry);
         await _context.SaveChangesAsync(cancellationToken);
+
+        if (!await CheckChatDeliveryAsync(notification, retry, cancellationToken))
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+            return retry;
+        }
 
         if (!config.Ready)
         {

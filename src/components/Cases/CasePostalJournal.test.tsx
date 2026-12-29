@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CaseJournalDraft, CaseJournalQuery, CaseJournalRow } from '../../services/api';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -404,6 +404,62 @@ describe('Журнал Почта РФ', () => {
     expect(api.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(15, 90, { signal: expect.any(AbortSignal) });
   });
 
+  it('сохраняет пустые скрытые цели раскрытия двух отправлений без дополнительных запросов', async () => {
+    render(<CasePostalJournal {...props} canEdit={false} />);
+    const letterButton = await screen.findByRole('button', { name: /Входящее письмо/ });
+    const packetButton = screen.getByRole('button', { name: /Исходящая бандероль/ });
+    const letterId = letterButton.getAttribute('aria-controls');
+    const packetId = packetButton.getAttribute('aria-controls');
+    expect(letterId).toBeTruthy();
+    expect(packetId).toBeTruthy();
+    expect(letterId).not.toBe(packetId);
+    const letterTarget = document.getElementById(letterId!);
+    const packetTarget = document.getElementById(packetId!);
+    expect(letterTarget).not.toBeNull();
+    expect(packetTarget).not.toBeNull();
+
+    const assertCollapsed = (control: HTMLElement, target: HTMLElement) => {
+      expect(control.getAttribute('aria-expanded')).toBe('false');
+      expect(document.getElementById(control.getAttribute('aria-controls')!)).toBe(target);
+      expect(target.hidden).toBe(true);
+      expect(target.childNodes.length).toBe(0);
+      expect(target.textContent).toBe('');
+    };
+    const assertExpanded = (control: HTMLElement, target: HTMLElement) => {
+      expect(control.getAttribute('aria-expanded')).toBe('true');
+      expect(document.getElementById(control.getAttribute('aria-controls')!)).toBe(target);
+      expect(target.hidden).toBe(false);
+      expect(within(target).getByRole('button', { name: 'История отправления' })).toBeTruthy();
+      expect(within(target).queryByRole('button', { name: /Изменить/ })).toBeNull();
+    };
+    assertCollapsed(letterButton, letterTarget!);
+    assertCollapsed(packetButton, packetTarget!);
+    letterButton.focus();
+    fireEvent.click(letterButton);
+    expect(document.activeElement).toBe(letterButton);
+    assertExpanded(letterButton, letterTarget!);
+    assertCollapsed(packetButton, packetTarget!);
+    expect(within(letterTarget!).getByText('Получено под подпись')).toBeTruthy();
+    expect(within(letterTarget!).getByRole('button', { name: 'Скачать Ответ.pdf' })).toBeTruthy();
+    packetButton.focus();
+    fireEvent.click(packetButton);
+    expect(document.activeElement).toBe(packetButton);
+    assertExpanded(letterButton, letterTarget!);
+    assertExpanded(packetButton, packetTarget!);
+    fireEvent.click(letterButton);
+    assertCollapsed(letterButton, letterTarget!);
+    assertExpanded(packetButton, packetTarget!);
+    expect(screen.queryByRole('button', { name: 'Скачать Ответ.pdf', hidden: true })).toBeNull();
+    fireEvent.click(packetButton);
+    assertCollapsed(letterButton, letterTarget!);
+    assertCollapsed(packetButton, packetTarget!);
+    expect(api.getCaseJournal).toHaveBeenCalledExactlyOnceWith(15, 'postal',
+      expect.objectContaining({ page: 1, pageSize: 20, order: 'desc' }), expect.any(AbortSignal));
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+    expect(api.downloadCaseDocument).not.toHaveBeenCalled();
+    expect(api.getCaseDocumentRegistry).not.toHaveBeenCalled();
+  });
+
   it('при чтении не объявляет журнал пустым, позволяет повторить неудачное чтение', async () => {
     api.getCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValueOnce(page([]));
     render(<CasePostalJournal {...props} />);
@@ -642,6 +698,66 @@ describe('Журнал Почта РФ', () => {
     await screen.findByText('Отправление сохранено.');
     expect(api.saveCaseJournal.mock.calls[0][2].occurredAt).toBe('2026-09-07T05:00:00.000Z');
     await screen.findByText(/05\.09\.2026.*10:22/);
+  });
+
+  it('VIS-09: после конфликта сохраняет черновик и допускает повтор записи только после сверки версии', async () => {
+    await editLetter();
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Требуется сверка.'));
+    let failRead!: (error: Error) => void;
+    api.getCaseJournal.mockReturnValueOnce(new Promise<never>((_, reject) => { failRead = reject; }));
+    change('Подтверждение получения', 'Подпись');
+    fireEvent.click(button('Сохранить событие'));
+
+    const expectBlocked = () => {
+      expect(button('Сохранить событие')).toHaveProperty('disabled', true);
+      fireEvent.submit(screen.getByRole('form', { name: 'Новое событие отправления' }));
+      expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    };
+    await screen.findByText('Проверяем текущую версию отправления…');
+    change('Подтверждение получения', 'Подпись на квитанции');
+    expectBlocked();
+    await act(async () => { failRead(new Error('HTTP 500 - private failure')); });
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось сверить версию отправления');
+    expect(screen.queryByText(/private failure/)).toBeNull();
+    expectBlocked();
+
+    fireEvent.click(button('Повторить проверку'));
+    await waitFor(() => expect(button('Сохранить событие')).toHaveProperty('disabled', false));
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(3);
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText('Подтверждение получения')).toHaveProperty('value', 'Подпись на квитанции');
+    fireEvent.click(button('Сохранить событие'));
+    await screen.findByText('Событие сохранено.');
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+    expect(api.saveCaseJournal.mock.calls[1][2]).toMatchObject({
+      entryId: letter.entryId, expectedVersion: letter.version, note: 'Подпись на квитанции',
+      operationId: api.saveCaseJournal.mock.calls[0][2].operationId,
+    });
+  });
+
+  it.each(['смена версии', 'замена события', 'отзыв доступа'])('VIS-09: повтор сверки не разрешает старую правку при исходе «%s»', async outcome => {
+    await editTracked();
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Требуется сверка.'));
+    api.getCaseJournal.mockRejectedValueOnce(new Error('Failed to fetch'));
+    change('Тема или содержание', 'Черновик темы');
+    fireEvent.click(button('Сохранить сведения'));
+    const retry = await screen.findByRole('button', { name: 'Повторить проверку' });
+    expect(button('Сохранить сведения')).toHaveProperty('disabled', true);
+    if (outcome === 'отзыв доступа') api.getCaseJournal.mockRejectedValueOnce(new Error('HTTP 403'));
+    else if (outcome === 'замена события') api.getCaseJournal.mockResolvedValueOnce(page([{ ...tracked, id: 85 }]));
+    else api.getCaseJournal.mockResolvedValueOnce(page([{ ...tracked, id: 85, version: 4 }]));
+    fireEvent.click(retry);
+    if (outcome === 'отзыв доступа') {
+      await screen.findByText(/Нет доступа к записям этого дела/);
+      expect(screen.queryByLabelText('Тема или содержание')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Сохранить сведения' })).toBeNull();
+    } else {
+      await screen.findByText(/Запись уже изменилась/);
+      expect(screen.getByLabelText('Тема или содержание')).toHaveProperty('value', 'Черновик темы');
+      expect(button('Сохранить сведения')).toHaveProperty('disabled', true);
+      fireEvent.submit(screen.getByRole('form', { name: 'Изменить сведения об отправлении' }));
+    }
+    expect(api.saveCaseJournal).toHaveBeenCalledOnce();
   });
 
   it('не записывает старую версию поверх параллельного изменения', async () => {

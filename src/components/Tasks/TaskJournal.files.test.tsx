@@ -28,7 +28,7 @@ describe('TaskJournal', () => {
     fireEvent.change(screen.getByPlaceholderText('Введите комментарий'), { target: { value: 'Комментарий по задаче' } });
     fireEvent.click(screen.getByRole('button', { name: /Добавить комментарий/i }));
 
-    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Комментарий по задаче', false));
+    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Комментарий по задаче', false, expect.any(String)));
     expect(await screen.findAllByText('Комментарий по задаче')).toHaveLength(1);
   });
 

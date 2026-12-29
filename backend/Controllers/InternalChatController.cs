@@ -233,15 +233,18 @@ public sealed partial class InternalChatController : ControllerBase
         if (userId is null) return Unauthorized();
         var thread = await _db.InternalChatThreads.Include(item => item.Members).FirstOrDefaultAsync(item => item.Id == threadId, ct);
         if (thread?.Kind != InternalChatThreadKinds.Task || thread.TaskJournalItemId is null) return NotFound();
-        var task = await _db.TaskJournalItems.Include(item => item.Participants)
+        var task = await ReadableChatTasks(userId.Value)
             .FirstOrDefaultAsync(item => item.Id == thread.TaskJournalItemId, ct);
         if (task is null) return NotFound();
         if (task.AuthorUserId != userId && !User.HasAdminRole()) return Forbid();
 
         var taskMembers = TaskMemberIds(task);
         var desiredGuests = request.GuestUserIds.Where(id => id > 0 && !taskMembers.Contains(id)).Distinct().ToHashSet();
-        var activeCount = await _db.Users.CountAsync(user => desiredGuests.Contains(user.Id) && user.IsActive && user.IsApproved, ct);
-        if (activeCount != desiredGuests.Count) return BadRequest("Один или несколько сотрудников не найдены или отключены.");
+        var eligibleGuests = _db.Users.Where(user => desiredGuests.Contains(user.Id) && user.IsActive && user.IsApproved);
+        if (task.SalesRequestId is int requestId)
+            eligibleGuests = eligibleGuests.WithSalesRequestAccess(requestId, _db);
+        var activeCount = await eligibleGuests.CountAsync(ct);
+        if (activeCount != desiredGuests.Count) return BadRequest("Один или несколько сотрудников недоступны для приглашения в этот чат.");
         var now = DateTime.UtcNow;
         SyncTaskMembers(thread, taskMembers, task.AuthorUserId, now);
         foreach (var member in thread.Members.Where(member => !taskMembers.Contains(member.UserId)))
@@ -262,9 +265,8 @@ public sealed partial class InternalChatController : ControllerBase
     {
         var userId = CurrentUserId();
         if (userId is null) return Unauthorized();
-        var member = await _db.InternalChatMembers.FirstOrDefaultAsync(item => item.ThreadId == threadId && item.UserId == userId && item.IsActive, ct);
+        var member = await FindEditableMemberAsync(threadId, userId.Value, ct);
         if (member is null) return Forbid();
-        if (!await IsMemberAsync(threadId, userId.Value, ct)) return Forbid();
         if (request.State is not ("visible" or "hidden" or "archived")) return BadRequest("Неизвестное состояние чата.");
         member.IsArchived = request.State == "archived";
         member.HiddenAfterMessageId = request.State == "hidden"
@@ -347,8 +349,7 @@ public sealed partial class InternalChatController : ControllerBase
     {
         var userId = CurrentUserId();
         if (userId is null) return Unauthorized();
-        var task = await _db.TaskJournalItems
-            .Include(item => item.Participants)
+        var task = await ReadableChatTasks(userId.Value)
             .FirstOrDefaultAsync(item => item.Id == taskId, ct);
         if (task is null) return NotFound();
 
@@ -388,7 +389,7 @@ public sealed partial class InternalChatController : ControllerBase
         {
             // Another request created this task's chat after our initial lookup.
             _db.ChangeTracker.Clear();
-            task = await _db.TaskJournalItems.Include(item => item.Participants)
+            task = await ReadableChatTasks(userId.Value)
                 .FirstOrDefaultAsync(item => item.Id == taskId, ct);
             if (task is null) return NotFound();
             memberIds = TaskMemberIds(task);
@@ -405,11 +406,18 @@ public sealed partial class InternalChatController : ControllerBase
             currentMember.HiddenAfterMessageId = null;
             await _db.SaveChangesAsync(ct);
         }
+        HashSet<int>? visibleMembers = null;
+        if (task.SalesRequestId.HasValue)
+        {
+            visibleMembers = await ActiveAuthorizedMembers().Where(member => member.ThreadId == thread.Id)
+                .Select(member => member.UserId).ToHashSetAsync(ct);
+            if (!visibleMembers.Contains(userId.Value)) return Forbid();
+        }
         var (unreadCount, firstUnreadMessageId) = await GetUnreadSummaryAsync(thread.Id, userId.Value, currentMember.LastReadMessageId, currentMember.HistoryHiddenThroughMessageId, ct);
         var visibleAt = await GetLastVisibleMessageAtAsync(thread.Id, currentMember.HistoryHiddenThroughMessageId, ct);
         return Ok(ToThreadDto(thread, currentMember.Role, currentMember.NotificationMode, isArchived: currentMember.IsArchived,
             lastReadMessageId: currentMember.LastReadMessageId, unreadCount: unreadCount, firstUnreadMessageId: firstUnreadMessageId,
-            hiddenThroughMessageId: currentMember.HistoryHiddenThroughMessageId, lastVisibleMessageAt: visibleAt));
+            hiddenThroughMessageId: currentMember.HistoryHiddenThroughMessageId, lastVisibleMessageAt: visibleAt, visibleMembers: visibleMembers));
     }
 
     [HttpGet("threads/{threadId:int}/messages")]
@@ -836,8 +844,8 @@ public sealed partial class InternalChatController : ControllerBase
 
         if (request.Enabled)
         {
-            var hasAnswer = await _db.InternalChatMessages.AnyAsync(item =>
-                item.ReplyToMessageId == messageId && item.DeletedAt == null && item.AuthorUserId != userId, ct);
+            var hasAnswer = await _db.InternalChatMessages.DirectRepliesFromOthers()
+                .AnyAsync(item => item.ReplyToMessageId == messageId, ct);
             if (hasAnswer) return BadRequest("На это сообщение уже ответили.");
             if (!message.NextNoReplyReminderAt.HasValue)
                 message.NextNoReplyReminderAt = DateTime.UtcNow.AddDays(1);
@@ -898,9 +906,8 @@ public sealed partial class InternalChatController : ControllerBase
     {
         var userId = CurrentUserId();
         if (userId is null) return Unauthorized();
-        var member = await _db.InternalChatMembers.FirstOrDefaultAsync(item => item.ThreadId == threadId && item.UserId == userId && item.IsActive, ct);
+        var member = await FindEditableMemberAsync(threadId, userId.Value, ct);
         if (member is null) return Forbid();
-        if (!await IsMemberAsync(threadId, userId.Value, ct)) return Forbid();
         if (request.MessageId is <= 0) return BadRequest("Укажите сообщение из этого чата.");
         var latestId = request.MessageId.HasValue
             ? await _db.InternalChatMessages
@@ -929,7 +936,7 @@ public sealed partial class InternalChatController : ControllerBase
         var mode = (request.Mode ?? string.Empty).Trim().ToLowerInvariant();
         if (mode is not (InternalChatNotificationModes.All or InternalChatNotificationModes.Mentions or InternalChatNotificationModes.Muted))
             return BadRequest("Доступны режимы: all, mentions, muted.");
-        var member = await _db.InternalChatMembers.FirstOrDefaultAsync(item => item.ThreadId == threadId && item.UserId == userId && item.IsActive, ct);
+        var member = await FindEditableMemberAsync(threadId, userId.Value, ct);
         if (member is null) return Forbid();
         member.NotificationMode = mode;
         member.UpdatedAt = DateTime.UtcNow;
@@ -999,6 +1006,20 @@ public sealed partial class InternalChatController : ControllerBase
             if (!await IsHistoryMessageVisibleAsync(source.ThreadId, source.Id, userId.Value, ct)
                 || !await _db.InternalChatMessages.AsNoTracking().AnyAsync(item => item.Id == source.Id && item.DeletedAt == null, ct)) return NotFound();
             if (!await _db.HasUserSectionPermissionAsync(User, RolePermissionCatalog.Tasks, permission => permission.CanCreate, ct)) return Forbid();
+            // A new task can contain the source message and title. Keep it inside the same request.
+            if (source.Thread.Kind == InternalChatThreadKinds.Task)
+            {
+                var origin = await _db.TaskJournalItems.AsNoTracking()
+                    .Where(item => item.Id == source.Thread.TaskJournalItemId)
+                    .Select(item => new { item.SalesRequestId }).SingleOrDefaultAsync(ct);
+                if (origin is null) return Forbid();
+                if (origin.SalesRequestId is int requestId)
+                {
+                    if (assignee is not null && !await _db.Users.WithSalesRequestAccess(requestId, _db)
+                            .AnyAsync(user => user.Id == assignee.Id, ct)) return Forbid();
+                    task.SalesRequestId = requestId;
+                }
+            }
             _db.TaskJournalItems.Add(task);
             await _db.SaveChangesAsync(ct);
             link = new InternalChatMessage
@@ -1026,8 +1047,19 @@ public sealed partial class InternalChatController : ControllerBase
 
     private int? CurrentUserId() => User.GetUserId();
 
+    private IQueryable<TaskJournalItem> ReadableChatTasks(int userId)
+    {
+        var readers = _db.SalesRequestReaders().Where(reader => reader.UserId == userId);
+        return _db.TaskJournalItems.Include(task => task.Participants).Where(task =>
+            task.SalesRequestId == null || readers.Any(reader => reader.RequestId == task.SalesRequestId));
+    }
+
     private IQueryable<InternalChatMember> ActiveAuthorizedMembers()
-        => _db.InternalChatMembers.WhereAuthorizedChatMembership();
+        => InternalChatAccess.ActiveAuthorizedMembers(_db);
+
+    private Task<InternalChatMember?> FindEditableMemberAsync(int threadId, int userId, CancellationToken ct)
+        => ActiveAuthorizedMembers().AsTracking()
+            .FirstOrDefaultAsync(member => member.ThreadId == threadId && member.UserId == userId, ct);
 
     private Task<bool> IsMemberAsync(int threadId, int userId, CancellationToken ct)
         => ActiveAuthorizedMembers().AnyAsync(member => member.ThreadId == threadId && member.UserId == userId, ct);
@@ -1135,6 +1167,7 @@ public sealed partial class InternalChatController : ControllerBase
     {
         var recipients = await ActiveAuthorizedMembers()
             .Where(member => member.ThreadId == thread.Id
+                && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
                 && member.UserId != actorUserId
                 && member.NotificationMode != InternalChatNotificationModes.Muted)
             .Select(member => member.UserId)
@@ -1219,10 +1252,10 @@ public sealed partial class InternalChatController : ControllerBase
             .Where(message => message.ThreadId == threadId && message.DeletedAt == null && message.Id > hiddenThroughMessageId.Value)
             .OrderByDescending(message => message.Id).Select(message => (DateTime?)message.CreatedAt).FirstOrDefaultAsync(ct);
 
-    private static InternalChatThreadDto ToThreadDto(InternalChatThread thread, string role, string mode, string? overrideName = null, bool isArchived = false, int? lastReadMessageId = null, int unreadCount = 0, int? firstUnreadMessageId = null, int? hiddenThroughMessageId = null, DateTime? lastVisibleMessageAt = null)
+    private static InternalChatThreadDto ToThreadDto(InternalChatThread thread, string role, string mode, string? overrideName = null, bool isArchived = false, int? lastReadMessageId = null, int unreadCount = 0, int? firstUnreadMessageId = null, int? hiddenThroughMessageId = null, DateTime? lastVisibleMessageAt = null, IReadOnlySet<int>? visibleMembers = null)
         => new(thread.Id, thread.Kind, overrideName ?? thread.Name, thread.TaskJournalItemId, role, mode, isArchived,
-            thread.Members.Where(member => member.IsActive).Select(member => member.UserId).ToList(),
-            thread.Members.Where(member => member.IsActive && member.Role == "guest").Select(member => member.UserId).ToList(),
+            thread.Members.Where(member => member.IsActive && (visibleMembers == null || visibleMembers.Contains(member.UserId))).Select(member => member.UserId).ToList(),
+            thread.Members.Where(member => member.IsActive && member.Role == "guest" && (visibleMembers == null || visibleMembers.Contains(member.UserId))).Select(member => member.UserId).ToList(),
             unreadCount, null, AsUtc(hiddenThroughMessageId.HasValue ? lastVisibleMessageAt : thread.LastMessageAt), AsUtc(thread.CreatedAt), lastReadMessageId, firstUnreadMessageId);
 
     private static InternalChatMessageDto MapMessage(InternalChatMessage message, IReadOnlyList<int>? readByUserIds = null, int? hiddenThroughMessageId = null)

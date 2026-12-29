@@ -6,6 +6,7 @@ namespace PayPlanner.Api.Services;
 public interface IGoogleCalendarSyncService
 {
     Task<GoogleCalendarStatusDto> GetStatusAsync(int userId, HttpRequest request, CancellationToken cancellationToken = default);
+    Task<bool> ResolvePendingChangeAsync(int userId, int proposalId, bool accept, DateTime crmVersion, CancellationToken ct);
     Task<GoogleCalendarStartAuthResponseDto> StartAuthAsync(int userId, StartGoogleCalendarAuthRequest request, HttpRequest httpRequest, CancellationToken cancellationToken = default);
     Task<GoogleCalendarAuthStatusDto> GetAuthStatusAsync(int userId, string state, CancellationToken cancellationToken = default);
     Task<string> HandleCallbackAsync(string? state, string? code, string? error, string? errorDescription, HttpRequest request, CancellationToken cancellationToken = default);

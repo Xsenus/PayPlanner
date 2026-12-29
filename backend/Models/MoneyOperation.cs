@@ -38,6 +38,8 @@ public class MoneyOperation
     // Response-only state: a redacted pointer must not become an unlink request.
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public bool IsInvoiceLinkProtected { get; internal set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public bool IsBankImportProtected { get; internal set; }
     public MoneyOperationMatchStatus MatchStatus { get; set; } = MoneyOperationMatchStatus.None;
     public DateTime? MatchedAt { get; set; }
     public string? MatchComment { get; set; }
@@ -58,6 +60,19 @@ public class MoneyOperation
     public bool IsLateReceiptRefundDebit => ConfirmedLateReceiptRefund != null;
     public string? LateReceiptRefundReference => LateReceiptRefundRequested ? BankLateInvoiceReceipt.RefundReference(Id) : null;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-    public DateTime? UpdatedAt { get; set; }
+    // A legacy PUT can omit the version. An explicit null means the editor
+    // opened a historical operation that had never been timestamped.
+    private DateTime? _updatedAt;
+    [JsonIgnore]
+    internal bool UpdatedAtSpecified { get; private set; }
+    public DateTime? UpdatedAt
+    {
+        get => _updatedAt;
+        set
+        {
+            _updatedAt = value;
+            UpdatedAtSpecified = true;
+        }
+    }
     public ICollection<CashOrder> CashOrders { get; set; } = new List<CashOrder>();
 }

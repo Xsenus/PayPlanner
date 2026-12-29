@@ -2,10 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { FileCheck2, History, Send } from 'lucide-react';
 import type { DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
 import { apiService } from '../../services/api';
-import type { ExternalWorkOrderApprovalHistory, ExternalWorkOrderApprovalInput, ExternalWorkOrderApprovalPreview as ApprovalPreview } from '../../types';
+import type {
+  ExternalWorkOrderApprovalHistory, ExternalWorkOrderApprovalInput,
+  ExternalWorkOrderApprovalPreview as ApprovalPreview,
+} from '../../types';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
+import { matchesPreview, validApprovalPage, type PreviewDocument } from '../../utils/externalWorkOrderSnapshot';
 
 const approvalReadTimeoutMs = 10_000;
 
@@ -22,7 +26,7 @@ const approvalStatusLabels: Record<string, string> = {
 };
 
 export function ExternalWorkOrderApprovalStatusLabel({ status }: { status: string }) {
-  return approvalStatusLabels[status] ?? status;
+  return Object.hasOwn(approvalStatusLabels, status) ? approvalStatusLabels[status] : 'Статус не подтверждён';
 }
 
 type ReviewProps = {
@@ -33,11 +37,14 @@ type ReviewProps = {
 
 export function ExternalWorkOrderApprovalPreview({
   caseId, captureOwner, formatDate, request, disabled, saving, hasPreviousVersion, onSend,
+  previousVersion = 0, documents = [],
 }: ReviewProps & {
   request: ExternalWorkOrderApprovalInput;
   disabled: boolean;
   saving: boolean;
   hasPreviousVersion: boolean;
+  previousVersion?: number;
+  documents?: PreviewDocument[];
   onSend: (request: ExternalWorkOrderApprovalInput, preview: ApprovalPreview, signal: AbortSignal) => Promise<boolean>;
 }) {
   const [preview, setPreview] = useState<ApprovalPreview | null>(null);
@@ -51,7 +58,7 @@ export function ExternalWorkOrderApprovalPreview({
 
   const openPreview = async () => {
     const owner = captureOwner();
-    if (!owner || pending.current) return;
+    if (!owner || pending.current || disabled || saving) return;
     const controller = new AbortController();
     pending.current = controller;
     const isCurrent = () => pending.current === controller && owner.isCurrent();
@@ -65,8 +72,10 @@ export function ExternalWorkOrderApprovalPreview({
         approvalReadTimeoutMs,
         'Предпросмотр заказ-наряда занял слишком много времени.',
       );
-      if (!result.previewKey) throw new Error('Сервер не подтвердил версию предпросмотра. Обновите данные и повторите.');
-      if (isCurrent()) setPreview(result);
+      if (!isCurrent()) return;
+      if (!matchesPreview(request, result, previousVersion, documents)) {
+        setError('Не удалось подтвердить версию заказ-наряда, получателя или вложения. Обновите предпросмотр.');
+      } else setPreview(result);
     } catch (cause) {
       if (isCurrent()) setError(extractDisplayErrorMessage(cause, 'Не удалось открыть предпросмотр заказ-наряда.'));
     } finally {
@@ -77,7 +86,8 @@ export function ExternalWorkOrderApprovalPreview({
 
   const send = async () => {
     const owner = captureOwner();
-    if (!preview || !owner || pending.current) return;
+    if (!preview || !owner || pending.current || disabled || saving
+      || !matchesPreview(request, preview, previousVersion, documents)) return;
     const controller = new AbortController();
     pending.current = controller;
     const isCurrent = () => !controller.signal.aborted && owner.isCurrent();
@@ -159,7 +169,11 @@ export function ExternalWorkOrderApprovalHistoryPanel({ caseId, captureOwner, fo
         approvalReadTimeoutMs,
         'Загрузка истории согласования заняла слишком много времени.',
       );
-      if (isCurrent()) setHistory((current) => ({
+      if (!isCurrent()) return;
+      if (!validApprovalPage(result, beforeVersion, beforeVersion === undefined ? [] : history?.items)) {
+        throw new Error('Не удалось подтвердить порядок версий согласования.');
+      }
+      setHistory((current) => ({
         items: beforeVersion === undefined ? result.items : [...(current?.items ?? []), ...result.items],
         nextBeforeVersion: result.nextBeforeVersion,
       }));

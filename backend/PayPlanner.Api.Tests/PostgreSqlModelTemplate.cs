@@ -333,11 +333,18 @@ public sealed class PostgreSqlModelTemplate : IAsyncLifetime, IAsyncDisposable
             if (lease.Released) return;
             if (!leases.TryGetValue(lease.Name, out var known) || !ReferenceEquals(known, lease))
                 throw new InvalidOperationException("Database lease does not belong to this model template owner.");
-            await DropOwnedAsync(lease.Database);
-            leases.Remove(lease.Name);
-            lease.Released = true;
+            // Propagate a failed DROP to the test, but retain ownership for a checked retry at teardown.
+            lease.ReleaseRequested = true;
+            await DropLeaseAsync(lease);
         }
         finally { gate.Release(); }
+    }
+
+    private async Task DropLeaseAsync(DatabaseLease lease)
+    {
+        await DropOwnedAsync(lease.Database);
+        leases.Remove(lease.Name);
+        lease.Released = true;
     }
 
     public async Task DisposeAsync()
@@ -347,7 +354,17 @@ public sealed class PostgreSqlModelTemplate : IAsyncLifetime, IAsyncDisposable
         {
             if (disposed) return;
             closing = true;
-            if (leases.Count != 0) throw new InvalidOperationException($"Cannot dispose model template with {leases.Count} active leases.");
+            var active = leases.Values.Count(lease => !lease.ReleaseRequested);
+            if (active != 0) throw new InvalidOperationException($"Cannot dispose model template with {active} active leases.");
+            // A blocked clone must not prevent cleanup of other returned clones.
+            var failures = new List<Exception>();
+            foreach (var lease in leases.Values.ToArray())
+            {
+                try { await DropLeaseAsync(lease); }
+                catch (Exception error) { failures.Add(error); }
+            }
+            if (failures.Count == 1) ExceptionDispatchInfo.Throw(failures[0]);
+            if (failures.Count > 1) throw new AggregateException(failures);
             foreach (var database in owned.Values.ToArray()) await DropOwnedAsync(database);
             template = null;
             disposed = true;
@@ -379,6 +396,7 @@ public sealed class PostgreSqlModelTemplate : IAsyncLifetime, IAsyncDisposable
         internal OwnedDatabase Database { get; } = database;
         internal string Name => Database.Name;
         internal string ConnectionString { get; } = connectionString;
+        internal bool ReleaseRequested { get; set; }
         internal bool Released { get; set; }
         public ValueTask DisposeAsync() => owner.ReleaseAsync(this);
     }

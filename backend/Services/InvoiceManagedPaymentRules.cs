@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Services;
@@ -13,6 +15,37 @@ public static class InvoiceManagedPaymentRules
 
     internal static bool IsKnownCaseMode(string? mode)
         => mode is FromInvoice or WhenInvoiceEmpty or PerInstallment;
+
+    // A manual Processing status alone does not mean that money has been received.
+    internal static bool HasRecordedPayment(Payment payment)
+        => payment.PaidAmount > 0m || payment.IsPaid || payment.PaidDate.HasValue
+            || payment.LastPaymentDate.HasValue || payment.Status == PaymentStatus.Completed;
+
+    internal static async Task<bool> PreserveServiceAsync(
+        PaymentContext db, Payment original, int? requestedServiceId, CancellationToken ct)
+    {
+        if (HasRecordedPayment(original)) return true;
+        // A null selection on a generated payment can still inherit a service.
+        if (original.ServiceId == requestedServiceId
+            && (requestedServiceId.HasValue || !IsInvoiceManagedPayment(original))) return false;
+        return (await db.PreviouslyPaidIdsAsync([original.Id], ct)).Contains(original.Id);
+    }
+
+    // A single audit read covers all changed installments, linked payments or
+    // matched import rows. New payments have no original service to preserve.
+    internal static async Task PreserveReversedServicesAsync(PaymentContext db, CancellationToken ct, int? excludeId = null)
+    {
+        var changed = db.ChangeTracker.Entries<Payment>()
+            .Where(entry => entry.State == EntityState.Modified && entry.Entity.Id != excludeId
+                && entry.Property(p => p.ServiceId).OriginalValue != entry.Entity.ServiceId)
+            .ToDictionary(entry => entry.Entity.Id, entry => entry.Property(p => p.ServiceId));
+        foreach (var id in await db.PreviouslyPaidIdsAsync(changed.Keys.ToArray(), ct))
+        {
+            var property = changed[id];
+            property.CurrentValue = property.OriginalValue;
+            property.IsModified = false;
+        }
+    }
 
     internal static bool AllowsPaymentCase(string? mode, Payment invoice)
     {

@@ -6,6 +6,8 @@ public sealed record TaskCompletionRouteDto(
     bool Required, string? ReviewerName, string? Source, bool CanCompleteWithoutApproval, string? Message,
     bool Active = false, int? BlockedParticipantId = null, bool CanReturnForCorrection = false, int? ReviewerUserId = null);
 
+public sealed record TaskSchedulePreviewDto(string? ScheduleConfirmationToken);
+
 public class TaskJournalItemDto
 {
     public int Id { get; set; }
@@ -149,6 +151,8 @@ public class TaskJournalTemplateParticipantDto
     public string Email { get; set; } = string.Empty;
     public int SortOrder { get; set; }
 }
+
+public sealed record TaskCalendarCommentPreviewDto(IReadOnlyList<TaskJournalCommentDto> Comments, bool Truncated);
 
 public class TaskJournalCommentDto
 {

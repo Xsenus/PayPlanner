@@ -91,6 +91,41 @@ describe('CompanyBankConnectionsSection', () => {
     expect(apiService.getBankConnections).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['Success', 'Error'] as const)('distinguishes an empty account selection (%s) from an empty statement', async status => {
+    const sync = vi.mocked(apiService.syncBankConnectionStatements)
+      .mockResolvedValueOnce({ status, succeeded: 0, total: 0, accounts: [] })
+      .mockResolvedValueOnce({ status: 'Success', succeeded: 1, total: 1, accounts: [{ accountId: 10, inserted: 0, updated: 0 }] });
+    render(<CompanyBankConnectionsSection companyId={5} readOnly={false} />);
+    const user = userEvent.setup();
+    const button = await screen.findByRole('button', { name: 'Загрузить выписки по всем счетам' });
+    await user.click(button);
+    expect((await screen.findByTestId('bank-statement-run')).textContent).toContain('Нет доступных счетов');
+    expect(screen.queryByText('Успешно')).toBeNull();
+    await user.click(button);
+    expect(await screen.findByText('Успешно')).toBeTruthy();
+    expect(screen.getByTestId('bank-statement-run').textContent).toContain('загружено операций: 0');
+    expect(sync.mock.calls[1][1].requestId).toBe(sync.mock.calls[0][1].requestId);
+  });
+
+  it('discards a prior success when the next response contains conflicting account totals or duplicate rows', async () => {
+    const item = { accountId: 10, inserted: 1, updated: 0 };
+    const sync = vi.mocked(apiService.syncBankConnectionStatements)
+      .mockResolvedValueOnce({ status: 'Success', succeeded: 1, total: 1, accounts: [item] })
+      .mockResolvedValueOnce({ status: 'Success', succeeded: 1, total: 1, accounts: [{ ...item, error: 'Ошибка' }] })
+      .mockResolvedValueOnce({ status: 'Success', succeeded: 2, total: 2, accounts: [item, item] });
+    render(<CompanyBankConnectionsSection companyId={5} readOnly={false} />);
+    const user = userEvent.setup();
+    const button = await screen.findByRole('button', { name: 'Загрузить выписки по всем счетам' });
+    await user.click(button);
+    expect(await screen.findByText('Успешно')).toBeTruthy();
+    for (let i = 0; i < 2; i++) {
+      await user.click(button);
+      await waitFor(() => expect(button).toHaveProperty('disabled', false));
+      expect(screen.queryByTestId('bank-statement-run')).toBeNull();
+    }
+    expect(sync.mock.calls[2][1].requestId).toBe(sync.mock.calls[1][1].requestId);
+  });
+
   it('loads statements for the chosen period and reports partial result per account', async () => {
     vi.mocked(apiService.syncBankConnectionStatements).mockResolvedValue({
       status: 'Partial',
@@ -115,7 +150,9 @@ describe('CompanyBankConnectionsSection', () => {
     const success = { status: 'Success' as const, succeeded: 1, total: 1, accounts: [{ accountId: 10, inserted: 1, updated: 0, batchId: 91 }] };
     vi.mocked(apiService.syncBankConnectionStatements)
       .mockRejectedValueOnce(new Error('Failed to fetch'))
-      .mockResolvedValueOnce({ ...success, status: 'Partial', succeeded: 0 })
+      .mockResolvedValueOnce({ ...success, status: 'Partial', total: 2, accounts: [
+        ...success.accounts, { accountId: 11, inserted: 0, updated: 0, error: 'Ошибка' },
+      ] })
       .mockResolvedValue(success);
     render(<CompanyBankConnectionsSection companyId={5} readOnly={false} />);
     const user = userEvent.setup();

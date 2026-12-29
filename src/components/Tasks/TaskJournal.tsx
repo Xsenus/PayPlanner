@@ -2,12 +2,13 @@ import { TaskObserverPicker } from './TaskObserverPicker';
 import type { TaskObserverCandidate } from '../../services/api';
 import { calendarVisibleRange } from './calendarVisibleRange';
 import { TaskCalendarSelection } from './TaskCalendarSelection';
-import { normalizeCalendarSelection, resolveCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
+import { useTaskCalendarComments } from './useTaskCalendarComments';
+import { labelCalendarEmployees, normalizeCalendarSelection, resolveCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
 import { TaskBillingAnalysisPanel } from './TaskBillingAnalysisPanel';
 import { TaskBillingReconciliation } from './TaskBillingReconciliation';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
 import { subscribeOnPermissionsChange } from '../../services/permissionsService';
-import { taskStatusClass as statusClass } from '../../utils/taskStatusClass';
+import { taskStatusClass as statusClass, taskStatusOptions as STATUS_OPTIONS } from '../../utils/taskStatusClass';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { CALENDAR_TASK_VISIBILITY_SETTINGS_HREF } from '../../utils/calendarSettingsNavigation';
 import { TaskUploadStatusPanel } from './TaskUploadStatusPanel';
@@ -74,6 +75,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useClients } from '../../hooks/useClients';
 import { useClientCases } from '../../hooks/useClientCases';
 import { useDocumentDeliveryOwner, type DocumentReadOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
+import { captureAuthSessionIdentity } from '../../services/authService';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
@@ -114,6 +116,7 @@ import {
 import type { CaseCalendarEvent, CaseCalendarSummary, Client, ClientCase, LegalEntitySummary } from '../../types';
 import type { MenuSectionPermissions, TaskSectionPermissions } from '../../types/permissions';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { formatCurrencySmart } from '../../utils/formatters';
 import {
   parseInstant,
@@ -136,6 +139,7 @@ import {
 } from '../../utils/userNotifications';
 import {
   isTaskJournalActive,
+  isTaskOverdue,
   TASK_JOURNAL_EVENT,
   type TaskJournalAssignee,
   type TaskJournalCaseAutomationCandidate,
@@ -193,7 +197,9 @@ type TaskCalendarConflictPolicy = 'warn' | 'block';
 type TaskCalendarLoadWarningMode = 'strict' | 'standard' | 'relaxed';
 type IcsReminderPreset = 'default' | 'hour' | 'twoHours' | 'day';
 type TaskPlanningReportFormat = 'html' | 'word' | 'pdf';
+const TASK_COLUMN_MIN_WIDTH = 96;
 type TaskTableLayoutSettings = {
+  setColumnWidths: ReturnType<typeof usePersistedTableSettings<TaskTableColumnKey>>['setColumnWidths'];
   orderedVisibleColumns: TaskTableColumnKey[];
   getTableWidth: (extraWidth?: number, minimumWidth?: number) => number;
   getColumnWidth: (key: TaskTableColumnKey) => number;
@@ -205,9 +211,11 @@ type TaskJournalContextFilter = {
   objectName?: string | null;
   title?: string | null;
 };
+type TaskCommentDraft = { text: string; external: boolean; clientRequestId?: string };
 type ModalState = {
   mode: 'create' | 'edit' | 'view';
   task?: TaskJournalItem;
+  failedComment?: { taskId: number; userId: number | null; draft: TaskCommentDraft };
   recoveredApproval?: boolean;
   approvalSource?: TaskJournalItem;
   dueAt?: string;
@@ -235,6 +243,8 @@ type TaskJournalProps = {
   contextFilter?: TaskJournalContextFilter;
   underControlOnly?: boolean;
   routeTaskId?: number | null;
+  openRouteTaskChat?: boolean;
+  routeTaskChatMessageId?: number;
   onRouteTaskChange?: (taskId: number | null) => void;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -251,13 +261,13 @@ type TaskCreationWizardState = {
 
 type TaskForm = TaskJournalUpsertPayload & { dueAt: string; approvalDueAt: string | null };
 type TaskCreationMaterials = {
-  commentText: string;
-  commentExternalCalendarVisible: boolean;
+  commentDraft: TaskCommentDraft;
+  owner: DocumentDeliveryRead | null;
   files: File[];
 };
 
 const EXTERNAL_CALENDAR_COMMENT_HELP =
-  'Если календарь подключён, этот комментарий появится в описании события Google или Яндекс Календаря. Без отметки он останется только в CRM.';
+  'Без отметки комментарий останется только в CRM. С отметкой его смогут прочитать все, у кого есть доступ к описанию события в Google или Яндекс Календаре. Если места не хватит, комментарий не попадёт в событие. После отзыва разрешения описание обновится при следующей успешной синхронизации.';
 
 function isKeyword(value: string | null | undefined): value is string {
   return Boolean(value);
@@ -285,6 +295,8 @@ type TaskJournalFilterPreferences = {
   sortBy: TaskJournalSortKey;
   sortDir: 'asc' | 'desc';
 };
+type TaskJournalListPosition = { filterKey: string; page: number };
+type TaskJournalPreferences = TaskJournalFilterPreferences & { listPosition?: TaskJournalListPosition };
 type TaskJournalSavedView = {
   id: string;
   name: string;
@@ -365,18 +377,6 @@ function buildAutomationSummaryRequestKey(settings: TaskJournalSettingsDto, sear
     search.trim().toLowerCase(),
   ].join('|');
 }
-
-const STATUS_OPTIONS: Array<{ value: TaskJournalStatus; label: string }> = [
-  { value: 'new', label: 'Новая' },
-  { value: 'inProgress', label: 'В работе' },
-  { value: 'waiting', label: 'Ожидает' },
-  { value: 'onApproval', label: 'На согласовании' },
-  { value: 'approved', label: 'Согласовано' },
-  { value: 'revision', label: 'На доработке' },
-  { value: 'overdueApproval', label: 'Просрочено на согласовании' },
-  { value: 'done', label: 'Готово' },
-  { value: 'cancelled', label: 'Отменена' },
-];
 
 const PRIORITY_OPTIONS: Array<{ value: TaskJournalPriority; label: string }> = [
   { value: 'low', label: 'Низкий' },
@@ -648,7 +648,15 @@ function isTaskJournalSortKey(value: unknown): value is TaskJournalSortKey {
 }
 
 function isDateFilterValue(value: unknown): value is string {
-  return typeof value === 'string' && (value === '' || /^\d{4}-\d{2}-\d{2}$/.test(value));
+  if (value === '') return true;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function isJournalFilterId(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2_147_483_647;
 }
 
 function getNextDateFilterKey(value: string) {
@@ -663,12 +671,6 @@ function getNextDateFilterKey(value: string) {
 
 function parseDateFilterValue(value: string, boundary: 'start' | 'end', timeZoneId = activeTaskJournalTimeZoneId) {
   if (!isDateFilterValue(value) || !value) {
-    return null;
-  }
-
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
     return null;
   }
 
@@ -710,13 +712,13 @@ function normalizeTaskJournalFilterPreferences(
     dateTo: isDateFilterValue(parsed?.dateTo) ? parsed.dateTo : defaults.dateTo,
     statusFilter: isStatusFilter(parsed?.statusFilter) ? parsed.statusFilter : defaults.statusFilter,
     counterpartyFilter: typeof parsed?.counterpartyFilter === 'string'
-      && (parsed.counterpartyFilter === 'all' || /^(client|legal):\d+$/.test(parsed.counterpartyFilter))
+      && (parsed.counterpartyFilter === 'all' || isJournalFilterId(/^(?:client|legal):(\d+)$/.exec(parsed.counterpartyFilter)?.[1]))
       ? parsed.counterpartyFilter
       : defaults.counterpartyFilter,
-    caseFilter: typeof parsed?.caseFilter === 'string' && (parsed.caseFilter === 'all' || /^\d+$/.test(parsed.caseFilter))
+    caseFilter: parsed?.caseFilter === 'all' || isJournalFilterId(parsed?.caseFilter)
       ? parsed.caseFilter
       : defaults.caseFilter,
-    assigneeFilter: typeof parsed?.assigneeFilter === 'string' && parsed.assigneeFilter ? parsed.assigneeFilter : defaults.assigneeFilter,
+    assigneeFilter: parsed?.assigneeFilter === 'all' || isJournalFilterId(parsed?.assigneeFilter) ? parsed.assigneeFilter : defaults.assigneeFilter,
     calendarSelection: normalizeCalendarSelection(parsed?.calendarSelection),
     typeFilter: isTypeFilter(parsed?.typeFilter) ? parsed.typeFilter : defaults.typeFilter,
     priorityFilter: isPriorityFilter(parsed?.priorityFilter) ? parsed.priorityFilter : defaults.priorityFilter,
@@ -726,9 +728,9 @@ function normalizeTaskJournalFilterPreferences(
   };
 }
 
-function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJournalPreferenceMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalFilterPreferences {
+function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJournalPreferenceMode = 'journal', viewMode: ViewMode = 'list'): TaskJournalPreferences {
   const defaults = createDefaultFilterPreferences(userId, mode, viewMode);
-  if (typeof window === 'undefined') {
+  if (!userId || typeof window === 'undefined') {
     return defaults;
   }
 
@@ -738,13 +740,19 @@ function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJourn
       return defaults;
     }
 
-    const parsed = JSON.parse(raw) as Partial<TaskJournalFilterPreferences>;
+    const parsed = JSON.parse(raw) as Partial<TaskJournalPreferences>;
+    const position = parsed?.listPosition;
+    // The API uses an Int32 offset and accepts at most 200 rows per page.
+    const listPosition = position && typeof position.filterKey === 'string'
+      && Number.isSafeInteger(position.page) && position.page > 1 && (position.page - 1) * 200 <= 2_147_483_647
+      ? position : undefined;
     // A previously selected column is only a temporary table sort. Every fresh
     // journal visit starts with the nearest execution date; saved views retain
     // their own explicit sorting when the user selects one.
     return {
       ...normalizeTaskJournalFilterPreferences(parsed, defaults),
       ...(mode === 'unbilled' ? { viewMode: 'list' as const, metricFilter: 'none' as const } : {}),
+      listPosition,
       sortBy: defaults.sortBy,
       sortDir: defaults.sortDir,
     };
@@ -753,8 +761,8 @@ function readTaskJournalFilterPreferences(userId: number | null, mode: TaskJourn
   }
 }
 
-function writeTaskJournalFilterPreferences(userId: number | null, preferences: TaskJournalFilterPreferences, mode: TaskJournalPreferenceMode = 'journal') {
-  if (typeof window === 'undefined') {
+function writeTaskJournalFilterPreferences(userId: number | null, preferences: TaskJournalPreferences, mode: TaskJournalPreferenceMode = 'journal') {
+  if (!userId || typeof window === 'undefined') {
     return;
   }
 
@@ -1108,6 +1116,21 @@ function moveDueAtToDate(currentDueAt: string, targetDate: Date, timeZoneId: str
   return fromTimeZoneDateTimeInput(`${toLocalDateKey(targetDate)}T${time}`, timeZoneId);
 }
 
+function originalSchedule(task: TaskJournalItem) {
+  return {
+    expectedDueAt: task.dueAt,
+    expectedPlannedDurationMinutes: normalizeTaskDuration(task.plannedDurationMinutes),
+    expectedScheduleVersion: task.updatedAt ?? task.createdAt,
+  };
+}
+
+function scheduleConflictToken(error: unknown): string | null {
+  const conflict = error as { status?: number; details?: { code?: string; scheduleConfirmationToken?: unknown } } | null;
+  const token = conflict?.details?.scheduleConfirmationToken;
+  return conflict?.status === 409 && conflict.details?.code === 'scheduleConflict'
+    && typeof token === 'string' && token.trim() && token.length <= 1024 ? token : null;
+}
+
 function taskToPayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpsertPayload> = {}): TaskJournalUpsertPayload {
   return {
     isInternal: task.isInternal ?? (!task.clientId && !task.legalEntityId),
@@ -1122,7 +1145,6 @@ function taskToPayload(task: TaskJournalItem, overrides: Partial<TaskJournalUpse
     assigneeName: task.assigneeName,
     authorUserId: task.authorUserId ?? null,
     dueAt: task.dueAt,
-    expectedDueAt: task.dueAt,
     approvalDueAt: task.approvalDueAt ?? null,
     plannedDurationMinutes: normalizeTaskDuration(task.plannedDurationMinutes),
     type: task.type,
@@ -1283,6 +1305,10 @@ function buildInvoiceTaskUrl(taskId: number) {
   return new URL(`/tasks/${taskId}`, window.location.origin).toString();
 }
 
+function isAwaitingInvoice(task: TaskJournalItem) {
+  return task.status !== 'cancelled' && task.billingStatus === 'unbilled';
+}
+
 function buildPaidTasksInvoiceDescription(tasks: TaskJournalItem[]) {
   const taskLines = tasks.map((task, index) => {
     const createdAt = formatInvoiceTaskDate(task.createdAt);
@@ -1381,15 +1407,6 @@ function getTypeMeta(type: TaskJournalType) {
 
 function getStatusLabel(status: TaskJournalStatus) {
   return STATUS_OPTIONS.find((item) => item.value === status)?.label ?? status;
-}
-
-function isTaskOverdue(task: Pick<TaskJournalItem, 'status' | 'dueAt'>, nowDate = new Date()) {
-  if (!isTaskJournalActive(task.status)) {
-    return false;
-  }
-
-  const dueTime = parseInstant(task.dueAt).getTime();
-  return Number.isFinite(dueTime) && dueTime < nowDate.getTime();
 }
 
 function getPriorityLabel(priority: TaskJournalPriority) {
@@ -2455,9 +2472,10 @@ function getTaskAssigneeConflictKeys(task: TaskJournalItem) {
   return Array.from(keys);
 }
 
-function getTaskWorkloadAssignees(task: TaskJournalItem) {
+function getTaskWorkloadAssignees(task: TaskJournalItem, workloadUserIds: ReadonlySet<number> | null) {
   const assignees = new Map<string, { key: string; userId: number | null; name: string }>();
   const add = (userId: number | null | undefined, name: string) => {
+    if (workloadUserIds && (!userId || !workloadUserIds.has(userId))) return;
     if (!name && !userId) return;
     const key = userId ? `user:${userId}` : `name:${name.toLocaleLowerCase('ru')}`;
     if (assignees.has(key) && !name) return;
@@ -2539,7 +2557,7 @@ function buildTaskConflictTaskIds(tasks: TaskJournalItem[]) {
 
 async function findTaskScheduleConflict(task: TaskJournalItem, dueAt: string, calendarView: boolean, signal: AbortSignal) {
   const taskKeys = getTaskAssigneeConflictKeys(task);
-  const next = taskScheduleInterval(task, Date.parse(dueAt));
+  const next = taskScheduleInterval(task, parseInstant(dueAt).getTime());
   // The journal can be filtered by case, employee or period. Read the allowed
   // slots independently, including starts before midnight and the week boundary.
   const tasks = await loadTaskWeekSchedule({
@@ -2549,7 +2567,7 @@ async function findTaskScheduleConflict(task: TaskJournalItem, dueAt: string, ca
     calendarView,
     signal,
   });
-  // Each executor has a separately paged result. Pick the first actual
+  // Results can span several pages and groups. Pick the first actual
   // overlap, then the closest start if multiple tasks are already in progress.
   let nearest: { task: TaskJournalItem; overlap: number; distance: number } | null = null;
   for (const candidate of tasks) {
@@ -2836,6 +2854,8 @@ export function TaskJournal({
   contextFilter,
   underControlOnly = false,
   routeTaskId = null,
+  openRouteTaskChat = false,
+  routeTaskChatMessageId,
   onRouteTaskChange,
   onOpenClient,
   onOpenCase,
@@ -2905,7 +2925,7 @@ export function TaskJournal({
       objectName,
     };
   }, [contextFilter]);
-  const initialPreferencesRef = useRef<TaskJournalFilterPreferences | null>(null);
+  const initialPreferencesRef = useRef<TaskJournalPreferences | null>(null);
   if (initialPreferencesRef.current === null) {
     initialPreferencesRef.current = readTaskJournalFilterPreferences(currentUserId, preferenceMode, initialView);
   }
@@ -2913,6 +2933,7 @@ export function TaskJournal({
   const initialPreferences = overdueFilterSignal > 0 && mode === 'journal'
     ? {
         ...initialPreferencesRef.current,
+        listPosition: undefined,
         viewMode: 'list' as const,
         quickFilter: 'assignedToMe' as const,
         metricFilter: 'none' as const,
@@ -2930,6 +2951,7 @@ export function TaskJournal({
         sortDir: 'asc' as const,
       }
     : initialPreferencesRef.current;
+  const [taskPageState, setTaskPageState] = useState(initialPreferences.listPosition);
   const [tasks, setTasks] = useState<TaskJournalItem[]>([]);
   const [offlineSnapshotSource, setOfflineSnapshotSource] = useState<{ userId: number; items: TaskJournalItem[] } | null>(null);
   const offlineSnapshotSourceRef = useRef(offlineSnapshotSource);
@@ -3062,6 +3084,12 @@ export function TaskJournal({
   const [savedViews, setSavedViews] = useState<TaskJournalSavedView[]>(() => readTaskJournalSavedViews(currentUserId, preferenceMode, initialPreferences.viewMode));
   const [selectedSavedViewId, setSelectedSavedViewId] = useState('');
   const [modal, setModal] = useState<ModalState>(null);
+  useLayoutEffect(() => {
+    // The newly mounted card owns the draft now. A later remount must not restore it again.
+    const failedComment = modal?.failedComment;
+    if (failedComment) setModal(current => current && current.failedComment === failedComment
+      ? { ...current, failedComment: undefined } : current);
+  }, [modal?.failedComment]);
   const [creationWizard, setCreationWizard] = useState<TaskCreationWizardState>(null);
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateSaving, setQuickCreateSaving] = useState(false);
@@ -3121,12 +3149,6 @@ export function TaskJournal({
     fixedSelection?: boolean;
     review?: { billingScope: string; resume: () => void };
   } | null>(null);
-  const [bulkAssigneeUserId, setBulkAssigneeUserId] = useState('');
-  const [bulkPriority, setBulkPriority] = useState<TaskJournalPriority | ''>('');
-  const [bulkStatus, setBulkStatus] = useState<TaskJournalStatus | ''>('');
-  const [bulkDueAt, setBulkDueAt] = useState('');
-  const [bulkSaving, setBulkSaving] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [templatesPanelOpen, setTemplatesPanelOpen] = useState(false);
   const [filtersPanelCollapsed, setFiltersPanelCollapsed] = useState(() => readTaskFiltersPanelCollapsed(currentUserId));
   const [tableHeaderPinned, setTableHeaderPinned] = useState(() => readTaskTableHeaderPinned(currentUserId));
@@ -3224,7 +3246,9 @@ export function TaskJournal({
   }, [currentUserId, isRouteTaskPage, onRouteTaskChange, toast, viewMode]);
   const processedDeadlineChangeRequestIdsRef = useRef<Set<number>>(new Set());
   const previousCalendarTimeZoneRef = useRef(currentTimeZoneId);
-  const skipNextFilterSaveRef = useRef(false);
+  const filterOwnerReady = Boolean(currentUserId)
+    && filterOwnerKey === getTaskJournalFilterStorageKey(currentUserId, preferenceMode)
+    && calendarSelectionState.owner === calendarSelectionOwnerKey;
   const previousInitialViewRef = useRef(initialView);
   const icsReminderMinutes = useMemo(
     () => ICS_REMINDER_PRESET_OPTIONS.find((option) => option.value === icsReminderPreset)?.minutes ?? ICS_REMINDER_PRESET_OPTIONS[0].minutes,
@@ -3246,6 +3270,7 @@ export function TaskJournal({
     }
 
     setViewMode('list');
+    setTaskPageState(undefined);
     setQuickFilter('assignedToMe');
     setMetricFilter('none');
     setSearch('');
@@ -3270,6 +3295,7 @@ export function TaskJournal({
     }
 
     const nextPreferences = readTaskJournalFilterPreferences(currentUserId, preferenceMode, initialView);
+    setSelectedTaskIds(new Set());
     if (!isRouteTaskPage) {
       taskListRequestRef.current?.abort();
       taskListLoadedRef.current = false;
@@ -3279,8 +3305,8 @@ export function TaskJournal({
       setOfflineCalendarSnapshot(null);
       setLoading(true);
     }
-    skipNextFilterSaveRef.current = true;
     setFilterOwnerKey(nextOwnerKey);
+    setTaskPageState(nextPreferences.listPosition);
     setViewMode(nextPreferences.viewMode);
     setCalendarColorMode(nextPreferences.calendarColorMode);
     setCalendarConflictPolicy(nextPreferences.calendarConflictPolicy);
@@ -3314,36 +3340,6 @@ export function TaskJournal({
     setSavedViews(readTaskJournalSavedViews(currentUserId, preferenceMode, initialView));
     setSelectedSavedViewId('');
   }, [currentUserId, initialView, preferenceMode, savedViewOwnerKey]);
-
-  useEffect(() => {
-    if (skipNextFilterSaveRef.current) {
-      skipNextFilterSaveRef.current = false;
-      return;
-    }
-
-    writeTaskJournalFilterPreferences(currentUserId, {
-      viewMode: requestedViewMode,
-      calendarColorMode,
-      calendarConflictPolicy,
-      calendarLoadWarningMode,
-      icsReminderPreset,
-      quickFilter,
-      metricFilter,
-      search,
-      dateFrom: dateFromFilter,
-      dateTo: dateToFilter,
-      statusFilter,
-      counterpartyFilter,
-      caseFilter,
-      assigneeFilter,
-      calendarSelection,
-      typeFilter,
-      priorityFilter,
-      periodMode,
-      sortBy,
-      sortDir,
-    }, preferenceMode);
-  }, [assigneeFilter, calendarSelection, calendarColorMode, calendarConflictPolicy, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, requestedViewMode, search, sortBy, sortDir, statusFilter, typeFilter]);
 
   const captureSavedViewFilters = (): TaskJournalFilterPreferences => ({
     viewMode,
@@ -3446,10 +3442,11 @@ export function TaskJournal({
   };
 
   const openTaskEditor = useCallback(
-    (task: TaskJournalItem, options?: { syncRoute?: boolean }) => {
+    (task: TaskJournalItem, options?: { syncRoute?: boolean; failedComment?: TaskCommentDraft }) => {
       setModal({
         mode: 'view',
         task,
+        failedComment: options?.failedComment ? { taskId: task.id, userId: currentUserId, draft: options.failedComment } : undefined,
       });
       setHighlightedTaskId(task.id);
 
@@ -3458,7 +3455,7 @@ export function TaskJournal({
         onRouteTaskChange?.(task.id);
       }
     },
-    [onRouteTaskChange],
+    [onRouteTaskChange, currentUserId],
   );
 
   useEffect(() => {
@@ -3499,22 +3496,24 @@ export function TaskJournal({
     const requestId = routeTaskRequestRef.current + 1;
     routeTaskRequestRef.current = requestId;
     pendingRouteTaskReadRef.current = { taskId: routeTaskId, userId: currentUserId, requestId };
+    const isCurrentRead = () => {
+      const owner = decisionOwnerRef.current;
+      return owner.mounted && owner.taskId === routeTaskId && owner.userId === currentUserId
+        && routeTaskRequestRef.current === requestId;
+    };
 
     void (async () => {
       try {
         const task = await apiService.getTaskJournalItem(routeTaskId);
-        if (routeTaskRequestRef.current !== requestId) {
-          return;
-        }
+        if (!isCurrentRead()) return;
+        if (task.id !== routeTaskId) throw new Error('Не совпадает номер задачи.');
 
         if (isTaskJournalActive(task.status)) {
           setTasks((previous) => (previous.some((item) => item.id === task.id) ? previous : [task, ...previous]));
         }
         showTask(task);
       } catch {
-        if (routeTaskRequestRef.current !== requestId) {
-          return;
-        }
+        if (!isCurrentRead()) return;
 
         toast.error('Задача из уведомления не найдена или уже удалена.', 'Журнал задач');
         onRouteTaskChange?.(null);
@@ -3531,7 +3530,7 @@ export function TaskJournal({
     settingsKey: TASK_JOURNAL_TABLE_SETTINGS_KEY,
     columns: TASK_JOURNAL_TABLE_COLUMNS,
     defaultPageSize: 25,
-    minColumnWidth: 96,
+    minColumnWidth: TASK_COLUMN_MIN_WIDTH,
     enabled: currentUserId !== null && !isRouteTaskPage,
     persistLocally: !isRouteTaskPage,
   });
@@ -3748,20 +3747,55 @@ export function TaskJournal({
     typeFilter,
     underControlOnly,
   ]);
-  const listFilterKey = useMemo(() => JSON.stringify(listFilterParams), [listFilterParams]);
-  const [taskPageState, setTaskPageState] = useState({ filterKey: listFilterKey, page: 1 });
-  const taskPage = taskPageState.filterKey === listFilterKey ? taskPageState.page : 1;
+  // Match the effective server query, including sort and page size. Only the "today"
+  // metric depends on the extra summary bounds. The typed search precedes its debounce.
+  const listFilterKey = useMemo(() => JSON.stringify([filterOwnerKey, {
+    ...listFilterParams,
+    search: search.trim() || undefined,
+    todayFrom: listFilterParams.metric === 'today' ? listFilterParams.todayFrom : undefined,
+    todayTo: listFilterParams.metric === 'today' ? listFilterParams.todayTo : undefined,
+  }]), [filterOwnerKey, listFilterParams, search]);
+  const taskPage = taskPageState?.filterKey === listFilterKey ? taskPageState.page : 1;
 
   useEffect(() => {
-    if (taskPageState.filterKey !== listFilterKey) {
-      if (viewMode === 'list') {
-        setSelectedTaskIds(new Set());
-        setTasks([]);
-        setLoading(true);
-      }
-      setTaskPageState({ filterKey: listFilterKey, page: 1 });
+    if (!filterOwnerReady || isRouteTaskPage || debouncedSearch !== search || taskPageState?.filterKey === listFilterKey) return;
+    if (taskPageState && viewMode === 'list') {
+      setSelectedTaskIds(new Set());
+      setTasks([]);
+      setLoading(true);
     }
-  }, [listFilterKey, taskPageState.filterKey, viewMode]);
+    setTaskPageState({ filterKey: listFilterKey, page: 1 });
+  }, [filterOwnerReady, isRouteTaskPage, debouncedSearch, search, listFilterKey, taskPageState, viewMode]);
+
+  useEffect(() => {
+    // Keep the filters and their page together. A routed card has no active table layout.
+    if (!filterOwnerReady || isRouteTaskPage) return;
+    writeTaskJournalFilterPreferences(currentUserId, {
+      listPosition: taskPage > 1 && requestedViewMode === 'list' && !embedded && !contextFilter
+        ? { filterKey: listFilterKey, page: taskPage } : undefined,
+      viewMode: requestedViewMode,
+      calendarColorMode,
+      calendarConflictPolicy,
+      calendarLoadWarningMode,
+      icsReminderPreset,
+      quickFilter,
+      metricFilter,
+      search,
+      dateFrom: dateFromFilter,
+      dateTo: dateToFilter,
+      statusFilter,
+      counterpartyFilter,
+      caseFilter,
+      assigneeFilter,
+      calendarSelection,
+      typeFilter,
+      priorityFilter,
+      periodMode,
+      sortBy,
+      sortDir,
+    }, preferenceMode);
+  }, [filterOwnerReady, isRouteTaskPage, taskPage, listFilterKey, embedded, contextFilter,
+    assigneeFilter, calendarSelection, calendarColorMode, calendarConflictPolicy, calendarLoadWarningMode, caseFilter, counterpartyFilter, currentUserId, dateFromFilter, dateToFilter, icsReminderPreset, metricFilter, preferenceMode, periodMode, priorityFilter, quickFilter, requestedViewMode, search, sortBy, sortDir, statusFilter, typeFilter]);
 
   const loadTaskAssignees = useCallback((signal: AbortSignal) => apiService.getTaskJournalAssignees(
     { calendarView: shouldUseCalendarVisibility }, { signal }), [shouldUseCalendarVisibility]);
@@ -3835,7 +3869,7 @@ export function TaskJournal({
   const refreshTasks = useCallback(async () => {
     taskListRequestRef.current?.abort();
     if (isRouteTaskPage) return;
-    if (filterOwnerKey !== getTaskJournalFilterStorageKey(currentUserId, preferenceMode) || debouncedSearch !== search) return;
+    if (!filterOwnerReady || debouncedSearch !== search) return;
     const controller = new AbortController();
     taskListRequestRef.current = controller;
     offlineSnapshotSourceRef.current = null;
@@ -3972,11 +4006,10 @@ export function TaskJournal({
     contextFilter,
     currentUserId,
     debouncedSearch,
-    filterOwnerKey,
+    filterOwnerReady,
     isRouteTaskPage,
     listFilterParams,
     listFilterKey,
-    preferenceMode,
     search,
     shouldUseCalendarVisibility,
     sortBy,
@@ -4176,6 +4209,10 @@ export function TaskJournal({
             return;
           }
           void revokeOfflineCalendarSnapshot(currentUserId).catch(() => undefined);
+          // The original route read may still resolve after this more recent denial.
+          routeTaskRequestRef.current += 1;
+          pendingRouteTaskReadRef.current = null;
+          lastOpenedRouteTaskIdRef.current = routeTaskId;
           setModal((current) => current?.task?.id === routeTaskId ? null : current);
           setTasks((current) => current.filter((task) => task.id !== routeTaskId));
           setHighlightedTaskId(null);
@@ -4522,6 +4559,7 @@ export function TaskJournal({
   }, [assignees]);
 
   const assigneeOptions = useMemo(() => Array.from(assigneeById.values()), [assigneeById]);
+  const assigneeFilterOptions = useMemo(() => labelCalendarEmployees(assigneeOptions, person => person.id), [assigneeOptions]);
 
   const filterCounterpartyOptions = useMemo(() => clients
     .filter((client) => client?.id && client?.name)
@@ -4623,6 +4661,20 @@ export function TaskJournal({
   const selectedCalendarUserSet = useMemo(() => selectedCalendarUserIds === null ? null : new Set(selectedCalendarUserIds), [selectedCalendarUserIds]);
   const calendarSelectionEmpty = selectedCalendarUserIds !== null && selectedCalendarUserIds.length === 0;
 
+  // A shared task stays on the calendar. Only its per-person totals are restricted.
+  const workloadUserIds = useMemo(() => {
+    // Offline snapshots have no directory to resolve roles or departments.
+    const selected = isAdminUser && offlineCalendarSnapshot && !calendarSelection.all
+      ? new Set(calendarSelection.userIds) : selectedCalendarUserSet;
+    const visible = visibleTaskCalendarUserIds;
+    if (assigneeFilter !== 'all') {
+      const id = Number(assigneeFilter);
+      return new Set((!selected || selected.has(id)) && (!visible || visible.has(id)) ? [id] : []);
+    }
+    if (!selected || !visible) return selected ?? visible;
+    return new Set([...selected].filter(id => visible.has(id)));
+  }, [assigneeFilter, calendarSelection, isAdminUser, offlineCalendarSnapshot, selectedCalendarUserSet, visibleTaskCalendarUserIds]);
+
   const selectedAssigneeTimeZoneId = useMemo(() => {
     const selectedUserId = assigneeFilter !== 'all' && /^\d+$/.test(assigneeFilter)
       ? Number(assigneeFilter)
@@ -4721,9 +4773,12 @@ export function TaskJournal({
     caseCalendarScope, permissions.tasks, taskSettingsReady, taskSettings.restrictExecutorDeadlineChanges,
     taskSettings.canDirectlyMoveSelfAssignedDeadline, taskSettings.canDirectlyMoveOtherAuthorDeadline,
     taskSettings.allowExecutorDeadlineChangeRequests, calendarConflictPolicy, shouldUseCalendarVisibility,
-    Boolean(offlineCalendarSnapshot), listFilterKey,
+    Boolean(offlineCalendarSnapshot), listFilterKey, routeTaskId,
   ]));
   const calendarMovingTaskId = movingTaskKey === null ? null : Number(movingTaskKey);
+  const { capture: captureCardSave } = useDocumentDeliveryOwner(JSON.stringify([
+    calendarMoveScope, modal?.mode, modal?.task?.id, modal?.task?.updatedAt, isAdminUser,
+  ]));
   useLayoutEffect(() => () => { calendarMoveRead.current?.abort(); }, [calendarMoveScope, tasks]);
   const { capture: captureTaskCalendarExport } = useDocumentDeliveryOwner(JSON.stringify([
     caseReferenceScope, permissions.tasks, permissions.calendar, canExportTasks,
@@ -5339,7 +5394,7 @@ export function TaskJournal({
 
     const selectableById = new Map(editableTasks.map((task) => [task.id, task]));
     filteredTasks
-      .filter((task) => task.billingStatus === 'unbilled')
+      .filter(isAwaitingInvoice)
       .forEach((task) => selectableById.set(task.id, task));
     return Array.from(selectableById.values());
   }, [editableTasks, filteredTasks, onCreateInvoiceDraft, selectedBillingCategory]);
@@ -5372,14 +5427,14 @@ export function TaskJournal({
   );
   const requestListCancellationReason = useTaskCancellationPrompt(JSON.stringify([
     currentUserId, user?.role?.id, mode, viewMode, routeTaskId, contextFilter?.clientId, contextFilter?.legalEntityId,
-    permissions.tasks, taskSettings.restrictExecutorEditing, bulkStatus, selectedTasksForBulk.map(task => task.id),
+    permissions.tasks, taskSettings.restrictExecutorEditing, selectedTasksForBulk.map(task => task.id),
   ]));
   const selectedTasks = useMemo(
     () => selectableTasks.filter((task) => selectedTaskIds.has(task.id)),
     [selectableTasks, selectedTaskIds],
   );
   const selectedTasksForInvoice = useMemo(
-    () => selectedTasks.filter((task) => task.billingStatus === 'unbilled'),
+    () => selectedTasks.filter(isAwaitingInvoice),
     [selectedTasks],
   );
   const hasInvoiceOnlySelection = selectedTasksForInvoice.some((task) => !editableTaskIds.has(task.id));
@@ -5400,6 +5455,15 @@ export function TaskJournal({
   const unbilledEntry = initialBillingFilter === 'unbilled';
   const listBillingScope = `${currentUserId}:${listFilterKey}:${taskPage}:${viewMode}:${isRouteTaskPage}`;
   const bulkBillingScope = JSON.stringify([listBillingScope, reconciliationScope]);
+  // The panel owns the draft for one selection session. Confirmations and
+  // responses additionally belong to the exact rows selected at dispatch.
+  const bulkDraftScope = JSON.stringify([listBillingScope, modalBillingReadScope, mode, search,
+    taskSettings.restrictExecutorEditing, canDeleteTasks, routeTaskId, captureAuthSessionIdentity()]);
+  const bulkWrite = useDocumentDeliveryOwner(JSON.stringify([
+    bulkDraftScope, selectedTasksForBulk.map(task => task.id), hasInvoiceOnlySelection,
+  ]));
+  const bulkSaving = bulkWrite.kind === 'update';
+  const bulkDeleting = bulkWrite.kind === 'delete';
   const isCurrentReconciliation = (value: typeof billingReconciliation) =>
     value?.scope === reconciliationScope && (!value.review || value.review.billingScope === bulkBillingScope);
   const activeReconciliation = canReadReconciliation && isCurrentReconciliation(billingReconciliation) ? billingReconciliation : null;
@@ -5439,7 +5503,7 @@ export function TaskJournal({
   const reconciliationAnchor = selectedTasksForInvoice[0];
   const canReconcile = canReadReconciliation && Boolean(reconciliationAnchor
     && Boolean(reconciliationAnchor.clientId) !== Boolean(reconciliationAnchor.legalEntityId)
-    && selectedTasks.every(task => task.billingStatus === 'unbilled'
+    && selectedTasks.every(task => isAwaitingInvoice(task)
       && (task.clientId ?? null) === (reconciliationAnchor.clientId ?? null)
       && (task.legalEntityId ?? null) === (reconciliationAnchor.legalEntityId ?? null)));
   const modalBillingReadScopeRef = useRef(modalBillingReadScope);
@@ -5510,7 +5574,7 @@ export function TaskJournal({
     }
 
     const activeTasks = tasks.filter((task) => task.status !== 'done' && task.status !== 'cancelled');
-    const unbilledTasks = tasks.filter((task) => task.status !== 'cancelled' && task.billingStatus === 'unbilled');
+    const unbilledTasks = tasks.filter(isAwaitingInvoice);
     const invoiceOwners = new Set(unbilledTasks.map((task) => (
       task.clientId ? `client:${task.clientId}` : task.legalEntityId ? `legal:${task.legalEntityId}` : `task:${task.id}`
     )));
@@ -5714,7 +5778,7 @@ export function TaskJournal({
       return false;
     }
 
-    if (selection.length === 0 || selection.some((task) => task.billingStatus !== 'unbilled')) {
+    if (selection.length === 0 || !selection.every(isAwaitingInvoice)) {
       toast.error('Выберите только платные задачи с меткой «Не выставлен счёт».', 'Платные задачи');
       return false;
     }
@@ -5781,14 +5845,7 @@ export function TaskJournal({
     return true;
   };
 
-  const resetBulkFields = () => {
-    setBulkAssigneeUserId('');
-    setBulkPriority('');
-    setBulkStatus('');
-    setBulkDueAt('');
-  };
-
-  const handleBulkUpdate = async () => {
+  const handleBulkUpdate = async (draft: TaskBulkDraft) => {
     if (bulkBilling.busy || bulkSaving || bulkDeleting) return;
     const ids = selectedTasksForBulk.map((task) => task.id);
     if (ids.length === 0) {
@@ -5806,18 +5863,12 @@ export function TaskJournal({
       expectedDueAtById?: Record<string, string>;
     } = { ids };
 
-    if (bulkAssigneeUserId) {
-      payload.assigneeUserId = Number(bulkAssigneeUserId);
-    }
-    if (bulkPriority) {
-      payload.priority = bulkPriority;
-    }
-    if (bulkStatus) {
-      payload.status = bulkStatus;
-    }
-    if (bulkDueAt) {
-      payload.dueAt = fromLocalInputValue(bulkDueAt);
-      payload.expectedDueAtById = Object.fromEntries(tasks.filter((task) => selectedTaskIds.has(task.id)).map((task) => [task.id, task.dueAt]));
+    if (draft.assigneeUserId) payload.assigneeUserId = Number(draft.assigneeUserId);
+    if (draft.priority) payload.priority = draft.priority;
+    if (draft.status) payload.status = draft.status;
+    if (draft.dueAt) {
+      payload.dueAt = fromLocalInputValue(draft.dueAt);
+      payload.expectedDueAtById = Object.fromEntries(selectedTasksForBulk.map(task => [task.id, task.dueAt]));
     }
 
     if (!payload.assigneeUserId && !payload.priority && !payload.status && !payload.dueAt) {
@@ -5825,25 +5876,27 @@ export function TaskJournal({
       return;
     }
 
-    setBulkSaving(true);
+    const operation = bulkWrite.begin('update');
+    if (!operation) return;
     try {
       if (payload.status === 'cancelled') {
         const reason = await requestListCancellationReason('Выбранные задачи останутся в журнале. Причина сохранится в истории каждой задачи.');
-        if (!reason) return;
+        if (!reason || !operation.isCurrent()) return;
         payload.cancellationReason = reason;
       }
       const result = await apiService.bulkUpdateTaskJournalItems(payload);
+      if (!operation.isCurrent()) return;
       const skippedText = result.skipped > 0 ? ` Пропущено: ${result.skipped}.` : '';
       const deadlineText = result.deadlineSkipped ? ` Срок не изменён у задач: ${result.deadlineSkipped}. Откройте карточку, чтобы проверить срок или запросить перенос.` : '';
       toast.success(`Обновлено задач: ${result.updated}.${skippedText}${deadlineText}`, 'Журнал задач');
       clearBulkSelection();
-      resetBulkFields();
-      await refreshTasks();
       emitTaskChange();
+      await refreshTasks();
     } catch (error) {
+      if (!operation.isCurrent()) return;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось выполнить массовое изменение задач.'), 'Журнал задач');
     } finally {
-      setBulkSaving(false);
+      operation.finish();
     }
   };
 
@@ -5860,28 +5913,29 @@ export function TaskJournal({
       return;
     }
 
-    const accepted = await confirm({
-      title: 'Удалить выбранные задачи?',
-      description: `Будет удалено задач: ${ids.length}. Действие нельзя отменить.`,
-      confirmLabel: 'Удалить',
-      cancelLabel: 'Отмена',
-      variant: 'danger',
-    });
-    if (!accepted) return;
-
-    setBulkDeleting(true);
+    const operation = bulkWrite.begin('delete');
+    if (!operation) return;
     try {
+      const accepted = await confirm({
+        title: 'Удалить выбранные задачи?',
+        description: `Будет удалено задач: ${ids.length}. Действие нельзя отменить.`,
+        confirmLabel: 'Удалить',
+        cancelLabel: 'Отмена',
+        variant: 'danger',
+      });
+      if (!accepted || !operation.isCurrent()) return;
       const result = await apiService.bulkDeleteTaskJournalItems(ids);
+      if (!operation.isCurrent()) return;
       const skippedText = result.skipped > 0 ? ` Пропущено: ${result.skipped}.` : '';
       toast.success(`Удалено задач: ${result.updated}.${skippedText}`, 'Журнал задач');
       clearBulkSelection();
-      resetBulkFields();
-      await refreshTasks();
       emitTaskChange();
+      await refreshTasks();
     } catch (error) {
+      if (!operation.isCurrent()) return;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось удалить выбранные задачи.'), 'Журнал задач');
     } finally {
-      setBulkDeleting(false);
+      operation.finish();
     }
   };
 
@@ -5954,7 +6008,6 @@ export function TaskJournal({
         ? Number(form.contractorPaymentResultDelayDays)
         : null,
       tags: unique(form.tags),
-      reminders: form.reminders.length ? form.reminders : ['atDue'],
       channels: form.channels.length ? form.channels : ['inApp'],
       participants: normalizedParticipants,
       recurrenceEnabled: Boolean(form.recurrenceEnabled),
@@ -5983,7 +6036,12 @@ export function TaskJournal({
         if (skipped > 0) toast.info(`Пропущено наблюдателей — ${skipped}. Проверьте права на задачу и состав отдела.`, 'Журнал задач');
       };
       if (taskId) {
-        const updated = await apiService.updateTaskJournalItem(taskId, normalized);
+        const owner = captureCardSave();
+        const revision = permissionSnapshotRef.current.revision;
+        if (!owner || revision !== permissionSnapshotRef.current.applied) return false;
+        const isCurrent = () => owner.isCurrent() && revision === permissionSnapshotRef.current.revision;
+        const updated = await persistSchedule(taskId, normalized, isCurrent, 'edit');
+        if (!updated || !isCurrent()) return false;
         reportSkippedObservers(updated);
         toast.success('Задача обновлена.', 'Журнал задач');
         if (routeTaskId === taskId) {
@@ -5993,17 +6051,21 @@ export function TaskJournal({
           closeTaskModal();
         }
       } else {
+        if (creationMaterials && !creationMaterials.owner?.isCurrent()) return false;
+        const firstComment = creationMaterials?.commentDraft.text.trim()
+          ? { ...creationMaterials.commentDraft, clientRequestId: createClientRequestId() } : undefined;
         const created = await apiService.createTaskJournalItem(normalized);
+        if (creationMaterials && !creationMaterials.owner?.isCurrent()) return true;
         reportSkippedObservers(created);
         const materialOperations: Promise<unknown>[] = [];
         const materialLabels: string[] = [];
         const waitingMaterials: string[] = [];
-        const initialComment = creationMaterials?.commentText.trim();
-        if (initialComment) {
+        if (firstComment) {
           materialOperations.push(apiService.createTaskJournalComment(
             created.id,
-            initialComment,
-            creationMaterials?.commentExternalCalendarVisible ?? false,
+            firstComment.text.trim(),
+            firstComment.external,
+            firstComment.clientRequestId,
           ));
           materialLabels.push('комментарий');
         }
@@ -6015,6 +6077,7 @@ export function TaskJournal({
         }
 
         const materialResults = await Promise.allSettled(materialOperations);
+        if (creationMaterials && !creationMaterials.owner?.isCurrent()) return true;
         const failedMaterials = materialResults.flatMap((result, index) => result.status === 'rejected' ? [materialLabels[index] ?? 'материал'] : []);
         if (failedMaterials.length > 0) {
           const failedNames = failedMaterials.slice(0, 2).join(', ');
@@ -6023,7 +6086,9 @@ export function TaskJournal({
             `Задача создана, но не удалось добавить: ${failedNames}${more}. Карточка открыта — повторите добавление здесь.${waitingMaterials.length ? ` Ещё ${waitingMaterials.length} файл(ов) ожидают прикрепления; их повторно отправлять пока не нужно.` : ''}`,
             'Журнал задач',
           );
-          openTaskEditor(created);
+          openTaskEditor(created, {
+            failedComment: firstComment && materialResults[0]?.status === 'rejected' ? firstComment : undefined,
+          });
           retainedCreatedCard = true;
         } else if (waitingMaterials.length > 0) {
           toast.info(`Задача создана. Файлы ещё ожидают прикрепления: ${waitingMaterials.slice(0, 2).join(', ')}${waitingMaterials.length > 2 ? ` и ещё ${waitingMaterials.length - 2}` : ''}. Их состояние показано в открытой карточке; повторно отправлять эти файлы пока не нужно.`, 'Журнал задач');
@@ -6569,6 +6634,56 @@ export function TaskJournal({
     }
   };
 
+  async function persistSchedule(
+    taskId: number, payload: TaskJournalUpsertPayload, isCurrent: () => boolean,
+    action: 'move' | 'resize' | 'edit', preview?: { signal: AbortSignal; visibleTitle?: string },
+  ): Promise<TaskJournalItem | null> {
+    let token: string;
+    if (preview) {
+      const result = await apiService.previewTaskSchedule(taskId, payload, { signal: preview.signal });
+      if (!isCurrent()) return null;
+      token = result.scheduleConfirmationToken ?? '';
+      if (typeof token !== 'string' || !token.trim() || token.length > 1024) {
+        toast.error('Занятость изменилась. Обновите расписание и повторите действие.', 'Календарь задач');
+        return null;
+      }
+    } else {
+      // The server also sees busy slots outside the user's calendar and journal filters.
+      try {
+        return await apiService.updateTaskJournalItem(taskId, payload);
+      } catch (error) {
+        if (!isCurrent()) return null;
+        const required = scheduleConflictToken(error);
+        if (!required) throw error;
+        if (calendarConflictPolicy === 'block') {
+          toast.error('Изменение заблокировано. В это время исполнитель занят.', 'Календарь задач');
+          return null;
+        }
+        token = required;
+      }
+    }
+
+    const accepted = await confirm({
+      title: action === 'move' ? 'Перенести задачу на занятое время?'
+        : action === 'resize' ? 'Увеличить длительность задачи?' : 'Сохранить задачу с пересечением?',
+      description: preview?.visibleTitle
+        ? `У исполнителя в это время есть пересечение с задачей «${preview.visibleTitle}».`
+        : 'В это время исполнитель занят. Если продолжить, задачи будут пересекаться.',
+      confirmLabel: action === 'move' ? 'Перенести' : action === 'resize' ? 'Увеличить длительность' : 'Сохранить',
+      cancelLabel: 'Отмена',
+    });
+    if (!accepted || !isCurrent()) return null;
+    // Never carry consent into another save or ask again for a changed schedule.
+    try {
+      return await apiService.updateTaskJournalItem(taskId, { ...payload, scheduleConfirmationToken: token });
+    } catch (error) {
+      if (!isCurrent()) return null;
+      if (!scheduleConflictToken(error)) throw error;
+      toast.error('Занятость изменилась. Обновите расписание и повторите действие.', 'Календарь задач');
+      return null;
+    }
+  }
+
   const moveScheduledTask = async (task: TaskJournalItem, dueAt: string, selectedDay: Date, timeline: boolean) => {
     if (!taskSettingsReady || offlineCalendarSnapshot || calendarResizingTaskId !== null) return;
     const heading = timeline ? 'Календарь нагрузки' : 'Календарь задач';
@@ -6584,31 +6699,36 @@ export function TaskJournal({
       return;
     }
 
-    const payload = taskToPayload(task, { dueAt });
+    const payload = taskToPayload(task, { ...originalSchedule(task), dueAt });
     const move = beginCalendarMove(String(task.id));
     if (!move) return;
     const controller = new AbortController();
     calendarMoveRead.current = controller;
+    let checking = true;
     try {
       const conflict = await findTaskScheduleConflict(task, dueAt, shouldUseCalendarVisibility, controller.signal);
-      if (!move.isCurrent() || controller.signal.aborted) return;
-      calendarMoveRead.current = null;
+      checking = false;
+      if (!move.isCurrent() || controller.signal.aborted || permissionSnapshotRef.current.revision !== permissionRevision) return;
 
       // The availability query ignores journal filters. Do not echo hidden titles.
-      const namedConflict = conflict && calendarTasks.some((item) => item.id === conflict.id);
+      const visibleTitle = conflict ? calendarTasks.find(item => item.id === conflict.id)?.title : undefined;
       if (conflict && calendarConflictPolicy === 'block') {
-        toast.error(namedConflict
-          ? `Перенос заблокирован: задача пересекается с "${conflict.title}".`
+        toast.error(visibleTitle
+          ? `Перенос заблокирован: задача пересекается с "${visibleTitle}".`
           : 'Перенос заблокирован: в это время исполнитель занят.', heading);
         return;
       }
 
-      await apiService.updateTaskJournalItem(task.id, payload);
-      if (!move.isCurrent() || permissionSnapshotRef.current.revision !== permissionRevision) return;
+      const isCurrent = () => move.isCurrent() && !controller.signal.aborted
+        && permissionSnapshotRef.current.revision === permissionRevision;
+      const updated = await persistSchedule(task.id, payload, isCurrent, 'move',
+        conflict ? { signal: controller.signal, visibleTitle } : undefined);
+      if (!updated || !isCurrent()) return;
+      calendarMoveRead.current = null;
       setCalendarSelectedDate(selectedDay);
       const success = timeline ? 'Задача перенесена на шкале нагрузки.' : 'Задача перенесена в календаре.';
-      toast.success(!conflict ? success : namedConflict
-        ? `Задача перенесена, но пересекается с "${conflict.title}".`
+      toast.success(!conflict ? success : visibleTitle
+        ? `Задача перенесена, но пересекается с "${visibleTitle}".`
         : 'Задача перенесена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
       if (move.isCurrent()) emitTaskChange();
@@ -6618,7 +6738,7 @@ export function TaskJournal({
         toast.error('Календарь обновился. Проверьте время и повторите перенос.', heading);
         return;
       }
-      toast.error(calendarMoveRead.current === controller
+      toast.error(checking
         ? 'Не удалось проверить занятость исполнителей. Задача не перенесена. Повторите попытку.'
         : extractDisplayErrorMessage(error, timeline ? 'Не удалось перенести задачу по шкале.' : 'Не удалось перенести задачу.'), heading);
     } finally {
@@ -6643,8 +6763,9 @@ export function TaskJournal({
   const handleCalendarTaskResize = async (task: TaskJournalItem, deltaMinutes: -15 | 15) => {
     if (!taskSettingsReady || offlineCalendarSnapshot || calendarMovingTaskId !== null) return;
     const heading = 'Календарь задач';
-    if (isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, permissions.tasks)) {
-      toast.error('Исполнитель не может менять длительность задачи напрямую.', heading);
+    const restriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, permissions.tasks);
+    if (restriction) {
+      toast.error(restriction, heading);
       openTaskEditor(task, { syncRoute: true });
       return;
     }
@@ -6664,33 +6785,37 @@ export function TaskJournal({
     const read = new AbortController();
     const isCurrent = () => resize.isCurrent() && permissionSnapshotRef.current.revision === revision;
     setCalendarResizingTaskId(task.id);
+    let checking = nextDuration > currentDuration;
     try {
       let conflict: TaskJournalItem | null = null;
       if (nextDuration > currentDuration) {
         calendarMoveRead.current = read;
         conflict = await findTaskScheduleConflict({ ...task, plannedDurationMinutes: nextDuration },
           task.dueAt, shouldUseCalendarVisibility, read.signal);
+        checking = false;
         if (!isCurrent() || read.signal.aborted) return;
-        calendarMoveRead.current = null;
       }
-      const namedConflict = conflict && calendarTasks.some(item => item.id === conflict.id);
+      const visibleTitle = conflict ? calendarTasks.find(item => item.id === conflict.id)?.title : undefined;
       if (conflict && calendarConflictPolicy === 'block') {
-        toast.error(namedConflict
-          ? `Увеличение длительности заблокировано: задача пересекается с "${conflict.title}".`
+        toast.error(visibleTitle
+          ? `Увеличение длительности заблокировано: задача пересекается с "${visibleTitle}".`
           : 'Увеличение длительности заблокировано: в это время исполнитель занят.', heading);
         return;
       }
 
-      await apiService.updateTaskJournalItem(task.id, taskToPayload(task, { plannedDurationMinutes: nextDuration }));
-      if (!isCurrent()) return;
-      toast.success(!conflict ? 'Длительность задачи обновлена.' : namedConflict
-        ? `Длительность обновлена, но задача пересекается с "${conflict.title}".`
+      const payload = taskToPayload(task, { ...originalSchedule(task), plannedDurationMinutes: nextDuration });
+      const updated = await persistSchedule(task.id, payload, () => isCurrent() && !read.signal.aborted, 'resize',
+        conflict ? { signal: read.signal, visibleTitle } : undefined);
+      if (!updated || !isCurrent() || read.signal.aborted) return;
+      calendarMoveRead.current = null;
+      toast.success(!conflict ? 'Длительность задачи обновлена.' : visibleTitle
+        ? `Длительность обновлена, но задача пересекается с "${visibleTitle}".`
         : 'Длительность обновлена, но у исполнителя есть пересечение по времени.', heading);
       await refreshTasks();
       if (isCurrent()) emitTaskChange();
     } catch (error) {
       if (!isCurrent() || read.signal.aborted) return;
-      toast.error(calendarMoveRead.current === read
+      toast.error(checking
         ? 'Не удалось проверить занятость исполнителей. Длительность не изменена. Повторите попытку.'
         : extractDisplayErrorMessage(error, 'Не удалось изменить длительность задачи.'), heading);
     } finally {
@@ -6970,6 +7095,8 @@ export function TaskJournal({
             key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}-${Boolean(routeTaskState.recoveredApproval)}`}
             presentation="page"
             state={routeTaskState}
+            openChatInitially={openRouteTaskChat}
+            initialChatMessageId={openRouteTaskChat ? routeTaskChatMessageId : undefined}
             calendarView={shouldUseCalendarVisibility}
             assignees={assignees}
             assigneesAllowed={canReadTaskAssignees}
@@ -7502,8 +7629,8 @@ export function TaskJournal({
               aria-label="Исполнитель"
             >
               <option value="all">Все исполнители</option>
-              {assigneeOptions.map((assignee) => (
-                <option key={assignee.id} value={String(assignee.id)}>{assignee.name}</option>
+              {assigneeFilterOptions.map((assignee) => (
+                <option key={assignee.id} value={String(assignee.id)}>{assignee.label}</option>
               ))}
             </SystemSelect>
 
@@ -7707,7 +7834,7 @@ export function TaskJournal({
             showingAllTasks={viewMode === 'list' && !selectedBillingCategory && statusFilter === 'all' && metricFilter === 'none'}
             responsibleName={taskSettings.financialDocumentsResponsibleUserName}
             selectedCount={selectedTasksForInvoice.length}
-            canCreateInvoice={Boolean(onCreateInvoiceDraft)}
+            canCreateInvoice={Boolean(onCreateInvoiceDraft) && !selectedTasks.some(task => task.status === 'cancelled')}
             canReconcile={canReconcile}
             showReconciliation={canReadReconciliation}
             onBillingFilterClick={handleBillingFilterClick}
@@ -7751,20 +7878,13 @@ export function TaskJournal({
 
         {viewMode === 'list' && !isApprovalsMode && selectedTasksForBulk.length > 0 && !hasInvoiceOnlySelection ? (
           <TaskBulkActionsPanel
+            key={bulkDraftScope}
             selectedCount={selectedTasksForBulk.length}
             assignees={assigneeOptions}
-            assigneeUserId={bulkAssigneeUserId}
-            priority={bulkPriority}
-            status={bulkStatus}
-            dueAt={bulkDueAt}
             saving={bulkSaving || bulkBilling.busy}
             deleting={bulkDeleting}
             canDelete={canDeleteTasks}
             requiresCompletionApproval={selectedTasksForBulk.some((task) => requiresTaskCompletionApproval(task, taskSettings, currentUserId))}
-            onAssigneeChange={setBulkAssigneeUserId}
-            onPriorityChange={setBulkPriority}
-            onStatusChange={setBulkStatus}
-            onDueAtChange={setBulkDueAt}
             onApply={handleBulkUpdate}
             onDelete={handleBulkDelete}
             onClear={clearBulkSelection}
@@ -7869,7 +7989,7 @@ export function TaskJournal({
               pageSize={taskTableLayoutSettings.pageSize}
               pageSizeOptions={[10, 25, 50, 100]}
               onPageChange={(page) => {
-                if (page === taskPage || bulkBilling.busy) return;
+                if (page === taskPage || bulkBilling.busy || debouncedSearch !== search) return;
                 setSelectedTaskIds(new Set());
                 setTasks([]);
                 setLoading(true);
@@ -7950,6 +8070,7 @@ export function TaskJournal({
             ) : null}
             <TaskCalendar
               tasks={calendarTasks}
+              workloadUserIds={workloadUserIds}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               mode={periodMode}
               colorMode={calendarColorMode}
@@ -7996,6 +8117,7 @@ export function TaskJournal({
             ) : null}
             <TaskTimelineCalendar
               tasks={calendarTasks}
+              workloadUserIds={workloadUserIds}
               timeZoneId={effectiveTaskJournalTimeZoneId}
               colorMode={calendarColorMode}
               completedTaskCalendarAction={completedTaskCalendarAction}
@@ -9236,21 +9358,20 @@ function MetricCard({
   );
 }
 
+type TaskBulkDraft = {
+  assigneeUserId: string;
+  priority: TaskJournalPriority | '';
+  status: TaskJournalStatus | '';
+  dueAt: string;
+};
+
 function TaskBulkActionsPanel({
   selectedCount,
   assignees,
-  assigneeUserId,
-  priority,
-  status,
-  dueAt,
   saving,
   deleting,
   canDelete,
   requiresCompletionApproval,
-  onAssigneeChange,
-  onPriorityChange,
-  onStatusChange,
-  onDueAtChange,
   onApply,
   onDelete,
   onClear,
@@ -9258,23 +9379,19 @@ function TaskBulkActionsPanel({
 }: {
   selectedCount: number;
   assignees: TaskJournalAssignee[];
-  assigneeUserId: string;
-  priority: TaskJournalPriority | '';
-  status: TaskJournalStatus | '';
-  dueAt: string;
   saving: boolean;
   deleting: boolean;
   canDelete: boolean;
   requiresCompletionApproval: boolean;
-  onAssigneeChange: (value: string) => void;
-  onPriorityChange: (value: TaskJournalPriority | '') => void;
-  onStatusChange: (value: TaskJournalStatus | '') => void;
-  onDueAtChange: (value: string) => void;
-  onApply: () => void;
+  onApply: (draft: TaskBulkDraft) => void;
   onDelete: () => void;
   onClear: () => void;
   onBilling: () => void;
 }) {
+  const [assigneeUserId, setAssigneeUserId] = useState('');
+  const [priority, setPriority] = useState<TaskBulkDraft['priority']>('');
+  const [status, setStatus] = useState<TaskBulkDraft['status']>('');
+  const [dueAt, setDueAt] = useState('');
   const busy = saving || deleting;
 
   return (
@@ -9294,7 +9411,8 @@ function TaskBulkActionsPanel({
             <span className="text-xs font-semibold text-slate-500">Исполнитель</span>
             <SystemSelect
               value={assigneeUserId}
-              onChange={(event) => onAssigneeChange(event.target.value)}
+              disabled={busy}
+              onChange={(event) => setAssigneeUserId(event.target.value)}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово назначить исполнителя"
             >
@@ -9308,7 +9426,8 @@ function TaskBulkActionsPanel({
             <span className="text-xs font-semibold text-slate-500">Приоритет</span>
             <SystemSelect
               value={priority}
-              onChange={(event) => onPriorityChange(event.target.value as TaskJournalPriority | '')}
+              disabled={busy}
+              onChange={(event) => setPriority(event.target.value as TaskBulkDraft['priority'])}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить приоритет"
             >
@@ -9322,7 +9441,8 @@ function TaskBulkActionsPanel({
             <span className="text-xs font-semibold text-slate-500">Статус</span>
             <SystemSelect
               value={status}
-              onChange={(event) => onStatusChange(event.target.value as TaskJournalStatus | '')}
+              disabled={busy}
+              onChange={(event) => setStatus(event.target.value as TaskBulkDraft['status'])}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить статус"
             >
@@ -9337,7 +9457,8 @@ function TaskBulkActionsPanel({
             <SystemDateInput
               type="datetime-local"
               value={dueAt}
-              onChange={(event) => onDueAtChange(event.target.value)}
+              disabled={busy}
+              onChange={(event) => setDueAt(event.target.value)}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить срок"
             />
@@ -9367,7 +9488,7 @@ function TaskBulkActionsPanel({
           ) : null}
           <button
             type="button"
-            onClick={onApply}
+            onClick={() => onApply({ assigneeUserId, priority, status, dueAt })}
             disabled={busy}
             className="inline-flex h-10 items-center justify-center rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -9440,6 +9561,7 @@ function TaskTable({
 }) {
   const {
     handleResizeStart,
+    setColumnWidths,
     getColumnWidth,
     getTableWidth,
     orderedVisibleColumns,
@@ -9459,8 +9581,26 @@ function TaskTable({
       role="separator"
       aria-label={`Изменить ширину колонки ${label}`}
       aria-orientation="vertical"
+      tabIndex={0}
+      aria-valuemin={TASK_COLUMN_MIN_WIDTH}
+      aria-valuemax={Math.max(4096, getColumnWidth(columnKey))}
+      aria-valuenow={getColumnWidth(columnKey)}
+      aria-valuetext={`${getColumnWidth(columnKey)} пикс.`}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const key = event.key;
+        if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setColumnWidths(previous => {
+          const width = previous[columnKey] ?? getColumnWidth(columnKey);
+          const next = key === 'Home' ? TASK_COLUMN_MIN_WIDTH
+            : key === 'ArrowRight' ? Math.min(Math.max(width, 4096), width + 10) : Math.max(TASK_COLUMN_MIN_WIDTH, width - 10);
+          return next === width ? previous : { ...previous, [columnKey]: next };
+        });
+      }}
       onMouseDown={(event) => handleResizeStart(columnKey, event)}
-      className="absolute right-0 top-2 z-30 h-[calc(100%-1rem)] w-1 cursor-col-resize touch-none rounded-full bg-transparent transition hover:bg-blue-300 active:bg-blue-500"
+      className="absolute right-0 top-2 z-30 h-[calc(100%-1rem)] w-1 cursor-col-resize touch-none rounded-full bg-transparent transition hover:bg-blue-300 focus-visible:bg-blue-500 focus-visible:ring-2 focus-visible:ring-blue-700 active:bg-blue-500"
     />
   );
 
@@ -9479,6 +9619,7 @@ function TaskTable({
       <th
         key={columnKey}
         data-testid={`task-column-header-${columnKey}`}
+        aria-sort={sortBy === columnKey ? (sortDir === 'desc' ? 'descending' : 'ascending') : undefined}
         className="relative px-2 py-4 sm:px-3 xl:px-4"
         style={getColumnStyle(columnKey)}
       >
@@ -9489,7 +9630,6 @@ function TaskTable({
             sortBy === columnKey ? 'text-blue-700' : 'text-slate-500'
           }`}
           aria-label={`Сортировать по колонке ${label}`}
-          aria-sort={sortBy === columnKey ? (sortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
         >
           <span>{label}</span>
           {renderSortIcon(columnKey)}
@@ -10426,6 +10566,7 @@ function formatCaseCalendarEventDate(event: CaseCalendarEvent, timeZoneId: strin
 
 function TaskTimelineCalendar({
   tasks,
+  workloadUserIds,
   timeZoneId,
   colorMode,
   completedTaskCalendarAction,
@@ -10450,6 +10591,7 @@ function TaskTimelineCalendar({
   readOnly,
 }: {
   tasks: TaskJournalItem[];
+  workloadUserIds: ReadonlySet<number> | null;
   timeZoneId: string;
   colorMode: TaskCalendarColorMode;
   completedTaskCalendarAction: 'color' | 'hide';
@@ -10489,7 +10631,7 @@ function TaskTimelineCalendar({
   const weekWorkload = useMemo(() => {
     const byAssignee = new Map<string, { key: string; userId: number | null; name: string; count: number; duration: number; done: number }>();
     weekTasks.forEach(({ task, active, minutes }) => {
-      getTaskWorkloadAssignees(task).forEach(({ key, userId, name }) => {
+      getTaskWorkloadAssignees(task, workloadUserIds).forEach(({ key, userId, name }) => {
         const item = byAssignee.get(key) ?? { key, userId, name, count: 0, duration: 0, done: 0 };
         if (active) {
           item.count += 1;
@@ -10505,13 +10647,8 @@ function TaskTimelineCalendar({
     const values = Array.from(byAssignee.values())
       .filter((item) => item.count > 0 || item.done > 0)
       .sort((a, b) => b.duration - a.duration || b.count - a.count || a.name.localeCompare(b.name, 'ru'));
-    const nameCounts = new Map<string, number>();
-    values.forEach((item) => {
-      const name = item.name.toLocaleLowerCase('ru');
-      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-    });
-    return values.map((item) => ({ ...item, duplicateName: (nameCounts.get(item.name.toLocaleLowerCase('ru')) ?? 0) > 1 }));
-  }, [weekTasks]);
+    return labelCalendarEmployees(values, person => person.userId);
+  }, [weekTasks, workloadUserIds]);
 
   const timelineDayLayouts = useMemo(() => {
     const map = new Map<string, { placements: ReturnType<typeof buildTimelineTaskPlacements>; minWidth: number; laneCount: number }>();
@@ -10636,7 +10773,7 @@ function TaskTimelineCalendar({
             <div className="mb-4 flex flex-wrap gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3">
               {(showAllWorkload ? weekWorkload : weekWorkload.slice(0, 8)).map((item) => (
                 <span key={item.key} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">
-                  {item.name}{item.duplicateName ? ` (${item.userId ? `№${item.userId}` : 'без учётной записи'})` : ''}: активных {item.count} · {formatTotalDuration(item.duration)}
+                  {item.label}: активных {item.count} · {formatTotalDuration(item.duration)}
                   {item.done > 0 ? ` · готово ${item.done}` : ''}
                 </span>
               ))}
@@ -10853,6 +10990,7 @@ function CalendarTaskTooltip({ task }: { task: TaskJournalItem }) {
 
 function TaskCalendar({
   tasks,
+  workloadUserIds,
   timeZoneId,
   mode,
   colorMode,
@@ -10882,6 +11020,7 @@ function TaskCalendar({
   readOnly,
 }: {
   tasks: TaskJournalItem[];
+  workloadUserIds: ReadonlySet<number> | null;
   timeZoneId: string;
   mode: PeriodMode;
   colorMode: TaskCalendarColorMode;
@@ -10950,6 +11089,7 @@ function TaskCalendar({
   const selectedWorkload = useMemo(() => {
     const byAssignee = new Map<string, {
       key: string;
+      userId: number | null;
       name: string;
       count: number;
       urgent: number;
@@ -10960,8 +11100,8 @@ function TaskCalendar({
     // Slots are ordered by instant and already clipped to the selected date.
     selected.slots.forEach(({ task, start, end, minutes, active }) => {
       if (!active) return;
-      getTaskWorkloadAssignees(task).forEach(({ key, name }) => {
-        const item = byAssignee.get(key) ?? { key, name, count: 0, urgent: 0, duration: 0, overlaps: 0, latestEnd: -Infinity };
+      getTaskWorkloadAssignees(task, workloadUserIds).forEach(({ key, userId, name }) => {
+        const item = byAssignee.get(key) ?? { key, userId, name, count: 0, urgent: 0, duration: 0, overlaps: 0, latestEnd: -Infinity };
         item.count += 1;
         item.duration += minutes;
         if (task.priority === 'high' || task.priority === 'urgent') item.urgent += 1;
@@ -10971,7 +11111,7 @@ function TaskCalendar({
       });
     });
 
-    return Array.from(byAssignee.values())
+    const values = Array.from(byAssignee.values())
       .map(item => ({
         ...item,
         hasConflict:
@@ -10980,7 +11120,8 @@ function TaskCalendar({
           item.overlaps > 0,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'ru'));
-  }, [loadWarningThresholds, selected]);
+    return labelCalendarEmployees(values, person => person.userId);
+  }, [loadWarningThresholds, selected, workloadUserIds]);
   const periodTaskCount = period.length;
   const calendarGridClass = mode === 'day' ? 'grid-cols-1' : 'grid-cols-7';
   const calendarMinWidthClass = mode === 'day' ? 'min-w-[320px]' : 'min-w-[860px]';
@@ -11278,7 +11419,7 @@ function TaskCalendar({
                       }`}
                       title={item.hasConflict ? 'Есть риск перегруза или пересечение по времени' : undefined}
                     >
-                      {item.name}: {item.count} · {formatTotalDuration(item.duration)}
+                      {item.label}: {item.count} · {formatTotalDuration(item.duration)}
                       {item.urgent > 0 ? ` · срочных ${item.urgent}` : ''}
                       {item.overlaps > 0 ? ` · пересечений ${item.overlaps}` : ''}
                     </span>
@@ -11300,6 +11441,8 @@ function TaskCalendar({
               ) : selectedTasks.map(({ task }) => {
                 const TypeIcon = getTypeMeta(task.type).icon;
                 const isReadOnly = readOnly || isTaskReadOnlyForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
+                const resizeRestriction = taskDeadlineMoveRestriction(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
+                const resizeBlocked = readOnly || Boolean(resizeRestriction) || movingTaskId !== null || resizingTaskId === task.id;
                 const canCompleteTask = canCompleteTaskForCurrentUser(task, currentUserId, isAdminUser, taskSettings, taskPermissions);
                 const isAwaitingApproval = isTaskAwaitingApproval(task);
                 const reviewableApprovalParticipant = getReviewableApprovalParticipant(task, currentUserId);
@@ -11342,18 +11485,18 @@ function TaskCalendar({
                       <button
                         type="button"
                         onClick={() => onResizeTask(task, -15)}
-                        disabled={isReadOnly || movingTaskId !== null || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) <= 15}
+                        disabled={resizeBlocked || normalizeTaskDuration(task.plannedDurationMinutes) <= 15}
                         className="inline-flex h-9 flex-1 items-center justify-center rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                        title="Уменьшить длительность на 15 минут"
+                        title={resizeRestriction ?? 'Уменьшить длительность на 15 минут'}
                       >
                         −15 мин
                       </button>
                       <button
                         type="button"
                         onClick={() => onResizeTask(task, 15)}
-                        disabled={isReadOnly || movingTaskId !== null || resizingTaskId === task.id || normalizeTaskDuration(task.plannedDurationMinutes) >= MAX_TASK_DURATION_MINUTES}
+                        disabled={resizeBlocked || normalizeTaskDuration(task.plannedDurationMinutes) >= MAX_TASK_DURATION_MINUTES}
                         className="inline-flex h-9 flex-1 items-center justify-center rounded-xl border border-blue-200 bg-white text-sm font-semibold text-blue-700 transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
-                        title="Увеличить длительность на 15 минут"
+                        title={resizeRestriction ?? 'Увеличить длительность на 15 минут'}
                       >
                         +15 мин
                       </button>
@@ -11545,6 +11688,13 @@ export function TaskDaySchedulePanel({
   );
 }
 
+function parseWeekScheduleInput(value: string, timeZoneId: string) {
+  if (!/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const instant = parseInstant(fromTimeZoneDateTimeInput(value, timeZoneId));
+  // A local time skipped by the spring clock change has no matching instant.
+  return toTimeZoneDateTimeInput(instant, timeZoneId) === value ? instant : null;
+}
+
 function TaskWeekScheduleDialog({
   open,
   calendarView,
@@ -11572,10 +11722,14 @@ function TaskWeekScheduleDialog({
   onClose: () => void;
   onApply: (dueAt: string, durationMinutes: number) => void;
 }) {
-  const initialDate = parseLocalInputDate(selectedDueAt) ?? new Date();
-  const [draftDate, setDraftDate] = useState(initialDate);
+  const timeZoneId = activeTaskJournalTimeZoneId;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const handleDialogKeyDown = useModalFocusTrap(dialogRef, open, onClose, readOnly ? undefined : inputRef);
+  const [draftInput, setDraftInput] = useState(selectedDueAt);
+  const draftDate = useMemo(() => parseWeekScheduleInput(draftInput, timeZoneId), [draftInput, timeZoneId]);
   const [draftDuration, setDraftDuration] = useState(normalizeTaskDuration(plannedDurationMinutes));
-  const [weekAnchor, setWeekAnchor] = useState(() => getCalendarDateForTaskValue(initialDate));
+  const [weekAnchor, setWeekAnchor] = useState(() => getCalendarDateForTaskValue(draftDate ?? new Date()));
   const [scheduleState, setScheduleState] = useState<{
     key: string;
     tasks: TaskJournalItem[];
@@ -11584,10 +11738,10 @@ function TaskWeekScheduleDialog({
   const [reloadVersion, setReloadVersion] = useState(0);
   const resizeStateRef = useRef<{ startY: number; duration: number } | null>(null);
   const weekStart = startOfWeek(weekAnchor);
-  const weekFrom = fromTimeZoneDateTimeInput(`${toLocalDateKey(weekStart)}T00:00`, activeTaskJournalTimeZoneId);
-  const weekTo = fromTimeZoneDateTimeInput(`${toLocalDateKey(addDays(weekStart, 7))}T00:00`, activeTaskJournalTimeZoneId);
+  const weekFrom = fromTimeZoneDateTimeInput(`${toLocalDateKey(weekStart)}T00:00`, timeZoneId);
+  const weekTo = fromTimeZoneDateTimeInput(`${toLocalDateKey(addDays(weekStart, 7))}T00:00`, timeZoneId);
   const assigneeKeysJson = JSON.stringify([...new Set(assigneeConflictKeys)].sort());
-  const requestKey = JSON.stringify([weekFrom, weekTo, assigneeKeysJson, calendarView, reloadVersion]);
+  const requestKey = JSON.stringify([currentTaskId, timeZoneId, weekFrom, weekTo, assigneeKeysJson, calendarView, reloadVersion]);
   const loadingSchedule = scheduleState.key !== requestKey;
   const scheduleError = !loadingSchedule ? scheduleState.error : null;
   const hasAssignees = assigneeConflictKeys.length > 0;
@@ -11595,17 +11749,17 @@ function TaskWeekScheduleDialog({
   useEffect(() => {
     // Prepare the selected week while closed too, so opening does not first
     // request a stale week left over from the initial mount or previous visit.
-    const nextDate = parseLocalInputDate(selectedDueAt) ?? new Date();
-    setDraftDate(nextDate);
+    const nextDate = parseWeekScheduleInput(selectedDueAt, timeZoneId);
+    setDraftInput(selectedDueAt);
     setDraftDuration(normalizeTaskDuration(plannedDurationMinutes));
-    setWeekAnchor(getCalendarDateForTaskValue(nextDate));
-  }, [open, plannedDurationMinutes, selectedDueAt]);
+    setWeekAnchor(getCalendarDateForTaskValue(nextDate ?? new Date()));
+    resizeStateRef.current = null;
+  }, [open, currentTaskId, plannedDurationMinutes, selectedDueAt, timeZoneId]);
 
   useEffect(() => {
-    if (!open) {
-      setScheduleState({ key: '', tasks: [], error: null });
-      return undefined;
-    }
+    // Returning to the previous week while a request is pending also requires a fresh check.
+    setScheduleState({ key: '', tasks: [], error: null });
+    if (!open) return undefined;
     const controller = new AbortController();
     // Eight hours is the maximum task duration. Include both adjoining edges:
     // an existing task can start before Monday, and a draft can end after Sunday.
@@ -11626,7 +11780,7 @@ function TaskWeekScheduleDialog({
   }, [open, weekFrom, weekTo, assigneeKeysJson, calendarView, requestKey]);
 
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || readOnly) return undefined;
     const handlePointerMove = (event: PointerEvent) => {
       const resizeState = resizeStateRef.current;
       if (!resizeState) return;
@@ -11638,11 +11792,14 @@ function TaskWeekScheduleDialog({
     };
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
+      resizeStateRef.current = null;
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [open]);
+  }, [open, readOnly]);
 
   if (!open) return null;
 
@@ -11657,52 +11814,73 @@ function TaskWeekScheduleDialog({
       }
       return taskMatchesAssignee(task, assigneeUserId, assigneeName);
     });
-  const scheduleTasks = assigneeTasks
-    .filter((task) => new Date(task.dueAt).getTime() < new Date(weekTo).getTime()
-      && new Date(task.dueAt).getTime() + normalizeTaskDuration(task.plannedDurationMinutes) * 60000 > new Date(weekFrom).getTime());
-  const draftStartMinute = getMinuteOfDay(draftDate);
-  const conflicts = assigneeTasks.filter((task) => (
-    intervalsOverlap(draftDate.getTime(), draftDate.getTime() + draftDuration * 60000,
-      new Date(task.dueAt).getTime(), new Date(task.dueAt).getTime() + normalizeTaskDuration(task.plannedDurationMinutes) * 60000)
-  ));
+  const weekStartMs = parseInstant(weekFrom).getTime();
+  const weekEndMs = parseInstant(weekTo).getTime();
+  const scheduleTasks = assigneeTasks.filter(task => {
+    const slot = taskScheduleInterval(task);
+    return intervalsOverlap(weekStartMs, weekEndMs, slot.start, slot.end);
+  });
+  const draftStartMinute = draftDate ? getMinuteOfDay(draftDate) : 0;
+  const conflicts = draftDate ? assigneeTasks.filter(task => {
+    const slot = taskScheduleInterval(task);
+    return intervalsOverlap(draftDate.getTime(), draftDate.getTime() + draftDuration * 60000, slot.start, slot.end);
+  }) : [];
   const timelineHeight = (TIMELINE_END_HOUR - TIMELINE_START_HOUR) * TIMELINE_HOUR_HEIGHT;
   const draftTop = Math.max(0, (draftStartMinute - TIMELINE_START_MINUTE) * TIMELINE_MINUTE_HEIGHT);
   const draftHeight = Math.max(36, Math.min(timelineHeight - draftTop, draftDuration * TIMELINE_MINUTE_HEIGHT));
-  const draftDayKey = getTaskDateKey(draftDate);
+  const draftDayKey = draftDate ? getTaskDateKey(draftDate, timeZoneId) : '';
   const draftInVisibleWeek = visibleDays.some((day) => toLocalDateKey(day) === draftDayKey);
   const assigneeLabel = assigneeName?.trim() || 'исполнителя';
 
+  const changeDraftInput = (value: string) => {
+    if (readOnly) return;
+    setDraftInput(value);
+    const next = parseWeekScheduleInput(value, timeZoneId);
+    if (next) setWeekAnchor(getCalendarDateForTaskValue(next));
+  };
+
   const moveDraft = (day: Date, relativeY: number) => {
     if (readOnly) return;
-    setDraftDate(buildTimelineDropDate(day, relativeY));
+    setDraftInput(toTimeZoneDateTimeInput(buildTimelineDropDate(day, relativeY), timeZoneId));
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-sm" data-testid="task-week-schedule-dialog">
-      <div className="flex max-h-[96vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+    <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Расписание задачи на неделю" onKeyDown={handleDialogKeyDown}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-sm" data-testid="task-week-schedule-dialog">
+      <div className="flex max-h-[96dvh] w-full max-w-7xl flex-col overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
           <div>
             <div className="flex items-center gap-2 text-lg font-semibold text-slate-950">
               <CalendarClock className="h-5 w-5 text-blue-600" />
               Расписание задачи на неделю
             </div>
-            <p className="mt-1 text-sm text-slate-500">Перетащите задачу на свободное время. Потяните за нижний край, чтобы изменить длительность.</p>
+            <p className="mt-1 text-sm text-slate-500">Введите дату и время или перетащите задачу. Длительность можно изменить кнопками внизу.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Закрыть расписание"><X className="h-5 w-5" /></button>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={() => setWeekAnchor(addDays(weekAnchor, -7))} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white" aria-label="Предыдущая неделя"><ChevronLeft className="h-4 w-4" /></button>
             <button type="button" onClick={() => setWeekAnchor(getCurrentCalendarDate())} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700">Сегодня</button>
             <button type="button" onClick={() => setWeekAnchor(addDays(weekAnchor, 7))} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white" aria-label="Следующая неделя"><ChevronRight className="h-4 w-4" /></button>
             <span className="ml-2 text-sm font-semibold text-slate-700">{formatPeriodTitle(weekAnchor, 'week')}</span>
           </div>
+          <label className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+            Начало ({timeZoneId})
+            <input ref={inputRef} type="datetime-local" aria-label="Дата и время в расписании"
+              className="h-9 max-w-full rounded-lg border border-slate-300 bg-white px-2 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              disabled={readOnly} aria-invalid={!draftDate} value={draftInput}
+              onChange={event => changeDraftInput(event.target.value)} />
+          </label>
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
             <span className="rounded-full bg-white px-3 py-1.5 text-slate-600 ring-1 ring-slate-200">{assigneeLabel}</span>
-            <span className="rounded-full bg-blue-50 px-3 py-1.5 text-blue-700 ring-1 ring-blue-200">{formatTimeRange(draftDate, draftDuration)} · {formatDuration(draftDuration)}</span>
+            <span className="rounded-full bg-blue-50 px-3 py-1.5 text-blue-700 ring-1 ring-blue-200">
+              {draftDate && <>{formatTimeRange(draftDate, draftDuration)} · </>}{formatDuration(draftDuration)}
+            </span>
             <span role="status" className={`rounded-full px-3 py-1.5 ring-1 ${loadingSchedule || scheduleError || !hasAssignees || !draftInVisibleWeek ? 'bg-slate-100 text-slate-600 ring-slate-200' : conflicts.length > 0 ? 'bg-rose-50 text-rose-700 ring-rose-200' : 'bg-emerald-50 text-emerald-700 ring-emerald-200'}`}>
-              {loadingSchedule ? 'Загрузка занятости…' : scheduleError ? 'Занятость не проверена' : !hasAssignees ? 'Выберите исполнителя' : !draftInVisibleWeek ? 'Выберите время на этой неделе' : conflicts.length > 0 ? `Найдено пересечений: ${conflicts.length}` : 'Время свободно'}
+              {!draftInput ? 'Введите дату и время' : !draftDate ? 'Такого времени нет в выбранном часовом поясе'
+                : loadingSchedule ? 'Загрузка занятости…' : scheduleError ? 'Занятость не проверена' : !hasAssignees ? 'Выберите исполнителя' : !draftInVisibleWeek ? 'Выберите время на этой неделе' : conflicts.length > 0 ? `Найдено пересечений: ${conflicts.length}` : 'Время свободно'}
             </span>
           </div>
         </div>
@@ -11716,16 +11894,17 @@ function TaskWeekScheduleDialog({
         <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-500">Показаны доступные вам активные задачи всех выбранных исполнителей, независимо от фильтров журнала.</p>
         {conflicts.length > 0 ? (
           <div role="alert" className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-sm font-medium text-rose-800">
-            Выберите свободный слот: задача пересекается с «{conflicts[0].title}» ({formatTimeRange(new Date(conflicts[0].dueAt), normalizeTaskDuration(conflicts[0].plannedDurationMinutes))}).
+            Выберите свободный слот: задача пересекается с «{conflicts[0].title}» ({formatTimeRange(parseInstant(conflicts[0].dueAt), normalizeTaskDuration(conflicts[0].plannedDurationMinutes))}).
           </div>
         ) : null}
 
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div className="min-h-36 flex-1 overflow-auto p-3">
           <div className="min-w-[980px] overflow-hidden rounded-xl border border-slate-200">
             <div className="grid grid-cols-[72px_repeat(7,minmax(128px,1fr))] border-b border-slate-200 bg-slate-50">
               <div className="px-2 py-3 text-center text-xs font-semibold text-slate-400">Время</div>
               {visibleDays.map((day, index) => (
-                <div key={toLocalDateKey(day)} className={`border-l border-slate-200 px-2 py-2 text-center ${isSameDay(day, draftDate) ? 'bg-blue-50' : ''}`}>
+                <div key={toLocalDateKey(day)} aria-current={toLocalDateKey(day) === draftDayKey ? 'date' : undefined}
+                  className={`border-l border-slate-200 px-2 py-2 text-center ${toLocalDateKey(day) === draftDayKey ? 'bg-blue-50' : ''}`}>
                   <div className="text-xs font-semibold uppercase text-slate-400">{WEEKDAY_LABELS[index]}</div>
                   <div className="text-lg font-bold text-slate-800">{day.getDate()}</div>
                 </div>
@@ -11761,12 +11940,12 @@ function TaskWeekScheduleDialog({
                       const start = getTaskStartMinute(task);
                       const duration = normalizeTaskDuration(task.plannedDurationMinutes);
                       return (
-                        <div key={task.id} className="absolute left-1 right-1 overflow-hidden rounded-md border border-slate-300 bg-slate-100 px-1.5 py-1 text-[11px] text-slate-700 shadow-sm" style={{ top: Math.max(0, (start - TIMELINE_START_MINUTE) * TIMELINE_MINUTE_HEIGHT), height: Math.max(28, duration * TIMELINE_MINUTE_HEIGHT) }} title={`${task.title} · ${formatTimeRange(new Date(task.dueAt), duration)}`}>
-                          <div className="truncate font-semibold">{task.title}</div><div className="truncate">{formatTimeRange(new Date(task.dueAt), duration)}</div>
+                        <div key={task.id} className="absolute left-1 right-1 overflow-hidden rounded-md border border-slate-300 bg-slate-100 px-1.5 py-1 text-[11px] text-slate-700 shadow-sm" style={{ top: Math.max(0, (start - TIMELINE_START_MINUTE) * TIMELINE_MINUTE_HEIGHT), height: Math.max(28, duration * TIMELINE_MINUTE_HEIGHT) }} title={`${task.title} · ${formatTimeRange(parseInstant(task.dueAt), duration)}`}>
+                          <div className="truncate font-semibold">{task.title}</div><div className="truncate">{formatTimeRange(parseInstant(task.dueAt), duration)}</div>
                         </div>
                       );
                     })}
-                    {key === draftDayKey ? (
+                    {draftDate && key === draftDayKey ? (
                       <div
                         draggable={!readOnly}
                         data-testid="task-week-schedule-current"
@@ -11793,7 +11972,7 @@ function TaskWeekScheduleDialog({
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Отмена</button>
-            <button type="button" disabled={readOnly || loadingSchedule || Boolean(scheduleError) || !hasAssignees || !draftInVisibleWeek || conflicts.length > 0} onClick={() => onApply(toTimeZoneDateTimeInput(draftDate, activeTaskJournalTimeZoneId), draftDuration)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300" title={conflicts.length > 0 ? 'Сначала выберите свободное время' : 'Применить дату и длительность'}>Применить расписание</button>
+            <button type="button" disabled={readOnly || !draftDate || loadingSchedule || Boolean(scheduleError) || !hasAssignees || !draftInVisibleWeek || conflicts.length > 0} onClick={() => onApply(draftInput, draftDuration)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300" title={conflicts.length > 0 ? 'Сначала выберите свободное время' : 'Применить дату и длительность'}>Применить расписание</button>
           </div>
         </div>
       </div>
@@ -12192,6 +12371,8 @@ function TaskBillingCreateWizard({
 
 type TaskModalProps = {
   presentation?: 'modal' | 'page';
+  openChatInitially?: boolean;
+  initialChatMessageId?: number;
   chrome?: TaskCardChrome;
   calendarView?: boolean;
   externalUploadStatusRevision?: number;
@@ -12284,8 +12465,100 @@ function ModernTaskModal(props: TaskModalProps) {
   return <TaskModal {...props} chrome="modern" />;
 }
 
+type TaskHistoryRow = TaskJournalComment & { confirmedAtRevision?: number };
+
+// GetComments returns the newest 200 rows, including system events. A POST
+// receipt and a parallel GET may refer to the same row.
+function mergeTaskHistory(confirmed: TaskHistoryRow[], snapshot: TaskHistoryRow[]) {
+  if (!confirmed.length) return snapshot;
+  const ids = new Set(confirmed.map(item => item.id));
+  return [...confirmed, ...snapshot.filter(item => !ids.has(item.id))]
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id - a.id)
+    .slice(0, 200);
+}
+
+function useTaskCardComments(context: string) {
+  const { capture, scope, begin, busy } = useDocumentDeliveryOwner(context);
+  const revision = useRef(0);
+  const [history, setHistory] = useState({ scope, read: 0, rows: [] as TaskHistoryRow[] });
+  const startHistoryRead = useCallback(() => {
+    const owner = capture();
+    const read = ++revision.current;
+    return (items: TaskJournalComment[]) => {
+      if (!owner?.isCurrent()) return;
+      setHistory(previous => {
+        if (previous.scope === scope && previous.read > read) return previous;
+        // Retain only rows confirmed after this read began. The next fresh
+        // snapshot replaces them normally, including changes on the server.
+        const confirmed = previous.scope === scope
+          ? previous.rows.filter(item => (item.confirmedAtRevision ?? 0) > read) : [];
+        return { scope, read, rows: mergeTaskHistory(confirmed, items) };
+      });
+    };
+  }, [capture, scope]);
+  const confirmComment = (item: TaskJournalComment) => {
+    if (!capture()) return;
+    const confirmed = { ...item, confirmedAtRevision: ++revision.current };
+    setHistory(previous => previous.scope === scope
+      ? { ...previous, rows: mergeTaskHistory([confirmed], previous.rows) }
+      : { scope, read: 0, rows: [confirmed] });
+  };
+  return { comments: history.scope === scope ? history.rows : [], startHistoryRead, confirmComment,
+    beginComment: begin, commentSaving: busy, captureCommentOwner: capture };
+}
+
+function useTaskDeadlineRequests(taskId: number | null, context: string) {
+  const { capture, scope } = useDocumentDeliveryOwner(JSON.stringify([taskId, context]));
+  const revision = useRef(0);
+  const [list, setList] = useState<{
+    scope: string;
+    rows: TaskJournalDeadlineChangeRequest[];
+    loading: boolean;
+    error: string | null;
+    receipt: number | null;
+  }>({ scope, rows: [], loading: false, error: null, receipt: null });
+
+  const load = useCallback(async (receipt: number | null = null) => {
+    const owner = capture();
+    if (!taskId || !owner) return;
+    const read = ++revision.current;
+    const isCurrent = () => read === revision.current && owner.isCurrent();
+    setList(previous => ({
+      scope, rows: previous.scope === scope ? previous.rows : [], loading: true, error: null, receipt,
+    }));
+    try {
+      const rows = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
+      if (!isCurrent()) return;
+      // POST returns the system comment. Only the list supplies the request ID and reviewer.
+      const missing = receipt !== null && !rows.some(row =>
+        row.taskJournalItemId === taskId && row.createdCommentId === receipt);
+      setList({
+        scope, rows, loading: false, receipt: missing ? receipt : null,
+        error: missing ? 'Отправленный запрос ещё не появился в списке.' : null,
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      const message = extractDisplayErrorMessage(error, 'Не удалось загрузить запросы переноса срока.');
+      setList(previous => ({ ...previous, loading: false, error: message }));
+    }
+  }, [capture, scope, taskId]);
+
+  useEffect(() => { void load(); }, [load]);
+  const current = list.scope === scope ? list : null;
+  return {
+    rows: current?.rows ?? [],
+    loading: current?.loading ?? false,
+    error: current?.error,
+    awaitingConfirmation: current?.receipt != null,
+    confirm: (comment: TaskJournalComment) => load(comment.id),
+    retry: () => void load(current?.receipt),
+  };
+}
+
 function TaskModal({
   presentation = 'modal',
+  openChatInitially = false,
+  initialChatMessageId,
   chrome = 'legacy',
   calendarView = false,
   externalUploadStatusRevision = 0,
@@ -12405,7 +12678,7 @@ function TaskModal({
       return {
         ...rest,
         dueAt: toLocalInputValue(rest.dueAt),
-        expectedDueAt: rest.dueAt,
+        ...originalSchedule(state.task),
         approvalDueAt: rest.approvalDueAt ? toLocalInputValue(rest.approvalDueAt) : null,
         contractorPaymentDueDate: rest.contractorPaymentDueDate ? rest.contractorPaymentDueDate.split('T')[0] : null,
       };
@@ -12457,17 +12730,32 @@ function TaskModal({
   const [approvalResultPromptError, setApprovalResultPromptError] = useState<string | null>(null);
   const [approvalResultPromptSaving, setApprovalResultPromptSaving] = useState(false);
   const [tagText, setTagText] = useState(() => form.tags.join(', '));
-  const [comments, setComments] = useState<TaskJournalComment[]>([]);
+  const canPostComment = Boolean(taskId && canPostTaskCommentForCurrentUser(state?.task, currentUserId, canSwitchToEdit));
+  const { comments, startHistoryRead, confirmComment, beginComment, commentSaving, captureCommentOwner } = useTaskCardComments(
+    JSON.stringify([wizardReferenceScope, currentUserId, taskId, canPostComment]),
+  );
+  const calendarCommentHelpId = useId();
+  const calendarComments = useTaskCalendarComments({
+    taskId, currentUserId, formatDateTime, onRevoked: confirmComment,
+    context: JSON.stringify([wizardReferenceScope, state?.task?.updatedAt, canPostComment, chrome]),
+  });
   const [commentsLoading, setCommentsLoading] = useState(false);
-  const [commentSaving, setCommentSaving] = useState(false);
-  const [commentText, setCommentText] = useState('');
-  const [commentExternalCalendarVisible, setCommentExternalCalendarVisible] = useState(false);
+  const [commentDraft, setCommentDraft] = useState<TaskCommentDraft>(() => {
+    const failed = state?.failedComment;
+    return canPostComment && failed && failed.userId === currentUserId && failed.taskId === taskId
+      ? failed.draft : { text: '', external: false };
+  });
+  const { text: commentText, external: commentExternalCalendarVisible } = commentDraft;
+  // Any edit starts a new attempt, even if the user then restores the original value.
+  const setCommentText = (text: string) => setCommentDraft(previous => ({ text, external: previous.external }));
+  const setCommentExternalCalendarVisible = (external: boolean) => setCommentDraft(previous => ({ text: previous.text, external }));
   const [executorWorkflowGuideOpen, setExecutorWorkflowGuideOpen] = useState(true);
   const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [taskSaving, setTaskSaving] = useState(false);
+  const firstCommentLocked = !taskId && (taskSaving || approvalResultPromptSaving);
   const taskSavingRef = useRef(false);
-  const [deadlineChangeRequests, setDeadlineChangeRequests] = useState<TaskJournalDeadlineChangeRequest[]>([]);
-  const [deadlineChangeRequestsLoading, setDeadlineChangeRequestsLoading] = useState(false);
+  const deadlineList = useTaskDeadlineRequests(taskId, JSON.stringify([wizardReferenceScope, currentUserId]));
+  const { rows: deadlineChangeRequests, loading: deadlineChangeRequestsLoading } = deadlineList;
   const [changeComment, setChangeComment] = useState('');
   const [deadlineRequestDueAt, setDeadlineRequestDueAt] = useState('');
   const [deadlineRequestDialogScope, setDeadlineRequestDialogScope] = useState<string | null>(null);
@@ -12484,13 +12772,24 @@ function TaskModal({
   const [uploadingDocumentKey, setUploadingDocumentKey] = useState<string | null>(null);
   const [uploadStatusRevision, setUploadStatusRevision] = useState(0);
   const [sendingYandexFileId, setSendingYandexFileId] = useState<number | null>(null);
-  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>('comments');
-  const [legacyChatOpen, setLegacyChatOpen] = useState(false);
+  const [activeDetailsTab, setActiveDetailsTab] = useState<'comments' | 'chat' | 'files' | 'timer' | 'activity'>(openChatInitially ? 'chat' : 'comments');
+  const [legacyChatOpen, setLegacyChatOpen] = useState(openChatInitially);
+  const initialChatPanel = useRef<HTMLDivElement>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
   const [cardLayoutMode, setCardLayoutMode] = useState<TaskCardLayoutMode>(() => readTaskCardLayoutMode(currentUserId));
   const [quickPanel, setQuickPanel] = useState<'assignee' | 'observer' | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [recurrencePanelOpen, setRecurrencePanelOpen] = useState(false);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+  const reminderPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!remindersOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !reminderPanelRef.current?.contains(event.target)) setRemindersOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [remindersOpen]);
   const [approvalChoice, setApprovalChoice] = useState<{
     task: TaskJournalItem;
     participantId?: number;
@@ -12586,10 +12885,11 @@ function TaskModal({
   );
 
   useEffect(() => {
-    setActiveDetailsTab('comments');
-    setLegacyChatOpen(false);
+    setActiveDetailsTab(openChatInitially ? 'chat' : 'comments');
+    setLegacyChatOpen(openChatInitially);
     setExecutorWorkflowGuideOpen(true);
-  }, [taskId]);
+    if (taskId && openChatInitially) initialChatPanel.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [openChatInitially, taskId]);
   const caseReadOwner = useDocumentDeliveryOwner(JSON.stringify([caseReferenceScope, currentUserId, taskId,
     form.isInternal, form.clientId, form.legalEntityId, canViewCases]));
   const { cases: clientCases, loading: casesLoading, error: casesError, refresh: refreshCases } = useClientCases(form.clientId ?? undefined, {
@@ -12621,16 +12921,18 @@ function TaskModal({
     && (!otherAuthorDeadline || isTaskJournalActive(form.status)));
   const blocksClosingWithMovedDeadline = (next: TaskForm) => {
     if (!otherAuthorDeadline || isTaskJournalActive(next.status) || !state?.task
-      || next.dueAt === toLocalInputValue(state.task.dueAt)) return false;
+      || (next.dueAt === toLocalInputValue(state.task.dueAt)
+        && normalizeTaskDuration(next.plannedDurationMinutes) === normalizeTaskDuration(state.task.plannedDurationMinutes))) return false;
     toast.error('Сначала сохраните новый срок активной задачи, затем измените статус.', 'Журнал задач');
     return true;
   };
   const canRequestDeadlineChange = Boolean(deadlineTaskIsActive && state?.task
+    && !deadlineList.awaitingConfirmation
     && !deadlineChangeRequests.some((request) => request.status === 'pending')
     && isPersistedDeadlineExecutor && taskSettings.allowExecutorDeadlineChangeRequests
     && (taskSettings.restrictExecutorDeadlineChanges || (isReadOnly && state.task.authorUserId !== currentUserId)));
   const deadlineRequestOwner = useDocumentDeliveryOwner(JSON.stringify([
-    currentUserId, taskId, state?.task?.status, state?.task?.dueAt, isAdminUser, canSwitchToEdit, canRequestDeadlineChange,
+    wizardReferenceScope, currentUserId, taskId, state?.task?.status, state?.task?.dueAt, isAdminUser, canSwitchToEdit, canRequestDeadlineChange,
   ]));
   const deadlineRequestSaving = deadlineRequestOwner.busy;
   useEffect(() => setDeadlineRequestDialogScope(null), [deadlineRequestOwner.scope]);
@@ -12644,7 +12946,6 @@ function TaskModal({
     </p>
   ) : null;
   const canPrepareCreationMaterials = Boolean(!taskId && !isReadOnly);
-  const canPostComment = Boolean(taskId && canPostTaskCommentForCurrentUser(state?.task, currentUserId, canSwitchToEdit));
   const hasPendingApprover = approverParticipants.some(
     (participant) => participant.approvalStatus !== 'approved',
   );
@@ -12756,7 +13057,7 @@ function TaskModal({
   const toggleArray = <T extends string>(key: 'reminders' | 'channels', value: T) => {
     if (isReadOnly) return;
     setForm((prev) => {
-      const current = prev[key] as T[];
+      const current = (prev[key] ?? []) as T[];
       return {
         ...prev,
         [key]: current.includes(value) ? current.filter((item) => item !== value) : [...current, value],
@@ -12799,13 +13100,14 @@ function TaskModal({
     if (isReadOnly || isImplicitPrimaryAssigneeParticipant(participant)) return;
 
     setForm((prev) => {
-      const displayName = getParticipantDisplayName(participant).trim().toLowerCase();
-      const nextParticipants = (prev.participants ?? []).filter((item) => {
-        if (item.role !== role) return true;
-        if (participant.id && item.id === participant.id) return false;
-        if (participant.userId && item.userId === participant.userId) return false;
-        return getParticipantDisplayName(item).trim().toLowerCase() !== displayName;
-      });
+      const participants = prev.participants ?? [];
+      const target = participants.findIndex((item) => item.role === role && (
+        item === participant || (participant.id
+          ? item.id === participant.id
+          : Boolean(participant.userId && item.userId === participant.userId))
+      ));
+      if (target < 0) return prev;
+      const nextParticipants = participants.filter((_, index) => index !== target);
       const approvalEnded = role === 'approver'
         && (prev.status === 'onApproval' || prev.status === 'overdueApproval')
         && !nextParticipants.some((item) => item.role === 'approver');
@@ -12843,8 +13145,8 @@ function TaskModal({
         contractorPaymentEnabled: paymentAllowed ? prev.contractorPaymentEnabled : false,
         participants: (prev.participants ?? []).filter((participant) => {
           if (participant.role !== 'assignee') return true;
-          if (previousAssigneeUserId && participant.userId === previousAssigneeUserId) return false;
           if (assigneeId && participant.userId === assigneeId) return false;
+          if (previousAssigneeUserId) return participant.userId !== previousAssigneeUserId;
           return !previousAssigneeName || getParticipantDisplayName(participant).trim().toLowerCase() !== previousAssigneeName;
         }),
       };
@@ -12859,8 +13161,8 @@ function TaskModal({
   };
 
   const getCreationMaterials = (): TaskCreationMaterials | undefined => taskId ? undefined : {
-    commentText,
-    commentExternalCalendarVisible,
+    commentDraft,
+    owner: captureCommentOwner(),
     files: pendingFiles,
   };
 
@@ -13496,17 +13798,17 @@ function TaskModal({
 
   useEffect(() => {
     if (!taskId) {
-      setComments([]);
       setCommentsLoading(false);
       return;
     }
 
     let active = true;
+    const applyHistory = startHistoryRead();
     setCommentsLoading(true);
     apiService.getTaskJournalComments(taskId)
       .then((items) => {
         if (active) {
-          setComments(items);
+          applyHistory(items);
         }
       })
       .catch((error) => {
@@ -13523,38 +13825,7 @@ function TaskModal({
     return () => {
       active = false;
     };
-  }, [taskId, state?.task?.result, toast]);
-
-  useEffect(() => {
-    if (!taskId) {
-      setDeadlineChangeRequests([]);
-      setDeadlineChangeRequestsLoading(false);
-      return;
-    }
-
-    let active = true;
-    setDeadlineChangeRequestsLoading(true);
-    apiService.getTaskJournalDeadlineChangeRequests(taskId)
-      .then((items) => {
-        if (active) {
-          setDeadlineChangeRequests(items);
-        }
-      })
-      .catch((error) => {
-        if (active) {
-          toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить запросы переноса срока.'), 'Журнал задач');
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setDeadlineChangeRequestsLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [taskId, toast]);
+  }, [taskId, state?.task?.result, toast, startHistoryRead]);
 
   useEffect(() => {
     if (!taskId) {
@@ -13611,22 +13882,28 @@ function TaskModal({
       return;
     }
 
-    setCommentSaving(true);
+    const operation = beginComment('comment');
+    if (!operation) return;
     try {
-      const created = await apiService.createTaskJournalComment(taskId, text, commentExternalCalendarVisible);
-      setComments((previous) => [created, ...previous]);
-      setCommentText('');
-      setCommentExternalCalendarVisible(false);
+      const attempt = { ...commentDraft, clientRequestId: commentDraft.clientRequestId ?? createClientRequestId() };
+      setCommentDraft(current => current === commentDraft ? attempt : current);
+      const created = await apiService.createTaskJournalComment(taskId, text, attempt.external, attempt.clientRequestId);
+      if (!operation.isCurrent()) return;
+      calendarComments.clearPreview();
+      confirmComment(created);
+      // An edit, including toggling calendar visibility, starts a new draft
+      // even if its final text matches the one just sent.
+      setCommentDraft(current => current === attempt ? { text: '', external: false } : current);
       toast.success(
         commentExternalCalendarVisible
-          ? 'Комментарий добавлен и будет доступен во внешнем календаре.'
+          ? 'Комментарий добавлен. Показ во внешнем календаре разрешён.'
           : 'Комментарий добавлен.',
         'Журнал задач',
       );
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, 'Не удалось добавить комментарий.'), 'Журнал задач');
+      if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось добавить комментарий.'), 'Журнал задач');
     } finally {
-      setCommentSaving(false);
+      operation.finish();
     }
   };
 
@@ -13660,15 +13937,10 @@ function TaskModal({
         reason,
       });
       if (!operation.isCurrent()) return;
-      setComments((previous) => [created, ...previous]);
+      confirmComment(created);
       setDeadlineRequestDialogScope(null);
       toast.success('Запрос переноса срока добавлен в историю задачи.', 'Журнал задач');
-      try {
-        const requests = await apiService.getTaskJournalDeadlineChangeRequests(taskId);
-        if (operation.isCurrent()) setDeadlineChangeRequests(requests);
-      } catch (error) {
-        if (operation.isCurrent()) toast.error(extractDisplayErrorMessage(error, 'Не удалось обновить список запросов переноса.'), 'Журнал задач');
-      }
+      await deadlineList.confirm(created);
     } catch (error) {
       if (operation.isCurrent()) setDeadlineRequestReasonError(extractDisplayErrorMessage(error, 'Не удалось отправить запрос переноса срока.'));
     } finally {
@@ -13707,8 +13979,9 @@ function TaskModal({
       authority.revision += 1;
       setFiles((previous) => [uploaded, ...previous]);
       toast.success(documentKey ? 'Новая версия файла загружена.' : 'Файл добавлен к задаче.', 'Журнал задач');
+      const applyHistory = startHistoryRead();
       const historyItems = await apiService.getTaskJournalComments(taskId);
-      if (fileListAuthority.current === authority) setComments(historyItems);
+      if (fileListAuthority.current === authority) applyHistory(historyItems);
     } catch (error) {
       if (fileListAuthority.current !== authority) return;
       setUploadStatusRevision((value) => value + 1);
@@ -13766,8 +14039,9 @@ function TaskModal({
       authority.revision += 1;
       setFiles((previous) => previous.filter((item) => item.id !== file.id));
       toast.success('Файл удален из задачи.', 'Журнал задач');
+      const applyHistory = startHistoryRead();
       const historyItems = await apiService.getTaskJournalComments(taskId);
-      if (fileListAuthority.current === authority) setComments(historyItems);
+      if (fileListAuthority.current === authority) applyHistory(historyItems);
     } catch (error) {
       if (fileListAuthority.current !== authority) return;
       toast.error(extractDisplayErrorMessage(error, 'Не удалось удалить файл.'), 'Журнал задач');
@@ -13813,6 +14087,18 @@ function TaskModal({
   const availableAdditionalAssignees = getAvailableAssigneesForRole('assignee');
   const visibleObservers = getVisibleParticipantsByRole('observer');
   const visibleApprovers = getVisibleParticipantsByRole('approver');
+  const participantNameKey = (participant: TaskJournalParticipant) =>
+    `${participant.role}:${getParticipantDisplayName(participant).trim().toLowerCase()}`;
+  const participantNameCounts = new Map<string, number>();
+  for (const participant of [...visibleAdditionalAssignees, ...visibleObservers, ...visibleApprovers]) {
+    const key = participantNameKey(participant);
+    participantNameCounts.set(key, (participantNameCounts.get(key) ?? 0) + 1);
+  }
+  const participantActionName = (participant: TaskJournalParticipant, index: number, email = participant.email) => {
+    const name = getParticipantDisplayName(participant);
+    if ((participantNameCounts.get(participantNameKey(participant)) ?? 0) < 2) return name;
+    return `${name} (${email?.trim() || `строка ${index + 1}`})`;
+  };
   const renderAssigneeIdentity = (option: { value: string; label: ReactNode }) => {
     const assignee = assigneesById.get(Number(option.value));
     if (!assignee) {
@@ -13878,7 +14164,7 @@ function TaskModal({
                     type="button"
                     onClick={() => removeParticipant('assignee', participant)}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white hover:text-rose-600"
-                    aria-label={`Удалить участника ${participantName}`}
+                    aria-label={`Удалить участника ${participantActionName(participant, index, participantEmail)}`}
                     title="Удалить исполнителя"
                   >
                     <X className="h-4 w-4" />
@@ -13974,7 +14260,7 @@ function TaskModal({
                   type="button"
                   onClick={() => removeParticipant(role, participant)}
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white hover:text-rose-600"
-                  aria-label={`${role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'} ${participantName}`}
+                  aria-label={`${role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'} ${participantActionName(participant, index)}`}
                   title={role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'}
                 >
                   <X className="h-4 w-4" />
@@ -14252,7 +14538,7 @@ function TaskModal({
     />
   ) : null;
 
-  const deadlineChangeRequestsSection = taskId && (deadlineChangeRequestsLoading || deadlineChangeRequests.length > 0) ? (
+  const deadlineChangeRequestsSection = taskId && (deadlineChangeRequestsLoading || deadlineList.error || deadlineChangeRequests.length > 0) ? (
     <section className="rounded-xl border border-amber-200 bg-amber-50/70 p-3" data-testid="task-deadline-change-requests">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
@@ -14265,10 +14551,18 @@ function TaskModal({
           </p>
         </div>
         <span className="rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
-          {deadlineChangeRequestsLoading ? 'Загрузка' : `${deadlineChangeRequests.length} шт.`}
+          {deadlineChangeRequestsLoading ? 'Загрузка' : deadlineList.awaitingConfirmation ? 'Ожидает решения'
+            : deadlineList.error ? 'Нет данных' : `${deadlineChangeRequests.length} шт.`}
         </span>
       </div>
 
+      {deadlineList.error ? (
+        <div role="alert" className="mt-3 rounded-lg border border-amber-100 bg-white px-3 py-2 text-sm text-amber-900">
+          {deadlineList.awaitingConfirmation && <p>Запрос отправлен. Повторно отправлять его не нужно.</p>}
+          <p>{deadlineList.error}</p>
+          <button type="button" className="mt-2 font-semibold underline" onClick={deadlineList.retry}>Обновить запросы</button>
+        </div>
+      ) : null}
       {deadlineChangeRequestsLoading ? (
         <div className="mt-3 rounded-lg border border-amber-100 bg-white px-3 py-2 text-sm text-amber-700">Загружаем запросы...</div>
       ) : (
@@ -14298,6 +14592,18 @@ function TaskModal({
                   <div className="text-xs font-semibold uppercase text-slate-400">Запрошенный срок</div>
                   <div>{formatDateTime(request.requestedDueAt)}</div>
                 </div>
+                {request.status === 'approved' && request.decisionDueAt ? (
+                  <div>
+                    <div className="text-xs font-semibold uppercase text-slate-400">Согласованный срок</div>
+                    <div>{formatDateTime(request.decisionDueAt)}</div>
+                  </div>
+                ) : null}
+                {(request.status === 'approved' || request.status === 'rejected') && request.decidedAt ? (
+                  <div>
+                    <div className="text-xs font-semibold uppercase text-slate-400">Решение принято</div>
+                    <div>{formatDateTime(request.decidedAt)}</div>
+                  </div>
+                ) : null}
               </div>
               <div className="mt-2 rounded-md bg-amber-50 px-2 py-2 text-sm leading-5 text-amber-900">
                 <span className="font-semibold">Причина:</span> {request.reason || 'Не указана'}
@@ -14399,6 +14705,7 @@ function TaskModal({
     if (!taskId) return;
     const authority = fileListAuthority.current;
     const revision = authority.revision;
+    const applyHistory = startHistoryRead();
     const [nextFiles, nextComments] = await Promise.all([apiService.getTaskJournalFiles(taskId), apiService.getTaskJournalComments(taskId)]);
     if (!signal.aborted && fileListAuthority.current === authority) {
       if (revision !== authority.revision) {
@@ -14407,7 +14714,7 @@ function TaskModal({
       }
       authority.revision += 1;
       setFiles(nextFiles);
-      setComments(nextComments);
+      applyHistory(nextComments);
       // The durable result notification owns the toast; this refresh must not duplicate it.
     }
   };
@@ -14433,6 +14740,18 @@ function TaskModal({
     </>
   ) : null;
 
+  const reminderFields = (
+    <div role="group" aria-label="Напоминания" className="grid gap-2 sm:grid-cols-2">
+      {REMINDER_OPTIONS.map(option => (
+        <label key={option.value} className="flex items-center gap-2 rounded-lg border border-slate-200 px-2 py-1.5 text-sm text-slate-700">
+          <SystemCheckbox type="checkbox" checked={form.reminders?.includes(option.value) ?? false} disabled={isReadOnly}
+            onChange={() => toggleArray('reminders', option.value)} />
+          {option.label}
+        </label>
+      ))}
+    </div>
+  );
+
   if (isModernChrome) {
     const TypeIcon = typeOption.icon;
     const titleText = isReadOnly
@@ -14442,7 +14761,8 @@ function TaskModal({
         : 'Новая задача';
 
     return (
-      <div className={shellClassName} data-testid="task-modern-card-window">
+      <div className={shellClassName} data-testid="task-modern-card-window"
+        data-unsaved={Boolean(commentText.trim() || commentSaving)}>
         {weekScheduleDialog}
         <div className={panelClassName}>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
@@ -14487,13 +14807,33 @@ function TaskModal({
                   <Eye className="h-4 w-4" />
                 </button>
               )}
-              <button type="button" className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-amber-600 transition hover:bg-amber-50" title="Напоминание" aria-label="Напоминание">
-                <Bell className="h-4 w-4" />
-              </button>
+              <div ref={reminderPanelRef} onKeyDown={event => {
+                if (event.key !== 'Escape' || !remindersOpen) return;
+                event.stopPropagation();
+                setRemindersOpen(false);
+                event.currentTarget.querySelector('button')?.focus();
+              }}>
+                <button type="button" title="Напоминание" aria-label="Напоминание" aria-expanded={remindersOpen}
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-amber-600 transition hover:bg-amber-50 aria-expanded:bg-amber-50"
+                  onClick={() => {
+                    setActionMenuOpen(false);
+                    setRecurrencePanelOpen(false);
+                    setRemindersOpen(open => !open);
+                  }}>
+                  <Bell className="h-4 w-4" />
+                </button>
+                {remindersOpen && (
+                  <div className="absolute right-0 top-full z-40 mt-1 max-h-[65dvh] w-[min(400px,calc(100vw-48px))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-left shadow-xl">
+                    <div className="mb-2 text-sm font-semibold text-slate-700">Напоминания</div>
+                    {reminderFields}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   setActionMenuOpen(false);
+                  setRemindersOpen(false);
                   setRecurrencePanelOpen((open) => !open);
                 }}
                 className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition ${form.recurrenceEnabled ? 'bg-amber-50 text-amber-700' : 'text-slate-500 hover:bg-amber-50 hover:text-amber-700'}`}
@@ -14517,6 +14857,7 @@ function TaskModal({
                   type="button"
                   onClick={() => {
                     setRecurrencePanelOpen(false);
+                    setRemindersOpen(false);
                     setActionMenuOpen((open) => !open);
                   }}
                   className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100"
@@ -14663,6 +15004,7 @@ function TaskModal({
                     disabled={isReadOnly}
                     rows={1}
                     data-testid="task-title-input"
+                    data-task-editor="true"
                     className="col-start-1 row-start-1 h-full w-full min-w-0 resize-none overflow-hidden border-0 border-b border-slate-200 bg-transparent px-0 py-2 text-2xl font-semibold text-slate-950 outline-none transition placeholder:text-slate-300 focus:border-blue-400 focus:ring-0"
                     placeholder="Введите название задачи"
                   />
@@ -14738,9 +15080,11 @@ function TaskModal({
                 </div>
                 <div className="min-h-[220px] space-y-3 p-3" role="tabpanel">
                   {activeDetailsTab === 'chat' && taskId ? (
-                    <TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} />
+                    <div ref={initialChatPanel}><TaskChatPanel taskId={taskId} initialMessageId={initialChatMessageId}
+                      onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div>
                   ) : null}
-                  {activeDetailsTab === 'comments' && (taskId && commentsLoading ? (
+                  {activeDetailsTab === 'comments' && calendarComments.panel}
+                  {activeDetailsTab === 'comments' && (taskId && commentsLoading && !userComments.length ? (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем комментарии...</div>
                   ) : userComments.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-blue-200 bg-blue-50/50 px-4 py-5 text-sm text-slate-500">
@@ -14755,6 +15099,8 @@ function TaskModal({
                           <div className="font-semibold">{comment.authorName}</div>
                           <div className="mt-1 whitespace-pre-wrap">{comment.text}</div>
                           <div className="mt-1 text-[11px] text-blue-100">{formatDateTime(comment.createdAt)}</div>
+                          {comment.isExternalCalendarVisible && <div className="mt-1 text-xs">Разрешён показ в календаре</div>}
+                          {calendarComments.revokeButton(comment)}
                         </article>
                       ))}
                     </div>
@@ -14768,6 +15114,7 @@ function TaskModal({
                         <textarea
                           ref={commentInputRef}
                           value={commentText}
+                          disabled={firstCommentLocked}
                           onChange={(event) => setCommentText(event.target.value)}
                           className="min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-sm outline-none placeholder:text-slate-400 focus:ring-0"
                           rows={1}
@@ -14794,12 +15141,14 @@ function TaskModal({
                           <input
                             type="checkbox"
                             checked={commentExternalCalendarVisible}
+                            aria-describedby={calendarCommentHelpId}
+                            disabled={firstCommentLocked}
                             onChange={(event) => setCommentExternalCalendarVisible(event.target.checked)}
                             className="form-checkbox"
                           />
                           Показать комментарий во внешнем календаре
                         </label>
-                        <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
+                        <p id={calendarCommentHelpId} className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
                       </div>
                     </div>
                   ) : null}
@@ -14884,7 +15233,7 @@ function TaskModal({
                       </div>
                       <label className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
                         Длительность, минут
-                        <input type="number" min={15} max={480} step={15} value={normalizeTaskDuration(form.plannedDurationMinutes)} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
+                        <input type="number" min={15} max={480} step={15} value={normalizeTaskDuration(form.plannedDurationMinutes)} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly || directDeadlineBlocked} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
                       </label>
                     </div>
                     </div>
@@ -15000,7 +15349,7 @@ function TaskModal({
                     <SystemSelect
                       value={normalizeTaskDuration(form.plannedDurationMinutes)}
                       onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
-                      disabled={isReadOnly}
+                      disabled={isReadOnly || directDeadlineBlocked}
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-center text-sm outline-none focus:border-blue-400 focus:bg-white"
                     >
                       {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
@@ -15244,6 +15593,17 @@ function TaskModal({
                         ))}
                       </SystemSelect>
                     ) : null}
+                    <ModernTaskQuickField icon={<CalendarClock className="h-4 w-4" />} label="Срок согласования" embedded>
+                      <SystemDateInput
+                        type="datetime-local"
+                        aria-label="Срок согласования"
+                        value={form.approvalDueAt ?? ''}
+                        onChange={(event) => update('approvalDueAt', event.target.value || null)}
+                        disabled={isReadOnly}
+                        data-testid="task-approval-due-at-input"
+                        className="w-full rounded-lg border border-violet-200 bg-white px-2 py-2 text-sm outline-none focus:border-violet-400"
+                      />
+                    </ModernTaskQuickField>
                   </div>
                   <div
                     className="space-y-2 rounded-xl border border-sky-100 bg-sky-50/40 p-2"
@@ -15386,7 +15746,8 @@ function TaskModal({
   }
 
   return (
-    <div className={shellClassName} data-testid={isModernChrome ? 'task-modern-card-window' : 'task-legacy-card-window'}>
+    <div className={shellClassName} data-testid={isModernChrome ? 'task-modern-card-window' : 'task-legacy-card-window'}
+      data-unsaved={Boolean(commentText.trim() || commentSaving)}>
       {weekScheduleDialog}
       <div className={panelClassName}>
         <div className={headerClassName}>
@@ -15678,6 +16039,7 @@ function TaskModal({
                   disabled={isReadOnly}
                   rows={1}
                   data-testid="task-title-input"
+                  data-task-editor="true"
                   className="form-input col-start-1 row-start-1 !h-full min-w-0 resize-none overflow-hidden"
                   placeholder="Что нужно сделать"
                 />
@@ -15754,7 +16116,7 @@ function TaskModal({
               <SystemSelect
                 value={normalizeTaskDuration(form.plannedDurationMinutes)}
                 onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
-                disabled={isReadOnly}
+                disabled={isReadOnly || directDeadlineBlocked}
                 className="form-input"
               >
                 {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
@@ -15928,7 +16290,7 @@ function TaskModal({
                                   type="button"
                                   onClick={() => removeParticipant(role, participant)}
                                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white hover:text-rose-600"
-                                  aria-label={`${role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'} ${participantName}`}
+                                  aria-label={`${role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'} ${participantActionName(participant, index)}`}
                                   title={role === 'approver' ? 'Удалить согласующего' : 'Удалить наблюдателя'}
                                 >
                                   <X className="h-4 w-4" />
@@ -16053,7 +16415,8 @@ function TaskModal({
                 </span>
                 <ChevronDown className={`mt-1 h-5 w-5 shrink-0 text-slate-400 transition ${legacyChatOpen ? 'rotate-180' : ''}`} />
               </button>
-              {legacyChatOpen ? <div className="mt-3"><TaskChatPanel taskId={taskId} onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
+              {legacyChatOpen ? <div ref={initialChatPanel} className="mt-3"><TaskChatPanel taskId={taskId} initialMessageId={initialChatMessageId}
+                onOpenTask={(linkedTaskId) => window.location.assign(`/tasks/${linkedTaskId}`)} /></div> : null}
             </section>
           ) : null}
 
@@ -16074,14 +16437,7 @@ function TaskModal({
 
             <div className="mt-4 grid gap-5 lg:grid-cols-2">
               <Field label="Напоминания">
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {REMINDER_OPTIONS.map((option) => (
-                    <label key={option.value} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-700">
-                      <SystemCheckbox type="checkbox" checked={form.reminders.includes(option.value)} disabled={isReadOnly} onChange={() => toggleArray('reminders', option.value)} className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-                      {option.label}
-                    </label>
-                  ))}
-                </div>
+                {reminderFields}
               </Field>
               <Field label="Каналы уведомлений">
                 <div className="grid gap-2 sm:grid-cols-3">
@@ -16300,6 +16656,7 @@ function TaskModal({
                 <textarea
                   ref={commentInputRef}
                   value={commentText}
+                  disabled={firstCommentLocked}
                   onChange={(event) => setCommentText(event.target.value)}
                   className="form-textarea min-h-[84px] bg-white"
                   rows={3}
@@ -16311,12 +16668,14 @@ function TaskModal({
                     <input
                       type="checkbox"
                       checked={commentExternalCalendarVisible}
+                      aria-describedby={calendarCommentHelpId}
+                      disabled={firstCommentLocked}
                       onChange={(event) => setCommentExternalCalendarVisible(event.target.checked)}
                       className="form-checkbox"
                     />
                     Показать комментарий во внешнем календаре
                   </label>
-                  <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
+                  <p id={calendarCommentHelpId} className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
                 </div>
                 <div className="mt-3 flex items-center justify-between gap-3">
                   <span className="text-xs text-slate-400">{commentText.trim().length}/4000</span>
@@ -16325,6 +16684,7 @@ function TaskModal({
               </div>
             ) : (
               <>
+                {calendarComments.panel}
                 {canPostComment ? (
                   <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
                     <textarea
@@ -16341,12 +16701,13 @@ function TaskModal({
                         <input
                           type="checkbox"
                           checked={commentExternalCalendarVisible}
+                          aria-describedby={calendarCommentHelpId}
                           onChange={(event) => setCommentExternalCalendarVisible(event.target.checked)}
                           className="form-checkbox"
                         />
                         Показать комментарий во внешнем календаре
                       </label>
-                      <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
+                      <p id={calendarCommentHelpId} className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">{EXTERNAL_CALENDAR_COMMENT_HELP}</p>
                     </div>
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <span className="text-xs text-slate-400">{commentText.trim().length}/4000</span>
@@ -16364,7 +16725,7 @@ function TaskModal({
                 ) : null}
 
                 <div className="mt-4 space-y-3">
-                  {commentsLoading ? (
+                  {commentsLoading && !comments.length ? (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">Загружаем историю...</div>
                   ) : comments.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-500">История пока пустая.</div>
@@ -16394,9 +16755,9 @@ function TaskModal({
                               }`}>
                                 {isSystem ? 'История' : 'Комментарий'}
                               </span>
-                              {comment.isExternalCalendarVisible ? (
+                              {!isSystem && comment.isExternalCalendarVisible ? (
                                 <span className="rounded-full bg-cyan-50 px-2 py-0.5 text-[11px] font-semibold text-cyan-700 ring-1 ring-cyan-200">
-                                  Внешний календарь
+                                  Разрешён показ в календаре
                                 </span>
                               ) : null}
                             </div>
@@ -16404,6 +16765,7 @@ function TaskModal({
                           </div>
                         </div>
                         <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{comment.text}</p>
+                        {calendarComments.revokeButton(comment)}
                       </article>
                     );
                   })}

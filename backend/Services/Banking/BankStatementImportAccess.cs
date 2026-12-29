@@ -56,7 +56,8 @@ public static class BankStatementImportAccess
         // An imported unknown origin must not be inferred from its account name.
         return query.Where(operation => operation.MoneyAccountId.HasValue
             ? accounts.Any(account => account.Id == operation.MoneyAccountId.Value)
-            : !operation.BankStatementImportBatchId.HasValue && operation.SourceMovementKey == null);
+            : !operation.BankStatementImportBatchId.HasValue && operation.SourceMovementKey == null
+                && !db.BankStatementImportRows.Any(row => row.MoneyOperationId == operation.Id));
     }
 
     internal static IQueryable<TDocument> ScopeKnownDocumentCompanies<TDocument>(PaymentContext db,

@@ -58,6 +58,7 @@ import { storeInvoiceEditorDraft } from '../../utils/invoiceEditorBridge';
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { CaseModal } from '../Clients/CaseModal';
 import { ContractModal } from '../Contracts/ContractModal';
 import { InvoiceLineItemLookupDialog } from './InvoiceLineItemLookupDialog';
@@ -227,24 +228,24 @@ function parseMoneyInput(value: string | number | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function formatMoneyInputValue(value: string | number | null | undefined): string {
+function hasLinePrecisionError(value: string, field: 'price' | 'quantity'): boolean {
+  const normalized = normalizeMoneyInput(value);
+  if (!normalized || normalized === '.') return false;
+  // Number can discard a non-zero digit at the end of a long decimal.
+  const fraction = normalized.split('.')[1] ?? '';
+  if (/[1-9]/.test(fraction.slice(field === 'price' ? 2 : 4))) return true;
+  const number = Number(normalized);
+  return field === 'price' ? !hasStorableLineItemPrecision(1, number) : !hasStorableLineItemPrecision(number, 0);
+}
+
+function formatMoneyInputValue(value: string): string {
   const normalized = normalizeMoneyInput(value);
   if (!normalized) return '';
 
-  const hasDecimal = normalized.includes('.');
-  const hasTrailingDot = normalized.endsWith('.');
-  const [integerPartRaw, decimalPart = ''] = normalized.split('.', 2);
+  const [integerPartRaw, decimalPart] = normalized.split('.', 2);
   const integerPart = groupThousands((integerPartRaw || '0').replace(/^0+(?=\d)/, '') || '0');
 
-  if (hasTrailingDot) {
-    return `${integerPart}.`;
-  }
-
-  if (hasDecimal) {
-    return `${integerPart}.${decimalPart}`;
-  }
-
-  return integerPart;
+  return decimalPart === undefined ? integerPart : `${integerPart}${value.includes(',') ? ',' : '.'}${decimalPart}`;
 }
 
 function formatMoneyDisplayValue(value: string | number | null | undefined): string {
@@ -280,7 +281,7 @@ function InvoicePriceOptions({ rows, total, apply, pending, showVatColumn }: {
   }, [editing, pending]);
   let invalidPrice = false;
   const preview = editing ? rows.map(row => {
-    const next = discount ? discountedUnitPrice(parseMoneyInput(row.price), percent) : null;
+    const next = discount && !hasLinePrecisionError(row.price, 'price') ? discountedUnitPrice(parseMoneyInput(row.price), percent) : null;
     if (discount && (!row.price.trim() || next === null)) invalidPrice = true;
     return {
       ...row,
@@ -547,17 +548,12 @@ function normalizeInvoiceClientCases(invoice: Invoice | null): ClientCaseOption[
   }
 
   if (invoice?.clientCaseId) {
+    const { clientId, legalEntityId } = resolveInvoiceCaseOwner(invoice);
     return [
       {
         id: invoice.clientCaseId,
-        clientId:
-          invoice.type === 'Expense'
-            ? (invoice.expenseClientId ?? invoice.clientId ?? 0)
-            : (invoice.clientId ?? 0),
-        legalEntityId:
-          invoice.type === 'Expense'
-            ? (invoice.expenseLegalEntityId ?? invoice.legalEntityId ?? null)
-            : (invoice.legalEntityId ?? null),
+        clientId,
+        legalEntityId,
         title: invoice.clientCaseTitle ?? '',
         status: '',
         createdAt: invoice.createdAt,
@@ -568,9 +564,19 @@ function normalizeInvoiceClientCases(invoice: Invoice | null): ClientCaseOption[
   return [];
 }
 
-function parsePositiveId(value?: string | null): number | null {
-  const parsed = Number.parseInt(value ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+function parsePositiveId(value?: string | number | null): number | null {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function resolveInvoiceCaseOwner(source: FormState | Invoice) {
+  const expenseClientId = parsePositiveId(source.expenseClientId);
+  const expenseLegalEntityId = parsePositiveId(source.expenseLegalEntityId);
+  const usesExpenseOwner = source.type === 'Expense' && Boolean(expenseClientId || expenseLegalEntityId);
+  const clientId = usesExpenseOwner ? expenseClientId : parsePositiveId(source.clientId);
+  const legalEntityId = usesExpenseOwner ? expenseLegalEntityId : parsePositiveId(source.legalEntityId);
+  const key = clientId ? `client:${clientId}` : legalEntityId ? `legal:${legalEntityId}` : '';
+  return { clientId, legalEntityId, key, usesExpenseOwner };
 }
 
 function isClientCaseLinkedToOwner(
@@ -1067,11 +1073,11 @@ export function InvoiceModal({
   lookupsLoading,
   lookupsError,
   onRetryLookups,
-  defaultClientId,
-  defaultLegalEntityId,
-  defaultExpenseClientId,
-  defaultExpenseLegalEntityId,
-  defaultClientCaseId,
+  defaultClientId: suppliedDefaultClientId,
+  defaultLegalEntityId: suppliedDefaultLegalEntityId,
+  defaultExpenseClientId: suppliedDefaultExpenseClientId,
+  defaultExpenseLegalEntityId: suppliedDefaultExpenseLegalEntityId,
+  defaultClientCaseId: suppliedDefaultClientCaseId,
   defaultResponsibleId,
   defaultType,
   lockType = false,
@@ -1112,10 +1118,24 @@ export function InvoiceModal({
     Expense: 'bg-rose-100 text-rose-700 border border-rose-200',
   };
   const isTypeLocked = lockType && mode === 'create';
+  // Defaults may seed a new invoice, but never fill the other half of a saved owner.
+  const seedSupplier = mode === 'create' && !invoice?.clientId && !invoice?.legalEntityId;
+  const seedExpense = mode === 'create' && !invoice?.expenseClientId && !invoice?.expenseLegalEntityId;
+  const defaultLegalEntityId = seedSupplier ? suppliedDefaultLegalEntityId : undefined;
+  const defaultClientId = seedSupplier && !defaultLegalEntityId ? suppliedDefaultClientId : undefined;
+  const defaultExpenseLegalEntityId = seedExpense ? suppliedDefaultExpenseLegalEntityId : undefined;
+  const defaultExpenseClientId = seedExpense && !defaultExpenseLegalEntityId ? suppliedDefaultExpenseClientId : undefined;
+  const defaultClientCaseId = mode === 'create' ? suppliedDefaultClientCaseId : undefined;
   const [form, setForm] = useState<FormState>(() =>
     normalizeInvoiceToForm(invoice, defaultClientId, defaultLegalEntityId, defaultResponsibleId, defaultType, defaultExpenseClientId, defaultExpenseLegalEntityId, profileTimeZoneId),
   );
   const [lineItems, setLineItems] = useState<LineItem[]>([]);
+  const lineErrorId = useId();
+  const linePrecisionErrors = useMemo(() => lineItems.map(item => ({
+    price: hasLinePrecisionError(item.price, 'price'),
+    quantity: hasLinePrecisionError(item.quantity, 'quantity'),
+  })), [lineItems]);
+  const hasPrecisionErrors = linePrecisionErrors.some(error => error.price || error.quantity);
   const vatColumnKey = currentUser?.id ? `pp.accounts.${currentUser.id}.invoiceVatColumn.v1` : null;
   const [vatColumnVisible, setVatColumnVisible] = useState(false);
   const lineItemGrid = vatColumnVisible ? LINE_ITEM_GRID_WITH_VAT : LINE_ITEM_GRID_WITHOUT_VAT;
@@ -1134,7 +1154,9 @@ export function InvoiceModal({
   const [lineItemLookupQuery, setLineItemLookupQuery] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
-  const [creditRetry, setCreditRetry] = useState<{ owner: DocumentDeliveryRead; payload: InvoiceInput } | null>(null);
+  const [createRetry, setCreateRetry] = useState<{
+    owner: DocumentDeliveryRead; kind: 'create' | 'copy'; payload: InvoiceInput;
+  } | null>(null);
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [clientPickerMode, setClientPickerMode] = useState<InvoiceCounterpartyPickerMode>('main');
   const canSelectCounterparty = allowedCounterpartyScopes === undefined || allowedCounterpartyScopes.length > 0;
@@ -1441,6 +1463,7 @@ export function InvoiceModal({
   };
 
   const handleLineItemPriceBlur = (id: string, rawValue: string) => {
+    if (hasLinePrecisionError(rawValue, 'price')) return;
     const formatted = rawValue.trim() ? formatMoneyDisplayValue(rawValue) : '';
     updateLineItem(id, { price: formatted || formatMoneyDisplayValue(0) });
   };
@@ -1616,12 +1639,6 @@ export function InvoiceModal({
     };
   }, [downloadMenuOpen]);
 
-  const resolveCaseOwnerClientId = useCallback(
-    (type: PaymentKind, clientId: string, expenseClientId: string): string =>
-      type === 'Expense' ? (expenseClientId || clientId) : clientId,
-    [],
-  );
-
   const isIncome = form.type === 'Income';
   const isPageMode = presentation === 'page';
   const selectedClient = useMemo(
@@ -1655,17 +1672,8 @@ export function InvoiceModal({
     () => legalEntities.find((entity) => String(entity.id) === form.expenseLegalEntityId) ?? null,
     [legalEntities, form.expenseLegalEntityId],
   );
-  const caseOwnerClientId = resolveCaseOwnerClientId(form.type, form.clientId, form.expenseClientId);
-  const rawCaseOwnerLegalEntityId = form.type === 'Expense'
-    ? (form.expenseLegalEntityId || form.legalEntityId)
-    : form.legalEntityId;
-  const caseOwnerClientIdNumber = parsePositiveId(caseOwnerClientId);
-  const caseOwnerLegalEntityIdNumber = caseOwnerClientIdNumber ? null : parsePositiveId(rawCaseOwnerLegalEntityId);
-  const caseOwnerKey = caseOwnerClientIdNumber
-    ? `client:${caseOwnerClientIdNumber}`
-    : caseOwnerLegalEntityIdNumber
-      ? `legal:${caseOwnerLegalEntityIdNumber}`
-      : '';
+  const { clientId: caseOwnerClientIdNumber, legalEntityId: caseOwnerLegalEntityIdNumber,
+    key: caseOwnerKey, usesExpenseOwner } = resolveInvoiceCaseOwner(form);
   const canReadCaseOptions = (isAdmin || permissions.cases.canView)
     && (isAdmin || permissions.accounts.canView || mode === 'create' && permissions.accounts.canCreate);
   const { epoch: caseReadEpoch, actor: caseReadActor, authenticated: caseReadAuthenticated } = captureAuthSessionIdentity();
@@ -1689,15 +1697,9 @@ export function InvoiceModal({
   const caseCreation = useDocumentDeliveryOwner(JSON.stringify([open, mode, invoice?.id, presentation, createCaseOpen,
     caseOwnerKey, form.type, currentUser?.id, currentUser?.role?.id, currentUser?.role?.name,
     canCreateRelatedCase, permissions.cases.viewScope, permissions.accounts.viewScope]));
-  const selectedCaseOwnerClient = isIncome ? selectedClient : (selectedExpenseClient ?? selectedClient);
-  const selectedCaseOwnerLegalEntity = caseOwnerClientIdNumber
-    ? null
-    : isIncome
-      ? selectedLegalEntity
-      : (selectedExpenseLegalEntity ?? selectedLegalEntity);
-  const selectedResponsibleSourceClient = isIncome
-    ? selectedClient
-    : (selectedExpenseClient ?? selectedClient);
+  const selectedResponsibleSource = usesExpenseOwner
+    ? selectedExpenseClient ?? selectedExpenseLegalEntity
+    : selectedClient ?? selectedLegalEntity;
   const counterpartyBalanceOwnerLabel = form.legalEntityId ? 'юрлица' : 'клиента';
   const selectedCounterpartyName = selectedClient?.name ?? (selectedLegalEntity ? getLegalEntityDisplayName(selectedLegalEntity) : '');
   const selectedExpenseCounterpartyName = selectedExpenseClient?.name
@@ -1780,7 +1782,9 @@ export function InvoiceModal({
     sellerCompanyId: sellerSelection.companyId, sellerBranchId: sellerSelection.branchId,
     invoiceAmount: parseMoneyInput(form.amount),
   });
-  const pendingCredit = creditRetry?.owner.isCurrent() ? creditRetry.payload : null;
+  const retry = createRetry?.owner.isCurrent() ? createRetry : null;
+  const pendingCreate = retry?.kind === 'create' ? retry.payload : null;
+  const pendingCopy = retry?.kind === 'copy' ? retry.payload : null;
   const financialReads = useInvoiceFinancialReads({
     owner: { scope: JSON.stringify([editorDraftOwner.scope, invoice?.auditUpdatedAt, permissions.clients, permissions.legalEntities]), capture: editorDraftOwner.capture },
     balanceEnabled: open && mode === 'edit' && canReadFinancialContext && canViewPayments && canReadCounterpartyBalance && !pageViewMode && isIncome,
@@ -2021,9 +2025,9 @@ export function InvoiceModal({
       const fallbackLabel =
         invoice?.responsibles?.find((responsible) => String(responsible.id) === selectedResponsibleId)
           ?.fullName
-        ?? (selectedResponsibleSourceClient?.responsibleUserId
-          && String(selectedResponsibleSourceClient.responsibleUserId) === selectedResponsibleId
-            ? selectedResponsibleSourceClient.responsibleUserName
+        ?? (selectedResponsibleSource?.responsibleUserId
+          && String(selectedResponsibleSource.responsibleUserId) === selectedResponsibleId
+            ? selectedResponsibleSource.responsibleUserName
             : null)
         ?? `#${selectedResponsibleId}`;
 
@@ -2042,8 +2046,8 @@ export function InvoiceModal({
   }, [
     invoice?.responsibles,
     responsibles,
-    selectedResponsibleSourceClient?.responsibleUserId,
-    selectedResponsibleSourceClient?.responsibleUserName,
+    selectedResponsibleSource?.responsibleUserId,
+    selectedResponsibleSource?.responsibleUserName,
     selectedResponsibleId,
   ]);
   const selectedClientCasesSummary = useMemo(() => {
@@ -2053,15 +2057,15 @@ export function InvoiceModal({
         const match = clientCaseOptions.find((item) => item.id === id) ?? null;
         return clientCaseLabel(match ?? {
           id,
-          clientId: selectedCaseOwnerClient?.id ?? null,
-          legalEntityId: selectedCaseOwnerLegalEntity?.id ?? null,
+          clientId: caseOwnerClientIdNumber,
+          legalEntityId: caseOwnerLegalEntityIdNumber,
           title: '',
           status: '',
           createdAt: '',
         });
       })
       .join(', ');
-  }, [clientCaseOptions, selectedCaseOwnerClient?.id, selectedCaseOwnerLegalEntity?.id, selectedClientCaseIds]);
+  }, [clientCaseOptions, caseOwnerClientIdNumber, caseOwnerLegalEntityIdNumber, selectedClientCaseIds]);
   const selectedActsSummary = useMemo(
     () => selectedActs.map((item) => actLabel(item)).filter(Boolean).join(', '),
     [selectedActs],
@@ -2244,7 +2248,7 @@ export function InvoiceModal({
         });
         if (current()) {
           if (!Array.isArray(response) || !response.every(item => item && Number.isInteger(item.id) && item.id > 0
-            && (clientId ? item.clientId === clientId : item.legalEntityId === legalEntityId)))
+            && isClientCaseLinkedToOwner(item, caseOwnerClientIdNumber, caseOwnerLegalEntityIdNumber)))
             throw new Error('Не удалось подтвердить принадлежность списка дел. Откройте счёт повторно.');
           const nextOptions = [...(response ?? [])].sort(
             (left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime(),
@@ -2387,8 +2391,8 @@ export function InvoiceModal({
   useEffect(() => {
     if (!open || mode !== 'create') return;
 
-    const nextAutoResponsibleId = selectedResponsibleSourceClient?.responsibleUserId
-      ? String(selectedResponsibleSourceClient.responsibleUserId)
+    const nextAutoResponsibleId = selectedResponsibleSource?.responsibleUserId
+      ? String(selectedResponsibleSource.responsibleUserId)
       : defaultResponsibleId
         ? String(defaultResponsibleId)
         : '';
@@ -2413,7 +2417,7 @@ export function InvoiceModal({
         responsibleIds: nextAutoResponsibleId ? [nextAutoResponsibleId] : [],
       };
     });
-  }, [defaultResponsibleId, mode, open, selectedResponsibleSourceClient?.id, selectedResponsibleSourceClient?.responsibleUserId]);
+  }, [defaultResponsibleId, mode, open, selectedResponsibleSource?.responsibleUserId]);
 
   useEffect(() => {
     if (!errorMessage) {
@@ -2747,20 +2751,18 @@ export function InvoiceModal({
     handleActSelect(act);
   };
 
+  const resetCasesIfOwnerChanges = (changes: Partial<FormState>) => {
+    if (resolveInvoiceCaseOwner({ ...form, ...changes }).key === caseOwnerKey) return;
+    setSelectedClientCaseIds([]);
+    setClientCaseOptions([]);
+    setClientCasesLoadedOwnerKey('');
+    setCaseDropdownOpen(false);
+    setCreateCaseOpen(false);
+  };
+
   const handleTypeSelect = (nextType: PaymentKind) => {
     if (isTypeLocked) return;
-    const nextCaseOwnerClientId = resolveCaseOwnerClientId(nextType, form.clientId, form.expenseClientId);
-    const nextCaseOwnerLegalEntityId = nextType === 'Expense'
-      ? (form.expenseLegalEntityId || form.legalEntityId)
-      : form.legalEntityId;
-    const nextCaseOwnerKey = nextCaseOwnerClientId ? `client:${nextCaseOwnerClientId}` : nextCaseOwnerLegalEntityId ? `legal:${nextCaseOwnerLegalEntityId}` : '';
-    if (nextType !== form.type && nextCaseOwnerKey !== caseOwnerKey) {
-      setSelectedClientCaseIds([]);
-      setClientCaseOptions([]);
-      setClientCasesLoadedOwnerKey('');
-      setCaseDropdownOpen(false);
-      setCreateCaseOpen(false);
-    }
+    resetCasesIfOwnerChanges({ type: nextType });
     setForm((prev) => ({
       ...prev,
       type: nextType,
@@ -2778,17 +2780,11 @@ export function InvoiceModal({
   const handleClientPick = (client: Client) => {
     const nextClientId = String(client.id);
     const clientChanged = form.clientId !== nextClientId;
-    const nextCaseOwnerClientId = resolveCaseOwnerClientId(form.type, nextClientId, form.expenseClientId);
-    const nextCaseOwnerKey = nextCaseOwnerClientId ? `client:${nextCaseOwnerClientId}` : form.legalEntityId ? `legal:${form.legalEntityId}` : '';
     if (clientChanged || form.legalEntityId) {
       lastAutoContractClientIdRef.current = '';
       setSelectedActs([]);
       setActOptions([]);
-      if (nextCaseOwnerKey !== caseOwnerKey) {
-        setSelectedClientCaseIds([]);
-        setClientCaseOptions([]);
-        setClientCasesLoadedOwnerKey('');
-      }
+      resetCasesIfOwnerChanges({ clientId: nextClientId, legalEntityId: '' });
       setCaseDropdownOpen(false);
       setActDropdownOpen(false);
     }
@@ -2809,9 +2805,7 @@ export function InvoiceModal({
       lastAutoContractClientIdRef.current = '';
       setSelectedActs([]);
       setActOptions([]);
-      setSelectedClientCaseIds([]);
-      setClientCaseOptions([]);
-      setClientCasesLoadedOwnerKey('');
+      resetCasesIfOwnerChanges({ clientId: '', legalEntityId: nextLegalEntityId });
       setCaseDropdownOpen(false);
       setActDropdownOpen(false);
     }
@@ -2825,55 +2819,21 @@ export function InvoiceModal({
   };
 
   const handleExpenseClientChange = (nextClientId: string) => {
-    const nextCaseOwnerClientId = resolveCaseOwnerClientId(form.type, form.clientId, nextClientId);
-    if (form.expenseClientId !== nextClientId && nextCaseOwnerClientId !== caseOwnerClientId) {
-      setSelectedClientCaseIds([]);
-      setClientCaseOptions([]);
-      setClientCasesLoadedOwnerKey('');
-      setCaseDropdownOpen(false);
-      setCreateCaseOpen(false);
-    }
-
+    resetCasesIfOwnerChanges({ expenseClientId: nextClientId, expenseLegalEntityId: '' });
     setForm((prev) => ({
       ...prev,
       expenseClientId: nextClientId,
-      expenseLegalEntityId: nextClientId ? '' : prev.expenseLegalEntityId,
+      expenseLegalEntityId: '',
     }));
   };
 
   const handleExpenseLegalEntityPick = (entity: LegalEntitySummary | null) => {
     const nextLegalEntityId = entity ? String(entity.id) : '';
-    const nextCaseOwnerKey = nextLegalEntityId ? `legal:${nextLegalEntityId}` : '';
-
-    if ((form.expenseLegalEntityId !== nextLegalEntityId || form.expenseClientId) && nextCaseOwnerKey !== caseOwnerKey) {
-      setSelectedClientCaseIds([]);
-      setClientCaseOptions([]);
-      setClientCasesLoadedOwnerKey('');
-      setCaseDropdownOpen(false);
-      setCreateCaseOpen(false);
-    }
-
+    resetCasesIfOwnerChanges({ expenseClientId: '', expenseLegalEntityId: nextLegalEntityId });
     setForm((prev) => ({
       ...prev,
       expenseClientId: '',
       expenseLegalEntityId: nextLegalEntityId,
-    }));
-    setClientPickerOpen(false);
-  };
-
-  const clearExpenseCounterparty = () => {
-    if (form.expenseClientId || form.expenseLegalEntityId) {
-      setSelectedClientCaseIds([]);
-      setClientCaseOptions([]);
-      setClientCasesLoadedOwnerKey('');
-      setCaseDropdownOpen(false);
-      setCreateCaseOpen(false);
-    }
-
-    setForm((prev) => ({
-      ...prev,
-      expenseClientId: '',
-      expenseLegalEntityId: '',
     }));
     setClientPickerOpen(false);
   };
@@ -3209,6 +3169,7 @@ export function InvoiceModal({
   ): InvoiceInput => {
     if (!open || !captureEditorDraft()) throw new StaleUiOperationError();
     if (latestEditorDraft.current.conflict) throw new Error(INVOICE_DRAFT_CONFLICT);
+    if (hasPrecisionErrors) throw new Error(lineItemPrecisionError);
     const { statusOverride, planOverride, dueDateOverride, replaceInstallmentPlan, includeActLinks = true } = options;
     const safeAmount = parseMoneyInput(form.amount);
     const clientCaseIds = filterClientCaseIdsForOwner(
@@ -3246,6 +3207,7 @@ export function InvoiceModal({
       expenseClientId: form.type === 'Expense' && form.expenseClientId ? Number(form.expenseClientId) : null,
       expenseLegalEntityId: form.type === 'Expense' && form.expenseLegalEntityId ? Number(form.expenseLegalEntityId) : null,
       contractId: form.contractId ? Number(form.contractId) : undefined,
+      serviceId: mode === 'edit' ? invoice?.serviceId : undefined,
       clientCaseId: clientCaseIds[0] ?? null,
       clientCaseIds,
       billingTaskIds: activeResumeDraft.current?.billingTaskIds,
@@ -3285,6 +3247,8 @@ export function InvoiceModal({
     installmentReadBlocked,
     expectedInstallmentPayments,
     invoice?.number,
+    invoice?.serviceId,
+    hasPrecisionErrors,
     lineItems,
     mode,
     selectedActs,
@@ -3443,6 +3407,7 @@ export function InvoiceModal({
   const paymentsReadBlocked = mode === 'edit' && canViewPayments && !planConfirmed;
   const paymentSummaryBlocked = invoicePairStale || paymentsReadBlocked;
   const paymentActionsBlocked = paymentSummaryBlocked || cancelDialogOpen;
+  const copyBlocked = paymentActionsBlocked || returnPending || submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice;
   const retryPayments = onRetryPayments ?? (onInvoiceReturn ? readReturnedInvoice : undefined);
   const renderPaymentsError = () => cancelDialogOpen ? null : <div role="alert" className="space-y-2 text-sm text-red-700">
     <p>{paymentsReadError}</p>
@@ -3450,6 +3415,28 @@ export function InvoiceModal({
       onClick={() => { void Promise.resolve(retryPayments()).catch(() => undefined); }}
       className="rounded-lg border border-red-200 px-2 py-1 text-xs font-semibold disabled:opacity-60">Повторить загрузку платежей</button> : null}
   </div>;
+  const sendCreation = async (kind: 'create' | 'copy', payload: InvoiceInput, operation: DocumentDeliveryRead) => {
+    const owner = invoiceWriteOwner.capture();
+    if (!owner || !operation.isCurrent()) throw new StaleUiOperationError();
+    try {
+      await awaitOwnedUiResult<Invoice | void>(
+        () => kind === 'copy' ? apiService.createInvoice(payload) : onSubmit(payload),
+        operation.isCurrent,
+      );
+      setCreateRetry(null);
+    } catch (error) {
+      if (!operation.isCurrent() || error instanceof StaleUiOperationError) throw error;
+      const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
+      const rejected = [400, 401, 403, 404, 409, 422].some(code =>
+        typeof status === 'number' ? status === code : isHttpErrorStatus(error, code));
+      // A timeout, a busy server (423), or an incomplete receipt can follow a commit.
+      // Keep this exact command until the user explicitly asks to send it again.
+      setCreateRetry(rejected ? null : { owner, kind, payload });
+      if (payload.creationCredit && (status === 409 || isHttpErrorStatus(error, 409))) void creationCredit.refresh();
+      throw error;
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (priceOptionsPending.current) {
@@ -3469,10 +3456,9 @@ export function InvoiceModal({
       const sourceAtSubmit = editorSourceKey; const planAtSubmit = serverPlanKey;
       const stillCurrentDraft = () => write.isCurrent() && draftOwner?.isCurrent() && latestEditorDraft.current.ready && !latestEditorDraft.current.conflict
         && latestEditorDraft.current.source === sourceAtSubmit && latestEditorDraft.current.plan === planAtSubmit;
-      if (pendingCredit) {
+      if (pendingCreate) {
         try {
-          await onSubmit(pendingCredit);
-          if (stillCurrentDraft()) setCreditRetry(null);
+          await sendCreation('create', pendingCreate, write);
         } catch (err) {
           if (stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
             setLocalError(extractDisplayErrorMessage(err, 'Сохранение пока не подтверждено. Повторите исходную попытку.'));
@@ -3509,7 +3495,7 @@ export function InvoiceModal({
         return;
       }
 
-      if (lineItems.some((item) => item.name.trim() && !hasStorableLineItemPrecision(parseMoneyInput(item.quantity), parseMoneyInput(item.price)))) {
+      if (hasPrecisionErrors) {
         setLocalError(lineItemPrecisionError);
         return;
       }
@@ -3582,7 +3568,10 @@ export function InvoiceModal({
       try {
         const payload = buildInvoicePayload({ dueDateOverride: dueDateResolution.dueDateOverride });
         payload.number = number;
-        if (mode === 'create' && creationCredit.command) payload.creationCredit = creationCredit.command;
+        if (mode === 'create') {
+          if (creationCredit.command) payload.creationCredit = creationCredit.command;
+          else payload.clientRequestId = createClientRequestId();
+        }
 
         if (
           mode === 'edit'
@@ -3600,18 +3589,8 @@ export function InvoiceModal({
         }
 
         if (!stillCurrentDraft()) return;
-        try {
-          await onSubmit(payload);
-        } catch (err) {
-          if (payload.creationCredit && draftOwner && stillCurrentDraft() && !(err instanceof StaleUiOperationError)) {
-            if (![400, 401, 403, 404, 409, 422].some(status => isHttpErrorStatus(err, status))) {
-              setCreditRetry({ owner: draftOwner, payload });
-            } else if (isHttpErrorStatus(err, 409)) {
-              void creationCredit.refresh();
-            }
-          }
-          throw err;
-        }
+        if (mode === 'create') await sendCreation('create', payload, write);
+        else await onSubmit(payload);
       } catch (err) {
         if (!stillCurrentDraft() || err instanceof StaleUiOperationError) return;
         if (!errorMessage) {
@@ -3998,7 +3977,7 @@ export function InvoiceModal({
         markSigned: { title: 'Отметить подписанным', message: 'Отметить счёт как подписанный клиентом?', confirmLabel: 'Подписан' },
       }[action];
 
-      const accepted = await confirm({
+      const accepted = (action === 'copy' && Boolean(pendingCopy)) || await confirm({
         title: actionMeta.title,
         description: actionMeta.message,
         confirmLabel: actionMeta.confirmLabel,
@@ -4045,15 +4024,25 @@ export function InvoiceModal({
       }
 
       if (action === 'copy') {
-        const payload = buildInvoicePayload({
+        const payload = pendingCopy ?? buildInvoicePayload({
           replaceInstallmentPlan: Boolean(installmentPlan ?? relatedInstallmentPlan),
           includeActLinks: false,
         });
-        payload.number = `${form.number || 'Счёт'} (копия)`;
-        delete payload.expectedInstallmentPayments;
+        if (!pendingCopy) {
+          payload.clientRequestId = createClientRequestId();
+          payload.number = `${form.number || 'Счёт'} (копия)`;
+          delete payload.expectedInstallmentPayments;
+        }
         if (!operation.isCurrent()) return;
-        await awaitOwnedUiResult(() => apiService.createInvoice(payload), operation.isCurrent);
-        await refreshAfterInvoiceWrite(operation);
+        await sendCreation('copy', payload, operation);
+        try {
+          await refreshAfterInvoiceWrite(operation);
+        } catch (error) {
+          if (operation.isCurrent() && !(error instanceof StaleUiOperationError)) {
+            toast.error('Копия создана. Обновите список счетов, чтобы увидеть изменения.');
+          }
+          return;
+        }
         toast.success('Создана копия текущего счета.', 'Копия создана');
         return;
       }
@@ -4313,8 +4302,8 @@ export function InvoiceModal({
                         <div className="truncate text-sm font-medium text-slate-900">
                           {clientCaseLabel(selectedCase ?? {
                             id,
-                            clientId: selectedCaseOwnerClient?.id ?? null,
-                            legalEntityId: selectedCaseOwnerLegalEntity?.id ?? null,
+                            clientId: caseOwnerClientIdNumber,
+                            legalEntityId: caseOwnerLegalEntityIdNumber,
                             title: '',
                             status: '',
                             createdAt: '',
@@ -4668,6 +4657,28 @@ export function InvoiceModal({
             <button type="button" disabled={submitting || invoiceWriteBusy || editorConflict} onClick={() => void handleRestoreInvoice()}
               className="mt-2 rounded-lg border border-slate-300 bg-white px-3 py-2 font-medium hover:bg-slate-100 disabled:opacity-50">
               Восстановить счёт
+            </button>
+          )}
+        </div>
+      )}
+
+      {retry && (
+        <div className="mx-3 my-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          <p role="status">
+            {pendingCopy ? 'Создание копии' : 'Сохранение счёта'} №{retry.payload.number}
+            {retry.payload.creationCredit ? ` с зачётом ${formatCurrencySmart(retry.payload.creationCredit.amount).full}` : ''} пока не подтверждено.
+            {' '}При повторе отправятся те же данные.
+          </p>
+          {pendingCopy ? (
+            <button type="button" onClick={() => void handlePageAction('copy')}
+              disabled={copyBlocked}
+              className="rounded border border-amber-300 px-2 py-1 font-medium disabled:opacity-60">
+              Повторить создание копии
+            </button>
+          ) : (
+            <button type="submit" form="invoice-edit-form" disabled={submitting || invoiceWriteBusy || !canCreateInvoice}
+              className="rounded border border-amber-300 px-2 py-1 font-medium disabled:opacity-60">
+              Повторить сохранение счёта
             </button>
           )}
         </div>
@@ -5116,7 +5127,7 @@ export function InvoiceModal({
               <button type="button" onClick={() => void handlePageAction('markSigned')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Check className="h-4 w-4" />Подписан</button>
             </div>
             <div className="flex flex-wrap gap-1 rounded-md border border-slate-200 bg-slate-50 p-1">
-              <button type="button" onClick={() => void handlePageAction('copy')} disabled={paymentActionsBlocked || returnPending || submitting || invoiceWriteBusy || !canReadPrint || !canCreateInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Copy className="h-4 w-4" />Копировать</button>
+              <button type="button" onClick={() => void handlePageAction('copy')} disabled={Boolean(pendingCopy) || copyBlocked} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Copy className="h-4 w-4" />Копировать</button>
               <button type="button" onClick={() => void handlePageAction('paid')} disabled={paymentActionsBlocked || returnPending || submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Check className="h-4 w-4" />Оплачен</button>
               <button type="button" onClick={() => void handlePageAction('cancel')} disabled={paymentActionsBlocked || submitting || invoiceWriteBusy || !canReadPrint || !canEditInvoice || invoice?.hasTerminationReplacementSchedule} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"><Ban className="h-4 w-4" />Отменен</button>
               <button type="button" onClick={() => void handlePageAction('delete')} disabled={submitting || invoiceWriteBusy || !canReadPrint || !canDeleteInvoice} className="inline-flex items-center justify-center gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-sm"><Trash2 className="h-4 w-4" />Удалить</button>
@@ -5135,15 +5146,7 @@ export function InvoiceModal({
             Счёт аннулирован. Сохранение недоступно. Скопируйте нужные правки перед закрытием.
           </p>
         )}
-        {pendingCredit && (
-          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            <p role="status">Сохранение счёта №{pendingCredit.number} с зачётом {formatCurrencySmart(pendingCredit.creationCredit!.amount).full} пока не подтверждено.</p>
-            <button type="submit" disabled={submitting || invoiceWriteBusy} className="rounded border border-amber-300 px-2 py-1 font-medium disabled:opacity-60">
-              Повторить сохранение счёта
-            </button>
-          </div>
-        )}
-        <fieldset disabled={submitting || invoiceWriteBusy || Boolean(pendingCredit)} className="contents">
+        <fieldset disabled={submitting || invoiceWriteBusy || Boolean(pendingCreate)} className="contents">
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_420px] xl:items-start">
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 sm:p-5">
@@ -5441,7 +5444,9 @@ export function InvoiceModal({
                                 <span className="text-right">Сумма</span>
                                 <span className="sr-only">Действия</span>
                               </div>
-                              {lineItems.map((item) => {
+                              {lineItems.map((item, index) => {
+                                const errors = linePrecisionErrors[index];
+                                const errorId = `${lineErrorId}-${index}`;
                                 const lineItemTotal = calculateLineItemAmountValue(item.quantity, item.price, roundLineAmounts);
 
                                 return (
@@ -5478,8 +5483,11 @@ export function InvoiceModal({
                                         onChange={(event) => updateLineItem(item.id, { quantity: event.target.value })}
                                         placeholder="Кол-во"
                                         aria-label="Количество"
+                                        aria-invalid={errors.quantity || undefined}
+                                        aria-describedby={errors.quantity ? `${errorId}-quantity` : undefined}
                                         className="w-full rounded-lg border border-slate-300 px-2 py-2 text-center text-sm"
                                       />
+                                      {errors.quantity && <span id={`${errorId}-quantity`} className="block text-xs text-red-700">До 4 знаков после запятой</span>}
                                     </label>
 
                                     <label className="space-y-1">
@@ -5507,8 +5515,11 @@ export function InvoiceModal({
                                         onBlur={(event) => handleLineItemPriceBlur(item.id, event.target.value)}
                                         placeholder="0,00"
                                         aria-label="Цена"
+                                        aria-invalid={errors.price || undefined}
+                                        aria-describedby={errors.price ? `${errorId}-price` : undefined}
                                         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-right text-sm tabular-nums"
                                       />
+                                      {errors.price && <span id={`${errorId}-price`} className="block text-xs text-red-700">До 2 знаков после запятой</span>}
                                     </label>
 
                                     {vatColumnVisible && (
@@ -6384,7 +6395,7 @@ export function InvoiceModal({
         onSelect={(selection) => {
           if (!selection) {
             if (clientPickerMode === 'expense') {
-              clearExpenseCounterparty();
+              handleExpenseLegalEntityPick(null);
             }
             return;
           }

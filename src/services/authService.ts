@@ -428,7 +428,12 @@ export interface ContractorBalanceItem {
   paymentDocumentDate?: string | null;
 }
 
+export type ContractorBalancePeriod = { from?: string; to?: string };
+type ContractorBalanceRequest = ContractorBalancePeriod & { signal?: AbortSignal };
+
 export interface ContractorBalance {
+  truncated?: boolean;
+  requiresReview?: boolean;
   owedToMe: number;
   owedByMe: number;
   paidToMe: number;
@@ -872,8 +877,8 @@ class AuthApiService {
     return this.request<User>(`/users/${id}`);
   }
 
-  public async getUserContractorBalance(id: number) {
-    return this.request<ContractorBalance>(`/users/${id}/contractor-balance`);
+  public async getUserContractorBalance(id: number, { from, to, signal }: ContractorBalanceRequest = {}) {
+    return this.request<ContractorBalance>(`/users/${id}/contractor-balance${buildQuery({ from, to })}`, { signal });
   }
 
   public async createUser(data: CreateUserDto) {
@@ -936,8 +941,8 @@ class AuthApiService {
     return this.request<User>('/profile');
   }
 
-  public async getContractorBalance() {
-    return this.request<ContractorBalance>('/profile/contractor-balance');
+  public async getContractorBalance({ from, to, signal }: ContractorBalanceRequest = {}) {
+    return this.request<ContractorBalance>(`/profile/contractor-balance${buildQuery({ from, to })}`, { signal });
   }
 
   public async updateProfile(data: UpdateProfileDto) {

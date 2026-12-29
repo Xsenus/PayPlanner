@@ -87,12 +87,13 @@ vi.mock('../../hooks/useRolePermissions', () => ({
   useRolePermissions: () => permissionsState.permissions,
 }));
 
+const calendarProps = vi.hoisted(() => ({ google: vi.fn(), yandex: vi.fn() }));
 vi.mock('./GoogleCalendarPanel', () => ({
-  GoogleCalendarPanel: () => <div>Google Calendar mock</div>,
+  GoogleCalendarPanel: (props: unknown) => { calendarProps.google(props); return <div>Google Calendar mock</div>; },
 }));
 
 vi.mock('./YandexCalendarPanel', () => ({
-  YandexCalendarPanel: () => <div>Яндекс.Календарь mock</div>,
+  YandexCalendarPanel: (props: unknown) => { calendarProps.yandex(props); return <div>Яндекс.Календарь mock</div>; },
 }));
 
 vi.mock('./ProfilePhotoCropModal', () => ({
@@ -265,6 +266,24 @@ describe('ProfilePage', () => {
     expect(screen.getByRole('tab', { name: /Профиль/i })).toBeTruthy();
   });
 
+  it.each([
+    { roleName: 'lawyer', canEdit: false, allowed: false },
+    { roleName: 'lawyer', canEdit: true, allowed: true },
+    { roleName: 'admin', canEdit: false, allowed: true },
+  ])('CAL-07 passes calendar access to both providers for $roleName with canEdit=$canEdit', async ({ roleName, canEdit, allowed }) => {
+    const calendar = { ...permissionsState.permissions.calendar, canEdit };
+    permissionsState.permissions = { ...permissionsState.permissions, calendar };
+    authState.user = createProfile({ roleName }) as User;
+    authMock.getProfile.mockResolvedValueOnce(authState.user);
+    render(<ProfilePage />);
+    await screen.findByText('Контактные данные');
+    fireEvent.click(screen.getByRole('tab', { name: /Календари/i }));
+    await screen.findByText('Google Calendar mock');
+    for (const panel of [calendarProps.google, calendarProps.yandex]) {
+      expect(panel).toHaveBeenLastCalledWith(expect.objectContaining({ scope: expect.any(String), canView: true, canEdit: allowed }));
+    }
+  });
+
   it('hides calendar connection panels when the role cannot view the calendar section', async () => {
     permissionsState.permissions = {
       calendar: { canView: false, viewScope: 'own' },
@@ -280,6 +299,102 @@ describe('ProfilePage', () => {
     expect(screen.queryByRole('tab', { name: /Календари/i })).toBeNull();
     expect(screen.queryByText('Google Calendar mock')).toBeNull();
     expect(screen.queryByText('Яндекс.Календарь mock')).toBeNull();
+  });
+
+  const partialTask = {
+    taskId: 33, taskTitle: 'Частичная выплата', paymentId: 12,
+    amount: 10, paidAmount: 3, outstandingAmount: 7, paymentStatus: 'Pending',
+    direction: 'toMe', authorName: 'Автор', assigneeName: 'Исполнитель', taskStatus: 'done',
+  };
+  const partialBalance = {
+    owedToMe: 7, paidToMe: 3, owedByMe: 0, paidByMe: 0, queue: [partialTask], paid: [partialTask],
+  };
+  const openTasks = async () => {
+    await screen.findByText('Контактные данные');
+    fireEvent.click(screen.getByRole('tab', { name: /^Задачи/ }));
+  };
+
+  it('SAL-02 does not replace a failed balance with zero and retries without losing profile edits', async () => {
+    authMock.getProfile.mockResolvedValue(createProfile({ isExternalContractor: true }));
+    authMock.getContractorBalance.mockRejectedValueOnce(new Error('internal-detail')).mockResolvedValueOnce(partialBalance);
+    render(<ProfilePage />);
+    fireEvent.change(await screen.findByDisplayValue('Иван Иванов'), { target: { value: 'Черновик имени' } });
+    expect(authMock.getContractorBalance).not.toHaveBeenCalled();
+    await openTasks();
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку расчётов' });
+    expect(screen.queryByText(/К выплате мне|По вашим задачам пока нет выплат|internal-detail/)).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('link', { name: 'Частичная выплата' })).toBeTruthy();
+    expect(screen.getByText('К выплате мне').nextElementSibling?.textContent).toMatch(/^7\s*₽$/);
+    expect(screen.getByText('Выплачено мне').nextElementSibling?.textContent).toMatch(/^3\s*₽$/);
+    expect(screen.getByText('Начислено').nextElementSibling?.textContent).toMatch(/^10\s*₽$/);
+    expect(screen.queryByText(/Показаны последние 200/)).toBeNull();
+    expect(authMock.getContractorBalance).toHaveBeenCalledTimes(2);
+    expect(authMock.getProfile).toHaveBeenCalledOnce();
+    expect(authMock.updateProfile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: /^Профиль/ }));
+    expect(screen.getByDisplayValue('Черновик имени')).toBeTruthy();
+  });
+
+  it('SAL-02 ignores a late personal period and restores all dates without saving', async () => {
+    const late = deferred<typeof partialBalance>();
+    const read = authMock.getContractorBalance;
+    read.mockReturnValueOnce(late.promise).mockResolvedValueOnce({ ...partialBalance, queue: [], paid: [], owedToMe: 0, paidToMe: 0 })
+      .mockResolvedValueOnce(partialBalance);
+    render(<ProfilePage />);
+    await openTasks();
+    const signal = read.mock.calls[0][0].signal as AbortSignal;
+    fireEvent.change(screen.getByLabelText('Плановая дата с'), { target: { value: '2026-07-01' } });
+    fireEvent.click(screen.getByText('Применить период'));
+    expect(signal.aborted).toBe(true);
+    expect(await screen.findByText('В выбранном периоде нет выплат по задачам.')).toBeTruthy();
+    expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ from: '2026-07-01' }));
+    await act(async () => late.resolve(partialBalance));
+    expect(screen.queryByText('Платеж #12')).toBeNull();
+    fireEvent.click(screen.getByText('Сбросить период'));
+    expect(await screen.findByText('Платеж #12')).toBeTruthy();
+    expect(read).toHaveBeenLastCalledWith({ signal: expect.any(AbortSignal) });
+    expect(authMock.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('SAL-02 removes the payment link when access changes and ignores an earlier result', async () => {
+    const late = deferred<typeof partialBalance>();
+    authMock.getContractorBalance.mockReturnValueOnce(late.promise).mockResolvedValueOnce({
+      ...partialBalance, queue: [{ ...partialTask, paymentId: 23 }], paid: [],
+    });
+    const view = render(<ProfilePage />);
+    await openTasks();
+    const signal = authMock.getContractorBalance.mock.calls[0][0].signal as AbortSignal;
+    permissionsState.permissions.payments.canView = false;
+    view.rerender(<ProfilePage />);
+    expect(signal.aborted).toBe(true);
+    await openTasks();
+    expect(await screen.findByText('Платеж #23')).toBeTruthy();
+    await act(async () => late.resolve(partialBalance));
+    expect(screen.queryByText('Платеж #12')).toBeNull();
+    expect(screen.queryByRole('link', { name: /Платеж #/ })).toBeNull();
+  });
+
+  it('SAL-02 ignores a personal balance resolved under a replacement login before rerender', async () => {
+    const late = deferred<typeof partialBalance>();
+    authMock.getContractorBalance.mockReturnValueOnce(late.promise);
+    render(<ProfilePage />);
+    await openTasks();
+    expect(authMock.getContractorBalance).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    testSession.replace();
+    await act(async () => late.resolve(partialBalance));
+    expect(screen.queryByText('Частичная выплата')).toBeNull();
+    expect(screen.queryByText('Платеж #12')).toBeNull();
+  });
+
+  it('SAL-02 rejects a malformed payment row instead of opening an unrelated payment', async () => {
+    authMock.getContractorBalance.mockResolvedValueOnce({
+      ...partialBalance, queue: [{ ...partialTask, paymentId: -1 }],
+    });
+    render(<ProfilePage />);
+    await openTasks();
+    expect(await screen.findByRole('button', { name: 'Повторить загрузку расчётов' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Платеж #/ })).toBeNull();
   });
 
   it('shows all contractor task payments in the personal profile', async () => {

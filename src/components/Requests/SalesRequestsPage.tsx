@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useDialog } from '../../hooks/useDialog';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { useToast } from '../../hooks/useToast';
+import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { apiService } from '../../services/api';
+import { captureAuthSessionIdentity } from '../../services/authService';
 import type {
   SalesRequestClientCaseOption,
   SalesRequestClientOption,
@@ -10,12 +13,14 @@ import type {
   SalesRequestItem,
   SalesRequestSource,
   SalesRequestStatusItem,
+  SalesRequestType,
 } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatLocalYMD } from '../../utils/dateUtils';
 import { SalesRequestFunnelSettings } from './SalesRequestFunnelSettings';
 import { SalesRequestInvoice } from './SalesRequestInvoice';
-import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
+import { isTaskJournalActive, type TaskJournalAssignee } from '../../utils/taskJournalStore';
+import { formatDateTimeInTimeZone, parseInstant, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 
 interface SalesRequestsPageProps {
   allowCreate: boolean;
@@ -23,7 +28,9 @@ interface SalesRequestsPageProps {
   allowAnalytics: boolean;
   allowConfigure?: boolean;
   initialRequestId?: number | null;
+  onDetailClose?: () => void;
   currentUserId?: number | null;
+  requestAccessKey?: string;
   canOpenTasks?: boolean;
   onOpenCaseTasks?: (caseId: number) => void;
 }
@@ -38,7 +45,8 @@ const SOURCE_LABELS: Record<SalesRequestSource, string> = {
 
 const CONTRACT_MODE_LABELS: Record<string, string> = { Fixed: 'фиксированный', Actual: 'по факту', Mixed: 'разные условия', None: 'нет действующего' };
 
-const TYPE_LABELS: Record<string, string> = { New: 'Новый', Fixed: 'Фиксированный', PerCase: 'По факту' };
+const TYPE_LABELS: Record<SalesRequestType, string> = { New: 'Новый', Fixed: 'Фиксированный', PerCase: 'По факту' };
+const CASE_LABELS: Record<string, string> = { Open: 'В работе', OnHold: 'Приостановлено', Closed: 'Закрыто', Lost: 'Проиграно' };
 
 const EVENT_LABELS: Record<string, string> = {
   Created: 'Заявка создана',
@@ -50,8 +58,13 @@ const EVENT_LABELS: Record<string, string> = {
 
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
+const clientContacts = (client: SalesRequestClientOption) =>
+  [client.phone, client.email, `№${client.id}`].filter(Boolean).join(' · ');
+
 const emptyForm = () => ({
   source: '' as SalesRequestSource | '',
+  type: '' as SalesRequestType | '',
+  responsibleUserId: '',
   query: '',
   clientId: null as number | null,
   newClient: false,
@@ -61,13 +74,107 @@ const emptyForm = () => ({
   caseId: null as number | null,
   summary: '',
   amount: '',
+  comment: '',
 });
 
 /**
  * Раздел «Заявки»: список, создание с поиском клиента и проверкой дел, карточка с переходами по статусам.
  * Доступ задаёт серверный раздел прав «requests»; здесь только отображение и подсказки.
  */
-export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null, currentUserId = null, canOpenTasks = false, onOpenCaseTasks }: SalesRequestsPageProps) {
+export function SalesRequestsPage(props: SalesRequestsPageProps) {
+  const { epoch, actor } = captureAuthSessionIdentity();
+  const key = JSON.stringify([epoch, actor, props.currentUserId, props.requestAccessKey,
+    props.allowCreate, props.allowEdit, props.allowConfigure]);
+  const [deniedKey, setDeniedKey] = useState<string | null>(null);
+  const onDenied = useCallback(() => setDeniedKey(key), [key]);
+  const { initialRequestId, onDetailClose } = props;
+  useEffect(() => {
+    if (initialRequestId && deniedKey === key) onDetailClose?.();
+  }, [deniedKey, initialRequestId, key, onDetailClose]);
+  if (deniedKey === key) {
+    return (
+      <section className="space-y-2 p-3 lg:p-4">
+        <p role="alert">Нет доступа к списку заявок.</p>
+        <button type="button" className="text-sm text-blue-700 underline" onClick={() => setDeniedKey(null)}>
+          Повторить проверку доступа
+        </button>
+      </section>
+    );
+  }
+  return <SalesRequestsWorkspace key={key} {...props} onDenied={onDenied} />;
+}
+
+function RequestTasks({ tasks, currentUserId, canOpenTasks }: {
+  tasks: SalesRequestDetail['tasks'];
+  currentUserId: number | null;
+  canOpenTasks: boolean;
+}) {
+  const timeZone = useUserTimeZone();
+  const [now, setNow] = useState(() => new Date());
+  const today = toTimeZoneDateKey(now, timeZone);
+  const active: typeof tasks = [];
+  const closed: typeof tasks = [];
+  for (const task of tasks) {
+    if (isTaskJournalActive(task.status)) active.push(task);
+    else closed.push(task);
+  }
+  const hasActive = active.length > 0;
+  useEffect(() => {
+    if (!hasActive) return;
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [hasActive]);
+
+  const canOpen = (task: typeof tasks[number]) =>
+    canOpenTasks && task.canOpen === true && Number.isSafeInteger(task.id) && task.id > 0;
+  const mine = canOpenTasks && currentUserId !== null && Number.isSafeInteger(currentUserId) && currentUserId > 0
+    ? active.filter(task => task.assigneeUserId === currentUserId && canOpen(task)).length
+    : null;
+
+  function renderGroup(label: string, rows: typeof tasks, isActive: boolean) {
+    if (!rows.length) return null;
+    return (
+      <div>
+        <h4 className="font-medium text-slate-700">{label} ({rows.length})</h4>
+        <ul aria-label={label} className="space-y-1">
+          {rows.map(task => {
+            const due = parseInstant(task.dueAt);
+            const deadline = formatDateTimeInTimeZone(due, timeZone);
+            const overdue = isActive && due.getTime() < now.getTime();
+            const dueToday = isActive && toTimeZoneDateKey(due, timeZone) === today;
+            return (
+              <li key={task.id} className="break-words">
+                {isActive ? '•' : task.status.trim().toLowerCase() === 'done' ? 'Выполнена ·' : 'Отменена ·'}{' '}
+                {canOpen(task) ? (
+                  <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">{task.title}</a>
+                ) : task.title} · {task.assigneeName}
+                {deadline && <> · <time dateTime={due.toISOString()} className={overdue ? 'text-rose-700' : dueToday ? 'text-amber-700' : 'text-slate-600'}>
+                  {overdue ? 'Просрочена · ' : dueToday ? 'Сегодня · ' : ''}до {deadline}
+                </time></>}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      {mine !== null && <p className="font-medium text-blue-800">Мои активные ({mine})</p>}
+      {renderGroup('Активные', active, true)}
+      {renderGroup('Закрытые', closed, false)}
+    </div>
+  );
+}
+
+function deniedRead(error: unknown) {
+  const status = (error as { status?: unknown } | null)?.status;
+  return [401, 403, 404].some(code => status === code || isHttpErrorStatus(error, code));
+}
+
+function SalesRequestsWorkspace({ allowCreate, allowEdit, allowAnalytics, allowConfigure = false, initialRequestId = null,
+  currentUserId = null, canOpenTasks = false, onOpenCaseTasks, onDetailClose, onDenied }: SalesRequestsPageProps & { onDenied: () => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const [statuses, setStatuses] = useState<SalesRequestStatusItem[]>([]);
@@ -78,9 +185,12 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const [detail, setDetail] = useState<SalesRequestDetail | null>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState(emptyForm);
-  const [options, setOptions] = useState<SalesRequestClientOption[]>([]);
+  const [clientSearch, setClientSearch] = useState<{ query: string; options: SalesRequestClientOption[]; failed: boolean } | null>(null);
+  const [searchAttempt, setSearchAttempt] = useState(0);
   const [selectedClient, setSelectedClient] = useState<SalesRequestClientOption | null>(null);
-  const [clientCases, setClientCases] = useState<{ items: SalesRequestClientCaseOption[]; hasMore: boolean }>({ items: [], hasMore: false });
+  const [clientCases, setClientCases] = useState<{
+    items: SalesRequestClientCaseOption[]; hasMore: boolean; offset?: number; failed?: boolean;
+  }>({ items: [], hasMore: false });
   const [casesLoading, setCasesLoading] = useState(false);
   const [editing, setEditing] = useState<{ summary: string; type: string; source: string; amount: string; comment: string; responsibleUserId: string } | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -93,7 +203,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const detailSequence = useRef(0);
   const loadedDetailSequence = useRef(0);
   const loadedDetailActorId = useRef<number | null>(null);
-  const caseNavigationPending = useRef(false);
+  const { capture: captureAccess, begin: beginCreate } = useDocumentDeliveryOwner('requests');
+  const caseNavigation = useDocumentDeliveryOwner(JSON.stringify([Boolean(onOpenCaseTasks), detail?.request.id,
+    detail?.request.version, detail?.request.clientCaseId, busy]));
+  const reportAccess = useDocumentDeliveryOwner(String(allowAnalytics));
+  useEffect(() => { if (!allowAnalytics) setReport(null); }, [allowAnalytics]);
   const caseNavigationContext = useRef({ currentUserId, onOpenCaseTasks, busy });
   caseNavigationContext.current = { currentUserId, onOpenCaseTasks, busy };
 
@@ -101,6 +215,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const userName = useCallback((id?: number | null) => assignees.find((item) => item.id === id)?.name ?? (id ? `№${id}` : ''), [assignees]);
 
   const loadList = useCallback(async () => {
+    const owner = captureAccess();
+    if (!owner) return;
     const sequence = ++listSequence.current;
     try {
       const page = await apiService.getSalesRequests({
@@ -112,13 +228,15 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         pageSize: 50,
         page: filters.page,
       });
-      if (sequence !== listSequence.current) return;
+      if (sequence !== listSequence.current || !owner.isCurrent()) return;
       setItems(page.items);
       setTotal(page.total);
     } catch (error) {
-      if (sequence === listSequence.current) toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить заявки.'), 'Заявки');
+      if (sequence !== listSequence.current || !owner.isCurrent()) return;
+      if (deniedRead(error)) return onDenied();
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить заявки.'), 'Заявки');
     }
-  }, [filters, toast]);
+  }, [captureAccess, filters, onDenied, toast]);
 
   useEffect(() => {
     const sequence = detailSequence;
@@ -135,11 +253,12 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       void openDetail(initialRequestId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialRequestId, currentUserId]);
+  }, [initialRequestId, currentUserId, captureAccess]);
 
   const loadStatuses = useCallback(() => {
+    if (!captureAccess()) return;
     void apiService.getSalesRequestStatuses().then(setStatuses).catch(() => setStatuses([]));
-  }, []);
+  }, [captureAccess]);
 
   useEffect(() => {
     loadStatuses();
@@ -152,25 +271,40 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     return () => { sequence.current++; };
   }, [loadList]);
 
+  const clientQuery = creating && form.clientId === null && !form.newClient ? form.query.trim() : '';
+  const currentSearch = clientSearch?.query === clientQuery ? clientSearch : null;
   useEffect(() => {
-    const text = form.query.trim();
-    if (!creating || form.clientId || form.newClient || text.length < 2) {
-      setOptions([]);
-      return;
-    }
+    setClientSearch(null);
+    if (clientQuery.length < 2) return;
+    const owner = captureAccess();
+    if (!owner) return;
     let active = true;
     const handle = window.setTimeout(() => {
-      void apiService.searchSalesRequestClients(text).then((items) => { if (active) setOptions(items); }).catch(() => { if (active) setOptions([]); });
+      if (!owner.isCurrent()) return;
+      void apiService.searchSalesRequestClients(clientQuery).then((options) => {
+        if (active && owner.isCurrent()) setClientSearch({ query: clientQuery, options, failed: false });
+      }).catch(() => {
+        if (active && owner.isCurrent()) setClientSearch({ query: clientQuery, options: [], failed: true });
+      });
     }, 250);
     return () => { active = false; window.clearTimeout(handle); };
-  }, [creating, form.clientId, form.newClient, form.query]);
+  }, [captureAccess, clientQuery, searchAttempt]);
 
   const openDetail = async (id: number) => {
+    const owner = captureAccess();
+    if (!owner || !Number.isSafeInteger(id) || id <= 0) return;
     const sequence = ++detailSequence.current;
+    if (initialRequestId && initialRequestId !== id) onDetailClose?.();
     const actorId = currentUserId;
+    if (detail && detail.request.id !== id) {
+      setDetail(null);
+      setEditing(null);
+      setConflict(false);
+    }
     try {
       const loaded = await apiService.getSalesRequest(id);
-      if (sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (!owner.isCurrent() || sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (loaded.request.id !== id) throw new Error('Получена другая заявка. Откройте карточку повторно.');
       loadedDetailSequence.current = sequence;
       loadedDetailActorId.current = actorId;
       setDetail(loaded);
@@ -178,13 +312,22 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       setConflict(false);
       setTaskForm({ assigneeUserId: '', title: '' });
     } catch (error) {
-      if (sequence === detailSequence.current && actorId === caseNavigationContext.current.currentUserId) toast.error(extractDisplayErrorMessage(error, 'Не удалось открыть заявку.'), 'Заявки');
+      if (!owner.isCurrent() || sequence !== detailSequence.current || actorId !== caseNavigationContext.current.currentUserId) return;
+      if (deniedRead(error)) {
+        closeDetail();
+        listSequence.current++;
+        setItems(previous => previous.filter(item => item.id !== id));
+        if (items.some(item => item.id === id)) setTotal(previous => Math.max(0, previous - 1));
+      }
+      toast.error(extractDisplayErrorMessage(error, 'Не удалось открыть заявку.'), 'Заявки');
     }
   };
 
   const closeDetail = () => {
     // Ответ запроса, отправленного до закрытия карточки, не должен её снова открыть.
     detailSequence.current++;
+    onDetailClose?.();
+    setTaskForm({ assigneeUserId: '', title: '' });
     setDetail(null);
     setEditing(null);
     setConflict(false);
@@ -195,10 +338,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     const sequence = detailSequence.current;
     const actorId = currentUserId;
     if (!onOpenCaseTasks || currentUserId === null || loadedDetailActorId.current !== currentUserId
-      || busy || caseNavigationPending.current || loadedDetailSequence.current !== sequence
+      || busy || loadedDetailSequence.current !== sequence
       || typeof caseId !== 'number' || !Number.isSafeInteger(caseId) || caseId <= 0) return;
 
-    caseNavigationPending.current = true;
+    const operation = caseNavigation.begin();
+    if (!operation) return;
     try {
       if (editing || creating || taskForm.title.trim() || taskForm.assigneeUserId) {
         const confirmed = await dialog.confirm({
@@ -210,31 +354,38 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         if (!confirmed) return;
       }
       const current = caseNavigationContext.current;
-      if (sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy || !current.onOpenCaseTasks) return;
+      if (!operation.isCurrent() || sequence !== detailSequence.current || actorId !== current.currentUserId || current.busy || !current.onOpenCaseTasks) return;
       current.onOpenCaseTasks(caseId);
     } finally {
-      caseNavigationPending.current = false;
+      operation.finish();
     }
   };
 
   const caseSequence = useRef(0);
   const loadClientCases = async (clientId: number, skip: number) => {
+    const owner = captureAccess();
+    if (!owner) return;
     const sequence = ++caseSequence.current;
     setCasesLoading(true);
     try {
       const page = await apiService.getSalesRequestClientCases(clientId, skip, 20);
-      if (sequence !== caseSequence.current) return;
-      setClientCases((prev) => ({ items: skip === 0 ? page.items : [...prev.items, ...page.items], hasMore: page.hasMore }));
-    } catch (error) {
-      if (sequence === caseSequence.current) toast.error(extractDisplayErrorMessage(error, 'Не удалось загрузить дела клиента.'), 'Заявки');
+      if (sequence !== caseSequence.current || !owner.isCurrent()) return;
+      setClientCases(prev => {
+        const previous = skip === 0 ? [] : prev.items;
+        // A case added between pages can shift the next offset and repeat the last row.
+        const known = new Set(previous.map(item => item.id));
+        return {
+          items: [...previous, ...page.items.filter(item => !known.has(item.id))],
+          offset: skip + page.items.length,
+          hasMore: page.hasMore && page.items.length > 0,
+        };
+      });
+    } catch {
+      if (owner.isCurrent() && sequence === caseSequence.current)
+        setClientCases(prev => ({ ...prev, failed: true, offset: skip }));
     } finally {
-      if (sequence === caseSequence.current) setCasesLoading(false);
+      if (owner.isCurrent() && sequence === caseSequence.current) setCasesLoading(false);
     }
-  };
-
-  const closeEditAfterReload = () => {
-    setEditing(null);
-    setConflict(false);
   };
 
   const startEdit = (request: SalesRequestItem) => {
@@ -282,11 +433,13 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     }, 'Не удалось сохранить заявку.');
 
   const run = async (action: () => Promise<void>, failure: string) => {
+    const owner = captureAccess();
+    if (!owner) return;
     setBusy(true);
     try {
       await action();
     } catch (error) {
-      toast.error(extractDisplayErrorMessage(error, failure), 'Заявки');
+      if (owner.isCurrent()) toast.error(extractDisplayErrorMessage(error, failure), 'Заявки');
     } finally {
       setBusy(false);
     }
@@ -299,27 +452,37 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
     form.summary.trim() !== '' &&
     (form.clientId !== null || (form.newClient && form.newName.trim() !== '' && form.newPhone.trim() !== ''));
 
-  const submitCreate = () =>
-    run(async () => {
+  const submitCreate = () => {
+    if (!canSubmit) return;
+    const operation = beginCreate('create');
+    if (!operation) return;
+    const sequence = detailSequence.current;
+    return run(async () => {
       if (form.amount.trim() !== '' && (!Number.isFinite(amountValue) || amountValue < 0 || amountValue > 1_000_000_000_000)) {
         toast.error('Укажите сумму от 0 до 1 000 000 000 000.', 'Заявки');
         return;
       }
       const created = await apiService.createSalesRequest({
         source: form.source as SalesRequestSource,
+        ...(form.type ? { type: form.type } : {}),
+        ...(form.responsibleUserId ? { responsibleUserId: Number(form.responsibleUserId) } : {}),
         ...(form.clientId ? { clientId: form.clientId } : { newClientName: form.newName.trim(), newClientPhone: form.newPhone.trim(), newClientEmail: form.newEmail.trim() || undefined }),
         clientCaseId: form.caseId ?? undefined,
         summary: form.summary.trim(),
         amount: form.amount.trim() === '' ? undefined : amountValue,
+        comment: form.comment.trim() || undefined,
       });
+      if (!operation.isCurrent()) return;
       setCreating(false);
       setForm(emptyForm());
       setSelectedClient(null);
       setClientCases({ items: [], hasMore: false });
       caseSequence.current++;
+      setCasesLoading(false);
       await loadList();
-      await openDetail(created.id);
-    }, 'Не удалось создать заявку.');
+      if (operation.isCurrent() && sequence === detailSequence.current) await openDetail(created.id);
+    }, 'Не удалось создать заявку.').finally(operation.finish);
+  };
 
   const transition = (target: SalesRequestStatusItem, force = false) =>
     run(async () => {
@@ -335,6 +498,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         if (sequence === detailSequence.current) await openDetail(updated.id);
       } catch (error) {
         const message = error instanceof Error ? error.message : '';
+        if (sequence !== detailSequence.current || !captureAccess()) return;
         if (target.finalKind !== 'Success' && !force && message.includes('незакрытые задачи')) {
           const confirmed = await dialog.confirm({
             title: 'По заявке есть незакрытые задачи',
@@ -343,7 +507,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
             cancelLabel: 'Отмена',
             variant: 'danger',
           });
-          if (confirmed) {
+          if (confirmed && sequence === detailSequence.current && captureAccess()) {
             await transition(target, true);
           }
           return;
@@ -356,7 +520,8 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
   const finalClosed = detail ? detail.request.finalKind !== 'None' : false;
 
   return (
-    <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page">
+    <section className="space-y-3 p-3 lg:p-4" data-testid="sales-requests-page"
+      data-unsaved={Boolean(creating || editing || (detail && (taskForm.title.trim() || taskForm.assigneeUserId)))}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-slate-900">Заявки</h1>
         <div className="flex gap-2">
@@ -370,17 +535,25 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               type="button"
               className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm hover:bg-slate-50"
               onClick={() => {
+                const operation = reportAccess.begin();
+                if (!operation) return;
                 const to = new Date();
                 const from = new Date(to.getFullYear(), to.getMonth(), 1);
                 void apiService
                   .getSalesRequestReport(formatLocalYMD(from), formatLocalYMD(to))
-                  .then((r) =>
+                  .then((r) => {
+                    if (!operation.isCurrent()) return;
                     setReport(
                       `За месяц: заявок ${r.total}, оплачено ${r.succeeded}, брошено/отказ ${r.failed}, в работе ${r.inProgress}, конверсия ${r.conversionPercent}% · сумма оплаченных заявок ${money(r.wonAmount)}, сумма потерянных заявок ${money(r.lostAmount)}` +
                       (r.lossByStage.length > 0 ? `. Провалы по этапам: ${r.lossByStage.map((item) => `${item.stage} — ${item.count} (${money(item.lostAmount)})`).join(', ')}` : ''),
-                    ),
-                  )
-                  .catch((error) => toast.error(extractDisplayErrorMessage(error, 'Не удалось построить отчёт.'), 'Заявки'));
+                    );
+                  })
+                  .catch((error) => {
+                    if (!operation.isCurrent()) return;
+                    if (deniedRead(error)) setReport(null);
+                    toast.error(extractDisplayErrorMessage(error, 'Не удалось построить отчёт.'), 'Заявки');
+                  })
+                  .finally(operation.finish);
               }}
             >
               Отчёт за месяц
@@ -394,7 +567,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
         </div>
       </div>
       {settingsOpen && allowConfigure ? <SalesRequestFunnelSettings statuses={statuses} assignees={assignees} onChanged={loadStatuses} /> : null}
-      {report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}
+      {allowAnalytics && report ? <p className="rounded-lg bg-slate-50 p-2 text-sm text-slate-700" data-testid="sales-requests-report">{report}</p> : null}
 
       <div className="flex flex-wrap items-end gap-2 text-sm">
         <select aria-label="Статус" value={filters.statusId} onChange={(event) => setFilters((prev) => ({ ...prev, statusId: event.target.value, page: 1 }))} className="rounded-lg border border-slate-300 px-2 py-1">
@@ -465,15 +638,33 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
       ) : null}
 
       {creating ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-3" data-testid="sales-request-create">
+        <fieldset disabled={busy} className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3" data-testid="sales-request-create">
           <h2 className="font-semibold text-slate-900">Новая заявка</h2>
-          <div className="mt-2 grid gap-2 text-sm md:grid-cols-2">
+          <div className="mt-2 grid gap-2 text-sm md:grid-cols-2 xl:grid-cols-4">
             <label className="flex flex-col gap-1">
               Источник
-              <select aria-label="Источник заявки" value={form.source} onChange={(event) => setForm((prev) => ({ ...prev, source: event.target.value as SalesRequestSource, page: 1 }))} className="rounded-lg border border-slate-300 px-2 py-1">
+              <select aria-label="Источник заявки" value={form.source} onChange={(event) => setForm((prev) => ({ ...prev, source: event.target.value as SalesRequestSource | '' }))} className="rounded-lg border border-slate-300 px-2 py-1">
                 <option value="">Выберите</option>
                 {Object.entries(SOURCE_LABELS).map(([key, label]) => (
                   <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              Тип заявки
+              <select aria-label="Тип заявки" value={form.type} onChange={(event) => setForm((prev) => ({ ...prev, type: event.target.value as SalesRequestType | '' }))} className="rounded-lg border border-slate-300 px-2 py-1">
+                <option value="">Автоматически</option>
+                {Object.entries(TYPE_LABELS).map(([key, label]) => (
+                  <option key={key} value={key}>{label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1">
+              Ответственный
+              <select aria-label="Ответственный заявки" value={form.responsibleUserId} onChange={(event) => setForm((prev) => ({ ...prev, responsibleUserId: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1">
+                <option value="">Текущий сотрудник{currentUserId ? ` · ${userName(currentUserId)}` : ''}</option>
+                {assignees.filter((item) => item.id !== currentUserId).map((item) => (
+                  <option key={item.id} value={item.id}>{item.name}</option>
                 ))}
               </select>
             </label>
@@ -484,8 +675,9 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           </div>
 
           {form.clientId ? (
-            <p className="mt-2 text-sm">
+            <p className="mt-2 break-words text-sm">
               Клиент: <b>{selectedClient?.name ?? form.query}</b>{' '}
+              {selectedClient ? <span className="mr-2 text-xs text-slate-500">{clientContacts(selectedClient)}</span> : null}
               <button type="button" className="text-blue-600 underline" onClick={() => {
                   setSelectedClient(null);
                   caseSequence.current++;
@@ -499,12 +691,23 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               <input aria-label="ФИО нового клиента" placeholder="ФИО" value={form.newName} onChange={(event) => setForm((prev) => ({ ...prev, newName: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
               <input aria-label="Телефон нового клиента" placeholder="Телефон" value={form.newPhone} onChange={(event) => setForm((prev) => ({ ...prev, newPhone: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
               <input aria-label="Email нового клиента" placeholder="Email (необязательно)" value={form.newEmail} onChange={(event) => setForm((prev) => ({ ...prev, newEmail: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
+              <button type="button" className="justify-self-start text-blue-600 underline" onClick={() => setForm((prev) => ({
+                ...prev, newClient: false, query: prev.newPhone.trim() || prev.newEmail.trim() || prev.newName.trim() || prev.query,
+              }))}>Найти существующего</button>
             </div>
           ) : (
             <div className="mt-2 text-sm">
               <input aria-label="Поиск клиента" placeholder="Клиент: ФИО, телефон или email" value={form.query} onChange={(event) => setForm((prev) => ({ ...prev, query: event.target.value }))} className="w-full rounded-lg border border-slate-300 px-2 py-1" />
-              <ul className="mt-1 divide-y divide-slate-100 rounded-lg border border-slate-100">
-                {options.map((option) => (
+              {currentSearch?.failed ? (
+                <p role="alert" className="mt-1 text-red-700">
+                  Не удалось найти клиентов.{' '}
+                  <button type="button" className="text-blue-600 underline" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>Повторить поиск клиента</button>
+                </p>
+              ) : currentSearch && !currentSearch.options.length ? (
+                <p role="status" className="mt-1 text-slate-600">Клиенты не найдены.</p>
+              ) : null}
+              <ul className="mt-1 divide-y divide-slate-100">
+                {currentSearch?.options.map((option) => (
                   <li key={option.id}>
                     <button type="button" className="w-full px-2 py-1 text-left hover:bg-slate-50" onClick={() => {
                         setSelectedClient(option);
@@ -512,13 +715,15 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                         void loadClientCases(option.id, 0);
                         setForm((prev) => ({ ...prev, clientId: option.id }));
                       }}>
-                      {option.name} <span className="text-xs text-slate-500">{option.phone}</span>
+                      {option.name} <span className="break-words text-xs text-slate-500">{clientContacts(option)}</span>
                       <span className="ml-2 text-xs text-slate-500">дел: {option.casesCount}</span>
                     </button>
                   </li>
                 ))}
               </ul>
-              <button type="button" className="mt-1 text-blue-600 underline" onClick={() => setForm((prev) => ({ ...prev, newClient: true, newName: prev.query }))}>+ Добавить нового</button>
+              <button type="button" className="mt-1 text-blue-600 underline" onClick={() => setForm((prev) => ({
+                ...prev, newClient: true, newName: prev.newName || prev.newPhone || prev.newEmail ? prev.newName : prev.query,
+              }))}>+ Добавить нового</button>
             </div>
           )}
 
@@ -534,14 +739,16 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                   <input type="radio" name="request-case" checked={form.caseId === item.id} onChange={() => setForm((prev) => ({ ...prev, caseId: item.id }))} />
                   №{item.caseNumber} {item.title}
                   <span className="text-xs text-slate-500">
-                    {item.status}{item.lawyerName ? ` · юрист ${item.lawyerName}` : ''} · договор: {CONTRACT_MODE_LABELS[item.contractMode]}
+                    {CASE_LABELS[item.status] ?? item.status}{item.lawyerName ? ` · юрист ${item.lawyerName}` : ''} · договор: {CONTRACT_MODE_LABELS[item.contractMode]}
                     {item.lastActivityAt ? ` · последнее действие ${item.lastActivityAt.slice(0, 10)}` : ''}
                   </span>
                 </label>
               ))}
-              {clientCases.hasMore ? (
-                <button type="button" disabled={casesLoading} className="mt-1 text-blue-600 underline" onClick={() => void loadClientCases(selectedClient.id, clientCases.items.length)}>
-                  Показать ещё дела
+              {casesLoading && <p role="status" className="text-slate-500">Загружаем дела…</p>}
+              {clientCases.failed && !casesLoading && <p role="alert" className="text-red-700">Не удалось загрузить дела клиента.</p>}
+              {clientCases.hasMore || clientCases.failed ? (
+                <button type="button" disabled={casesLoading} className="mt-1 text-blue-600 underline" onClick={() => void loadClientCases(selectedClient.id, clientCases.offset ?? 0)}>
+                  {clientCases.failed ? 'Повторить загрузку дел' : 'Показать ещё дела'}
                 </button>
               ) : null}
             </fieldset>
@@ -549,7 +756,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
 
           <label className="mt-2 flex flex-col gap-1 text-sm">
             Суть запроса
-            <textarea aria-label="Суть запроса" rows={3} value={form.summary} onChange={(event) => setForm((prev) => ({ ...prev, summary: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
+            <textarea aria-label="Суть запроса" rows={3} maxLength={4000} value={form.summary} onChange={(event) => setForm((prev) => ({ ...prev, summary: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
+          </label>
+          <label className="mt-2 flex flex-col gap-1 text-sm">
+            Комментарий
+            <textarea aria-label="Комментарий заявки" rows={2} maxLength={2000} value={form.comment} onChange={(event) => setForm((prev) => ({ ...prev, comment: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1" />
           </label>
           <div className="mt-2 flex gap-2">
             <button type="button" disabled={!canSubmit} onClick={() => void submitCreate()} className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm text-white hover:bg-blue-700 disabled:opacity-50">Сохранить</button>
@@ -562,7 +773,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
               setCasesLoading(false);
             }} className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm">Отмена</button>
           </div>
-        </div>
+        </fieldset>
       ) : null}
 
       {detail ? (
@@ -598,7 +809,7 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
                 {conflict ? (
                   <p role="alert" className="text-rose-700">
                     Заявку уже изменил другой сотрудник. Ваши правки не сохранены.{' '}
-                    <button type="button" className="underline" onClick={() => void openDetail(detail.request.id).then(closeEditAfterReload)}>Загрузить актуальную карточку</button>
+                    <button type="button" className="underline" onClick={() => void openDetail(detail.request.id)}>Загрузить актуальную карточку</button>
                   </p>
                 ) : null}
                 <textarea aria-label="Суть запроса (правка)" rows={3} value={editing.summary} onChange={(event) => setEditing((prev) => (prev ? { ...prev, summary: event.target.value } : prev))} className="rounded-lg border border-slate-300 px-2 py-1" />
@@ -654,17 +865,11 @@ export function SalesRequestsPage({ allowCreate, allowEdit, allowAnalytics, allo
           ) : null}
 
           <h3 className="mt-3 text-sm font-semibold text-slate-700">Задачи по заявке</h3>
-          <ul className="mt-1 space-y-0.5 text-sm" data-testid="sales-request-tasks">
-            {detail.tasks.map((task) => (
-              <li key={task.id}>
-                {task.status === 'done' ? '✅' : task.status === 'cancelled' ? '⛔' : '•'}{' '}
-                {canOpenTasks && Number.isSafeInteger(task.id) && task.id > 0 ? (
-                  <a href={`/tasks/${task.id}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">{task.title}</a>
-                ) : task.title} · {task.assigneeName} · до {task.dueAt.slice(0, 10)}
-              </li>
-            ))}
-            {detail.tasks.length === 0 ? <li className="text-slate-500">Задач нет.</li> : null}
-          </ul>
+          <div className="mt-1 text-sm" data-testid="sales-request-tasks">
+            {detail.tasks.length ? (
+              <RequestTasks key={detail.request.id} tasks={detail.tasks} currentUserId={currentUserId} canOpenTasks={canOpenTasks} />
+            ) : <p className="text-slate-500">Задач нет.</p>}
+          </div>
           {allowEdit && !finalClosed ? (
             <div className="mt-2 flex flex-wrap items-end gap-2 text-sm">
               <select aria-label="Исполнитель задачи" value={taskForm.assigneeUserId} onChange={(event) => setTaskForm((prev) => ({ ...prev, assigneeUserId: event.target.value }))} className="rounded-lg border border-slate-300 px-2 py-1">

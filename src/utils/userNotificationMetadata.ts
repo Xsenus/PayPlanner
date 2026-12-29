@@ -32,6 +32,12 @@ export function parseUserNotificationMetadata(metadataJson?: string | null): Rec
   }
 }
 
+export function getInternalChatThreadId(notification: NotificationMetadataSource): number | null {
+  const { objectType, objectId } = notification;
+  return objectType === 'internalChat' && typeof objectId === 'number'
+    && Number.isSafeInteger(objectId) && objectId > 0 ? objectId : null;
+}
+
 export function getClientCaseDocumentIdFromNotification(notification: NotificationMetadataSource): number | null {
   const metadata = parseUserNotificationMetadata(notification.metadataJson);
   return readPositiveInteger(metadata.clientCaseDocumentId);

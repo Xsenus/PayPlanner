@@ -1,8 +1,10 @@
 using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Contracts;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Configuration;
@@ -57,7 +59,6 @@ public partial class CasesV2Controller : ControllerBase
     private const string CaseProductionCalendarSettingKey = "cases.productionCalendar";
     private const string CaseInactivityAutomationEnabledSettingKey = "tasks.automation.caseControl.enabled";
     private const string CaseInactivityAutomationDaysSettingKey = "tasks.automation.caseControl.inactiveDays";
-    private const string CaseInactivityAutomationTag = "автоконтроль";
     private static readonly string[] ActiveTaskStatuses =
     [
         "new", "inProgress", "waiting", "onApproval", "approved", "revision", "overdueApproval"
@@ -970,21 +971,72 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     [HttpGet("court-hearings/tomorrow")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<IReadOnlyList<CourtTomorrowHearingDto>>> GetTomorrowCourtHearings(
         [FromQuery] DateOnly? localDate = null,
         CancellationToken ct = default)
+        => await ReadTomorrowCourtHearingsAsync(localDate, null, paged: false, ct);
+
+    [HttpGet("court-hearings/tomorrow/page")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<CourtTomorrowHearingsPageDto>> GetTomorrowCourtHearingsPage(
+        [FromQuery] string? cursor = null,
+        CancellationToken ct = default)
+        => await ReadTomorrowCourtHearingsAsync(null, cursor, paged: true, ct);
+
+    public sealed record CourtTomorrowHearingsPageDto(
+        IReadOnlyList<CourtTomorrowHearingDto> Items,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? NextCursor,
+        string Date);
+
+    private sealed record HearingPosition(bool AllDay, DateTime HearingAt, int CaseId, int EventId);
+
+    private static HearingPosition? ReadHearingPosition(IDataProtector protector, string value)
+    {
+        if (value.Length is 0 or > 512) return null;
+        try
+        {
+            var bytes = WebEncoders.Base64UrlDecode(value);
+            if (WebEncoders.Base64UrlEncode(bytes) != value) return null;
+            return JsonSerializer.Deserialize<HearingPosition>(protector.Unprotect(bytes));
+        }
+        catch (Exception error) when (error is CryptographicException or FormatException or ArgumentException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<ActionResult> ReadTomorrowCourtHearingsAsync(
+        DateOnly? localDate, string? cursor, bool paged, CancellationToken ct)
     {
         var visibility = await ResolveCasesVisibilityAsync(ct);
-        if (visibility is null)
+        if (visibility is null || User.GetUserId() is not { } userId)
         {
             return MissingCasesVisibilityResult();
         }
 
-        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, User.GetUserId(), ct);
-        var date = localDate ?? DateOnly.FromDateTime(CalendarTimeZoneHelper.ToUserLocal(DateTime.UtcNow, timeZone).AddDays(1));
+        const int pageSize = 5;
+        var timeZone = await CalendarTimeZoneHelper.ResolveUserTimeZoneAsync(_db, userId, ct);
+        var clock = HttpContext.RequestServices?.GetService<TimeProvider>() ?? TimeProvider.System;
+        var date = localDate ?? DateOnly.FromDateTime(CalendarTimeZoneHelper.ToUserLocal(clock.GetUtcNow().UtcDateTime, timeZone).AddDays(1));
         if (date == DateOnly.MaxValue)
         {
             return BadRequest(new { message = "Укажите более раннюю дату заседания." });
+        }
+        var dateKey = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        IDataProtector CursorProtector()
+        {
+            var services = HttpContext.RequestServices
+                ?? throw new InvalidOperationException("Не удалось получить настройки защиты списка заседаний.");
+            return services.GetRequiredService<IDataProtectionProvider>()
+                .CreateProtector("PayPlanner.Court.Tomorrow.v1", userId.ToString(CultureInfo.InvariantCulture), dateKey, timeZone.Id);
+        }
+        HearingPosition? after = null;
+        if (paged && (cursor is not null || Request.Query.ContainsKey("cursor")))
+        {
+            after = cursor is null ? null : ReadHearingPosition(CursorProtector(), cursor);
+            if (after is null || Request.Query["cursor"].Count > 1)
+                return BadRequest(new { message = "Обновите список завтрашних заседаний." });
         }
         var dayStart = date.ToDateTime(TimeOnly.MinValue);
         var nextDayStart = date.AddDays(1).ToDateTime(TimeOnly.MinValue);
@@ -995,17 +1047,27 @@ public partial class CasesV2Controller : ControllerBase
             .ApplyClientCaseVisibility(visibility)
             .Where(item => item.Status == ClientCaseStatus.Open || item.Status == ClientCaseStatus.OnHold);
 
-        // Fetch at most five rows from each source before combining. A case with a current
-        // hearing event must not also appear through its legacy NextHearingAt field.
-        var events = await _db.ClientCaseCourtEvents.AsNoTracking()
+        // Both SQL windows and the merge use the same order. All-day timestamps
+        // are local dates, so do not compare them to timed UTC instants.
+        var eventQuery = _db.ClientCaseCourtEvents.AsNoTracking()
             .Where(item => item.EventType == "hearing"
                 && item.MovementStatus != "cancelled"
                 && item.MovementStatus != "archived"
                 && (item.AllDay
                     ? item.ScheduledAt >= dayStart && item.ScheduledAt < nextDayStart
                     : item.ScheduledAt >= startUtc && item.ScheduledAt < endUtc)
-                && visibleCases.Any(clientCase => clientCase.Id == item.ClientCaseId))
-            .OrderBy(item => item.ScheduledAt)
+                && visibleCases.Any(clientCase => clientCase.Id == item.ClientCaseId));
+        if (after is not null)
+        {
+            eventQuery = eventQuery.Where(item => (after.AllDay && !item.AllDay)
+                || (item.AllDay == after.AllDay && (item.ScheduledAt > after.HearingAt
+                    || (item.ScheduledAt == after.HearingAt && (item.ClientCaseId > after.CaseId
+                        || (item.ClientCaseId == after.CaseId && item.Id > after.EventId))))));
+        }
+        var events = await eventQuery
+            .OrderByDescending(item => item.AllDay)
+            .ThenBy(item => item.ScheduledAt)
+            .ThenBy(item => item.ClientCaseId)
             .ThenBy(item => item.Id)
             .Select(item => new CourtTomorrowHearingDto
             {
@@ -1019,10 +1081,12 @@ public partial class CasesV2Controller : ControllerBase
                 JudgeName = item.JudgeName != "" ? item.JudgeName : item.ClientCase.JudgeName,
                 Courtroom = item.Courtroom != "" ? item.Courtroom : item.ClientCase.Courtroom,
             })
-            .Take(5)
+            .Take(pageSize + 1)
             .ToListAsync(ct);
 
-        var legacy = await visibleCases
+        // Suppress legacy duplicates against the entire local day, even when
+        // the corresponding event appeared on a previous page.
+        var legacyQuery = visibleCases
             .Where(item => item.NextHearingAt != null
                 && item.NextHearingAt >= startUtc
                 && item.NextHearingAt < endUtc
@@ -1033,7 +1097,14 @@ public partial class CasesV2Controller : ControllerBase
                     && courtEvent.MovementStatus != "archived"
                     && (courtEvent.AllDay
                         ? courtEvent.ScheduledAt >= dayStart && courtEvent.ScheduledAt < nextDayStart
-                        : courtEvent.ScheduledAt >= startUtc && courtEvent.ScheduledAt < endUtc)))
+                        : courtEvent.ScheduledAt >= startUtc && courtEvent.ScheduledAt < endUtc)));
+        if (after is { AllDay: false })
+        {
+            // Legacy rows have no event ID and sort before a real event in a tie.
+            legacyQuery = legacyQuery.Where(item => item.NextHearingAt > after.HearingAt
+                || (item.NextHearingAt == after.HearingAt && item.Id > after.CaseId));
+        }
+        var legacy = await legacyQuery
             .OrderBy(item => item.NextHearingAt)
             .ThenBy(item => item.Id)
             .Select(item => new CourtTomorrowHearingDto
@@ -1046,14 +1117,18 @@ public partial class CasesV2Controller : ControllerBase
                 JudgeName = item.JudgeName,
                 Courtroom = item.Courtroom,
             })
-            .Take(5)
+            .Take(pageSize + 1)
             .ToListAsync(ct);
 
         var result = events.Concat(legacy)
-            .OrderBy(item => item.AllDay ? startUtc : item.HearingAt)
+            .OrderByDescending(item => item.AllDay)
+            .ThenBy(item => item.HearingAt)
             .ThenBy(item => item.CaseId)
-            .Take(5)
+            .ThenBy(item => item.CourtEventId ?? 0)
+            .Take(pageSize + 1)
             .ToList();
+        var hasMore = result.Count > pageSize;
+        if (hasMore) result.RemoveAt(pageSize);
         if (result.Count > 0)
         {
             var caseIds = result.Select(item => item.CaseId).Distinct().ToArray();
@@ -1087,7 +1162,15 @@ public partial class CasesV2Controller : ControllerBase
                 hearing.MaterialsReviewed = reviewedMaterials.Contains((hearing.CaseId, hearing.HearingAt));
             }
         }
-        return Ok(result);
+        if (!paged) return Ok(result);
+        string? nextCursor = null;
+        if (hasMore)
+        {
+            var last = result[^1];
+            var position = new HearingPosition(last.AllDay, last.HearingAt, last.CaseId, last.CourtEventId ?? 0);
+            nextCursor = WebEncoders.Base64UrlEncode(CursorProtector().Protect(JsonSerializer.SerializeToUtf8Bytes(position)));
+        }
+        return Ok(new CourtTomorrowHearingsPageDto(result, nextCursor, dateKey));
     }
 
     private static DateTime PreparationTaskDueAt(DateTime hearingAt, bool allDay, int preparationDays)
@@ -1460,11 +1543,10 @@ public partial class CasesV2Controller : ControllerBase
             .ApplyCaseActivityFilter(
                 activity,
                 inactiveDays,
-                _db.TaskJournalItems.IgnoreQueryFilters(),
-                _db.TaskJournalComments,
+                _db.TaskJournalItems.IgnoreQueryFilters().WithoutCaseControls(),
+                _db.TaskJournalItems.NonControlComments(),
                 _db.ClientCaseDocuments,
-                _db.ClientCaseCourtEvents,
-                CaseInactivityAutomationTag);
+                _db.ClientCaseCourtEvents);
         if (refinements?.ResponsibleUserIds is { Length: > 0 } responsibleUserIds)
         {
             var selectedUserIds = responsibleUserIds.Distinct().ToArray();
@@ -3938,7 +4020,7 @@ public partial class CasesV2Controller : ControllerBase
                 return BadRequest(new { message = "Судебная инстанция не найдена в справочнике." });
             }
 
-            var validation = ValidateCourtEventRequest(request, clientCase, court);
+            var validation = await ValidateCourtEventRequestAsync(request, clientCase, court, null, ct);
             if (validation.Error is not null)
             {
                 return BadRequest(new { message = validation.Error });
@@ -4034,7 +4116,7 @@ public partial class CasesV2Controller : ControllerBase
                 return BadRequest(new { message = "Судебная инстанция не найдена в справочнике." });
             }
 
-            var validation = ValidateCourtEventRequest(request, clientCase, court);
+            var validation = await ValidateCourtEventRequestAsync(request, clientCase, court, courtEvent, ct);
             if (validation.Error is not null)
             {
                 return BadRequest(new { message = validation.Error });
@@ -4071,7 +4153,9 @@ public partial class CasesV2Controller : ControllerBase
             courtEvent.ScheduledAt = validation.ScheduledAt;
             courtEvent.AllDay = validation.AllDay;
             courtEvent.CourtInstance = validation.CourtInstance;
-            courtEvent.CourtId = court?.Id;
+            // Legacy updates can omit both fields. An explicit instance without a court unlinks the directory item.
+            if (court is not null || !string.IsNullOrWhiteSpace(request?.CourtInstance))
+                courtEvent.CourtId = court?.Id;
             courtEvent.CourtName = validation.CourtName;
             courtEvent.CourtCaseNumber = validation.CourtCaseNumber;
             courtEvent.Courtroom = validation.Courtroom;
@@ -4650,103 +4734,193 @@ public partial class CasesV2Controller : ControllerBase
     /// на стороне БД одной командой без повторной загрузки одинаковых записей.
     /// </summary>
     [HttpGet("{id:int}/finance")]
-    public async Task<ActionResult<ClientCaseFinanceDetailDto>> GetFinance(int id, CancellationToken ct)
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ClientCaseFinanceDetailDto>> GetFinance(
+        int id, CancellationToken ct, [FromQuery] CaseFinanceFilters? filters = null)
     {
-        if (await RequireCasesPermissionAsync(static permission => permission.CanView, ct) is { } forbidden)
-        {
-            return forbidden;
-        }
-        var paymentsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Payments, ct);
-        if (paymentsVisibility is null)
-        {
-            return Forbid();
-        }
-        var contractsVisibility = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Contracts, ct);
+        var result = await ReadCaseFinanceAsync(id, filters, export: false, ct);
+        return result.Result ?? Ok(result.Value);
+    }
 
-        var visibility = await ResolveCasesVisibilityAsync(ct);
-        if (visibility is null)
-        {
-            return Unauthorized();
-        }
+    [HttpGet("{id:int}/finance/export.csv")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ExportCaseFinanceCsv(
+        int id, CancellationToken ct, [FromQuery] CaseFinanceFilters? filters = null)
+    {
+        var result = await ReadCaseFinanceAsync(id, filters, export: true, ct);
+        if (result.Result is { } error) return error;
+        if (result.Value is not { CanExport: true } detail) return Forbid();
 
-        var clientCase = await _db.ClientCases
-            .ApplyClientCaseVisibility(visibility)
+        return File(BuildCaseFinanceCsv(detail, ct), "text/csv; charset=utf-8", $"case-{id}-finance.csv");
+    }
+
+    private async Task<ActionResult<ClientCaseFinanceDetailDto>> ReadCaseFinanceAsync(
+        int id, CaseFinanceFilters? filters, bool export, CancellationToken ct)
+    {
+        var cases = await ResolveCasesAccessAsync(ct);
+        if (cases?.Permission is not { CanView: true }) return Forbid();
+        var paymentsAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Payments, ct);
+        if (paymentsAccess?.Permission is not { CanView: true }) return Forbid();
+        var canExport = cases.Permission.CanExport && paymentsAccess.Permission.CanExport;
+        if (export && !canExport) return Forbid();
+
+        if (!CaseFinanceSelection.TryCreate(filters, out var selection))
+            return BadRequest(new { message = "Проверьте вид даты, границы периода и поисковую строку (до 200 символов)." });
+
+        var paymentsVisibility = paymentsAccess.Visibility;
+        var header = await _db.ClientCases
+            .ApplyClientCaseVisibility(cases.Visibility)
             .AsNoTracking()
             .Where(item => item.Id == id)
-            .Select(item => new ClientCase
+            .Select(item => new
             {
-                Id = item.Id,
-                Title = item.Title,
-                FeeAmount = item.FeeAmount,
-                Client = item.Client == null
-                    ? null
-                    : new Client { Id = item.Client.Id, Name = item.Client.Name },
-                LegalEntity = item.LegalEntity == null
-                    ? null
-                    : new LegalEntity
+                Case = new ClientCase
+                {
+                    Id = item.Id,
+                    Title = item.Title,
+                    FeeAmount = item.FeeAmount,
+                    Client = item.Client == null ? null : new Client { Id = item.Client.Id, Name = item.Client.Name },
+                    LegalEntity = item.LegalEntity == null ? null : new LegalEntity
                     {
                         Id = item.LegalEntity.Id,
                         ShortName = item.LegalEntity.ShortName,
                         FullName = item.LegalEntity.FullName,
                     },
+                },
+                HasPowers = item.Documents.Any(doc => doc.DocumentType == "Доверенность"),
             })
             .FirstOrDefaultAsync(ct);
-        if (clientCase is null)
-        {
-            return NotFound();
-        }
-
-        var paymentQuery = _db.Payments
-            .AsNoTracking()
-            .ApplyPaymentVisibility(paymentsVisibility)
-            .Include(payment => payment.InvoiceClientCases)
-            .Include(payment => payment.PaymentSource)
-            .Where(payment =>
-                (payment.ClientCaseId.HasValue && payment.ClientCaseId.Value == id) ||
-                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id));
-        var payments = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery).ToListAsync(ct);
-
-        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
-        var finance = accruals.Project(accruals.SelectCandidates(payments));
-        var paymentBalances = finance.Payments.OrderByDescending(payment => ResolveFinancePaymentSortDate(payment.Source))
-            .ThenByDescending(payment => payment.Source.Id)
-            .ToList();
-        var visiblePayments = paymentBalances.Select(payment => payment.Source).ToList();
-
-        var paymentIds = visiblePayments
-            .Select(payment => payment.Id)
-            .Distinct()
-            .ToArray();
-        var invoicePaymentIds = visiblePayments
-            .Where(payment => payment.DocumentKind == DocumentKind.Invoice)
-            .Select(payment => payment.Id)
-            .Distinct()
-            .ToArray();
-        var linkedInvoicePaymentIds = paymentIds
-            .Concat(invoicePaymentIds)
-            .Distinct()
-            .ToArray();
-
-        var linkedContracts = await LoadFinanceContractsAsync(
-            id, visiblePayments, linkedInvoicePaymentIds, paymentIds, contractsVisibility, ct);
-        var statusClock = await ResolveCaseStatusClockAsync(ct);
-
-        return Ok(new ClientCaseFinanceDetailDto
+        if (header is null) return NotFound();
+        var clientCase = header.Case;
+        var clock = await ResolveCaseStatusClockAsync(ct);
+        var detail = new ClientCaseFinanceDetailDto
         {
             CaseId = clientCase.Id,
             CaseTitle = clientCase.Title,
             OwnerName = ResolveCaseOwnerName(clientCase),
             HasCompletePaymentVisibility = paymentsVisibility.SeesAll,
-            Totals = BuildFinanceTotals(clientCase, paymentBalances, finance.IncomeReduction),
-            Calendar = BuildFinanceCalendar(paymentBalances, statusClock.TodayDate),
-            Invoices = BuildFinanceInvoices(paymentBalances, linkedContracts, statusClock.TodayDate),
-            Payments = paymentBalances.Select(payment => MapFinancePayment(payment, linkedContracts, statusClock.TodayDate)).ToList(),
-            Contracts = linkedContracts.Values
-                .OrderByDescending(contract => contract.Date)
-                .ThenBy(contract => contract.Number)
-                .Select(MapFinanceContract)
-                .ToList(),
-        });
+            Filters = selection.Filters,
+        };
+        var accounts = new Lazy<Task<SectionAccessContext?>>(() =>
+            _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Accounts, ct));
+        var documentsExportable = await AddFinanceDocumentsAsync(detail, selection, header.HasPowers,
+            paymentsVisibility, accounts, clock.TimeZone, ct);
+        canExport &= documentsExportable;
+        if (selection.Filters?.Section is "acts" or "powers")
+        {
+            detail.CanExport = canExport;
+            return detail;
+        }
+
+        var accountsAccess = await accounts.Value;
+        var accountSources = _db.Payments.ApplyPaymentVisibility(accountsAccess?.Visibility);
+        var invoiceCards = accountSources.ApplyInvoiceRepresentativeFilter(_db.Payments);
+        var paymentQuery = _db.Payments
+            .AsNoTracking()
+            .ApplyPaymentVisibility(paymentsVisibility)
+            .ApplyUnambiguousInvoiceLinks()
+            .Include(payment => payment.InvoiceClientCases)
+            .Include(payment => payment.PaymentSource)
+            .Where(payment =>
+                (payment.ClientCaseId.HasValue && payment.ClientCaseId.Value == id) ||
+                payment.InvoiceClientCases.Any(link => link.ClientCaseId == id));
+        var sources = await CaseFinanceAccruals.IncludeCaseAccrualSources(_db, paymentQuery)
+            .Select(payment => new
+            {
+                Payment = payment,
+                CanViewInvoice = accountSources.Any(row => row.Id == payment.Id),
+                CanOpenInvoice = invoiceCards.Any(row => row.Id == payment.Id),
+                ClientName = payment.Client == null ? null : payment.Client.Name,
+                EntityName = payment.LegalEntity == null ? null : payment.LegalEntity.ShortName ?? payment.LegalEntity.FullName,
+                ExpenseName = payment.ExpenseClient == null ? null : payment.ExpenseClient.Name,
+                ExpenseEntity = payment.ExpenseLegalEntity == null ? null : payment.ExpenseLegalEntity.ShortName ?? payment.ExpenseLegalEntity.FullName,
+            }).ToListAsync(ct);
+        var invoiceSourceIds = sources.Where(row => row.CanViewInvoice).Select(row => row.Payment.Id).ToHashSet();
+        var payments = sources.Select(row =>
+        {
+            var payment = row.Payment;
+            payment.CounterpartyName = NormalizeOptional(payment.CounterpartyName)
+                ?? (payment.Type == PaymentType.Expense ? NormalizeOptional(row.ExpenseName) ?? NormalizeOptional(row.ExpenseEntity) : null)
+                ?? NormalizeOptional(row.ClientName) ?? NormalizeOptional(row.EntityName);
+            return payment;
+        }).ToList();
+
+        var accruals = await CaseFinanceAccruals.ReadAsync(_db, payments, paymentsVisibility, ct);
+        var finance = accruals.Project(accruals.SelectCandidates(payments));
+        // Исключаем недоступные счета после свёртки графика, чтобы заголовок
+        // рассрочки не заменил платежи. У самих платежей права отдельные.
+        var paymentBalances = finance.Payments
+            .Where(row => row.Source.DocumentKind != DocumentKind.Invoice || invoiceSourceIds.Contains(row.Source.Id))
+            .OrderByDescending(payment => selection.Filters?.DateField switch
+            {
+                "planned" => ResolveFinancePaymentCalendarDate(payment.Source),
+                "paid" => payment.Source.PaidDate,
+                _ => payment.Source.Date,
+            })
+            .ThenByDescending(payment => payment.Source.Id)
+            .ToList();
+        if (paymentBalances.Count != finance.Payments.Count) detail.HasCompletePaymentVisibility = false;
+        if (selection.Filters?.Section == "operations")
+        {
+            // Журнал фактических операций загружается отдельно. Проводки журнала
+            // не суммируются повторно с планом и оплатами в сводке дела.
+            var canExportOperations = await AddFinanceOperationsAsync(detail, selection, paymentBalances, accountsAccess, ct);
+            detail.CanExport = canExport && canExportOperations;
+            return detail;
+        }
+
+        var visiblePayments = paymentBalances.Select(payment => payment.Source).ToList();
+
+        var cards = sources.Where(row => row.CanOpenInvoice).Select(row => row.Payment).ToList();
+        var paymentIds = visiblePayments.Concat(cards)
+            .Select(payment => payment.Id)
+            .Distinct()
+            .ToArray();
+        var contractsAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct);
+        var linkedContracts = await LoadFinanceContractsAsync(
+            id, visiblePayments.Concat(cards), paymentIds, contractsAccess?.Visibility, ct);
+        var today = clock.TodayDate;
+
+        // Сначала восстанавливаем полный счёт и учитываем сторно. Отбор не должен
+        // возвращать в доходы скрытый заголовок рассрочки или менять цену документа.
+        var invoices = BuildFinanceInvoices(paymentBalances, cards, linkedContracts, today)
+            .Where(invoice => invoiceSourceIds.Contains(invoice.Id) && invoice.SourcePaymentIds.All(invoiceSourceIds.Contains))
+            .Where(selection.Includes).ToList();
+        var contracts = linkedContracts.Values
+            .OrderByDescending(contract => contract.Date)
+            .ThenBy(contract => contract.Number)
+            .ThenBy(contract => contract.Id)
+            .Select(MapFinanceContract)
+            .Where(selection.Includes).ToList();
+        var balances = new List<CaseFinancePayment>();
+        var rows = new List<ClientCaseFinancePaymentDto>();
+        foreach (var balance in paymentBalances)
+        {
+            var row = MapFinancePayment(balance, linkedContracts, today);
+            if (!invoiceSourceIds.Contains(row.Id) || row.InvoiceId is int invoiceId && !invoiceSourceIds.Contains(invoiceId))
+            {
+                row.InvoiceId = null;
+                row.InvoiceNumber = null;
+                row.InvoiceDate = null;
+            }
+            if (!selection.Includes(row)) continue;
+            balances.Add(balance);
+            rows.Add(row);
+        }
+
+        if (selection.Filters?.Order == "asc")
+        {
+            invoices.Reverse();
+            contracts.Reverse();
+            rows.Reverse();
+        }
+        detail.Totals = BuildFinanceTotals(clientCase, balances, finance.IncomeReduction, today, selection.Filters?.HasSelection == true);
+        detail.Calendar = BuildFinanceCalendar(balances, today);
+        detail.Invoices = invoices;
+        detail.Payments = rows;
+        detail.Contracts = contracts;
+        detail.CanExport = canExport && CanExportFinanceDocuments(detail, contractsAccess, accountsAccess);
+        return detail;
     }
 
     [HttpGet("{id:int}/documents")]
@@ -5071,6 +5245,12 @@ public partial class CasesV2Controller : ControllerBase
         if (clientCase is null)
         {
             return NotFound();
+        }
+
+        // Never trim a persisted key into another document's version group.
+        if (!CaseDocumentKeys.IsValid(baseDocument.DocumentKey))
+        {
+            return Conflict(new { message = "Не удалось подтвердить ключ исходного документа. Загрузка версии недоступна." });
         }
 
         return await UploadDocumentVersionCore(
@@ -6364,6 +6544,10 @@ public partial class CasesV2Controller : ControllerBase
             .Take(1000)
             .ToListAsync(ct);
 
+        var missingCourtFields = cases.Where(item => item.CourtEvents.Any(courtEvent =>
+            string.IsNullOrWhiteSpace(courtEvent.CourtName) || string.IsNullOrWhiteSpace(courtEvent.CourtCaseNumber)))
+            .Select(item => item.Id).ToArray();
+        var courtSources = await LoadCourtEventSourcesAsync(missingCourtFields, ct);
         var events = new List<CaseCalendarEventDto>();
         foreach (var clientCase in cases)
         {
@@ -6377,7 +6561,7 @@ public partial class CasesV2Controller : ControllerBase
             }
 
             AddCaseCalendarDateEvents(events, clientCase, separateDeadlineTypes, range);
-            AddCaseCalendarCourtEvents(events, clientCase, range);
+            AddCaseCalendarCourtEvents(events, clientCase, courtSources[clientCase.Id], range);
             AddCaseCalendarProceduralDeadlineEvents(events, clientCase, range);
         }
 
@@ -6663,6 +6847,7 @@ public partial class CasesV2Controller : ControllerBase
     private static void AddCaseCalendarCourtEvents(
         ICollection<CaseCalendarEventDto> events,
         ClientCase clientCase,
+        IEnumerable<CourtEventSource> sources,
         CaseCalendarDateRange range)
     {
         foreach (var courtEvent in clientCase.CourtEvents
@@ -6674,6 +6859,7 @@ public partial class CasesV2Controller : ControllerBase
             .ThenBy(item => item.Id))
         {
             var normalizedStart = NormalizeCaseCalendarStart(courtEvent.ScheduledAt, courtEvent.AllDay);
+            var fallback = ResolveCourtEventFields(clientCase, sources, NormalizeCourtInstance(courtEvent.CourtInstance), courtEvent.CourtId);
             events.Add(new CaseCalendarEventDto
             {
                 Id = $"court-event:{courtEvent.Id}",
@@ -6695,8 +6881,8 @@ public partial class CasesV2Controller : ControllerBase
                 DeadlineType = courtEvent.EventType,
                 IsOverdue = IsCalendarEventOverdue(normalizedStart, courtEvent.AllDay, range) && courtEvent.MovementStatus is not "held" and not "completed",
                 IsWarning = IsCalendarEventInWarningPeriod(normalizedStart, courtEvent.AllDay, 7, range),
-                CourtName = NormalizeOptional(courtEvent.CourtName) ?? NormalizeOptional(clientCase.CourtName),
-                CourtCaseNumber = NormalizeOptional(courtEvent.CourtCaseNumber) ?? NormalizeOptional(clientCase.CourtCaseNumber),
+                CourtName = NormalizeOptional(courtEvent.CourtName) ?? fallback.Name,
+                CourtCaseNumber = NormalizeOptional(courtEvent.CourtCaseNumber) ?? fallback.Number,
                 SourceCheckedAt = courtEvent.SourceCheckedAt.HasValue
                     ? CalendarTimeZoneHelper.NormalizeUtcInstant(courtEvent.SourceCheckedAt.Value)
                     : null,
@@ -11862,50 +12048,51 @@ public partial class CasesV2Controller : ControllerBase
             .IgnoreQueryFilters()
             .AsNoTracking()
             .Where(task => task.ClientCaseId.HasValue && caseIds.Contains(task.ClientCaseId.Value))
-            .GroupBy(task => task.ClientCaseId!.Value)
+            .WithCaseControlMarker()
+            .GroupBy(row => row.Task.ClientCaseId!.Value)
             .Select(group => new
             {
                 CaseId = group.Key,
-                Total = group.Count(task => !EF.Property<bool>(task, "IsDeleted")),
-                Open = group.Count(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    task.Status != "done" &&
-                    task.Status != "cancelled"),
-                Completed = group.Count(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    (task.Status == "done" || task.Status == "cancelled")),
-                Overdue = group.Count(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    task.Status != "done" &&
-                    task.Status != "cancelled" &&
-                    task.DueAt < now),
-                LastTaskAt = group.Max(task =>
-                    !EF.Property<bool>(task, "IsDeleted")
-                        ? (DateTime?)(task.UpdatedAt ?? task.CreatedAt)
+                Total = group.Count(row => !EF.Property<bool>(row.Task, "IsDeleted")),
+                Open = group.Count(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    row.Task.Status != "done" &&
+                    row.Task.Status != "cancelled"),
+                Completed = group.Count(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    (row.Task.Status == "done" || row.Task.Status == "cancelled")),
+                Overdue = group.Count(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    row.Task.Status != "done" &&
+                    row.Task.Status != "cancelled" &&
+                    row.Task.DueAt < now),
+                LastTaskAt = group.Max(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted")
+                        ? (DateTime?)(row.Task.UpdatedAt ?? row.Task.CreatedAt)
                         : null),
-                LastMeaningfulTaskAt = group.Max(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    !task.TagsJson.Contains(CaseInactivityAutomationTag)
-                        ? (DateTime?)(task.UpdatedAt ?? task.CreatedAt)
+                LastMeaningfulTaskAt = group.Max(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    !row.IsControl
+                        ? (DateTime?)(row.Task.UpdatedAt ?? row.Task.CreatedAt)
                         : null),
-                LastControlCycleEndedAt = group.Max(task =>
-                        task.TagsJson.Contains(CaseInactivityAutomationTag) &&
-                    (EF.Property<bool>(task, "IsDeleted") ||
-                     task.Status == "done" ||
-                     task.Status == "cancelled")
-                        ? EF.Property<DateTime?>(task, "DeletedAt") ??
-                          task.UpdatedAt ??
-                          (DateTime?)task.CreatedAt
+                LastControlCycleEndedAt = group.Max(row =>
+                    row.IsControl &&
+                    (EF.Property<bool>(row.Task, "IsDeleted") ||
+                     row.Task.Status == "done" ||
+                     row.Task.Status == "cancelled")
+                        ? EF.Property<DateTime?>(row.Task, "DeletedAt") ??
+                          row.Task.UpdatedAt ??
+                          (DateTime?)row.Task.CreatedAt
                         : null),
-                ActiveOtherTaskCount = group.Count(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    ActiveTaskStatuses.Contains(task.Status) &&
-                    !task.TagsJson.Contains(CaseInactivityAutomationTag)),
-                ActiveControlNextCheckAt = group.Min(task =>
-                    !EF.Property<bool>(task, "IsDeleted") &&
-                    ActiveTaskStatuses.Contains(task.Status) &&
-                    task.TagsJson.Contains(CaseInactivityAutomationTag)
-                        ? task.InactivityControlNextCheckAt
+                ActiveOtherTaskCount = group.Count(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    ActiveTaskStatuses.Contains(row.Task.Status) &&
+                    !row.IsControl),
+                ActiveControlNextCheckAt = group.Min(row =>
+                    !EF.Property<bool>(row.Task, "IsDeleted") &&
+                    ActiveTaskStatuses.Contains(row.Task.Status) &&
+                    row.IsControl
+                        ? row.Task.InactivityControlNextCheckAt
                         : null),
             })
             .ToDictionaryAsync(item => item.CaseId, ct);
@@ -11938,12 +12125,11 @@ public partial class CasesV2Controller : ControllerBase
         // Последние комментарии, документы и судебные события нужны вместе для
         // расчёта активности. UNION ALL сохраняет три независимых источника, но
         // отправляет их в БД одной агрегирующей командой вместо трёх запросов.
-        var lastExternalActivity = await _db.TaskJournalComments
+        var lastExternalActivity = await _db.TaskJournalItems.NonControlComments()
             .AsNoTracking()
             .Where(comment =>
                 comment.TaskJournalItem.ClientCaseId.HasValue &&
-                caseIds.Contains(comment.TaskJournalItem.ClientCaseId.Value) &&
-                !comment.TaskJournalItem.TagsJson.Contains(CaseInactivityAutomationTag))
+                caseIds.Contains(comment.TaskJournalItem.ClientCaseId.Value))
             .Select(comment => new
             {
                 CaseId = comment.TaskJournalItem.ClientCaseId!.Value,
@@ -13157,8 +13343,7 @@ public partial class CasesV2Controller : ControllerBase
 
     private async Task<Dictionary<int, Contract>> LoadFinanceContractsAsync(
         int clientCaseId,
-        IReadOnlyCollection<Payment> visiblePayments,
-        IReadOnlyCollection<int> invoicePaymentIds,
+        IEnumerable<Payment> visiblePayments,
         IReadOnlyCollection<int> paymentIds,
         DataVisibilityAccess? contractsVisibility,
         CancellationToken ct)
@@ -13180,7 +13365,7 @@ public partial class CasesV2Controller : ControllerBase
             .Select(link => link.ContractId)
             .Concat(_db.ContractInvoices
                 .AsNoTracking()
-                .Where(link => invoicePaymentIds.Contains(link.InvoiceId))
+                .Where(link => paymentIds.Contains(link.InvoiceId))
                 .Select(link => link.ContractId))
             .Concat(_db.ContractPayments
                 .AsNoTracking()
@@ -13198,21 +13383,27 @@ public partial class CasesV2Controller : ControllerBase
     }
 
     private static ClientCaseFinanceTotalsDto BuildFinanceTotals(ClientCase clientCase, IReadOnlyCollection<CaseFinancePayment> payments,
-        decimal incomeReduction)
+        decimal incomeReduction, DateTime today, bool filtered)
     {
         var totals = new ClientCaseFinanceTotalsDto
         {
-            FeeAmount = clientCase.FeeAmount,
+            FeeAmount = filtered ? 0m : clientCase.FeeAmount,
         };
 
         foreach (var payment in payments)
         {
+            var status = ResolveFinancePaymentDisplayStatus(payment, today);
+            var open = !payment.ClosedByReversal && status is not (PaymentStatus.Completed or PaymentStatus.Cancelled);
+            var overdue = open && status == PaymentStatus.Overdue ? payment.OutstandingAmount : 0m;
+            var planned = open && status != PaymentStatus.Overdue ? payment.OutstandingAmount : 0m;
             if (payment.Source.Type == PaymentType.Income)
             {
                 totals.IncomeTotal += payment.Amount;
                 totals.IncomePaid += payment.PaidAmount;
                 totals.IncomeOutstanding += payment.OutstandingAmount;
                 totals.IncomeCount += 1;
+                totals.IncomePlanned += planned;
+                totals.IncomeOverdue += overdue;
             }
             else
             {
@@ -13220,12 +13411,15 @@ public partial class CasesV2Controller : ControllerBase
                 totals.ExpensePaid += payment.PaidAmount;
                 totals.ExpenseOutstanding += payment.OutstandingAmount;
                 totals.ExpenseCount += 1;
+                totals.ExpensePlanned += planned;
+                totals.ExpenseOverdue += overdue;
             }
         }
 
         totals.PlannedMargin = totals.IncomeTotal - totals.ExpenseTotal;
         totals.PaidMargin = totals.IncomePaid - totals.ExpensePaid;
-        totals.OutstandingBalance = CaseFinanceAccruals.ResolveCaseDebt(
+        // Гонорар и уменьшение при сторно относятся ко всему делу, а не к периоду.
+        totals.OutstandingBalance = filtered ? totals.IncomeOutstanding : CaseFinanceAccruals.ResolveCaseDebt(
             clientCase.FeeAmount, totals.IncomePaid, totals.IncomeOutstanding, incomeReduction);
         return totals;
     }
@@ -13277,16 +13471,20 @@ public partial class CasesV2Controller : ControllerBase
 
     private static IReadOnlyList<ClientCaseFinanceInvoiceDto> BuildFinanceInvoices(
         IReadOnlyCollection<CaseFinancePayment> payments,
+        IReadOnlyCollection<Payment> cards,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
+        // Заголовок рассрочки нужен для ссылки и даты счёта, но не входит в сумму графика.
+        var documents = cards.ToLookup(BuildFinanceInvoiceKey, StringComparer.OrdinalIgnoreCase);
         return payments
             .Where(payment => payment.IsReversedInvoice || IsFinanceInvoiceCandidate(payment.Source))
             .GroupBy(payment => payment.IsReversedInvoice ? $"invoice:{payment.Source.InvoiceId}" : BuildFinanceInvoiceKey(payment.Source),
                 StringComparer.OrdinalIgnoreCase)
-            .Select(group => MapFinanceInvoice(group.ToList(), contractsById, today))
+            .Select(group => MapFinanceInvoice(group.ToList(), documents[group.Key].MinBy(row => row.Id), contractsById, today))
             .OrderByDescending(invoice => invoice.Date ?? DateTime.MinValue)
             .ThenBy(invoice => invoice.Number)
+            .ThenBy(invoice => invoice.Id)
             .ToList();
     }
 
@@ -13297,11 +13495,15 @@ public partial class CasesV2Controller : ControllerBase
 
     private static string BuildFinanceInvoiceKey(Payment payment)
     {
+        if (payment.InvoiceId is > 0) return $"invoice:{payment.InvoiceId}";
         var number = NormalizeFinanceInvoiceNumber(payment.LegacyAccountNumber ?? payment.Account);
-        var date = payment.LegacyAccountDate ?? payment.AccountDate ?? payment.Date;
+        var date = payment.LegacyAccountDate ?? payment.AccountDate;
         if (!string.IsNullOrWhiteSpace(number))
         {
-            return $"{payment.Type}:{number}:{date:yyyy-MM-dd}";
+            var client = payment.Type == PaymentType.Expense ? payment.ExpenseClientId ?? payment.ClientId : payment.ClientId;
+            var company = payment.Type == PaymentType.Expense ? payment.ExpenseLegalEntityId ?? payment.LegalEntityId : payment.LegalEntityId;
+            var period = date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? payment.Date.Year.ToString(CultureInfo.InvariantCulture);
+            return $"{payment.SellerCompanyId}:{payment.SellerBranchId}:{client}:{company}:{payment.Type}:{number}:{period}";
         }
 
         return $"payment:{payment.Id}";
@@ -13309,10 +13511,11 @@ public partial class CasesV2Controller : ControllerBase
 
     private static ClientCaseFinanceInvoiceDto MapFinanceInvoice(
         IReadOnlyCollection<CaseFinancePayment> group,
+        Payment? document,
         IReadOnlyDictionary<int, Contract> contractsById,
         DateTime today)
     {
-        var representative = group.Select(payment => payment.Source)
+        var representative = document ?? group.Select(payment => payment.Source)
             .OrderByDescending(payment => payment.DocumentKind == DocumentKind.Invoice)
             .ThenBy(payment => payment.Id)
             .First();
@@ -13326,8 +13529,11 @@ public partial class CasesV2Controller : ControllerBase
 
         return new ClientCaseFinanceInvoiceDto
         {
-            Id = group.Select(payment => payment.InvoiceDocumentId).FirstOrDefault(id => id.HasValue) ?? representative.Id,
+            Id = document?.Id ?? group.Select(payment => payment.InvoiceDocumentId).FirstOrDefault(id => id.HasValue) ?? representative.Id,
+            CanOpen = document != null,
             Number = ResolveFinanceInvoiceNumber(representative),
+            CounterpartyName = representative.CounterpartyName,
+            SourcePaymentIds = group.Select(row => row.Source.Id).ToArray(),
             Date = representative.LegacyAccountDate ?? representative.AccountDate ?? representative.Date,
             Amount = amount,
             PaidAmount = paidAmount,
@@ -13365,7 +13571,7 @@ public partial class CasesV2Controller : ControllerBase
             return PaymentStatus.Processing.ToString();
         }
 
-        return payments.First().Source.Status.ToString();
+        return PaymentStatus.Pending.ToString();
     }
 
     private static ClientCaseFinancePaymentDto MapFinancePayment(
@@ -13385,8 +13591,9 @@ public partial class CasesV2Controller : ControllerBase
             Status = balance.ClosedByReversal ? PostedInvoiceAccrualReversal.ClosedStatus
                 : ResolveFinancePaymentDisplayStatus(balance, today).ToString(),
             Date = payment.Date,
-            PlannedDate = payment.PlannedDate,
+            PlannedDate = ResolveFinancePaymentCalendarDate(payment),
             PaidDate = payment.PaidDate,
+            CounterpartyName = payment.CounterpartyName,
             InvoiceId = balance.InvoiceDocumentId ?? (payment.DocumentKind == DocumentKind.Invoice ? payment.Id : null),
             InvoiceNumber = IsFinanceInvoiceCandidate(payment) ? ResolveFinanceInvoiceNumber(payment) : null,
             InvoiceDate = IsFinanceInvoiceCandidate(payment) ? payment.LegacyAccountDate ?? payment.AccountDate ?? payment.Date : null,
@@ -13399,7 +13606,7 @@ public partial class CasesV2Controller : ControllerBase
             PaymentSourceName = payment.PaymentSource?.Name,
             PaymentOrderNumber = payment.PaymentOrderNumber,
             PaymentDocumentDate = payment.PaymentDocumentDate,
-            Description = payment.Description,
+            Description = FinanceDescription(payment.Description),
         };
     }
 
@@ -13432,9 +13639,6 @@ public partial class CasesV2Controller : ControllerBase
             Amount = contract.Amount,
             Status = contract.Status,
         };
-
-    private static DateTime ResolveFinancePaymentSortDate(Payment payment)
-        => payment.PaidDate ?? payment.LastPaymentDate ?? payment.Date;
 
     private static DateTime ResolveFinancePaymentCalendarDate(Payment payment)
         => payment.PlannedDate != default
@@ -14533,7 +14737,9 @@ public partial class CasesV2Controller : ControllerBase
             _ => "unknown",
         };
 
-    private static CourtEventValidationResult ValidateCourtEventRequest(UpsertClientCaseCourtEventRequest? request, ClientCase clientCase, ClientCaseCourt? court)
+    private async Task<CourtEventValidationResult> ValidateCourtEventRequestAsync(
+        UpsertClientCaseCourtEventRequest? request, ClientCase clientCase, ClientCaseCourt? court,
+        ClientCaseCourtEvent? existing, CancellationToken ct)
     {
         if (request is null)
         {
@@ -14545,6 +14751,22 @@ public partial class CasesV2Controller : ControllerBase
             return new("Укажите дату судебного события.");
         }
 
+        var requested = NormalizeOptional(request.CourtInstance)?.ToLowerInvariant();
+        if (requested is not null && requested != "supervision" && !CourtInstanceOrder.Contains(requested))
+            return new("Неизвестная судебная инстанция.");
+        var instance = NormalizeCourtInstance(requested ?? court?.Instance ?? existing?.CourtInstance);
+        if (court is not null && NormalizeCourtInstance(court.Instance) != instance)
+            return new("Выбранный суд не относится к указанной инстанции.");
+
+        var sameEvent = existing is not null && NormalizeCourtInstance(existing.CourtInstance) == instance
+            && (court is null || court.Id == existing.CourtId) ? existing : null;
+        var sources = (await LoadCourtEventSourcesAsync([clientCase.Id], ct))[clientCase.Id];
+        var fallback = ResolveCourtEventFields(clientCase, sources, instance, court?.Id ?? sameEvent?.CourtId);
+        // Older directory-only requests can carry a shared case number without
+        // any bound court. No court name or room is inferred from that number.
+        var legacyNumber = requested is null && court is not null && !sources.Any()
+            && string.IsNullOrWhiteSpace(clientCase.CourtName) && string.IsNullOrWhiteSpace(clientCase.CourtUrl)
+            && string.IsNullOrWhiteSpace(clientCase.Courtroom) ? NormalizeOptional(clientCase.CourtCaseNumber) : null;
         var eventType = NormalizeCourtEventType(request.EventType);
         var title = NormalizeOptional(request.Title) ?? ResolveCourtEventTypeLabel(eventType);
         var allDay = request.AllDay ?? eventType is "decision" or "movement";
@@ -14555,10 +14777,12 @@ public partial class CasesV2Controller : ControllerBase
             Truncate(NormalizeOptional(request.Description) ?? string.Empty, 1000),
             NormalizeDeadlineDateTime(request.ScheduledAt.Value, allDay),
             allDay,
-            NormalizeCourtInstance(request.CourtInstance ?? court?.Instance),
-            Truncate(NormalizeOptional(request.CourtName) ?? NormalizeOptional(court?.Name) ?? NormalizeOptional(clientCase.CourtName) ?? string.Empty, 200),
-            Truncate(NormalizeOptional(request.CourtCaseNumber) ?? NormalizeOptional(clientCase.CourtCaseNumber) ?? string.Empty, 100),
-            Truncate(NormalizeOptional(request.Courtroom) ?? NormalizeOptional(clientCase.Courtroom) ?? string.Empty, 120),
+            instance,
+            Truncate(NormalizeOptional(request.CourtName) ?? NormalizeOptional(court?.Name)
+                ?? NormalizeOptional(sameEvent?.CourtName) ?? fallback.Name ?? string.Empty, 200),
+            Truncate(NormalizeOptional(request.CourtCaseNumber) ?? NormalizeOptional(sameEvent?.CourtCaseNumber)
+                ?? fallback.Number ?? legacyNumber ?? string.Empty, 100),
+            Truncate(NormalizeOptional(request.Courtroom) ?? NormalizeOptional(sameEvent?.Courtroom) ?? fallback.Room ?? string.Empty, 120),
             Truncate(NormalizeOptional(request.JudgeName) ?? string.Empty, 200),
             Truncate(NormalizeOptional(request.SecretaryName) ?? string.Empty, 200),
             NormalizeCourtMovementStatus(request.MovementStatus),
@@ -15232,12 +15456,7 @@ public partial class CasesV2Controller : ControllerBase
 
     private static ClientCaseTimelineEntryDto MapTimelineEntry(int clientCaseId, string line, int index, TimeZoneInfo timeZone)
     {
-        var occurredAt = TryParseCaseHistoryTimestamp(line, timeZone, out var parsed)
-            ? parsed
-            : (DateTime?)null;
-        var text = line.Length > 18 && line[16] == ':' && line[17] == ' '
-            ? line[18..].Trim()
-            : line.Trim();
+        var (occurredAt, text) = ReadCaseHistoryLine(line, timeZone);
 
         return new ClientCaseTimelineEntryDto
         {
@@ -15389,12 +15608,7 @@ public partial class CasesV2Controller : ControllerBase
 
     private static ClientCaseCourtSyncLogDto MapCourtSyncLog(int clientCaseId, string line, int index, TimeZoneInfo timeZone)
     {
-        var occurredAt = TryParseCaseHistoryTimestamp(line, timeZone, out var parsed)
-            ? parsed
-            : (DateTime?)null;
-        var message = line.Length > 18 && line[16] == ':' && line[17] == ' '
-            ? line[18..].Trim()
-            : line.Trim();
+        var (occurredAt, message) = ReadCaseHistoryLine(line, timeZone);
 
         var actorName = ExtractCaseHistoryMarker(message, "Инициатор:");
         var status = message.Contains("не выполнена", StringComparison.OrdinalIgnoreCase)
@@ -15608,9 +15822,8 @@ public partial class CasesV2Controller : ControllerBase
         return values.Any(value => value.Contains(search, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static bool TryParseCaseHistoryTimestamp(string line, TimeZoneInfo timeZone, out DateTime timestamp)
+    private static (DateTime? OccurredAt, string Text) ReadCaseHistoryLine(string line, TimeZoneInfo timeZone)
     {
-        timestamp = default;
         if (line.Length < 16 ||
             !DateTime.TryParseExact(
                 line[..16],
@@ -15619,11 +15832,13 @@ public partial class CasesV2Controller : ControllerBase
                 DateTimeStyles.None,
                 out var localTimestamp))
         {
-            return false;
+            return (null, line.Trim());
         }
 
-        timestamp = CalendarTimeZoneHelper.FromUserLocalToUtc(localTimestamp, timeZone);
-        return true;
+        var text = line.Length > 18 && line[16] == ':' && line[17] == ' '
+            ? line[18..].Trim()
+            : line.Trim();
+        return (CalendarTimeZoneHelper.FromUserLocalToUtc(localTimestamp, timeZone), text);
     }
 
     private static string? ExtractCaseHistoryMarker(string message, string marker)
@@ -16441,6 +16656,11 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseFinanceDetailDto
     {
+        public bool CanExport { get; set; }
+        public CaseFinanceFilters? Filters { get; set; }
+        public IReadOnlyList<CaseFinanceOperationDto> Operations { get; set; } = [];
+        public IReadOnlyList<CaseFinanceActDto> Acts { get; set; } = [];
+        public IReadOnlyList<CaseFinancePowerDto> Powers { get; set; } = [];
         public int CaseId { get; set; }
         public string CaseTitle { get; set; } = string.Empty;
         public string OwnerName { get; set; } = string.Empty;
@@ -16454,6 +16674,10 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseFinanceTotalsDto
     {
+        public decimal IncomePlanned { get; set; }
+        public decimal IncomeOverdue { get; set; }
+        public decimal ExpensePlanned { get; set; }
+        public decimal ExpenseOverdue { get; set; }
         public decimal FeeAmount { get; set; }
         public decimal IncomeTotal { get; set; }
         public decimal IncomePaid { get; set; }
@@ -16484,6 +16708,9 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseFinanceInvoiceDto
     {
+        internal int[] SourcePaymentIds { get; set; } = [];
+        public bool CanOpen { get; set; }
+        public string? CounterpartyName { get; set; }
         public int Id { get; set; }
         public string Number { get; set; } = string.Empty;
         public DateTime? Date { get; set; }
@@ -16498,6 +16725,7 @@ public partial class CasesV2Controller : ControllerBase
 
     public sealed class ClientCaseFinancePaymentDto
     {
+        public string? CounterpartyName { get; set; }
         public int Id { get; set; }
         public string DocumentKind { get; set; } = string.Empty;
         public string Type { get; set; } = string.Empty;

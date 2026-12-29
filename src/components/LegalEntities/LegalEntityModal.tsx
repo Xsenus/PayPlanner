@@ -134,6 +134,7 @@ interface LegalEntityModalProps {
   allowDelete: boolean;
   mode?: "modal" | "page";
   onBack?: () => void;
+  onOpenInvoice?: (invoiceId: number, type: Invoice['type']) => void;
   titleOverride?: string;
   hidePageNavigation?: boolean;
   hideFormActions?: boolean;
@@ -152,6 +153,8 @@ interface LegalEntityModalProps {
   relatedRecordPermissions?: Partial<Pick<RolePermissions, 'cases' | 'accounts' | 'acts' | 'payments'>>;
 }
 
+interface ImageReplacement { pending: boolean; error?: string }
+
 interface LegalEntityImageFieldProps {
   kind: LegalEntityImageKind;
   title: string;
@@ -161,6 +164,7 @@ interface LegalEntityImageFieldProps {
   changed: boolean;
   readOnly: boolean;
   compactDisplay?: boolean;
+  replacement?: ImageReplacement;
   onUpload: (file: File | null) => Promise<void>;
   onRemove: () => Promise<void>;
   onRestore: () => void;
@@ -394,6 +398,7 @@ function LegalEntityImageField({
   changed,
   readOnly,
   compactDisplay = false,
+  replacement,
   onUpload,
   onRemove,
   onRestore,
@@ -413,17 +418,43 @@ function LegalEntityImageField({
     readOnly,
   });
 
+  const replacing = replacement?.pending && !readOnly;
+  const renderFileChoice = (caption: string) => (
+    <>
+      <input
+        id={inputId}
+        type="file"
+        accept={getLegalEntityImageAccept(kind)}
+        className="peer sr-only"
+        onChange={(event) => {
+          const input = event.currentTarget;
+          const file = input.files?.[0] ?? null;
+          void onUpload(file).finally(() => {
+            input.value = "";
+          });
+        }}
+      />
+      <label
+        htmlFor={inputId}
+        className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition hover:bg-blue-100 peer-focus-visible:outline"
+      >
+        <Plus className="h-4 w-4" />
+        {caption}
+      </label>
+    </>
+  );
+
   return (
     <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="text-sm font-semibold text-slate-700">{title}</div>
       <div
         className={`relative mt-4 flex items-center justify-center overflow-hidden rounded-2xl ${
-          hasImage
+          hasImage && !replacing
             ? "border border-slate-200 bg-slate-50/80"
             : "border border-dashed border-slate-300 bg-slate-50/40"
         } ${compactDisplay ? "min-h-[260px] p-3" : "min-h-[220px] px-4 py-5"}`}
       >
-        {hasImage ? (
+        {hasImage && !replacing ? (
           <>
             {canRemove ? (
               <button
@@ -446,7 +477,14 @@ function LegalEntityImageField({
                   compactDisplay ? "h-[230px] p-1" : "max-h-36 p-3"
                 }`}
               />
-              {showReplaceHint ? (
+              {showReplaceHint && replacement?.error ? (
+                <>
+                  <p role="status" className="text-center text-xs text-slate-600">
+                    Прежнее изображение останется в карточке.
+                  </p>
+                  {renderFileChoice("Выбрать другой файл")}
+                </>
+              ) : showReplaceHint ? (
                 <p className="text-center text-xs text-slate-500">
                   Чтобы заменить файл, сначала удалите текущее изображение.
                 </p>
@@ -457,34 +495,15 @@ function LegalEntityImageField({
           <div className="text-center text-sm text-slate-400">
             Изображение не загружено.
           </div>
-        ) : canUpload ? (
+        ) : canUpload || replacing ? (
           <div className="flex w-full flex-col items-center gap-3 text-center">
-            <input
-              id={inputId}
-              type="file"
-              accept={getLegalEntityImageAccept(kind)}
-              className="hidden"
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const file = input.files?.[0] ?? null;
-                void onUpload(file).finally(() => {
-                  input.value = "";
-                });
-              }}
-            />
-            <label
-              htmlFor={inputId}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 transition hover:bg-blue-100"
-            >
-              <Plus className="h-4 w-4" />
-              Выбрать файл
-            </label>
-            <p role={removalPending ? "status" : undefined} className="max-w-xs text-xs leading-5 text-slate-500">
-              {removalPending
+            {renderFileChoice("Выбрать файл")}
+            <p role={removalPending || replacing ? "status" : undefined} className="max-w-xs text-xs leading-5 text-slate-500">
+              {replacing ? "Прежнее изображение останется в карточке, пока новый файл не будет готов." : removalPending
                 ? "Изображение помечено на удаление. Сохраните карточку, чтобы удалить его, или выберите новый файл вместо него."
                 : getLegalEntityImageSourceHint(kind)}
             </p>
-            {removalPending ? (
+            {removalPending || replacing ? (
               <button
                 type="button"
                 onClick={onRestore}
@@ -787,6 +806,7 @@ export function LegalEntityModal({
   allowDelete,
   mode = "modal",
   onBack,
+  onOpenInvoice,
   titleOverride,
   hidePageNavigation = false,
   hideFormActions = false,
@@ -798,12 +818,13 @@ export function LegalEntityModal({
   canManageOwnCompanySettings = false,
   canManageCompanyBranches = false,
   canViewCases = true,
-  canViewAccounts = true,
+  canViewAccounts: accountsVisible = true,
   canCreateAccounts = true,
   canViewActs = true,
   canViewPayments = true,
   relatedRecordPermissions,
 }: LegalEntityModalProps) {
+  const canViewAccounts = accountsVisible && relatedRecordPermissions?.accounts?.canView !== false;
   const { t } = useTranslation();
   const { confirm } = useDialog();
   const toast = useToast();
@@ -818,6 +839,7 @@ export function LegalEntityModal({
       Ogrn: t("legalEntityOgrn") || "ОГРН",
       Address: t("legalEntityAddress") || "Адрес",
       Director: t("legalEntityDirector") || "Руководитель",
+      ResponsibleUserId: "Ответственный",
       Phone: t("legalEntityPhone") || "Телефон",
       Email: t("legalEntityEmail") || "Email",
       Country: "Страна",
@@ -942,7 +964,8 @@ export function LegalEntityModal({
   const [directorSignatureChanged, setDirectorSignatureChanged] =
     useState(false);
   const imageUploadsRef = useRef(new Map<LegalEntityImageKind, AbortController>());
-  const imageFormGenerationRef = useRef(0);
+  const imageRemovalTokens = useRef(new Map<LegalEntityImageKind, symbol>());
+  const [replacements, setReplacements] = useState<Partial<Record<LegalEntityImageKind, ImageReplacement>>>({});
   const [imageProcessing, setImageProcessing] = useState(false);
   const [requisitesTab, setRequisitesTab] = useState<RequisitesTab>("base");
   const [addressEntries, setAddressEntries] = useState<
@@ -1013,14 +1036,16 @@ export function LegalEntityModal({
   }, [initial?.id, isOpen, readOnly, mode]);
   useEffect(() => {
     const uploads = imageUploadsRef.current;
+    const removals = imageRemovalTokens.current;
+    setReplacements({});
     setImageProcessing(false);
     setError((current) => current === IMAGE_PROCESSING_SAVE_MESSAGE ? null : current);
     return () => {
-      imageFormGenerationRef.current += 1;
+      removals.clear();
       for (const controller of uploads.values()) controller.abort();
       uploads.clear();
     };
-  }, [initial, isOpen, readOnly]);
+  }, [initial, isOpen, readOnly, mode, deleteSession.epoch, deleteSession.actor, deleteSession.authenticated]);
   const canMutateRelated = (
     section: 'cases' | 'accounts' | 'acts' | 'payments',
     permission: 'canCreate' | 'canEdit' | 'canDelete',
@@ -1114,6 +1139,25 @@ export function LegalEntityModal({
     : typeof initial?.isOwnCompany === 'boolean' ? initial.isOwnCompany
       : legacyClassification && !legacyClassification.error ? legacyClassification.ids.includes(currentLegalEntityId) : null;
   const isOwnLegalEntity = ownCompanyClassification === true;
+  const responsibleFieldId = useId();
+  const responsibleLocked = isOwnLegalEntity && (readOnly || !canManageOwnCompanySettings);
+  const savedResponsible = initial?.responsibleUserId ? String(initial.responsibleUserId) : "";
+  const responsibleValue = responsibleLocked ? savedResponsible : formState.responsibleUserId;
+  const responsibleRequired = isOwnLegalEntity && isRequired("ResponsibleUserId");
+  const responsibleMissing = responsibleRequired && !responsibleValue && !readOnly;
+  const responsibleDisabled = readOnly || responsibleLocked || ownCompanyClassification === null
+    || responsiblesLoading || Boolean(responsiblesError);
+  const responsibleHint = responsibleMissing
+    ? canManageOwnCompanySettings
+      ? "Выберите ответственного, чтобы сохранить профиль."
+      : "Попросите администратора назначить ответственного, чтобы сохранить профиль."
+    : isOwnLegalEntity && !canManageOwnCompanySettings ? "Ответственного назначает администратор." : null;
+  useEffect(() => {
+    if (responsibleLocked) {
+      setFormState(current => current.responsibleUserId === savedResponsible
+        ? current : { ...current, responsibleUserId: savedResponsible });
+    }
+  }, [responsibleLocked, savedResponsible]);
   const canViewClientLinks = ownCompanyClassification !== null && (!isOwnLegalEntity || canManageOwnCompanySettings);
   const canEditClientLinksNow = () => canViewClientLinks && isOpen && !readOnly
     && isClassificationOwnerCurrent(classificationOwner) && isAuthSessionIdentityCurrent(deleteSession);
@@ -1735,16 +1779,41 @@ export function LegalEntityModal({
     if (!pending) setError((current) => current === IMAGE_PROCESSING_SAVE_MESSAGE ? null : current);
   };
 
+  const canEditImages = () => isOpen && !readOnly && !loading
+    && saveContext.current.isOpen && saveContext.current.initial === initial && !saveContext.current.readOnly
+    && saveContext.current.mode === mode
+    && !activeSave.current?.isCurrent() && !deleteAttempt.current?.isCurrent()
+    && isAuthSessionIdentityCurrent(deleteSession);
+
+  const clearReplacement = (kind: LegalEntityImageKind) => {
+    const message = replacements[kind]?.error;
+    if (message) setError(current => current === message ? null : current);
+    setReplacements(current => current[kind] ? { ...current, [kind]: undefined } : current);
+  };
+
   const handleImageUpload = async (
     file: File | null,
     setter: (value: string) => void,
     markChanged: (value: boolean) => void,
     kind: LegalEntityImageKind,
   ) => {
-    if (!file || readOnly || loading) return;
+    if (!file || !canEditImages()) return;
+    imageRemovalTokens.current.delete(kind);
     imageUploadsRef.current.get(kind)?.abort();
     const controller = new AbortController();
     imageUploadsRef.current.set(kind, controller);
+    const persisted = { logo: persistedLogoDataUrl, seal: persistedSealDataUrl, signature: persistedDirectorSignatureDataUrl }[kind];
+    const value = { logo: logoDataUrl, seal: sealDataUrl, signature: directorSignatureDataUrl }[kind];
+    const replacing = Boolean(persisted.trim() && (!value || value === persisted));
+    if (replacing) {
+      // Choosing a file cancels the earlier removal, even if decoding is
+      // interrupted. Only a successful conversion can replace the saved value.
+      setter(persisted);
+      markChanged(false);
+      setReplacements(current => ({ ...current, [kind]: { pending: true } }));
+    }
+    const isCurrentUpload = () => imageUploadsRef.current.get(kind) === controller
+      && !controller.signal.aborted && canEditImages();
     setImageProcessing(true);
     setError(null);
     try {
@@ -1753,18 +1822,19 @@ export function LegalEntityModal({
         getLegalEntityImageProfile(kind),
         controller.signal,
       );
-      if (imageUploadsRef.current.get(kind) !== controller || controller.signal.aborted) return;
+      if (!isCurrentUpload()) return;
+      clearReplacement(kind);
       setter(optimized);
       markChanged(true);
     } catch (err) {
-      if (imageUploadsRef.current.get(kind) !== controller || controller.signal.aborted) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Не удалось загрузить изображение.",
-      );
+      if (!isCurrentUpload()) return;
+      const message = err instanceof Error ? err.message : "Не удалось загрузить изображение.";
+      if (replacing) setReplacements(current => ({ ...current, [kind]: { pending: false, error: message } }));
+      setError(message);
     } finally {
       if (imageUploadsRef.current.get(kind) === controller) {
+        if (!isCurrentUpload()) clearReplacement(kind);
+        imageRemovalTokens.current.delete(kind);
         imageUploadsRef.current.delete(kind);
         updateImageProcessingState();
       }
@@ -1772,6 +1842,8 @@ export function LegalEntityModal({
   };
 
   const cancelImageUpload = (kind: LegalEntityImageKind) => {
+    imageRemovalTokens.current.delete(kind);
+    clearReplacement(kind);
     imageUploadsRef.current.get(kind)?.abort();
     imageUploadsRef.current.delete(kind);
     updateImageProcessingState();
@@ -1783,7 +1855,7 @@ export function LegalEntityModal({
     setter: (value: string) => void,
     markChanged: (value: boolean) => void,
   ) => {
-    if (readOnly || loading) return;
+    if (!canEditImages()) return;
     cancelImageUpload(kind);
     setter(persistedValue);
     markChanged(false);
@@ -1795,8 +1867,9 @@ export function LegalEntityModal({
     setter: (value: string) => void,
     markChanged: (value: boolean) => void,
   ) => {
-    if (readOnly || loading) return;
-    const generation = imageFormGenerationRef.current;
+    if (!canEditImages()) return;
+    const token = Symbol(kind);
+    imageRemovalTokens.current.set(kind, token);
     const approved = await confirm({
       title: "Удалить изображение",
       description: hasPersistedValue
@@ -1807,9 +1880,9 @@ export function LegalEntityModal({
       variant: "danger",
     });
 
-    if (!approved || generation !== imageFormGenerationRef.current) {
-      return;
-    }
+    if (imageRemovalTokens.current.get(kind) !== token) return;
+    imageRemovalTokens.current.delete(kind);
+    if (!approved || !canEditImages()) return;
 
     cancelImageUpload(kind);
     setter("");
@@ -1821,7 +1894,7 @@ export function LegalEntityModal({
     setter: (value: string) => void,
     markChanged: (value: boolean) => void,
   ) => {
-    if (readOnly || loading) return;
+    if (!canEditImages()) return;
     cancelImageUpload(kind);
     setter("");
     markChanged(true);
@@ -2100,6 +2173,11 @@ export function LegalEntityModal({
       setError('Не удалось подтвердить принадлежность компании. Повторите проверку или откройте карточку заново. Введённые данные остаются в форме.');
       return;
     }
+    if (responsibleMissing) {
+      setError("Не заполнено обязательное поле «Ответственный».");
+      document.getElementById(responsibleFieldId)?.focus();
+      return;
+    }
     if (imageUploadsRef.current.size > 0) {
       setError(IMAGE_PROCESSING_SAVE_MESSAGE);
       return;
@@ -2110,6 +2188,7 @@ export function LegalEntityModal({
       && saveContext.current.id === context.id && saveContext.current.isOpen
       && saveContext.current.readOnly === context.readOnly && saveContext.current.mode === context.mode;
     const saveAttempt = { isCurrent: () => isCurrentSave() && saveContext.current.initial === context.initial };
+    imageRemovalTokens.current.clear();
     activeSave.current = saveAttempt;
     setError(null);
     setLoading(true);
@@ -2179,9 +2258,7 @@ export function LegalEntityModal({
         phone: normalize(formState.phone),
         email: normalize(formState.email),
         director: normalize(formState.director),
-        responsibleUserId: formState.responsibleUserId
-          ? Number(formState.responsibleUserId)
-          : null,
+        responsibleUserId: responsibleValue ? Number(responsibleValue) : null,
         clientStatusId: formState.clientStatusId
           ? Number(formState.clientStatusId)
           : null,
@@ -2406,6 +2483,7 @@ export function LegalEntityModal({
           chiefAccountant,
         ),
       );
+      setReplacements({});
       setLogoDataUrl(saved.logoDataUrl ?? logoDataUrl);
       setSealDataUrl(saved.sealDataUrl ?? sealDataUrl);
       setDirectorSignatureDataUrl(
@@ -3858,15 +3936,36 @@ export function LegalEntityModal({
                       <div key={invoice.id} className="px-4 py-3">
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditInvoice(invoice)}
-                              disabled={!canMutateRelated('accounts', 'canEdit')}
-                              title={invoice.number || undefined}
-                              className="w-full truncate text-left font-medium text-slate-900 transition hover:text-blue-700 disabled:hover:text-slate-900"
-                            >
-                              № {invoice.number || invoice.id}
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <a
+                                href={`/invoices/${invoice.id}`}
+                                title={`Открыть счёт №${invoice.number || invoice.id}`}
+                                className="truncate font-medium text-blue-700 hover:text-blue-800 hover:underline"
+                                onClick={(event) => {
+                                  if (!invoicesReadOwner.capture()) {
+                                    event.preventDefault();
+                                    return;
+                                  }
+                                  if (!onOpenInvoice || event.defaultPrevented || event.button !== 0
+                                    || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                                  event.preventDefault();
+                                  onOpenInvoice(invoice.id, invoice.type);
+                                }}
+                              >
+                                № {invoice.number || invoice.id}
+                              </a>
+                              {canMutateRelated('accounts', 'canEdit') && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditInvoice(invoice)}
+                                  aria-label={`Редактировать счёт №${invoice.number || invoice.id}`}
+                                  title="Редактировать счёт"
+                                  className="shrink-0 rounded p-1 text-slate-500 hover:bg-blue-50 hover:text-blue-700"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </button>
+                              )}
+                            </div>
                             <div className="mt-1 text-xs text-slate-500">
                               {formatDocumentDate(invoice.date)} ·{" "}
                               {INVOICE_STATUS_LABELS[invoice.status] ??
@@ -4209,23 +4308,43 @@ export function LegalEntityModal({
                 />
               </div>
               <div>
-                <label className="mb-2 block text-sm font-medium text-gray-700">
-                  Ответственный
+                <label className="mb-2 block text-sm font-medium text-gray-700" htmlFor={responsibleFieldId}>
+                  Ответственный{responsibleRequired ? " *" : ""}
                 </label>
                 <SystemSelect
+                  key={responsibleOwner.scope}
+                  id={responsibleFieldId}
                   name="responsibleUserId"
-                  value={formState.responsibleUserId}
-                  onChange={handleInputChange}
-                  disabled={readOnly || responsiblesLoading || Boolean(responsiblesError)}
+                  aria-label="Ответственный"
+                  aria-describedby={responsibleHint ? `${responsibleFieldId}-hint` : undefined}
+                  aria-invalid={responsibleMissing || undefined}
+                  required={responsibleRequired}
+                  onInvalid={(event) => {
+                    event.preventDefault();
+                    document.getElementById(responsibleFieldId)?.focus();
+                  }}
+                  value={responsibleValue}
+                  onChange={responsibleDisabled ? undefined : handleInputChange}
+                  disabled={responsibleDisabled}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="">Не выбрано</option>
+                  {isOwnLegalEntity && savedResponsible && !responsibles.some(item => String(item.id) === savedResponsible) ? (
+                    <option value={savedResponsible} disabled>
+                      {initial?.responsibleUserName?.trim() || "Текущий ответственный"}
+                    </option>
+                  ) : null}
                   {responsibles.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.fullName}
                     </option>
                   ))}
                 </SystemSelect>
+                {responsibleHint ? (
+                  <p id={`${responsibleFieldId}-hint`} className={`mt-1 text-sm ${responsibleMissing ? "text-red-600" : "text-slate-600"}`}>
+                    {responsibleHint}
+                  </p>
+                ) : null}
                 {responsiblesError ? <div role="alert" className="mt-1 text-sm text-red-600">
                   {responsiblesError}{" "}
                   <button type="button" onClick={() => setResponsibleReload(value => value + 1)} className="underline">
@@ -4653,6 +4772,21 @@ export function LegalEntityModal({
             {requisitesTab === "contacts" && (
               <div className="grid gap-6 md:grid-cols-2">
                 <div>
+                  {isRequired("Phone") && (
+                    <label className="mb-4 block text-sm font-medium text-gray-700">
+                      Основной телефон
+                      <input
+                        type="tel"
+                        name="phone"
+                        value={formState.phone}
+                        maxLength={100}
+                        aria-required="true"
+                        disabled={readOnly}
+                        onChange={handleInputChange}
+                        className={requiredInputClass("phone", formState.phone)}
+                      />
+                    </label>
+                  )}
                   <div className="mb-2 text-sm font-medium text-gray-700">
                     Телефоны
                   </div>
@@ -4702,6 +4836,21 @@ export function LegalEntityModal({
                   </div>
                 </div>
                 <div>
+                  {isRequired("Email") && (
+                    <label className="mb-4 block text-sm font-medium text-gray-700">
+                      Основная электронная почта
+                      <input
+                        type="email"
+                        name="email"
+                        value={formState.email}
+                        maxLength={200}
+                        aria-required="true"
+                        disabled={readOnly}
+                        onChange={handleInputChange}
+                        className={requiredInputClass("email", formState.email)}
+                      />
+                    </label>
+                  )}
                   <div className="mb-2 text-sm font-medium text-gray-700">
                     Email
                   </div>
@@ -4930,6 +5079,7 @@ export function LegalEntityModal({
           ) : null}
           <LegalEntityImageField
             kind="logo"
+            replacement={replacements.logo}
             title="Логотип компании"
             alt="Логотип компании"
             value={logoDataUrl}
@@ -4964,6 +5114,7 @@ export function LegalEntityModal({
           />
           <LegalEntityImageField
             kind="seal"
+            replacement={replacements.seal}
             title="Печать компании"
             alt="Печать компании"
             value={sealDataUrl}
@@ -4998,6 +5149,7 @@ export function LegalEntityModal({
           />
           <LegalEntityImageField
             kind="signature"
+            replacement={replacements.signature}
             title="Подпись руководителя"
             alt="Подпись руководителя"
             value={directorSignatureDataUrl}
@@ -5429,11 +5581,7 @@ export function LegalEntityModal({
           lookupsError={documentsLookupsError || undefined}
           defaultLegalEntityId={currentLegalEntityId ?? undefined}
           defaultClientCaseId={selectedCaseId}
-          defaultResponsibleId={
-            formState.responsibleUserId
-              ? Number(formState.responsibleUserId)
-              : undefined
-          }
+          defaultResponsibleId={responsibleValue ? Number(responsibleValue) : undefined}
           defaultType="Income"
           onClientCaseCreated={handleInvoiceCaseCreated}
         />
@@ -5454,11 +5602,7 @@ export function LegalEntityModal({
           responsibles={responsibles}
           lookupsLoading={documentsLookupsLoading}
           lookupsError={documentsLookupsError || undefined}
-          defaultResponsibleId={
-            formState.responsibleUserId
-              ? Number(formState.responsibleUserId)
-              : undefined
-          }
+          defaultResponsibleId={responsibleValue ? Number(responsibleValue) : undefined}
           initialValues={initialRelatedActValues}
         />
       ) : null}

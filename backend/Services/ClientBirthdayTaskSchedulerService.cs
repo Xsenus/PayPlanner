@@ -140,7 +140,15 @@ public sealed class ClientBirthdayTaskSchedulerService : BackgroundService
                 .Select(employee => new BirthdayEmployeeCandidate(employee, ResolveNextBirthday(employee.BirthDate, localToday)))
                 .Where(item => item.Birthday >= localToday && item.Birthday <= windowEnd)
                 .ToList();
-            var existingTags = candidates.Count == 0 && employeeCandidates.Count == 0
+            // The in-process semaphore cannot coordinate other workers. SQLite takes its write
+            // reservation on BeginTransaction. PostgreSQL serializes this job until commit.
+            var hasCandidates = candidates.Count != 0 || employeeCandidates.Count != 0;
+            await using var transaction = hasCandidates
+                ? await context.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+            if (transaction is not null && context.Database.IsNpgsql())
+                await context.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(831039)", cancellationToken);
+            var existingTags = !hasCandidates
                 ? []
                 : await context.TaskJournalItems
                     .AsNoTracking()
@@ -148,9 +156,10 @@ public sealed class ClientBirthdayTaskSchedulerService : BackgroundService
                     .Select(task => task.TagsJson)
                     .ToListAsync(cancellationToken);
             var existingMarkers = existingTags
-                .SelectMany(DeserializeTags)
-                .Where(tag => tag.StartsWith("birthday:", StringComparison.Ordinal) ||
-                    tag.StartsWith("employee-birthday:", StringComparison.Ordinal))
+                .Select(DeserializeTags)
+                .Where(tags => tags.Contains(AutomationTag, StringComparer.Ordinal))
+                .SelectMany(tags => tags)
+                .Where(tag => tag != AutomationTag && IsReservedTag(tag))
                 .ToHashSet(StringComparer.Ordinal);
 
             var createdTasks = new List<TaskJournalItem>();
@@ -188,8 +197,12 @@ public sealed class ClientBirthdayTaskSchedulerService : BackgroundService
             }
 
             if (createdTasks.Count > 0)
-            {
                 await context.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+                await transaction.CommitAsync(cancellationToken);
+
+            if (createdTasks.Count > 0)
+            {
                 var notificationService = scope.ServiceProvider.GetService<INotificationService>();
                 if (notificationService is not null)
                 {
@@ -280,6 +293,20 @@ public sealed class ClientBirthdayTaskSchedulerService : BackgroundService
         => new(year, month, Math.Min(day, DateTime.DaysInMonth(year, month)));
 
     private static string BuildMarker(int clientId, int year) => $"birthday:{clientId}:{year}";
+
+    internal static bool IsReservedTag(string? value)
+    {
+        var tag = value?.Trim();
+        if (string.IsNullOrEmpty(tag)) return false;
+        if (tag.Equals(AutomationTag, StringComparison.OrdinalIgnoreCase)) return true;
+        var parts = tag.Split(':', 3);
+        return parts.Length == 3
+            && (parts[0].Equals("birthday", StringComparison.OrdinalIgnoreCase)
+                || parts[0].Equals("employee-birthday", StringComparison.OrdinalIgnoreCase))
+            && parts[1].Length > 0 && parts[1][0] != '0' && parts[1].All(char.IsAsciiDigit)
+            && int.TryParse(parts[1], out var id) && id > 0
+            && parts[2].Length == 4 && parts[2][0] != '0' && parts[2].All(char.IsAsciiDigit);
+    }
 
     private static TaskJournalItem BuildTask(BirthdayCandidate candidate, BirthdayAssignee assignee, string marker, TimeZoneInfo timeZone, DateTime now)
     {

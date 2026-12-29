@@ -6,7 +6,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer as createControlServer } from 'node:http';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, createCaseReadLifecycle, createCaseStartupReadTrace, isCaseBoundaryRead, isNativePdfViewerAsset, createSessionActivityCheck, observeInvoicePrintPdf } from './case-retirement-browser-lifecycle.mjs';
 import { redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
@@ -323,6 +323,7 @@ try {
       check(viewResponse.status() === 200 && await viewResponse.json() === false,
         'Viewing an invoice must leave the default counter mode unrecorded');
       await invoiceTab.getByRole('button', { name: /^Печать/ }).waitFor();
+      await invoiceTab.evaluate((${observeInvoicePrintPdf}), settings.api + '/api/invoices/' + invoiceId + '/print');
       // Record the exact PDF passed to the popup and forward the real native print call.
       await invoiceTab.evaluate(() => {
         const open = window.open;

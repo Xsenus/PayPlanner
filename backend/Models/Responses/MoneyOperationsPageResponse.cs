@@ -35,6 +35,7 @@ public sealed class MoneyOperationListItemDto
     public string? PaidAccountName { get; init; }
     public int? LinkedInvoiceId { get; init; }
     public bool IsInvoiceLinkProtected { get; init; }
+    public bool IsBankImportProtected { get; init; }
     public bool IsLateInvoiceReceipt { get; init; }
     public bool HasLateReceiptInvoice { get; init; }
     public bool LateReceiptRefundRequested { get; init; }

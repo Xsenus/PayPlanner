@@ -18,6 +18,7 @@ import { captureAuthSessionIdentity } from '../../services/authService';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
+import { hasVersionTarget } from '../../utils/caseDocumentKey';
 import { useDialog } from '../../hooks/useDialog';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useDocumentDeliveryOwner, type DocumentDeliveryRead } from '../../hooks/useDocumentDeliveryOwner';
@@ -545,6 +546,7 @@ export function CaseModal({
   }, false);
   const caseDocuments = documentRead.value;
   const documentsLoading = documentRead.loading;
+  const fileRowActionsDisabled = saving || documentsLoading || !!documentRead.error;
   const visibleDocumentActionError = documentActionError?.owner.isCurrent() ? documentActionError : null;
   const documentFailure = visibleDocumentActionError?.message ?? documentRead.error;
   const documentsError = documentFailure ? extractDisplayErrorMessage(documentFailure, 'Не удалось загрузить файлы дела.') : null;
@@ -868,15 +870,15 @@ export function CaseModal({
     if (edit && !allowEdit) { setDocumentsError('Недостаточно прав для изменения файлов дела.'); return false; }
     return true;
   };
-  const handleUploadDocument = async (fileList: FileList | null, documentKey?: string) => {
+  const handleUploadDocument = async (fileList: FileList | null, source?: ClientCaseDocument) => {
     const file = fileList?.[0];
     if (!file || !canStartFileAction()) return;
+    if (source && (!hasVersionTarget(source) || !currentDocument(source))) return;
     await runDocumentAction('upload', async isCurrent => {
-      if (documentKey) {
-        const snapshot = actionSnapshots.current.documents;
-        if (snapshot.loading || snapshot.error || !snapshot.value.some(row => row.clientCaseId === caseData.id && row.documentKey === documentKey)) throw new Error('Список файлов изменился или недоступен. Обновите его и выберите файл заново.');
-      }
-      await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseData.id, file, { documentType, status: documentStatus, documentKey }), isCurrent);
+      // Keep the case upload scope and its original retry identity for pending versions.
+      await awaitOwnedUiResult(() => apiService.uploadCaseDocument(caseData.id, file, {
+        documentType, status: documentStatus, documentKey: source?.documentKey,
+      }), isCurrent);
       await awaitOwnedUiResult(refreshDocuments, isCurrent);
     }, true);
   };
@@ -1965,12 +1967,15 @@ export function CaseModal({
             ) : (
               <div className="space-y-2">
                 {caseDocuments.map((document) => (
-                  <div key={document.id} className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-white px-3 py-3 md:flex-row md:items-center md:justify-between">
+                  <div key={JSON.stringify([document.id, document.documentKey, document.version])}
+                    role="group" aria-label={`Документ ${document.originalFileName}, версия ${document.version}, № ${document.id}`}
+                    className="flex flex-col gap-3 rounded-lg border border-gray-200 bg-white px-3 py-3 md:flex-row md:items-center md:justify-between">
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900">
                         <FileText size={16} className="text-blue-600" />
                         <span className="break-all">{document.originalFileName}</span>
                         <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600">v{document.version}</span>
+                        <span className="text-xs text-gray-500">№ {document.id}</span>
                         {document.isLatestVersion && (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700">Актуальная</span>
                         )}
@@ -1987,7 +1992,7 @@ export function CaseModal({
                         className="rounded-lg border px-3 py-2 text-sm bg-white disabled:opacity-60"
                         value={document.documentType}
                         onChange={(e) => void handleUpdateDocument(document, { documentType: e.target.value })}
-                        disabled={documentsSaving || saving || !allowEdit}>
+                        disabled={fileRowActionsDisabled || !allowEdit}>
                         {Array.from(new Set([document.documentType, ...DOCUMENT_TYPE_OPTIONS]))
                           .filter(Boolean)
                           .map((item) => (
@@ -1999,7 +2004,7 @@ export function CaseModal({
                         className="rounded-lg border px-3 py-2 text-sm bg-white disabled:opacity-60"
                         value={document.status}
                         onChange={(e) => void handleUpdateDocument(document, { status: e.target.value })}
-                        disabled={documentsSaving || saving || !allowEdit}>
+                        disabled={fileRowActionsDisabled || !allowEdit}>
                         {Array.from(new Set([document.status, ...DOCUMENT_STATUS_OPTIONS]))
                           .filter(Boolean)
                           .map((item) => (
@@ -2010,28 +2015,32 @@ export function CaseModal({
                         type="button"
                         className="inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-60"
                         onClick={() => void handleDownloadDocument(document)}
-                        disabled={documentsSaving || saving}
+                        disabled={fileRowActionsDisabled}
                         aria-label={`Скачать ${document.originalFileName}`}>
                         <Download size={15} /> Скачать
                       </button>
-                      <label className={`inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm hover:bg-gray-50 ${documentsSaving || saving || !allowEdit ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
-                        <RotateCw size={15} /> Новая версия
-                        <input
-                          aria-label={`Загрузить новую версию ${document.originalFileName}`}
-                          type="file"
-                          className="sr-only"
-                          disabled={documentsSaving || saving || !allowEdit}
-                          onChange={(e) => {
-                            void handleUploadDocument(e.currentTarget.files, document.documentKey);
-                            e.currentTarget.value = '';
-                          }}
-                        />
-                      </label>
+                      {hasVersionTarget(document) ? (
+                        <label className={`inline-flex items-center gap-1 rounded-lg border px-3 py-2 text-sm hover:bg-gray-50 ${fileRowActionsDisabled || !allowEdit ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
+                          <RotateCw size={15} /> Новая версия
+                          <input
+                            aria-label={`Загрузить новую версию ${document.originalFileName}`}
+                            type="file"
+                            className="sr-only"
+                            disabled={fileRowActionsDisabled || !allowEdit}
+                            onChange={(e) => {
+                              void handleUploadDocument(e.currentTarget.files, document);
+                              e.currentTarget.value = '';
+                            }}
+                          />
+                        </label>
+                      ) : allowEdit ? (
+                        <span className="max-w-xs text-xs text-slate-600">Новая версия недоступна. Для отдельного файла нажмите «Загрузить».</span>
+                      ) : null}
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-sm text-red-600 hover:bg-red-50 disabled:opacity-60"
                         onClick={() => void handleDeleteDocument(document)}
-                        disabled={documentsSaving || saving || !allowEdit}
+                        disabled={fileRowActionsDisabled || !allowEdit}
                         aria-label={`Удалить ${document.originalFileName}`}>
                         <Trash2 size={15} /> Удалить
                       </button>

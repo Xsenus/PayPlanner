@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { Client, InstallmentPlanInput } from '../../types';
 import { InstallmentPlanner } from './InstallmentPlanner';
+import { documentCopyTestSession } from '../../test/documentCopySession';
 
 const {
   confirmMock,
@@ -40,6 +41,217 @@ describe('InstallmentPlanner integration', () => {
     toastErrorMock.mockReset();
     toastSuccessMock.mockReset();
     calculateInstallmentMock.mockReset();
+  });
+
+  it('names automatic schedules by their own heading in simultaneous planner instances', () => {
+    const onApplyA = vi.fn();
+    const onApplyB = vi.fn();
+    const initialPlan = (total: number, date: string) => ({
+      total, downPayment: 0, annualRate: 0, months: 1, startDate: date, toPay: total, overpay: 0,
+      items: [{ sequence: 1, date, principal: total, payment: total, interest: 0, balance: 0 }],
+    });
+    render(
+      <>
+        <div data-testid="planner-a"><InstallmentPlanner mode="invoice" initialTotal={10000}
+          initialPlan={initialPlan(10000, '2027-01-15')} onApplyPlan={onApplyA} onCancel={vi.fn()} /></div>
+        <div data-testid="planner-b"><InstallmentPlanner mode="invoice" initialTotal={20000}
+          initialPlan={initialPlan(20000, '2027-02-20')} onApplyPlan={onApplyB} onCancel={vi.fn()} /></div>
+      </>,
+    );
+    const a = within(screen.getByTestId('planner-a'));
+    const b = within(screen.getByTestId('planner-b'));
+    const aHeading = a.getByRole('heading', { name: 'График платежей' });
+    const bHeading = b.getByRole('heading', { name: 'График платежей' });
+    const aTable = a.getByRole('table', { name: 'График платежей' });
+    const bTable = b.getByRole('table', { name: 'График платежей' });
+    expect(aHeading.id).toBeTruthy();
+    expect(bHeading.id).toBeTruthy();
+    expect(aHeading.id).not.toBe(bHeading.id);
+    expect(aTable.getAttribute('aria-labelledby')).toBe(aHeading.id);
+    expect(bTable.getAttribute('aria-labelledby')).toBe(bHeading.id);
+    expect(document.getElementById(aHeading.id)).toBe(aHeading);
+    expect(document.getElementById(bHeading.id)).toBe(bHeading);
+    expect(within(aTable).getAllByRole('columnheader')).toHaveLength(6);
+    expect(within(bTable).getAllByRole('columnheader')).toHaveLength(6);
+    expect(aTable.querySelector('input[type=date]')).toHaveProperty('value', '2027-01-15');
+    expect(bTable.querySelector('input[type=date]')).toHaveProperty('value', '2027-02-20');
+    expect(within(aTable).getAllByRole('row')[1].textContent).toContain('10 000,00');
+    expect(within(bTable).getAllByRole('row')[1].textContent).toContain('20 000,00');
+    expect(onApplyA).not.toHaveBeenCalled();
+    expect(onApplyB).not.toHaveBeenCalled();
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+  });
+
+  it('names a twice-monthly schedule only when it has rows', async () => {
+    const user = userEvent.setup();
+    const onApplyPlan = vi.fn();
+    render(<InstallmentPlanner mode="invoice" initialTotal={46200.59} initialStartDate="2027-01-14"
+      onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+    expect(screen.queryByRole('table')).toBeNull();
+    await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+    await user.click(screen.getByRole('option', { name: 'Дважды в месяц' }));
+    expect(screen.queryByRole('table')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Сумма 1'), { target: { value: '11500' } });
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '10000' } });
+    const heading = screen.getByRole('heading', { name: 'График платежей' });
+    const table = screen.getByRole('table', { name: 'График платежей' });
+    expect(heading.id).toBeTruthy();
+    expect(table.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(document.getElementById(heading.id)).toBe(heading);
+    expect(within(table).getAllByRole('columnheader').map(cell => cell.textContent)).toEqual(['Дата', 'Платёж', 'Остаток']);
+    expect(within(table).getAllByRole('row')).toHaveLength(6);
+    expect(within(table).getByText('28.02.2027')).toBeTruthy();
+    expect(within(table).getByRole('row', { name: /15.03.2027.*3 200,59/ })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '' } });
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'График платежей' })).toBe(heading);
+    fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '10000' } });
+    expect(screen.getByRole('table', { name: 'График платежей' }).getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(onApplyPlan).not.toHaveBeenCalled();
+    expect(calculateInstallmentMock).not.toHaveBeenCalled();
+  });
+
+  describe('DOC-04 pending calculation and confirmation', () => {
+    const initialPlan = {
+      total: 10000, downPayment: 0, annualRate: 0, months: 1, startDate: '2027-01-15', toPay: 10000, overpay: 0,
+      items: [{ sequence: 1, date: '2027-01-15', principal: 10000, payment: 10000, interest: 0, balance: 0 }],
+    };
+    const saveButton = () => screen.getByRole('button', { name: 'Сохранить' });
+    const calculate = () => fireEvent.click(screen.getByRole('button', { name: 'Пересчитать график' }));
+    const calculator = {
+      mode: 'calculator' as const, clients: [{ id: 15, name: 'Тест' } as Client],
+      initialClientId: 15, initialTotal: 10000, initialPlan,
+    };
+
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+      return { resolve, reject, promise };
+    }
+
+    it.each(['success', 'failure'] as const)('keeps a new down payment through an obsolete %s and applies the fresh result', async outcome => {
+      const old = deferred<typeof initialPlan>();
+      const onApplyPlan = vi.fn();
+      confirmMock.mockResolvedValue(true);
+      calculateInstallmentMock.mockReturnValueOnce(old.promise);
+      render(<InstallmentPlanner mode="invoice" initialTotal={10000} initialPlan={initialPlan} onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+      calculate();
+      expect(calculateInstallmentMock).toHaveBeenCalledOnce();
+      fireEvent.change(screen.getByLabelText('Аванс'), { target: { value: '1000' } });
+      await act(async () => {
+        if (outcome === 'success') old.resolve(initialPlan);
+        else old.reject(new Error('Устаревшая ошибка расчёта'));
+      });
+      expect(toastErrorMock).not.toHaveBeenCalled();
+      expect(saveButton()).toHaveProperty('disabled', true);
+      expect(onApplyPlan).not.toHaveBeenCalled();
+      calculateInstallmentMock.mockResolvedValueOnce({
+        overpay: 0, toPay: 10000, items: [{ ...initialPlan.items[0], payment: 9000, principal: 9000 }],
+      });
+      calculate();
+      await waitFor(() => expect(saveButton()).toHaveProperty('disabled', false));
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onApplyPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        total: 10000, downPayment: 1000, toPay: 10000,
+        items: [expect.objectContaining({ payment: 9000 })],
+      })));
+    });
+
+    it('accepts a new calculator total while the obsolete request is still in flight', async () => {
+      const old = deferred<typeof initialPlan>();
+      const fresh = deferred<typeof initialPlan>();
+      const onSavePayments = vi.fn();
+      confirmMock.mockResolvedValue(true);
+      calculateInstallmentMock.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+      render(<InstallmentPlanner {...calculator} onSavePayments={onSavePayments} />);
+      calculate();
+      fireEvent.change(screen.getByLabelText('Сумма счета'), { target: { value: '12000' } });
+      calculate();
+      expect(calculateInstallmentMock).toHaveBeenCalledTimes(2);
+      await act(async () => old.resolve(initialPlan));
+      expect(saveButton()).toHaveProperty('disabled', true);
+      await act(async () => fresh.resolve({ ...initialPlan, total: 12000, toPay: 12000,
+        items: [{ ...initialPlan.items[0], payment: 12000, principal: 12000 }] }));
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onSavePayments).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        clientId: 15, plan: expect.objectContaining({ total: 12000, toPay: 12000 }),
+      })));
+    });
+
+    it('preserves a row date edited during calculation without requiring another calculation', async () => {
+      const old = deferred<typeof initialPlan>();
+      const onApplyPlan = vi.fn();
+      confirmMock.mockResolvedValue(true);
+      calculateInstallmentMock.mockReturnValueOnce(old.promise);
+      render(<InstallmentPlanner mode="invoice" initialTotal={10000} initialPlan={initialPlan} onApplyPlan={onApplyPlan} onCancel={vi.fn()} />);
+      calculate();
+      const date = screen.getByRole('table').querySelector('input[type="date"]')!;
+      fireEvent.change(date, { target: { value: '2027-01-18' } });
+      await act(async () => old.resolve(initialPlan));
+      expect(date).toHaveProperty('value', '2027-01-18');
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onApplyPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        startDate: '2027-01-18', items: [expect.objectContaining({ date: '2027-01-18' })],
+      })));
+    });
+
+    it('requires a fresh confirmation before replacing the manual schedule after the recurring sums change', async () => {
+      const approved = deferred<boolean>();
+      confirmMock.mockReturnValueOnce(approved.promise).mockResolvedValueOnce(true);
+      const user = userEvent.setup();
+      render(<InstallmentPlanner mode="invoice" initialTotal={10000} initialPlan={initialPlan} onApplyPlan={vi.fn()} onCancel={vi.fn()} />);
+      await user.click(screen.getByRole('combobox', { name: /Способ расчёта/ }));
+      await user.click(screen.getByRole('option', { name: 'Дважды в месяц' }));
+      fireEvent.change(screen.getByLabelText('Сумма 1'), { target: { value: '6000' } });
+      fireEvent.change(screen.getByLabelText('Сумма 2'), { target: { value: '4000' } });
+      const edit = screen.getByRole('button', { name: 'Изменить отдельные платежи' });
+      fireEvent.click(edit);
+      expect(confirmMock).toHaveBeenCalledOnce();
+      fireEvent.change(screen.getByLabelText('Сумма 1'), { target: { value: '5000' } });
+      await act(async () => approved.resolve(true));
+      expect(screen.getByLabelText('Сумма 1')).toHaveProperty('value', '5000');
+      await user.click(edit);
+      expect(confirmMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText('Сумма платежа 1')).toHaveProperty('value', '5 000,00');
+    });
+
+    it('stops a calculator save when the selected client type is no longer available', async () => {
+      const approved = deferred<boolean>();
+      confirmMock.mockReturnValueOnce(approved.promise);
+      const onSavePayments = vi.fn();
+      const view = render(<InstallmentPlanner {...calculator} onSavePayments={onSavePayments} />);
+      fireEvent.click(saveButton());
+      view.rerender(<InstallmentPlanner {...calculator} allowedCounterpartyScopes={['legalEntity']} onSavePayments={onSavePayments} />);
+      await act(async () => approved.resolve(true));
+      expect(onSavePayments).not.toHaveBeenCalled();
+      expect(saveButton()).toHaveProperty('disabled', true);
+    });
+
+    it.each(['edit', 'revocation', 'actor', 'unmount', 'refresh'] as const)('checks ownership after confirmation with %s', async change => {
+      const session = documentCopyTestSession();
+      try {
+        const approved = deferred<boolean>();
+        const onSavePayments = vi.fn();
+        confirmMock.mockReturnValue(approved.promise);
+        const view = render(<InstallmentPlanner {...calculator} onSavePayments={onSavePayments} />);
+        fireEvent.click(saveButton());
+        expect(confirmMock).toHaveBeenCalledOnce();
+        if (change === 'revocation') {
+          view.rerender(<InstallmentPlanner {...calculator} canSavePayments={false} onSavePayments={onSavePayments} />);
+          view.rerender(<InstallmentPlanner {...calculator} onSavePayments={onSavePayments} />);
+        }
+        if (change === 'edit') fireEvent.change(screen.getByLabelText('Аванс'), { target: { value: '500' } });
+        if (change === 'actor') session.replace('actor');
+        if (change === 'unmount') view.unmount();
+        if (change === 'refresh') { session.refresh(); fireEvent.click(saveButton()); }
+        await act(async () => approved.resolve(true));
+        expect(confirmMock).toHaveBeenCalledOnce();
+        expect(onSavePayments).toHaveBeenCalledTimes(change === 'refresh' ? 1 : 0);
+      } finally {
+        session.restore();
+      }
+    });
   });
 
   it('calculates a schedule and passes it back to the invoice editor on save', async () => {

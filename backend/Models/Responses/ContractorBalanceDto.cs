@@ -2,6 +2,8 @@ namespace PayPlanner.Api.Models.Responses;
 
 public sealed class ContractorBalanceDto
 {
+    public bool Truncated { get; set; }
+    public bool RequiresReview { get; set; }
     public decimal OwedToMe { get; set; }
     public decimal OwedByMe { get; set; }
     public decimal PaidToMe { get; set; }

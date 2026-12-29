@@ -1384,6 +1384,107 @@ describe('CaseModal', () => {
   });
 
   const actionFile = (): ClientCaseDocument => ({ id: 41, clientCaseId: 1, documentKey: 'file-41', version: 1, documentType: 'Документ', status: 'Подготовлен', originalFileName: 'Файл проверки.pdf', contentType: 'application/pdf', sizeBytes: 10, uploadedByName: '', uploadedAt: '2026-11-02T00:00:00Z', isLatestVersion: true });
+  it.each(['', '   ', ' file-41 '])('PAY-23 versions: a missing or padded key keeps the old file independent (%j)', async documentKey => {
+    const original = { ...actionFile(), documentKey, originalFileName: 'Архив.pdf' };
+    const other = { ...actionFile(), id: 42, originalFileName: 'Другая группа.pdf' };
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValue([original, other]);
+    const onSave = vi.fn();
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={onSave} />);
+
+    const archive = await screen.findByRole('group', { name: 'Документ Архив.pdf, версия 1, № 41' });
+    expect(within(archive).getByText(/Новая версия недоступна/)).toBeTruthy();
+    expect(within(archive).queryByLabelText('Загрузить новую версию Архив.pdf')).toBeNull();
+    expect(screen.getByLabelText('Загрузить новую версию Другая группа.pdf')).toHaveProperty('disabled', false);
+    fireEvent.click(within(archive).getByRole('button', { name: 'Скачать Архив.pdf' }));
+    await waitFor(() => expect(apiService.downloadCaseDocument).toHaveBeenCalledExactlyOnceWith(1, 41, { signal: expect.any(AbortSignal) }));
+    expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('PAY-23 versions: retries the selected same-name row without changing its key or saving the case', async () => {
+    const first = { ...actionFile(), originalFileName: 'Одинаковое.pdf' };
+    const second = { ...first, id: 74, version: 4, documentKey: 'Договор_Б-74' };
+    const next = { ...second, id: 75, version: 5, originalFileName: 'Следующая.pdf' };
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValueOnce([first, second])
+      .mockResolvedValue([first, { ...second, isLatestVersion: false }, next]);
+    const upload = vi.mocked(apiService.uploadCaseDocument);
+    upload.mockRejectedValueOnce(new Error('Обязательные копии ещё не готовы.')).mockResolvedValueOnce(next);
+    const onSave = vi.fn();
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={onSave} />);
+    const row = await screen.findByRole('group', { name: 'Документ Одинаковое.pdf, версия 4, № 74' });
+    fireEvent.change(screen.getByLabelText('Название дела'), { target: { value: 'Свой черновик' } });
+    fireEvent.change(screen.getByLabelText('Тип файла дела'), { target: { value: 'Иск' } });
+    fireEvent.change(screen.getByLabelText('Статус файла дела'), { target: { value: 'Отправлен' } });
+    const file = new File(['v5'], next.originalFileName, { type: 'application/pdf' });
+    const input = within(row).getByLabelText('Загрузить новую версию Одинаковое.pdf');
+
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText('Обязательные копии ещё не готовы.')).toBeTruthy();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(input).toHaveProperty('value', '');
+    expect(input).toHaveProperty('disabled', false);
+    fireEvent.change(input, { target: { files: [file] } });
+
+    expect(await screen.findByText(next.originalFileName)).toBeTruthy();
+    expect(screen.getAllByText(first.originalFileName)).toHaveLength(2);
+    expect(upload).toHaveBeenCalledTimes(2);
+    for (const [id, selected, options] of upload.mock.calls) {
+      expect(id).toBe(1);
+      expect(selected).toBe(file);
+      expect(options).toEqual({ documentKey: second.documentKey, documentType: 'Иск', status: 'Отправлен' });
+    }
+    expect(screen.getByLabelText('Название дела')).toHaveProperty('value', 'Свой черновик');
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('PAY-23 versions: retries only the list when a confirmed upload is followed by a failed refresh', async () => {
+    const old = actionFile();
+    const added = { ...old, id: 42, version: 2, originalFileName: 'Подтверждённый.pdf' };
+    const list = vi.mocked(apiService.getCaseDocuments);
+    list.mockResolvedValueOnce([old]).mockRejectedValueOnce(new Error('Не удалось обновить файлы.'))
+      .mockResolvedValue([added, { ...old, isLatestVersion: false }]);
+    const upload = vi.mocked(apiService.uploadCaseDocument).mockResolvedValue(added);
+    const onSave = vi.fn();
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={onSave} />);
+    const name = 'Загрузить новую версию Файл проверки.pdf';
+    const input = await screen.findByLabelText(name);
+    const file = new File(['confirmed'], added.originalFileName, { type: 'application/pdf' });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    const refresh = await screen.findByRole('button', { name: 'Обновить список файлов' });
+    const stale = screen.getByLabelText(name);
+    expect(stale).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Скачать Файл проверки.pdf')).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Удалить Файл проверки.pdf')).toHaveProperty('disabled', true);
+    fireEvent.change(stale, { target: { files: [file] } });
+    expect(upload).toHaveBeenCalledOnce();
+    fireEvent.click(refresh);
+
+    expect(await screen.findByText(added.originalFileName)).toBeTruthy();
+    expect(screen.getByLabelText(name)).toHaveProperty('disabled', false);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(upload).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('PAY-23 versions: a file picker from before a new revision cannot be reused for the replacement', async () => {
+    const pending = deferred<Awaited<ReturnType<typeof apiService.getPendingCaseDocumentUploads>>>();
+    vi.mocked(apiService.getPendingCaseDocumentUploads).mockReturnValueOnce(pending.promise);
+    const initial = actionFile();
+    const replacement = { ...initial, version: 2, documentKey: 'different-key' };
+    vi.mocked(apiService.getCaseDocuments).mockResolvedValueOnce([initial]).mockResolvedValue([replacement]);
+    const onSave = vi.fn();
+    render(<CaseModal isOpen caseData={createCase()} onClose={vi.fn()} onSave={onSave} />);
+    const label = 'Загрузить новую версию Файл проверки.pdf';
+    const old = await screen.findByLabelText(label);
+    await act(async () => pending.resolve({ items: [], nextCursor: null, localPublicationConfirmed: true }));
+    const row = await screen.findByRole('group', { name: 'Документ Файл проверки.pdf, версия 2, № 41' });
+    expect(within(row).getByLabelText(label)).not.toBe(old);
+    fireEvent.change(old, { target: { files: [new File(['stale'], 'stale.pdf')] } });
+    expect(apiService.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it('case file baseline: edit revocation during confirmation prevents a file delete', async () => {
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([actionFile()]); const pending = deferred<boolean>(); dialogMock.confirm.mockReturnValueOnce(pending.promise); const props = { isOpen: true, caseData: createCase(), onClose: vi.fn(), onSave: vi.fn() };const view=render(<CaseModal {...props} />); await screen.findByText('Файл проверки.pdf');
     fireEvent.click(screen.getByRole('button', { name: 'Удалить Файл проверки.pdf' })); expect(dialogMock.confirm).toHaveBeenCalledOnce();view.rerender(<CaseModal {...props} allowEdit={false} />);await act(async()=>pending.resolve(true));expect(apiService.deleteCaseDocument).not.toHaveBeenCalled();

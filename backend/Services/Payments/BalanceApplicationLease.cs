@@ -32,6 +32,9 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
     public static Task<BalanceApplicationLease> BeginForCaseDeletionAsync(PaymentContext db, int actorId, CancellationToken ct)
         => BeginCoreAsync(db, actorId, ct, pinCourtDeletionReferences: true);
 
+    public static Task<BalanceApplicationLease> BeginForClientMergeAsync(PaymentContext db, int actorId, CancellationToken ct)
+        => BeginCoreAsync(db, actorId, ct, pinRequestLinks: true);
+
     // A trusted background job has no interactive actor to impersonate. It still
     // owns the same clean transaction and payment locks as interactive writers.
     public static Task<BalanceApplicationLease> BeginSystemAsync(PaymentContext db, CancellationToken ct)
@@ -46,7 +49,7 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
         => BeginCoreAsync(db, actorId, ct, clearTracker: false, sqliteWriterWaitSeconds: 5);
 
     private static async Task<BalanceApplicationLease> BeginCoreAsync(PaymentContext db, int? actorId, CancellationToken ct, bool clearTracker = true, bool pinSettings = false,
-        bool pinCourtDeletionReferences = false, int sqliteWriterWaitSeconds = 1)
+        bool pinCourtDeletionReferences = false, int sqliteWriterWaitSeconds = 1, bool pinRequestLinks = false)
     {
         if (db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
             throw new BalanceApplicationConflictException();
@@ -56,6 +59,10 @@ internal sealed class BalanceApplicationLease : IAsyncDisposable
             if (db.Database.IsNpgsql())
             {
                 lease = new(db, await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct));
+                // SalesRequests.ClientId has no FK. Exclude a new link before the first SELECT establishes
+                // the snapshot, even when the duplicate currently has no requests.
+                if (pinRequestLinks)
+                    await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"SalesRequests\" IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);
                 if (pinCourtDeletionReferences)
                 {
                     await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"ClientCaseCourtComplaints\", \"ClientCaseCourtInstances\", \"ClientCaseHearingPreparationDocuments\", \"ClientCaseDocuments\" IN SHARE ROW EXCLUSIVE MODE NOWAIT", ct);

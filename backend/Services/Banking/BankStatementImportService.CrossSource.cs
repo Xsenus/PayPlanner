@@ -8,16 +8,24 @@ public sealed partial class BankStatementImportService
 {
     private const int MaxCrossSourceCandidates = 1000;
 
+    // Only for suggesting a cross-source review. Keep the original spelling in
+    // both receipts and never change a persisted movement key or infer a link.
+    private static string CrossSourceReviewKey(DateTime date, MoneyOperationDirection direction, decimal amount, string? name)
+    {
+        var words = (name ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return BuildBankStatementImportKey(date, direction, amount, null, string.Join(' ', words));
+    }
+
     private async Task<HashSet<BankStatementImportItem>> FindCrossSourceOverlapsAsync(
         BankStatementImportContext context, IReadOnlyCollection<BankStatementImportItem> items, CancellationToken ct)
     {
         if (items.Count == 0) return [];
-        var native = new Dictionary<string, List<BankStatementImportItem>>(StringComparer.Ordinal);
-        var file = new Dictionary<string, List<BankStatementImportItem>>(StringComparer.Ordinal);
+        var native = new Dictionary<string, List<BankStatementImportItem>>(StringComparer.OrdinalIgnoreCase);
+        var file = new Dictionary<string, List<BankStatementImportItem>>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
         {
             var requested = item.BankStatementOperationId.HasValue ? native : file;
-            var key = BuildBankStatementImportKey(item.Date, item.Direction, item.Amount, null, item.CounterpartyName);
+            var key = CrossSourceReviewKey(item.Date, item.Direction, item.Amount, item.CounterpartyName);
             if (!requested.TryGetValue(key, out var group)) requested.Add(key, group = []);
             group.Add(item);
         }
@@ -27,9 +35,7 @@ public sealed partial class BankStatementImportService
         var from = items.Min(item => item.Date).Date;
         var lastDay = items.Max(item => item.Date).Date;
         DateTime? to = lastDay < DateTime.MaxValue.Date ? lastDay.AddDays(1) : null;
-        var minAmount = items.Min(item => item.Amount);
-        var maxAmount = items.Max(item => item.Amount);
-        var names = items.Select(item => item.CounterpartyName ?? string.Empty).Distinct().ToArray();
+        var amounts = items.Select(item => item.Amount).Distinct().ToArray();
         var directions = items.Select(item => item.Direction).Distinct().ToArray();
         var operations = db.MoneyOperations.IgnoreQueryFilters().AsNoTracking();
         if (context.Access is not null)
@@ -51,8 +57,8 @@ public sealed partial class BankStatementImportService
                     || hasFile && (operation.BankStatementImportBatch.Source == BankStatementImportSources.ManualBank
                         || operation.BankStatementImportBatch.Source == BankStatementImportSources.BackgroundBank))
                 && operation.Date >= from && (!to.HasValue || operation.Date < to.Value)
-                && operation.Amount >= minAmount && operation.Amount <= maxAmount
-                && directions.Contains(operation.Direction) && names.Contains(operation.CounterpartyName ?? string.Empty))
+                && amounts.Contains(operation.Amount)
+                && directions.Contains(operation.Direction))
             .OrderBy(operation => operation.Id).Take(MaxCrossSourceCandidates + 1)
             .Select(operation => new
             {
@@ -71,7 +77,7 @@ public sealed partial class BankStatementImportService
         foreach (var candidate in candidates)
         {
             var requested = candidate.IsFile ? native : file;
-            var key = BuildBankStatementImportKey(candidate.Date, candidate.Direction, candidate.Amount, null, candidate.CounterpartyName);
+            var key = CrossSourceReviewKey(candidate.Date, candidate.Direction, candidate.Amount, candidate.CounterpartyName);
             if (requested.Remove(key, out var group)) found.UnionWith(group);
         }
         return found;

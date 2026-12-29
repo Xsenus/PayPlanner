@@ -17,6 +17,12 @@ import {
 } from './objectAudit';
 
 describe('objectAudit utilities', () => {
+  it('CAL-08 distinguishes disabled reminders and labels the twelve-hour interval', () => {
+    expect(formatAuditValue('[]', 'task-journal-item', 'RemindersJson')).toBe('Напоминания отключены');
+    expect(formatAuditValue('["before12h","atDue"]', 'task-journal-item', 'Reminders Json')).toBe('За 12 часов, В срок');
+    expect(formatAuditValue('[]', 'task-journal-item', 'ChannelsJson')).toBe('Пустой список');
+  });
+
   it('parses changed fields list from metadata json', () => {
     expect(parseAuditChangedFields('["Status","ExpenseClientId"]')).toEqual([
       'Status',

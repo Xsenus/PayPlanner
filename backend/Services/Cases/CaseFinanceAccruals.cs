@@ -97,7 +97,9 @@ internal sealed class CaseFinanceAccruals(
             else if (payment.Status != PaymentStatus.Cancelled)
                 ordinary.Add(payment);
         }
-        return InvoiceManagedPaymentRules.FilterVisiblePayments(ordinary).Concat(posted).ToArray();
+        // У старых счетов номера разных продавцов и филиалов могут совпадать.
+        return ordinary.GroupBy(row => row.InvoiceId is > 0 ? (null, null) : (row.SellerCompanyId, row.SellerBranchId))
+            .SelectMany(InvoiceManagedPaymentRules.FilterVisiblePayments).Concat(posted).ToArray();
     }
 
     public (IReadOnlyList<CaseFinancePayment> Payments, decimal IncomeReduction) Project(IEnumerable<Payment> candidates)

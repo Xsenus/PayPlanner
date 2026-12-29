@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -139,6 +139,49 @@ describe('CompanyTaxRegisterSection', () => {
     expect(apiService.createTaxRegisterEntry).toHaveBeenCalledWith(
       expect.objectContaining({ legalEntityId: 5, type: 'Income', operationDate: '2026-04-01', amount: 250.5, documentRef: 'Акт № 3' }),
     );
+    expect(vi.mocked(apiService.createTaxRegisterEntry).mock.calls[0][0]).not.toHaveProperty('documentId');
+  });
+
+  it('checks an optional registry ID separately from the printed reference and resets it after saving', async () => {
+    vi.mocked(apiService.createTaxRegisterEntry).mockResolvedValue(entry({ status: 'Draft', documentId: 41 }));
+    render(<CompanyTaxRegisterSection companyId={5} readOnly={false} />);
+    const field = await screen.findByLabelText<HTMLInputElement>('ID записи платёжного реестра');
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Добавить черновик' });
+    fireEvent.change(screen.getByLabelText('Дата операции'), { target: { value: '2026-04-01' } });
+    fireEvent.change(screen.getByLabelText('Сумма'), { target: { value: '250' } });
+    fireEvent.change(screen.getByLabelText('Первичный документ'), { target: { value: 'Счёт № 18' } });
+    for (const value of ['0', '-1', '4.1', '1e2', '2147483648', 'Акт 41']) {
+      fireEvent.change(field, { target: { value } });
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      expect(submit.disabled).toBe(true);
+    }
+    expect(apiService.createTaxRegisterEntry).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: ' 41 ' } });
+    expect(submit.disabled).toBe(false);
+    await userEvent.click(submit);
+    expect(apiService.createTaxRegisterEntry).toHaveBeenCalledWith(expect.objectContaining({
+      documentId: 41, documentRef: 'Счёт № 18',
+    }));
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('ID записи платёжного реестра').value).toBe(''));
+  });
+
+  it('shows registry IDs in both lists without enabling actions for a read-only user', async () => {
+    vi.mocked(apiService.getTaxRegisterBook).mockResolvedValue(book({ entries: [entry({ documentId: 41 })] }));
+    vi.mocked(apiService.getTaxRegisterDrafts).mockResolvedValue({
+      total: 1, page: 1, pageSize: 200, items: [entry({ id: 2, status: 'Draft', documentId: 42 })],
+    });
+    render(<CompanyTaxRegisterSection companyId={5} readOnly />);
+    expect(await screen.findByText('ID записи CRM 41')).toBeTruthy();
+    expect(screen.getByText(/ID записи CRM 42/)).toBeTruthy();
+    expect(screen.queryByLabelText('ID записи платёжного реестра')).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Утвердить' }).disabled).toBe(true);
+  });
+
+  it('rejects an invalid registry ID returned with a book', async () => {
+    vi.mocked(apiService.getTaxRegisterBook).mockResolvedValue(book({ entries: [entry({ documentId: -1 })] }));
+    render(<CompanyTaxRegisterSection companyId={5} readOnly={false} />);
+    expect(await screen.findByRole('button', { name: 'Повторить загрузку' })).toBeTruthy();
+    expect(screen.queryByText('Счёт № 1')).toBeNull();
   });
 
   it('corrects an approved entry with a reason from the dialog', async () => {

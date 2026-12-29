@@ -35,3 +35,54 @@ export function formatMoneyOperationDate(value: string, timeZoneId?: string | nu
 
   return value;
 }
+
+const amountFormatter = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function formatMoney(value: number) {
+  return amountFormatter.format(value);
+}
+
+export function getBankImportStatusLabel(status: string) {
+  switch (status) {
+    case 'Applied':
+      return 'Загружено';
+    case 'AppliedWithErrors':
+      return 'Загружено с ошибками';
+    case 'RolledBack':
+      return 'Откат выполнен';
+    case 'RollbackBlocked':
+      return 'Откат частичный';
+    case 'Created':
+      return 'Создано';
+    case 'Skipped':
+      return 'Пропущено';
+    case 'Error':
+      return 'Ошибка';
+    case 'ClarificationRequired':
+      return 'Требует уточнения';
+    case 'RollbackSkipped':
+      return 'Откат пропущен';
+    default:
+      return status || '—';
+  }
+}
+
+export function getBankImportStatusClassName(status: string) {
+  switch (status) {
+    case 'Applied':
+    case 'Created':
+      return 'bg-emerald-50 text-emerald-700';
+    case 'AppliedWithErrors':
+    case 'RollbackBlocked':
+    case 'Skipped':
+    case 'RollbackSkipped':
+    case 'ClarificationRequired':
+      return 'bg-amber-50 text-amber-700';
+    case 'RolledBack':
+      return 'bg-slate-100 text-slate-600';
+    case 'Error':
+      return 'bg-red-50 text-red-700';
+    default:
+      return 'bg-slate-100 text-slate-600';
+  }
+}

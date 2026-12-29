@@ -673,6 +673,243 @@ public sealed partial class MessengerDocumentDeliveryServiceTests
         Assert.Equal(pdf, await File.ReadAllBytesAsync(download.FullPath));
     }
 
+    [Theory]
+    [InlineData("creator-disabled")]
+    [InlineData("approval-revoked")]
+    [InlineData("role-revoked")]
+    [InlineData("client-disabled")]
+    [InlineData("recipient-disabled")]
+    [InlineData("verification-revoked")]
+    [InlineData("missing-verification-date")]
+    [InlineData("provider-changed")]
+    [InlineData("client-changed")]
+    [InlineData("address-changed")]
+    [InlineData("address-replaced")]
+    [InlineData("portal-disabled")]
+    [InlineData("portal-transferred")]
+    public async Task OutboxLiveAccess_RechecksCreatorAndContactBetweenItems(string change)
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var portal = new ClientPortalAccount
+        {
+            Email = "recipient@example.test", ClientId = fixture.ClientId, IsActive = true,
+        };
+        var other = new Client { Name = "Второй клиент", IsActive = true };
+        fixture.Db.AddRange(portal, other);
+        await fixture.Db.SaveChangesAsync();
+        var binding = await fixture.Service.CreateVerifiedBindingAsync(
+            fixture.UserId, fixture.ClientId, portal.Id, "telegram", "telegram-bot",
+            "Представитель", "111222333", "admin-confirmed", CancellationToken.None);
+        var replacement = await fixture.CreateBindingAsync();
+        var (firstId, secondId) = await QueueTwoDocumentsAsync(fixture, binding.Id);
+
+        // Отзыв в независимом контексте не меняет уже загруженные сущности обработчика.
+        var provider = new RecordingProvider(afterFirstRequest: async () =>
+        {
+            await using var db = fixture.CreateIndependentContext();
+            var creator = await db.Users.Include(user => user.Role).SingleAsync(user => user.Id == fixture.UserId);
+            var contact = await db.MessengerRecipientBindings.Include(item => item.Client)
+                .Include(item => item.ClientPortalAccount).SingleAsync(item => item.Id == binding.Id);
+            switch (change)
+            {
+                case "creator-disabled": creator.IsActive = false; break;
+                case "approval-revoked": creator.IsApproved = false; break;
+                case "role-revoked": creator.Role!.Name = "employee"; break;
+                case "client-disabled": contact.Client!.IsActive = false; break;
+                case "recipient-disabled": contact.IsActive = false; break;
+                case "verification-revoked": contact.VerificationStatus = "pending"; break;
+                case "missing-verification-date": contact.VerifiedAt = null; break;
+                case "provider-changed": contact.Provider = "another"; break;
+                case "client-changed": contact.ClientId = other.Id; break;
+                case "address-changed":
+                    contact.AddressHash = replacement.AddressHash;
+                    contact.ProtectedAddress = replacement.ProtectedAddress;
+                    break;
+                case "address-replaced": contact.ProtectedAddress = replacement.ProtectedAddress; break;
+                case "portal-disabled": contact.ClientPortalAccount!.IsActive = false; break;
+                case "portal-transferred": contact.ClientPortalAccount!.ClientId = other.Id; break;
+                default: throw new ArgumentOutOfRangeException(nameof(change));
+            }
+            await db.SaveChangesAsync();
+        });
+        var processor = fixture.CreateProcessor(provider);
+        Assert.Equal(2, await processor.ProcessBatchAsync(CancellationToken.None));
+
+        Assert.Equal(firstId, Assert.Single(provider.Requests).DeliveryId);
+        var first = await fixture.Db.MessengerDocumentDeliveries.AsNoTracking().SingleAsync(row => row.Id == firstId);
+        Assert.Equal(MessengerDocumentDeliveryStatuses.Sent, first.Status);
+        var denied = await fixture.Db.MessengerDocumentDeliveries.AsNoTracking().SingleAsync(row => row.Id == secondId);
+        Assert.Equal(MessengerDocumentDeliveryStatuses.Failed, denied.Status);
+        Assert.Null(denied.NextAttemptAt);
+        Assert.Null(denied.SentAt);
+        Assert.NotNull(denied.LastError);
+        Assert.Equal(0, await processor.ProcessBatchAsync(CancellationToken.None));
+        Assert.Single(provider.Requests);
+    }
+
+    [Fact]
+    public async Task OutboxLiveAccess_ReconfirmingTheSameContactKeepsDelivery()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var binding = await fixture.CreateBindingAsync();
+        var (firstId, secondId) = await QueueTwoDocumentsAsync(fixture, binding.Id);
+        var provider = new RecordingProvider(afterFirstRequest: async () =>
+        {
+            await using var db = fixture.CreateIndependentContext();
+            var service = fixture.CreateIndependentService(db);
+            await service.CreateVerifiedBindingAsync(fixture.UserId, fixture.ClientId, null, "telegram", "telegram-bot",
+                "Клиент уточнил имя", "123456789", "admin-confirmed", CancellationToken.None);
+        });
+
+        Assert.Equal(2, await fixture.CreateProcessor(provider).ProcessBatchAsync(CancellationToken.None));
+        Assert.Equal(new[] { firstId, secondId }, provider.Requests.Select(request => request.DeliveryId));
+        Assert.Equal(2, await fixture.Db.MessengerDocumentDeliveries.CountAsync(row => row.Status == MessengerDocumentDeliveryStatuses.Sent));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OutboxLiveAccess_RetryUsesCurrentCreatorRights(bool revoke)
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var contact = await fixture.CreateBindingAsync();
+        var prepared = await fixture.Service.PrepareCaseDocumentAsync(
+            fixture.UserId, fixture.DocumentId, contact.Id, null, CancellationToken.None);
+        await fixture.Service.QueueAsync(prepared.Delivery.Id, CancellationToken.None);
+        var first = new RecordingProvider(transientFailure: true);
+        Assert.Equal(1, await fixture.CreateProcessor(first).ProcessBatchAsync(CancellationToken.None));
+        var original = Assert.Single(first.Requests);
+        var row = await fixture.Db.MessengerDocumentDeliveries.SingleAsync();
+        Assert.Equal(MessengerDocumentDeliveryStatuses.Failed, row.Status);
+        Assert.NotNull(row.NextAttemptAt);
+        row.NextAttemptAt = DateTime.UtcNow.AddMinutes(-1);
+        await fixture.Db.SaveChangesAsync();
+        if (revoke)
+        {
+            await using var db = fixture.CreateIndependentContext();
+            await db.Users.Where(user => user.Id == fixture.UserId)
+                .ExecuteUpdateAsync(set => set.SetProperty(user => user.IsActive, false));
+        }
+
+        var next = new RecordingProvider();
+        var processor = fixture.CreateProcessor(next);
+        Assert.Equal(1, await processor.ProcessBatchAsync(CancellationToken.None));
+        var stored = await fixture.Db.MessengerDocumentDeliveries.AsNoTracking().SingleAsync();
+        Assert.Null(stored.NextAttemptAt);
+        if (revoke)
+        {
+            Assert.Empty(next.Requests);
+            Assert.Equal(MessengerDocumentDeliveryStatuses.Failed, stored.Status);
+        }
+        else
+        {
+            var sent = Assert.Single(next.Requests);
+            Assert.Equal(original.DeliveryId, sent.DeliveryId);
+            Assert.Equal(original.IdempotencyKey, sent.IdempotencyKey);
+            Assert.Equal(MessengerDocumentDeliveryStatuses.Sent, stored.Status);
+        }
+        Assert.Equal(0, await processor.ProcessBatchAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task OutboxLiveAccess_SupersededItemLeavesRenewedDeliveryForTheNextBatch()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var contact = await fixture.CreateBindingAsync();
+        var (firstId, secondId) = await QueueTwoDocumentsAsync(fixture, contact.Id);
+        var provider = new RecordingProvider(afterFirstRequest: async () =>
+        {
+            await using var db = fixture.CreateIndependentContext();
+            var service = fixture.CreateIndependentService(db);
+            var prepared = await service.PrepareCaseDocumentAsync(
+                fixture.UserId, fixture.DocumentId, contact.Id, "Обновлённая отправка", CancellationToken.None);
+            await service.QueueAsync(prepared.Delivery.Id, CancellationToken.None);
+        });
+        var processor = fixture.CreateProcessor(provider);
+        Assert.Equal(2, await processor.ProcessBatchAsync(CancellationToken.None));
+        Assert.Equal(firstId, Assert.Single(provider.Requests).DeliveryId);
+        var renewed = await fixture.Db.MessengerDocumentDeliveries.AsNoTracking().SingleAsync(row => row.Id == secondId);
+        Assert.Equal(MessengerDocumentDeliveryStatuses.Queued, renewed.Status);
+        Assert.Equal(0, renewed.AttemptCount);
+        Assert.Equal(1, await processor.ProcessBatchAsync(CancellationToken.None));
+        Assert.Equal(2, provider.Requests.Count);
+        Assert.Equal(secondId, provider.Requests[1].DeliveryId);
+        Assert.Equal("Обновлённая отправка", provider.Requests[1].Text);
+    }
+
+    private static async Task<(int First, int Second)> QueueTwoDocumentsAsync(Fixture fixture, int bindingId)
+    {
+        var pdf = System.Text.Encoding.ASCII.GetBytes("%PDF-1.7 fixture");
+        var financial = await fixture.Service.PrepareGeneratedDocumentAsync(
+            fixture.UserId, "invoice", 201, 1, fixture.ClientId, "fixture.pdf",
+            "application/pdf", new MemoryStream(pdf), pdf.Length, bindingId, null, CancellationToken.None);
+        var first = await fixture.Service.QueueAsync(financial.Delivery.Id, CancellationToken.None);
+        var document = await fixture.Service.PrepareCaseDocumentAsync(
+            fixture.UserId, fixture.DocumentId, bindingId, "Документ дела", CancellationToken.None);
+        var second = await fixture.Service.QueueAsync(document.Delivery.Id, CancellationToken.None);
+        first.NextAttemptAt = DateTime.UtcNow.AddMinutes(-2);
+        second.NextAttemptAt = DateTime.UtcNow.AddMinutes(-1);
+        await fixture.Db.SaveChangesAsync();
+        return (first.Id, second.Id);
+    }
+
+    [Fact]
+    public async Task OutboxPreparationReceiptNamesTheConfirmedContact()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var binding = await fixture.CreateBindingAsync();
+        var controller = new MessengerDocumentDeliveriesController(fixture.Db, fixture.Service, fixture.Configuration)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, fixture.UserId.ToString())], "Test")),
+                },
+            },
+        };
+        var action = await controller.PrepareCaseDocument(fixture.DocumentId, new PrepareCaseDocumentMessengerDeliveryRequest
+        {
+            RecipientBindingId = binding.Id, ConfirmRecipientAndDocument = true,
+        }, CancellationToken.None);
+        var result = Assert.IsType<OkObjectResult>(action);
+        var receipt = System.Text.Json.JsonSerializer.SerializeToElement(result.Value, System.Text.Json.JsonSerializerOptions.Web);
+        Assert.Equal(binding.Id, receipt.GetProperty("recipientBindingId").GetInt32());
+        Assert.Equal(fixture.DocumentId, receipt.GetProperty("documentId").GetInt32());
+        Assert.Equal("prepared", receipt.GetProperty("status").GetString());
+        Assert.False(receipt.TryGetProperty("protectedAddress", out _));
+        Assert.Null((await fixture.Db.MessengerDocumentDeliveries.SingleAsync()).QueuedAt);
+    }
+
+    [Fact]
+    public async Task OutboxReplayKeepsOriginalQueueTimeAndCannotResetAnActiveAttempt()
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var binding = await fixture.CreateBindingAsync();
+        var prepared = await fixture.Service.PrepareCaseDocumentAsync(
+            fixture.UserId, fixture.DocumentId, binding.Id, "Сообщение", CancellationToken.None);
+        var first = await fixture.Service.QueueAsync(prepared.Delivery.Id, CancellationToken.None);
+        var queuedAt = first.QueuedAt;
+        var nextAttemptAt = first.NextAttemptAt;
+        var repeated = await fixture.Service.QueueAsync(first.Id, CancellationToken.None);
+        Assert.NotNull(queuedAt);
+        Assert.Equal(queuedAt, repeated.QueuedAt);
+        Assert.Equal(nextAttemptAt, repeated.NextAttemptAt);
+
+        foreach (var status in new[] { MessengerDocumentDeliveryStatuses.Processing, MessengerDocumentDeliveryStatuses.Failed })
+        {
+            var scheduled = DateTime.UtcNow.AddMinutes(5);
+            await fixture.Db.MessengerDocumentDeliveries.Where(row => row.Id == first.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.Status, status).SetProperty(row => row.NextAttemptAt, scheduled));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.QueueAsync(first.Id, CancellationToken.None));
+            var current = await fixture.Db.MessengerDocumentDeliveries.AsNoTracking().SingleAsync();
+            Assert.Equal(status, current.Status);
+            Assert.Equal(scheduled, current.NextAttemptAt);
+            Assert.Equal(queuedAt, current.QueuedAt);
+        }
+    }
+
     [Fact]
     public async Task OutboxSendsQueuedDeliveryOnceAndClearsProtectedToken()
     {
@@ -1110,16 +1347,17 @@ public sealed partial class MessengerDocumentDeliveryServiceTests
         }
     }
 
-    private sealed class RecordingProvider(bool transientFailure = false) : IMessengerDocumentProvider
+    private sealed class RecordingProvider(bool transientFailure = false, Func<Task>? afterFirstRequest = null) : IMessengerDocumentProvider
     {
         public string Channel => MessengerDocumentChannels.Telegram;
         public List<MessengerDocumentProviderRequest> Requests { get; } = [];
-        public Task<MessengerDocumentProviderResult> SendAsync(MessengerDocumentProviderRequest request, CancellationToken ct)
+        public async Task<MessengerDocumentProviderResult> SendAsync(MessengerDocumentProviderRequest request, CancellationToken ct)
         {
             Requests.Add(request);
-            return Task.FromResult(transientFailure
+            if (Requests.Count == 1 && afterFirstRequest is not null) await afterFirstRequest();
+            return transientFailure
                 ? new MessengerDocumentProviderResult(false, MessengerDocumentDeliveryStatuses.Failed, Error: "temporary", IsTransient: true)
-                : new MessengerDocumentProviderResult(true, MessengerDocumentDeliveryStatuses.Sent, "provider-message-1"));
+                : new MessengerDocumentProviderResult(true, MessengerDocumentDeliveryStatuses.Sent, "provider-message-1");
         }
     }
 

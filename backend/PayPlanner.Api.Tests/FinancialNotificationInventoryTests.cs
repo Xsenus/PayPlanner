@@ -43,17 +43,23 @@ public class FinancialNotificationInventoryTests
     {
         var invoicesSource = ReadSourceFile("backend", "Controllers", "InvoicesController.cs");
         var invoiceCreditSource = ReadSourceFile("backend", "Controllers", "InvoicesController.CreationCredit.cs");
+        var invoiceReceiptSource = ReadSourceFile("backend", "Controllers", "InvoicesController.CreateReceipt.cs");
         var actsSource = ReadSourceFile("backend", "Controllers", "ActsController.cs");
         var contractsSource = ReadSourceFile("backend", "Controllers", "ContractsController.cs");
 
-        // Verify both branches of the expression-bodied endpoint and the shared post-commit path.
-        Assert.Matches(@"public Task<ActionResult<InvoiceDto>> Create\([^\r\n]+\)\s*=>\s*request\.CreationCredit is \{ \} credit\s*\?\s*CreateWithCreditAsync\(request, credit, ct\)\s*:\s*CreateInvoiceAsync\(request, null, null, ct\);", invoicesSource);
+        // Verify all three dispatch routes and the shared post-commit path.
+        Assert.Matches(@"public Task<ActionResult<InvoiceDto>> Create\([^\r\n]+\)\s*=>\s*request\.CreationCredit is \{ \} credit\s*\?\s*CreateWithCreditAsync\(request, credit, ct\)\s*:\s*request\.ClientRequestId is Guid requestId\s*\?\s*CreateWithReceiptAsync\(request, requestId, ct\)\s*:\s*CreateInvoiceAsync\(request, null, null, ct\);", invoicesSource);
         AssertMethodContains(invoiceCreditSource, "CreateWithCreditAsync", "return await CreateInvoiceAsync(request, new InvoiceCreditSource");
+        AssertMethodContains(invoiceReceiptSource, "CreateWithReceiptAsync", "return await CreateInvoiceAsync(request, null, lease, ct, new InvoiceCreateReceipt");
+        Assert.DoesNotContain("NotifyInvoiceCreatedAsync", invoiceReceiptSource);
         var createInvoice = ExtractMethodBody(invoicesSource, "CreateInvoiceAsync");
-        var creditCommit = createInvoice.IndexOf("await creditLease!.CommitAsync(ct);", StringComparison.Ordinal);
+        var leaseCommit = createInvoice.IndexOf("await creationLease.CommitAsync(ct);", StringComparison.Ordinal);
+        var addReceipt = createInvoice.IndexOf("_db.InvoiceCreateReceipts.Add(receipt);", StringComparison.Ordinal);
+        var finalSave = createInvoice.LastIndexOf("await _db.SaveChangesAsync(ct);", StringComparison.Ordinal);
+        Assert.True(addReceipt >= 0 && finalSave > addReceipt && leaseCommit > finalSave);
         var ordinaryCommit = createInvoice.IndexOf("await createTransaction!.CommitAsync(ct);", StringComparison.Ordinal);
         var createdNotification = createInvoice.IndexOf("await NotifyInvoiceCreatedAsync(payment, ct);", StringComparison.Ordinal);
-        Assert.True(creditCommit >= 0 && ordinaryCommit >= 0 && createdNotification > Math.Max(creditCommit, ordinaryCommit));
+        Assert.True(ordinaryCommit >= 0 && createdNotification > Math.Max(leaseCommit, ordinaryCommit));
         AssertMethodContains(invoicesSource, "Update", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "SendToSigning", "NotifyInvoiceChangedAsync");
         AssertMethodContains(invoicesSource, "MarkSigned", "NotifyInvoiceChangedAsync");
@@ -73,7 +79,10 @@ public class FinancialNotificationInventoryTests
         AssertMethodContains(actsSource, "CreateActAsync", "await NotifyActCreatedAsync(act, ct);");
         AssertMethodContains(actsSource, "NotifyActCreatedAsync", "await _notificationService.NotifyActCreatedAsync(");
         AssertMethodContains(actsSource, "Update", "NotifyActChangedAsync");
-        AssertMethodContains(actsSource, "CreateCorrection", "NotifyActCreatedAsync");
+        AssertMethodContains(actsSource, "CreateCorrection", "FinancialSourceLease.RunActCorrectionAsync", "CreateCorrectionCoreAsync");
+        var correction = ExtractMethodBody(actsSource, "CreateCorrectionCoreAsync");
+        var correctionCommit = correction.IndexOf("await lease.CommitAsync(ct);", StringComparison.Ordinal);
+        Assert.True(correctionCommit >= 0 && correction.IndexOf("await NotifyActCreatedAsync(correction, ct);", StringComparison.Ordinal) > correctionCommit);
         AssertMethodContains(actsSource, "SendToSigning", "NotifyActChangedAsync");
         AssertMethodContains(actsSource, "MarkSigned", "NotifyActChangedAsync");
         AssertMethodContains(actsSource, "MarkNotSigned", "NotifyActChangedAsync");

@@ -479,6 +479,108 @@ public class SalesRequestTests
         Assert.Equal(requestVisible, taskVisible);
     }
 
+    [Theory]
+    [InlineData(DataVisibilityScope.Own, DataVisibilityScope.All, true, false)]
+    [InlineData(DataVisibilityScope.Own, DataVisibilityScope.Own, false, false)]
+    [InlineData(DataVisibilityScope.Department, DataVisibilityScope.All, false, false)]
+    [InlineData(DataVisibilityScope.Department, DataVisibilityScope.Own, true, true)]
+    [InlineData(DataVisibilityScope.All, DataVisibilityScope.Own, false, true)]
+    public async Task RequestTaskLinks_MatchDirectTaskAccessWithoutFilteringRequestRows(
+        string taskScope, string caseScope, bool sameDepartment, bool canOpenColleagueTask)
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        f.Manager.Department = "Продажи";
+        f.Admin.Department = sameDepartment ? "Продажи" : "Другой отдел";
+        var permissions = f.Manager.Role!.Permissions;
+        permissions.Single().ViewScope = DataVisibilityScope.All;
+        permissions.Add(new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = taskScope });
+        permissions.Add(new RolePermission { Section = RolePermissionCatalog.Cases, CanView = true, ViewScope = caseScope });
+        await db.SaveChangesAsync();
+        var request = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        var stage = await db.TaskJournalItems.SingleAsync(task => task.SalesRequestId == request.Id);
+
+        TaskJournalItem Row(string title, User assignee, User author) => new()
+        {
+            SalesRequestId = request.Id, Title = title, ObjectName = "Заявка",
+            AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName,
+            AuthorUserId = author.Id, AuthorName = author.FullName,
+            DueAt = DateTime.UtcNow.AddDays(1), CreatedAt = DateTime.UtcNow,
+        };
+        var assigned = Row("Исполнитель", f.Manager, f.Admin);
+        assigned.Status = "done";
+        var authored = Row("Автор", f.Admin, f.Manager);
+        var participant = Row("Назначенный наблюдатель", f.Admin, f.Admin);
+        var subscribed = Row("Подписка", f.Admin, f.Admin);
+        foreach (var task in new[] { participant, subscribed })
+        {
+            task.Participants.Add(new TaskJournalParticipant
+            {
+                UserId = f.Manager.Id, DisplayName = f.Manager.FullName, Role = "observer",
+                IsObserverSubscription = task == subscribed,
+            });
+        }
+        db.TaskJournalItems.AddRange(assigned, authored, participant, subscribed);
+        await db.SaveChangesAsync();
+        var requests = ControllerFor(db, f.Manager);
+        var tasks = new TasksController(db, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = requests.User } },
+        };
+        var result = await requests.Get(request.Id, default);
+        var detail = Assert.IsType<SalesRequestDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var expected = new Dictionary<int, bool>
+        {
+            [stage.Id] = canOpenColleagueTask, [assigned.Id] = true, [authored.Id] = true,
+            [participant.Id] = true, [subscribed.Id] = canOpenColleagueTask,
+        };
+        Assert.Equal(expected.Count, detail.Tasks.Count);
+        foreach (var (id, canOpen) in expected)
+        {
+            var row = Assert.Single(detail.Tasks, task => task.Id == id);
+            Assert.Equal(canOpen, row.CanOpen);
+            var direct = (await tasks.GetTask(id, default)).Result;
+            if (canOpen) Assert.IsType<OkObjectResult>(direct);
+            else Assert.IsType<NotFoundResult>(direct);
+        }
+    }
+
+    [Fact]
+    public async Task RequestTaskLinks_RecheckTaskAndRequestPermissionsIndependently()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var requestsPermission = f.Manager.Role!.Permissions.Single();
+        requestsPermission.ViewScope = DataVisibilityScope.All;
+        var tasksPermission = new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = DataVisibilityScope.All };
+        f.Manager.Role.Permissions.Add(tasksPermission);
+        await db.SaveChangesAsync();
+        var request = (await f.Service.CreateAsync(NewRequest(f.Client), f.Admin.Id, default)).Value!;
+        var controller = ControllerFor(db, f.Manager);
+        async Task<SalesRequestTaskDto> ReadRow()
+        {
+            var result = await controller.Get(request.Id, default);
+            return Assert.Single(Assert.IsType<SalesRequestDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value).Tasks);
+        }
+
+        var original = await ReadRow();
+        Assert.True(original.CanOpen);
+        tasksPermission.CanView = false;
+        await db.SaveChangesAsync();
+        var plainText = await ReadRow();
+        Assert.Equal(original.Id, plainText.Id);
+        Assert.Equal(original.Title, plainText.Title);
+        Assert.False(plainText.CanOpen);
+
+        tasksPermission.CanView = true;
+        requestsPermission.ViewScope = DataVisibilityScope.Own;
+        await db.SaveChangesAsync();
+        Assert.IsType<NotFoundResult>((await controller.Get(request.Id, default)).Result);
+        requestsPermission.CanView = false;
+        await db.SaveChangesAsync();
+        Assert.IsType<ForbidResult>((await controller.Get(request.Id, default)).Result);
+    }
+
     [Fact]
     public async Task Automation_ProcessesEligibleRequestsBeyondFirstBatch()
     {
@@ -562,6 +664,114 @@ public class SalesRequestTests
         Assert.Equal(409, existingByPhone.Status);
         Assert.Equal(1, await f.Db.Clients.CountAsync(c => c.Name == "Петров Пётр"));
         Assert.False((await f.Service.CreateAsync(input with { NewClientName = "Коротко", NewClientPhone = "123" }, f.Manager.Id, default)).Ok);
+    }
+
+    [Theory]
+    [InlineData("89001112233")]
+    [InlineData("9001112233")]
+    [InlineData("+7 900 111 22 33")]
+    public async Task ClientSearch_AfterDuplicatePhoneFindsOriginalClientForExplicitSelection(string phone)
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var controller = ControllerFor(db, f.Manager);
+        var attempt = new SalesRequestCreateRequest
+        {
+            Source = "Call", Summary = "Уточнить условия", NewClientName = "Другой вариант имени", NewClientPhone = phone,
+        };
+
+        var rejected = await controller.Create(attempt, default);
+        Assert.Equal(409, Assert.IsType<ObjectResult>(rejected.Result).StatusCode);
+        Assert.Empty(await db.SalesRequests.AsNoTracking().ToListAsync());
+
+        var match = Assert.Single(await SearchClientsAsync(controller, phone));
+        Assert.Equal(f.Client.Id, match.Id);
+        Assert.Equal(f.Client.Phone, match.Phone);
+        Assert.Empty(await db.SalesRequests.AsNoTracking().ToListAsync());
+
+        var confirmed = await controller.Create(new SalesRequestCreateRequest
+        {
+            Source = attempt.Source, Summary = attempt.Summary, ClientId = match.Id,
+        }, default);
+        var request = Assert.IsType<SalesRequestDto>(Assert.IsType<OkObjectResult>(confirmed.Result).Value);
+        Assert.Equal(f.Client.Id, request.ClientId);
+        Assert.Equal(f.Client.Id, (await db.SalesRequests.AsNoTracking().SingleAsync()).ClientId);
+        Assert.Single(await db.Clients.AsNoTracking().ToListAsync());
+        Assert.Empty(await db.ClientCases.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task ClientSearch_ExplicitTypeAndResponsibleAreCheckedBeforeCreatingTheClient()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var controller = ControllerFor(db, f.Admin, admin: true);
+        var input = new SalesRequestCreateRequest
+        {
+            NewClientName = "Клиент", NewClientPhone = "+7 901 990-10-01",
+            Source = "Site", Summary = "Консультация", Type = "PerCase", Amount = 123.45m,
+            ResponsibleUserId = f.Manager.Id, Comment = "Перезвонить"
+        };
+        var permission = f.Manager.Role!.Permissions.Single(p => p.Section == RolePermissionCatalog.Requests);
+        permission.CanView = false;
+        await db.SaveChangesAsync();
+        Assert.Equal(400, Assert.IsType<ObjectResult>((await controller.Create(input, default)).Result).StatusCode);
+        Assert.Equal(1, await db.Clients.CountAsync());
+        Assert.False(await db.SalesRequests.AnyAsync());
+
+        permission.CanView = true;
+        await db.SaveChangesAsync();
+        var created = Assert.IsType<SalesRequestDto>(Assert.IsType<OkObjectResult>((await controller.Create(input, default)).Result).Value);
+        Assert.Equal(input.Type, created.Type);
+        Assert.Equal(input.ResponsibleUserId, created.ResponsibleUserId);
+        Assert.Equal(input.Amount, created.Amount);
+        Assert.Contains("Перезвонить", created.Comment);
+        Assert.Equal(2, await db.Clients.CountAsync());
+        Assert.False(await db.ClientCases.AnyAsync());
+    }
+
+    [Fact]
+    public async Task ClientSearch_ExcludesPhoneSubsequencesBeforeLimitingTheMatches()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        // These rows sort before the actual match and pass a loose digit-by-digit LIKE.
+        db.Clients.AddRange(Enumerable.Range(0, 12).Select(i => new Client
+        {
+            Name = $"Альфа {i:D2}", Phone = $"+7 (900) 111-22-33 доб. {i + 10}",
+        }));
+        await db.SaveChangesAsync();
+
+        var match = Assert.Single(await SearchClientsAsync(ControllerFor(db, f.Manager), "89001112233"));
+        Assert.Equal(f.Client.Id, match.Id);
+    }
+
+    [Fact]
+    public async Task ClientSearch_PreservesNamesakesStableLimitAndPartialPhoneOrEmailLookup()
+    {
+        var f = await CreateAsync();
+        await using var db = f.Db;
+        var others = Enumerable.Range(0, 12).Select(i => new Client
+        {
+            Name = f.Client.Name, Phone = $"+7 (901) 555-00-{i:D2}", Email = $"client-{i:D2}@example.test",
+        }).ToArray();
+        db.Clients.AddRange(others);
+        await db.SaveChangesAsync();
+        var controller = ControllerFor(db, f.Manager);
+
+        var byName = await SearchClientsAsync(controller, "Иванов");
+        var expected = others.Select(c => c.Id).Append(f.Client.Id).OrderBy(id => id).Take(10);
+        Assert.Equal(expected, byName.Select(c => c.Id));
+        Assert.Equal(f.Client.Id, Assert.Single(await SearchClientsAsync(controller, "111-22")).Id);
+        var last = Assert.Single(await SearchClientsAsync(controller, "client-11@"));
+        Assert.Equal(others[11].Id, last.Id);
+        Assert.Equal(others[11].Email, last.Email);
+    }
+
+    private static async Task<List<SalesRequestClientDto>> SearchClientsAsync(SalesRequestsController controller, string query)
+    {
+        var result = await controller.SearchClients(query, default);
+        return Assert.IsType<List<SalesRequestClientDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
     }
 
     [Fact]
@@ -1458,7 +1668,7 @@ public class SalesRequestTests
     {
         var f = await CreateAsync();
         await using var _ = f.Db;
-        for (var i = 0; i < 25; i++)
+        for (var i = 0; i < 51; i++)
         {
             await AddCaseWithContractAsync(f, i == 0 ? ContractBillingMode.Fixed : null);
         }
@@ -1467,16 +1677,21 @@ public class SalesRequestTests
         var first = Assert.IsType<OkObjectResult>((await controller.ClientCases(f.Client.Id, 0, 20, default)).Result);
         var firstPage = Assert.IsType<SalesRequestClientCasePageDto>(first.Value);
         var second = Assert.IsType<SalesRequestClientCasePageDto>(Assert.IsType<OkObjectResult>((await controller.ClientCases(f.Client.Id, 20, 20, default)).Result).Value);
+        var third = Assert.IsType<SalesRequestClientCasePageDto>(Assert.IsType<OkObjectResult>((await controller.ClientCases(f.Client.Id, 40, 20, default)).Result).Value);
         var search = Assert.IsType<List<SalesRequestClientDto>>(Assert.IsType<OkObjectResult>((await controller.SearchClients("Иванов", default)).Result).Value);
 
         Assert.Equal(20, firstPage.Items.Count);
         Assert.True(firstPage.HasMore);
-        Assert.Equal(5, second.Items.Count);
-        Assert.False(second.HasMore);
-        Assert.Equal(25, firstPage.Items.Count + second.Items.Count);
+        Assert.Equal(20, second.Items.Count);
+        Assert.True(second.HasMore);
+        Assert.Equal(11, third.Items.Count);
+        Assert.False(third.HasMore);
+        var ids = firstPage.Items.Concat(second.Items).Concat(third.Items).Select(item => item.Id).ToArray();
+        Assert.Equal(51, ids.Distinct().Count());
+        Assert.Equal(ids.OrderDescending(), ids);
         Assert.Equal("Аня", firstPage.Items[0].LawyerName);
-        Assert.Contains(second.Items, item => item.ContractMode == "Fixed");
+        Assert.Contains(third.Items, item => item.ContractMode == "Fixed");
         Assert.All(firstPage.Items, item => Assert.NotNull(item.LastActivityAt));
-        Assert.Equal(25, Assert.Single(search).CasesCount);
+        Assert.Equal(51, Assert.Single(search).CasesCount);
     }
 }

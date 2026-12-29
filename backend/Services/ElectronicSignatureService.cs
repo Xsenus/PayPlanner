@@ -397,6 +397,10 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                             existing.CreatedByUserId, $"esign-original:{idempotencyKey}:{existing.CreatedByUserId}"), ct))
                         throw new InvalidOperationException("Хранилище не подтвердило обязательные копии исходного PDF подписи. Повторите подготовку после восстановления хранилища.");
                 }
+                else
+                {
+                    await VerifyReplayOriginalAsync(existing, signaturePolicy, ct);
+                }
                 RequireSignaturePolicy(signaturePolicy);
                 if (temporaryCreated) await CleanupOwnedPdfAsync(temporaryPath);
                 return existing;
@@ -647,6 +651,10 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                         winner.CreatedByUserId, $"esign-original:{idempotencyKey}:{winner.CreatedByUserId}"), ct))
                     throw;
             }
+            else
+            {
+                await VerifyReplayOriginalAsync(winner, signaturePolicy, ct);
+            }
             RequireSignaturePolicy(signaturePolicy);
             return winner;
         }
@@ -835,12 +843,7 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
         if (envelope.Artifacts.Any(item => item.SignerId is int signerId && !signerIds.Contains(signerId)))
             throw new InvalidOperationException("Не удалось подтвердить связь артефакта с подписантом этой версии.");
 
-        var sources = new List<EvidenceSource>
-        {
-            new("original/document.pdf", envelope.SnapshotPath, envelope.ChecksumSha256, "original",
-                LegacyStorageSources.ElectronicSignatureOriginals, envelope.Id, envelope.OriginalFileName,
-                "application/pdf", envelope.SizeBytes)
-        };
+        var sources = new List<EvidenceSource> { OriginalEvidenceSource(envelope) };
         sources.AddRange(envelope.Artifacts
             .OrderBy(item => item.Id)
             .Select((item, index) => new EvidenceSource(
@@ -1228,7 +1231,51 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
     private sealed record EvidenceSource(string EntryName, string FullPath, string ExpectedChecksum,
         string ArtifactType, string Source, long Id, string FileName, string ContentType, long SizeBytes);
 
-    private async Task<Stream> OpenEvidenceSourceAsync(EvidenceSource source, CancellationToken ct)
+    private static EvidenceSource OriginalEvidenceSource(ElectronicSignatureEnvelope envelope) =>
+        new("original/document.pdf", envelope.SnapshotPath, envelope.ChecksumSha256, "original",
+            LegacyStorageSources.ElectronicSignatureOriginals, envelope.Id, envelope.OriginalFileName,
+            "application/pdf", envelope.SizeBytes);
+
+    private async Task VerifyReplayOriginalAsync(ElectronicSignatureEnvelope envelope,
+        (bool Managed, bool Capacity) policy, CancellationToken ct)
+    {
+        const string message = "Не удалось подтвердить сохранённую версию PDF. Проверьте доступность и целостность исходного файла.";
+        // Matching the new upload against the database does not establish that
+        // the original used by the evidence archive is still readable.
+        RequireSignaturePolicy(policy);
+        var source = OriginalEvidenceSource(envelope);
+        if (source.SizeBytes is < 5 or > MaxPdfSize) throw new InvalidOperationException(message);
+        try
+        {
+            await using var bound = await OpenBoundEvidenceSourceAsync(source, ct);
+            if (bound is not null)
+            {
+                var (checksum, size) = await CopyAndHashAsync(bound, Stream.Null, source.SizeBytes,
+                    ct, () => RequireSignaturePolicy(policy));
+                if (size == source.SizeBytes && string.Equals(checksum, source.ExpectedChecksum, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+            else
+            {
+                var path = EnsureStoragePath(source.FullPath);
+                await using var file = VerifiedOriginalReadFile.OpenReadOnly(path);
+                if (file is not null && StorageStageFileIdentity.Observe(file.SafeFileHandle) is { } identity
+                    && await VerifiedOriginalReadFile.MatchesAsync(file, identity, source.SizeBytes, source.ExpectedChecksum, ct)
+                    && VerifiedOriginalReadFile.HasSamePathIdentity(path, identity))
+                    return;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or NotSupportedException)
+        {
+            ct.ThrowIfCancellationRequested();
+            RequireSignaturePolicy(policy);
+            throw new InvalidOperationException(message, error);
+        }
+        throw new InvalidOperationException(message);
+    }
+
+    private async Task<Stream?> OpenBoundEvidenceSourceAsync(EvidenceSource source, CancellationToken ct)
     {
         if (_productStorageReader is not null)
         {
@@ -1246,6 +1293,13 @@ public sealed class ElectronicSignatureService : IElectronicSignatureService
                 throw new InvalidOperationException($"Проверенная копия файла {source.EntryName} недоступна.");
             }
         }
+        return null;
+    }
+
+    private async Task<Stream> OpenEvidenceSourceAsync(EvidenceSource source, CancellationToken ct)
+    {
+        var bound = await OpenBoundEvidenceSourceAsync(source, ct);
+        if (bound is not null) return bound;
         var path = EnsureStoragePath(source.FullPath);
         if (!File.Exists(path))
             throw new InvalidOperationException($"Файл доказательного пакета не найден: {source.EntryName}.");

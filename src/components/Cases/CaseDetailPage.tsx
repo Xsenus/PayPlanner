@@ -1,5 +1,5 @@
 import { normalizeCourtSearch, parseJudicialUid } from '../../utils/courtSearch';
-import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationSearchDraft } from './CaseTaskConversation';
+import { CaseTaskConversation, type CaseConversationFilters, type CaseConversationPosition, type CaseConversationSearchDraft } from './CaseTaskConversation';
 import { captureCaseEditSource, caseDateInput, caseHearingInput, caseNullableTextInput, caseTextInput, caseWritSubmissionInput } from '../../utils/caseEditInput';
 import { buildCaseUpdatePayload } from '../../utils/caseEditPayload';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
@@ -21,6 +21,10 @@ import { CaseHearingPreparationChecklist } from './CaseHearingPreparationCheckli
 import { CasePositionTemplatePicker } from './CasePositionTemplatePicker';
 import { CaseEnforcementJournal } from './CaseEnforcementJournal';
 import { CasePostalJournal } from './CasePostalJournal';
+import { CaseFinanceControls } from './CaseFinanceControls';
+import { CaseInvoicesPanel } from './CaseInvoicesPanel';
+import { sameFinanceFilters } from './caseFinanceFilters';
+import { JournalPagination } from './CaseJournalShared';
 import type { JournalAttempt } from './useCaseJournal';
 import { CourtRecoveryPanel } from './CourtRecoveryPanel';
 import { CourtPartiesReadError, CourtPartiesSummary } from './CourtPartiesSummary';
@@ -82,7 +86,10 @@ import { useNestedCaseOperationOwner, type CaseOperationParent } from '../../hoo
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { ObjectAuditHistoryCard } from '../ui/ObjectAuditHistoryCard';
-import { ExternalWorkOrderApprovalHistoryPanel, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatusLabel } from './ExternalWorkOrderApprovalReview';
+import {
+  ExternalWorkOrderApprovalHistoryPanel, ExternalWorkOrderApprovalPreview, ExternalWorkOrderApprovalStatusLabel,
+} from './ExternalWorkOrderApprovalReview';
+import { matchesSentApproval, validApprovalPage, validApprovalStatus } from '../../utils/externalWorkOrderSnapshot';
 import type {
   ActResponsible,
   Client,
@@ -99,6 +106,7 @@ import type {
   ClientCaseCourtSyncSearchResult,
   ClientCaseDocument,
   ClientCaseDocumentTemplate,
+  CaseFinanceFilters,
   ClientCaseFinanceDetail,
   ClientCaseProceduralDeadline,
   ClientCaseRelatedParty,
@@ -114,6 +122,8 @@ import type {
 import { toRuDate } from '../../utils/dateUtils';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { isCaseDocumentAccessDenied } from '../../utils/caseDocumentAccess';
+import { CaseCourtEventDetails } from './CaseCourtEventDetails';
+import { hasVersionTarget } from '../../utils/caseDocumentKey';
 import { downloadBlob } from '../../utils/downloadBlob';
 import { formatCurrencySmart } from '../../utils/formatters';
 import { courtAmountToInput, hasInvalidCourtAmounts, parseCourtAmountInput } from '../../utils/courtAmounts';
@@ -122,7 +132,7 @@ import { useCaseTaskCreation } from './useCaseTaskCreation';
 import { buildCourtCaseProcessSummary, buildCourtInstanceStage, type CourtProcessSummaryTone } from '../../utils/courtCaseSummary';
 import { formatDateTimeInTimeZone, fromTimeZoneDateTimeInput, getEffectiveScheduleTime, parseInstant, toTimeZoneDateKey, toTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { normalizeUserTimeZoneId, USER_TIME_ZONE_OPTIONS, USER_TIME_ZONE_SETTING_KEY } from '../../utils/timeZoneOptions';
-import type { TaskJournalItem } from '../../utils/taskJournalStore';
+import { isTaskOverdue, type TaskJournalItem } from '../../utils/taskJournalStore';
 
 interface CaseDetailPageProps {
   caseId: number;
@@ -135,10 +145,14 @@ interface CaseDetailPageProps {
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
-  onOpenTask?: (taskId: number) => void;
+  onOpenTask?: (taskId: number, position?: CaseConversationPosition) => void;
+  onOpenTaskChat?: (taskId: number, position: CaseConversationPosition) => void;
   canEdit?: boolean;
   canDelete?: boolean;
   canViewFinance?: boolean;
+  canViewInvoices?: boolean;
+  canCreateInvoices?: boolean;
+  canExportFinance?: boolean;
   canViewTasks?: boolean;
   taskAccessKey?: string;
   caseAccessKey?: string;
@@ -158,6 +172,7 @@ type CaseDetailTab = 'overview' | 'participants' | 'tasks' | 'court' | 'events' 
 export interface CaseDetailNavigation {
   tab: CaseDetailTab;
   courtOverview?: boolean;
+  conversationPosition?: CaseConversationPosition;
 }
 type SummaryTone = 'slate' | 'emerald' | 'amber' | 'rose' | 'cyan';
 type ParticipantSourceType = 'client' | 'legalEntity' | 'externalContact';
@@ -198,6 +213,17 @@ function courtMovementStatusClasses(status?: string | null) {
       return 'border-slate-200 bg-slate-50 text-slate-700';
   }
 }
+
+const EMPTY_COURT_EVENT_DRAFT = {
+  type: 'hearing',
+  title: '',
+  scheduledAt: '',
+  status: 'scheduled',
+  courtId: '',
+  result: '',
+  documentId: '',
+};
+type CourtEventDraft = typeof EMPTY_COURT_EVENT_DRAFT;
 
 interface CourtInstanceDraft {
   courtId: string;
@@ -422,6 +448,7 @@ function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
   onSelect: (tab: CaseDetailTab) => void;
 }) {
   const { shortcuts } = caseDetailLayout(activeTab);
+  const hintId = useId();
   return (
     <nav aria-label="Быстрый доступ к разделам дела" className="rounded-xl border border-slate-200 bg-white p-3">
       <h2 className="mb-2 text-sm font-semibold text-slate-900">Быстрый доступ</h2>
@@ -433,6 +460,7 @@ function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
               key={tab.key}
               type="button"
               aria-label={`Быстрый доступ: ${tab.label}`}
+              aria-describedby={`${hintId}-${tab.key}`}
               aria-current={activeTab === tab.key ? 'page' : undefined}
               onClick={() => onSelect(tab.key)}
               className={`${CASE_QUICK_LINK_CLASS} ${activeTab === tab.key ? 'border-blue-200 bg-blue-50' : 'hover:bg-slate-50'}`}
@@ -440,7 +468,7 @@ function CaseQuickAccess({ tabs, activeTab, taskHint, onSelect }: {
               <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-blue-700" />
               <span className="min-w-0">
                 <span className="block text-sm font-semibold text-slate-900">{tab.label}</span>
-                <span className="block text-xs text-slate-500">{tab.key === 'tasks' && taskHint ? taskHint : QUICK_ACCESS_HINTS[tab.key]}</span>
+                <span id={`${hintId}-${tab.key}`} className="block text-xs text-slate-500">{tab.key === 'tasks' && taskHint ? taskHint : QUICK_ACCESS_HINTS[tab.key]}</span>
               </span>
             </button>
           );
@@ -595,10 +623,6 @@ function getCaseDetailViewStateKey(caseId: number, actor: string) {
   return `pp.case-detail.${caseId}.view.v2.${encodeURIComponent(actor)}`;
 }
 
-function needsFinanceAccess(tab: CaseDetailTab | undefined) {
-  return tab === 'finance' || tab === 'enforcement';
-}
-
 function isCaseDetailTab(value: unknown): value is CaseDetailTab {
   return typeof value === 'string' && DETAIL_TABS.some((tab) => tab.key === value);
 }
@@ -666,11 +690,13 @@ function formatRussianCount(value: number, forms: readonly [string, string, stri
   return `${value} ${form}`;
 }
 
+const COURT_CHECK_UNCONFIRMED = 'Проверка судебного источника не подтвердилась. Проверьте журнал судебных проверок и вкладку «Документы».';
+
 function buildCourtSyncOverviewMessage(result: ClientCaseCourtSyncRun) {
   if (result.status !== 'external-sync-completed') {
     return result.message;
   }
-  if ((result.conflictItems?.length ?? 0) > 0) return result.message;
+  if (result.conflictItems?.length || hasCourtConflicts(result)) return result.message || 'Нужно сверить расхождения с судом.';
 
   const parts = [
     [result.createdCourtEvents ?? 0, ['событие', 'события', 'событий'] as const],
@@ -680,6 +706,23 @@ function buildCourtSyncOverviewMessage(result: ClientCaseCourtSyncRun) {
   ]
     .filter(([count]) => Number(count) > 0)
     .map(([count, forms]) => formatRussianCount(Number(count), forms as readonly [string, string, string]));
+  // The same event may be listed both in the delta and in the counters.
+  if (!parts.length && result.newItems?.length) {
+    parts.push(formatRussianCount(result.newItems.length, ['новая запись', 'новые записи', 'новых записей']));
+  }
+  if (result.changedItems?.length) {
+    parts.push(formatRussianCount(result.changedItems.length, ['изменённая запись', 'изменённые записи', 'изменённых записей']));
+  } else {
+    if (result.updatedCourtEvents) {
+      parts.push(formatRussianCount(result.updatedCourtEvents, ['обновлённое событие', 'обновлённых события', 'обновлённых событий']));
+    }
+    if (result.updatedFields?.length) {
+      parts.push(formatRussianCount(result.updatedFields.length, ['обновлённое поле', 'обновлённых поля', 'обновлённых полей']));
+    }
+  }
+  if (result.removedItems?.length) {
+    parts.push(formatRussianCount(result.removedItems.length, ['запись исчезла из источника', 'записи исчезли из источника', 'записей исчезли из источника']));
+  }
   const checkedAt = formatRuDateTime(result.checkedAt);
   if ((result.pendingCourtActDocuments ?? 0) > 0) {
     parts.push(`сводки ожидают обязательных копий: ${result.pendingCourtActDocuments}; сроки и напоминания сохранены`);
@@ -808,13 +851,25 @@ type CaseFinanceRead =
 function isCaseFinanceDetail(detail: ClientCaseFinanceDetail, caseId: number) {
   if (detail?.caseId !== caseId || !detail.totals || !Array.isArray(detail.invoices)
     || !Array.isArray(detail.payments) || !Array.isArray(detail.contracts)) return false;
-  const { totals } = detail;
+  const { totals, filters } = detail;
+  const sections = ['payments', 'contracts', 'invoices', 'powers', 'acts', 'operations'] as const;
+  if (filters?.section && sections.some(key => key !== filters.section && detail[key]?.length)) return false;
+  if ([totals.incomePlanned, totals.incomeOverdue, totals.expensePlanned, totals.expenseOverdue]
+    .some(value => value !== undefined && !Number.isFinite(value))) return false;
   return [totals.feeAmount, totals.incomeTotal, totals.incomePaid, totals.incomeOutstanding, totals.incomeCount,
     totals.expenseTotal, totals.expensePaid, totals.expenseOutstanding, totals.expenseCount,
     totals.plannedMargin, totals.paidMargin, totals.outstandingBalance].every(Number.isFinite)
     && detail.invoices.every(invoice => Number.isSafeInteger(invoice?.id) && invoice.id > 0
       && [invoice.amount, invoice.paidAmount, invoice.outstandingAmount].every(Number.isFinite))
     && detail.contracts.every(contract => Number.isSafeInteger(contract?.id) && contract.id > 0)
+    && (detail.operations === undefined ? filters?.section !== 'operations' : Array.isArray(detail.operations)
+      && (filters?.section === 'operations' || detail.operations.length === 0)
+      && detail.operations.every(row => Number.isSafeInteger(row?.id) && row.id !== 0 && Number.isFinite(row.amount)
+        && typeof row.currency === 'string' && typeof row.direction === 'string' && typeof row.date === 'string'))
+    && (detail.acts === undefined || (Array.isArray(detail.acts)
+      && detail.acts.every(act => Number.isSafeInteger(act?.id) && act.id > 0 && Number.isFinite(act.amount))))
+    && (detail.powers === undefined || (Array.isArray(detail.powers)
+      && detail.powers.every(power => Number.isSafeInteger(power?.id) && power.id > 0 && typeof power.fileName === 'string')))
     && detail.payments.every(payment => Number.isSafeInteger(payment?.id) && payment.id > 0
       && [payment.amount, payment.paidAmount, payment.outstandingAmount].every(Number.isFinite))
     && isCurrentFinanceCalendar(detail);
@@ -875,12 +930,7 @@ function isCurrentFinanceCalendar({ payments, calendar }: ClientCaseFinanceDetai
 }
 
 function getPaymentCalendarMonthKey(payment: CaseFinancePayment) {
-  const date = new Date(getPaymentCalendarDate(payment));
-  if (Number.isNaN(date.getTime())) {
-    return 'unknown';
-  }
-
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+  return toDateInputValue(getPaymentCalendarDate(payment)).slice(0, 7) || 'unknown';
 }
 
 function getPaymentCalendarMonthLabel(key: string) {
@@ -898,7 +948,9 @@ function groupPaymentCalendar(payments: CaseFinancePayment[]) {
 
   payments.forEach((payment) => {
     const key = getPaymentCalendarMonthKey(payment);
-    groups.set(key, [...(groups.get(key) ?? []), payment]);
+    const group = groups.get(key);
+    if (group) group.push(payment);
+    else groups.set(key, [payment]);
   });
 
   return Array.from(groups.entries()).map(([key, items]) => ({
@@ -1000,7 +1052,7 @@ function buildDocumentSourceOptions(
   }
 
   if (sourceType === 'invoice') {
-    return (financeDetail?.invoices ?? []).map((invoice) => ({
+    return (financeDetail?.invoices ?? []).filter(invoice => invoice.canOpen !== false).map((invoice) => ({
       value: String(invoice.id),
       label: `Счет №${invoice.number || invoice.id}`,
     }));
@@ -1128,15 +1180,25 @@ function isActiveProceduralDeadline(deadline: ClientCaseProceduralDeadline) {
   return !INACTIVE_PROCEDURAL_DEADLINE_STATUSES.has((deadline.status || '').trim().toLowerCase());
 }
 
-function getRiskSummary(caseItem: ClientCase, deadlines: ClientCaseProceduralDeadline[]): { value: string; tone: SummaryTone } {
-  const activeDeadlines = deadlines.filter(isActiveProceduralDeadline);
-  const overdueTasks = caseItem.overdueTaskCount ?? 0;
-  const overdueDeadlines = activeDeadlines.filter((deadline) => deadline.isOverdue).length;
-  const overdueTotal = overdueTasks + overdueDeadlines;
+function getOverviewTaskCounts(caseItem: ClientCase, canViewTasks: boolean) {
+  const { taskSummaryVisibility: visibility, openTaskCount: open, overdueTaskCount: overdue } = caseItem;
+  if (!canViewTasks || (visibility !== 'full' && visibility !== 'partial')
+    || open == null || !Number.isSafeInteger(open) || open < 0
+    || overdue == null || !Number.isSafeInteger(overdue) || overdue < 0 || overdue > open) return null;
+  return { open, overdue, partial: visibility === 'partial' };
+}
 
-  if (overdueTotal > 0) {
+function getRiskSummary(
+  status: ClientCase['status'],
+  deadlines: ClientCaseProceduralDeadline[],
+  tasks: ReturnType<typeof getOverviewTaskCounts>,
+): { value: string; tone: SummaryTone } {
+  const activeDeadlines = deadlines.filter(isActiveProceduralDeadline);
+  const overdueDeadlines = activeDeadlines.filter((deadline) => deadline.isOverdue).length;
+
+  if (tasks?.overdue || overdueDeadlines > 0) {
     const parts = [
-      overdueTasks > 0 ? `задач: ${overdueTasks}` : '',
+      tasks?.overdue ? `${tasks.partial ? 'доступных задач' : 'задач'}: ${tasks.overdue}` : '',
       overdueDeadlines > 0 ? `сроков: ${overdueDeadlines}` : '',
     ].filter(Boolean);
     return { value: `Просрочено ${parts.join(', ')}`, tone: 'rose' };
@@ -1147,11 +1209,12 @@ function getRiskSummary(caseItem: ClientCase, deadlines: ClientCaseProceduralDea
     return { value: `Скоро сроков: ${warningDeadlines}`, tone: 'amber' };
   }
 
-  if (caseItem.taskSummaryVisibility === 'none' || caseItem.taskSummaryVisibility === 'partial') {
+  if (!tasks) return { value: 'Сводка задач недоступна', tone: 'slate' };
+  if (tasks.partial) {
     return { value: 'Не все задачи доступны', tone: 'slate' };
   }
 
-  if (caseItem.status === 'Closed') return { value: 'Дело закрыто', tone: 'slate' };
+  if (status === 'Closed') return { value: 'Дело закрыто', tone: 'slate' };
   return { value: 'Просрочек нет', tone: 'emerald' };
 }
 
@@ -1242,10 +1305,12 @@ function getLatestCaseActivityTime(caseItem: ClientCase) {
 
 function getInactivitySummary(
   caseItem: ClientCase,
+  canViewTasks: boolean,
   now = new Date(),
   timeZoneId?: string | null,
 ): { value: string; tone: SummaryTone; hint?: string } {
-  const latestActivityTime = getLatestCaseActivityTime(caseItem);
+  const fullTaskAccess = canViewTasks && caseItem.taskSummaryVisibility === 'full';
+  const latestActivityTime = fullTaskAccess ? getLatestCaseActivityTime(caseItem) : null;
   const latestActivity = latestActivityTime === null
     ? 'Последнее действие не определено'
     : `Последнее действие: ${formatRuDateTime(new Date(latestActivityTime).toISOString(), timeZoneId ?? undefined)}`;
@@ -1254,7 +1319,7 @@ function getInactivitySummary(
     return {
       value: 'Контроль выключен',
       tone: 'slate',
-      hint: caseItem.inactivityRemindersDisabledReason?.trim() || latestActivity,
+      hint: caseItem.inactivityRemindersDisabledReason?.trim() || (fullTaskAccess ? latestActivity : undefined),
     };
   }
 
@@ -1262,6 +1327,9 @@ function getInactivitySummary(
     return { value: 'Дело завершено', tone: 'slate', hint: 'Автоконтроль не требуется' };
   }
 
+  if (!fullTaskAccess) {
+    return { value: 'Сведения недоступны', tone: 'slate', hint: 'Для просмотра нужна полная сводка задач' };
+  }
   const exclusionReason = caseItem.inactivityControlExclusionReason?.trim();
   if (exclusionReason) {
     if (exclusionReason === 'Сведения автоконтроля недоступны из-за ограничений доступа') {
@@ -1369,6 +1437,7 @@ function getCourtSyncSummary(
   loading: boolean,
   loadError: string | null,
   lastResult: ClientCaseCourtSyncRun | null,
+  unconfirmedAfter: number | null,
 ): { value: string; tone: SummaryTone } {
   if (!hasCourtBindingDetails(caseItem)) {
     if (hasInstanceBinding) return { value: 'Реквизиты в инстанции', tone: 'cyan' };
@@ -1378,6 +1447,11 @@ function getCourtSyncSummary(
   }
 
   const latestRecord = getLatestCourtSyncSummaryRecord(caseItem, logs, lastResult);
+  // An earlier success or a manual note cannot confirm a failed request.
+  if (unconfirmedAfter !== null && (latestRecord?.status === 'manual-check-recorded'
+    || !(Date.parse(latestRecord?.occurredAt ?? '') > unconfirmedAfter))) {
+    return { value: 'Проверка не подтверждена', tone: 'amber' };
+  }
   if (latestRecord) {
     const date = toRuDate(latestRecord.occurredAt);
     switch (latestRecord.status) {
@@ -1400,11 +1474,20 @@ function getCourtSyncSummary(
   return { value: 'Нужна проверка', tone: 'amber' };
 }
 
-function splitHistory(value?: string | null) {
-  return (value ?? '')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
+type CaseTimelineRead = { status: 'ready'; entries: ClientCaseTimelineEntry[] } | { status: 'denied' | 'error' };
+
+function isCaseTimeline(value: unknown, caseId: number): value is ClientCaseTimelineEntry[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<number>();
+  for (const row of value) {
+    if (!row || row.clientCaseId !== caseId || !Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id)
+      || typeof row.text !== 'string' || !row.text.trim()
+      || (row.occurredAt != null && (typeof row.occurredAt !== 'string' || !Number.isFinite(parseInstant(row.occurredAt).getTime())))) {
+      return false;
+    }
+    ids.add(row.id);
+  }
+  return true;
 }
 
 function toDateInput(value: string | null | undefined) {
@@ -1425,6 +1508,10 @@ function getNextCourtInstance(instance: string) {
   if (instance === 'first') return 'appeal';
   if (instance === 'appeal') return 'cassation';
   return 'supreme';
+}
+
+function isCourtForInstance(court: ClientCaseCourt, instance: string) {
+  return court.instance === instance || (instance === 'supreme' && court.instance === 'supervision');
 }
 
 function caseSourceMatchesCourtInstance(caseItem: ClientCase, instance?: ClientCaseCourtInstance | null) {
@@ -1694,9 +1781,19 @@ function buildStageTransitionPrompt(previousStage: string | null | undefined, ne
   };
 }
 
+type CaseConversationSource = 'case' | 'tasks' | 'all';
+type RetainedConversation = {
+  source?: CaseConversationSource;
+  filters?: CaseConversationFilters;
+  draft?: CaseConversationSearchDraft;
+  returnPosition?: CaseConversationPosition;
+};
+
 function retainedCaseState(scope: string) {
   const postal: JournalAttempt<'postal'> = { current: null };
-  return { scope, draft: { current: null as CaseEditDraft | null }, postal };
+  const enforcement: JournalAttempt<'enforcement'> = { current: null };
+  const conversation: RetainedConversation = {};
+  return { scope, draft: { current: null as CaseEditDraft | null }, postal, enforcement, conversation };
 }
 
 export function CaseDetailPage(props: CaseDetailPageProps) {
@@ -1720,18 +1817,19 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   const markedViewedCaseIdRef = viewed.current.marker;
   const accessScope = JSON.stringify([props.caseId, props.caseAccessKey, props.taskAccessKey,
     user?.id, user?.role?.id, user?.departmentId, user?.department,
-    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canViewTasks ?? true,
+    props.canEdit ?? true, props.canDelete ?? true, props.canViewFinance ?? true, props.canExportFinance ?? false, props.canViewTasks ?? true,
+    props.canViewInvoices, props.canCreateInvoices,
     props.canCreateTasks ?? true, props.canEditTasks ?? false, props.canEditTaskBilling ?? props.canEditTasks ?? false,
     props.canExportTasks ?? false, props.canSendMessenger ?? false, props.canSendToYandexDisk ?? false,
     props.canBindYandexDiskFolder ?? false, session, explicitAccessRevision]);
-  // Keep one draft and one unconfirmed postal creation in memory. A different
-  // case, session, actor or permission scope discards it before the next render.
+  // Keep pending journal requests in memory only for the same case, login and permissions.
   const retainedEditor = useRef(retainedCaseState(accessScope));
   if (retainedEditor.current.scope !== accessScope)
     retainedEditor.current = retainedCaseState(accessScope);
   const owner = useDocumentDeliveryOwner(JSON.stringify([accessScope, props.caseRefreshKey]));
   const [deniedFinanceScope, setDeniedFinanceScope] = useState<string | null>(null);
   const onFinanceAccess = useCallback((allowed: boolean) => {
+    if (!allowed && retainedEditor.current.scope === accessScope) retainedEditor.current.enforcement.current = null;
     setDeniedFinanceScope(allowed ? null : accessScope);
   }, [accessScope]);
   const guard = <Args extends unknown[],>(callback: ((...args: Args) => void) | undefined) => callback
@@ -1740,11 +1838,13 @@ export function CaseDetailPage(props: CaseDetailPageProps) {
   return <CaseDetailScreen key={owner.scope} {...props} screenOwner={owner} retainedEditorDraft={retainedEditor.current.draft}
     financeDenied={deniedFinanceScope === accessScope} onFinanceAccess={onFinanceAccess}
     retainedPostalAttempt={retainedEditor.current.postal} markedViewedCaseIdRef={markedViewedCaseIdRef}
+    retainedEnforcementAttempt={retainedEditor.current.enforcement}
+    retainedConversation={retainedEditor.current.conversation}
     canPreviewClientPortal={user?.role?.name?.toLowerCase() === 'admin'}
     onBack={() => { if (owner.capture()) props.onBack(); }}
     onOpenClient={guard(props.onOpenClient)} onOpenLegalEntity={guard(props.onOpenLegalEntity)}
     onOpenFinance={guard(props.onOpenFinance)} onCreateInvoice={guard(props.onCreateInvoice)}
-    onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} />;
+    onCreatePayment={guard(props.onCreatePayment)} onOpenTask={guard(props.onOpenTask)} onOpenTaskChat={guard(props.onOpenTaskChat)} />;
 }
 
 function CaseDetailScreen({
@@ -1754,6 +1854,8 @@ function CaseDetailScreen({
   canPreviewClientPortal,
   retainedEditorDraft,
   retainedPostalAttempt,
+  retainedEnforcementAttempt,
+  retainedConversation,
   markedViewedCaseIdRef,
   caseId,
   navigation,
@@ -1766,9 +1868,13 @@ function CaseDetailScreen({
   onCreateInvoice,
   onCreatePayment,
   onOpenTask,
+  onOpenTaskChat,
   canEdit = true,
   canDelete = true,
   canViewFinance = true,
+  canViewInvoices = canViewFinance,
+  canCreateInvoices = canViewFinance,
+  canExportFinance = false,
   canViewTasks = true,
   taskAccessKey = 'default',
   canCreateTasks = true,
@@ -1780,7 +1886,9 @@ function CaseDetailScreen({
   canSendToYandexDisk = false,
   canBindYandexDiskFolder = false,
 }: CaseDetailPageProps & { screenOwner: CaseOperationParent; financeDenied: boolean; onFinanceAccess: (allowed: boolean) => void;
-  canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>; markedViewedCaseIdRef: { current: number | null } }) {
+  canPreviewClientPortal: boolean; retainedEditorDraft: { current: CaseEditDraft | null }; retainedPostalAttempt: JournalAttempt<'postal'>;
+  retainedEnforcementAttempt: JournalAttempt<'enforcement'>; retainedConversation: RetainedConversation;
+  markedViewedCaseIdRef: { current: number | null } }) {
   const { confirm, prompt } = useDialog();
   const { capture: captureScreen, begin: beginScreenOperation, busy: pageBusy } = screenOwner;
   const viewStateActor = useMemo(() => captureAuthSessionIdentity().actor, []);
@@ -1840,8 +1948,9 @@ function CaseDetailScreen({
     const query = eventSearch.trim().toLocaleLowerCase('ru');
     return sortedCourtEvents.filter(event => {
       if (eventPeriodInvalid || (eventTypeFilter && event.eventType !== eventTypeFilter)) return false;
-      if (query && ![event.title, event.description, event.courtName, event.resultSummary]
-        .some(value => value?.toLocaleLowerCase('ru').includes(query))) return false;
+      if (query && ![event.title, event.description, event.courtName, event.resultSummary,
+        event.courtCaseNumber, event.judgeName, event.courtroom]
+        .some(value => typeof value === 'string' && value.toLocaleLowerCase('ru').includes(query))) return false;
       if (!eventDateFrom && !eventDateTo) return true;
       if (!Number.isFinite(parseInstant(event.scheduledAt).getTime())) return false;
       const dateKey = event.allDay ? event.scheduledAt.slice(0, 10) : toTimeZoneDateKey(event.scheduledAt, caseTimeZoneId);
@@ -1855,7 +1964,7 @@ function CaseDetailScreen({
   const [courtSyncLogs, setCourtSyncLogs] = useState<ClientCaseCourtSyncLog[]>([]);
   const [courtSyncSearchResults, setCourtSyncSearchResults] = useState<ClientCaseCourtSyncSearchResult[]>([]);
   const [lastCourtSyncResult, setLastCourtSyncResult] = useState<ClientCaseCourtSyncRun | null>(null);
-  const [timeline, setTimeline] = useState<ClientCaseTimelineEntry[]>([]);
+  const [courtSyncUnconfirmedAfter, setCourtSyncUnconfirmedAfter] = useState<number | null>(null);
   const [conversation, setConversation] = useState<ClientCaseConversationEntry[]>([]);
   const [workOrder, setWorkOrder] = useState<ClientCaseWorkOrder | null>(null);
   const workOrderReadSequence = useRef(0);
@@ -1864,9 +1973,15 @@ function CaseDetailScreen({
   const caseTabContentRef = useRef<HTMLDivElement>(null);
   const caseManagementRef = useRef<HTMLDetailsElement>(null);
   const caseShortcutsRef = useRef<HTMLElement>(null);
+  const invoicesOnly = !canViewFinance && canViewInvoices;
+  const canOpenTab = useCallback((tab: CaseDetailTab | undefined) => {
+    if (tab === 'finance') return canViewFinance || canViewInvoices;
+    if (tab === 'enforcement') return canViewFinance;
+    if (tab === 'tasks') return canViewTasks;
+    return true;
+  }, [canViewFinance, canViewInvoices, canViewTasks]);
   const [activeTab, setActiveTab] = useState<CaseDetailTab>(
-    (canViewFinance || !needsFinanceAccess(initialViewState.activeTab))
-      && (canViewTasks || initialViewState.activeTab !== 'tasks')
+    canOpenTab(initialViewState.activeTab)
       ? initialViewState.activeTab ?? 'overview'
       : 'overview',
   );
@@ -1891,18 +2006,31 @@ function CaseDetailScreen({
   const [proceduralDeadlinesReadAttempt, setProceduralDeadlinesReadAttempt] = useState(0);
   const [courtSyncLogsLoading, setCourtSyncLogsLoading] = useState(true);
   const [courtSyncLogsError, setCourtSyncLogsError] = useState<string | null>(null);
-  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineReadAttempt, setTimelineReadAttempt] = useState(0);
   const [conversationLoading, setConversationLoading] = useState(false);
-  const [conversationView, setConversationView] = useState<{ caseId: number; source: 'case' | 'tasks' | 'all' }>();
-  const conversationSource = canViewTasks && conversationView?.caseId === caseId ? conversationView.source : 'case';
-  const conversationFilters = useMemo<{ scope: string; filters?: CaseConversationFilters; draft?: CaseConversationSearchDraft }>(
-    () => ({ scope: JSON.stringify([caseId, taskAccessKey, canViewTasks]) }), [caseId, taskAccessKey, canViewTasks],
+  const conversationPosition = useRef(canViewTasks && navigation?.tab === 'conversation'
+    ? navigation.conversationPosition ?? retainedConversation.returnPosition : retainedConversation.returnPosition);
+  const [conversationSource, setConversationSource] = useState<CaseConversationSource>(
+    canViewTasks ? conversationPosition.current?.source ?? retainedConversation.source ?? 'case' : 'case',
   );
+  const saveConversationReturnPosition = useCallback((position: CaseConversationPosition | undefined) => {
+    if (!captureScreen()) return;
+    retainedConversation.returnPosition = position
+      ? { ...position, searchDraft: retainedConversation.draft ?? position.searchDraft } : undefined;
+  }, [captureScreen, retainedConversation]);
+  const changeConversationSource = (source: CaseConversationSource) => {
+    if (source === conversationSource || !captureScreen()) return;
+    conversationPosition.current = undefined;
+    retainedConversation.returnPosition = undefined;
+    retainedConversation.source = source;
+    setConversationSource(source);
+  };
   const [conversationAttempt, setConversationAttempt] = useState(0);
   const [conversationPublication, setConversationPublication] = useState(0);
   const conversationReadVersion = useRef(0);
   const sendingConversation = useRef(false);
   const [conversationError, setConversationError] = useState(false);
+  const [financeFilters, setFinanceFilters] = useState<CaseFinanceFilters>();
   const [financeReadAttempt, setFinanceReadAttempt] = useState(0);
   const [workOrderLoading, setWorkOrderLoading] = useState(true);
   const [workOrderReadError, setWorkOrderReadError] = useState<string | null>(null);
@@ -1911,6 +2039,11 @@ function CaseDetailScreen({
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
+  const timelineRequest = useMemo(() => activeTab === 'history' && caseItem?.id === caseId
+    ? { caseId, reloadToken, headerReloadToken, timelineReadAttempt } : null,
+  [activeTab, caseItem?.id, caseId, reloadToken, headerReloadToken, timelineReadAttempt]);
+  const [timelineResult, setTimelineResult] = useState<{ request: NonNullable<typeof timelineRequest>; value: CaseTimelineRead } | null>(null);
+  const timeline = timelineResult && timelineResult.request === timelineRequest ? timelineResult.value : null;
   const workOrderSourceRequest = useMemo(() => activeTab === 'documents'
     ? { caseId, reloadToken, headerReloadToken, workOrderReadAttempt } : null,
   [activeTab, caseId, reloadToken, headerReloadToken, workOrderReadAttempt]);
@@ -1920,10 +2053,13 @@ function CaseDetailScreen({
     && Number.isSafeInteger(workOrder.id) && (workOrder.id ?? 0) > 0;
   // Keep the finance tab reachable so a fresh successful read can restore access.
   const canUseFinance = canViewFinance && !financeDenied;
+  const createCaseInvoice = canViewInvoices && canCreateInvoices && !financeDenied
+    ? onCreateInvoice : undefined;
   const financeRequest = useMemo(() => canViewFinance && caseItem?.id === caseId
     && (activeTab === 'finance' || activeTab === 'documents')
-    ? { caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt } : null,
-  [canViewFinance, caseItem?.id, caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt]);
+    ? { caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt,
+      filters: activeTab === 'finance' ? financeFilters : undefined } : null,
+  [canViewFinance, caseItem?.id, caseId, activeTab, reloadToken, headerReloadToken, financeReadAttempt, financeFilters]);
   const [financeResult, setFinanceResult] = useState<{ request: NonNullable<typeof financeRequest>; value: CaseFinanceRead } | null>(null);
   // A previous tab's response must disappear before the next read effect runs.
   const financeRead = financeResult && financeResult.request === financeRequest ? financeResult.value : null;
@@ -1957,7 +2093,6 @@ function CaseDetailScreen({
   const [savingCourtComplaint, setSavingCourtComplaint] = useState(false);
   const [editingCourtComplaint, setEditingCourtComplaint] = useState<ClientCaseCourtComplaint | null>(null);
   const [archivingCourtComplaintId, setArchivingCourtComplaintId] = useState<number | null>(null);
-  const [savingCourtEvent, setSavingCourtEvent] = useState(false);
   const [savingCourtParty, setSavingCourtParty] = useState(false);
   const [archivingCourtPartyId, setArchivingCourtPartyId] = useState<number | null>(null);
   const [savingProceduralDeadline, setSavingProceduralDeadline] = useState(false);
@@ -1980,8 +2115,9 @@ function CaseDetailScreen({
   const [externalApprovalReady, setExternalApprovalReady] = useState(false);
   const [externalApprovalReadError, setExternalApprovalReadError] = useState<string | null>(null);
   const [externalApprovalReadAttempt, setExternalApprovalReadAttempt] = useState(0);
-  const [externalApprovalRecipientName, setExternalApprovalRecipientName] = useState('');
-  const [externalApprovalRecipientEmail, setExternalApprovalRecipientEmail] = useState('');
+  const externalApprovalReadSequence = useRef(0);
+  const [externalApprovalRecipientName, setExternalApprovalRecipientName] = useState<string>();
+  const [externalApprovalRecipientEmail, setExternalApprovalRecipientEmail] = useState<string>();
   const [externalApprovalRecipientType, setExternalApprovalRecipientType] = useState<'client' | 'representative'>('client');
   const [externalApprovalDeliveryChannel, setExternalApprovalDeliveryChannel] = useState<'email' | 'email_and_max'>('email');
   const [externalApprovalSaving, setExternalApprovalSaving] = useState(false);
@@ -2090,14 +2226,9 @@ function CaseDetailScreen({
   const [deadlineCourtEventIdDraft, setDeadlineCourtEventIdDraft] = useState('');
   const [deadlineNotesDraft, setDeadlineNotesDraft] = useState('');
   const [deadlineCalculationPreview, setDeadlineCalculationPreview] = useState<ProceduralDeadlineCalculationResult | null>(null);
-  const [courtEventTypeDraft, setCourtEventTypeDraft] = useState('hearing');
-  const [courtEventTitleDraft, setCourtEventTitleDraft] = useState('');
-  const [courtEventScheduledAtDraft, setCourtEventScheduledAtDraft] = useState('');
-  const [courtEventStatusDraft, setCourtEventStatusDraft] = useState('scheduled');
-  const [courtEventCourtIdDraft, setCourtEventCourtIdDraft] = useState('');
-  const [courtEventResultDraft, setCourtEventResultDraft] = useState('');
-  const [courtEventDocumentIdDraft, setCourtEventDocumentIdDraft] = useState('');
   const [activeCourtInstance, setActiveCourtInstance] = useState('first');
+  const [courtEventDrafts, setCourtEventDrafts] = useState<Partial<Record<string, CourtEventDraft>>>({});
+  const courtEventDraft = courtEventDrafts[activeCourtInstance] ?? EMPTY_COURT_EVENT_DRAFT;
   const [courtInstanceDraft, setCourtInstanceDraft] = useState<CourtInstanceDraft>(() => buildCourtInstanceDraft(null));
   const [courtComplaintDraft, setCourtComplaintDraft] = useState<CourtComplaintDraft>(() => buildCourtComplaintDraft('first'));
   const [courtPartyNameDraft, setCourtPartyNameDraft] = useState('');
@@ -2195,8 +2326,7 @@ function CaseDetailScreen({
   useEffect(() => {
     const savedState = readCaseDetailViewState(caseId, viewStateActor);
     setActiveTab(
-      (canViewFinance || !needsFinanceAccess(savedState.activeTab))
-        && (canViewTasks || savedState.activeTab !== 'tasks')
+      canOpenTab(savedState.activeTab)
         ? savedState.activeTab ?? 'overview'
         : 'overview',
     );
@@ -2248,43 +2378,36 @@ function CaseDetailScreen({
     setDeadlineDocumentIdDraft('');
     setDeadlineCourtEventIdDraft('');
     setDeadlineNotesDraft('');
-    setCourtEventTypeDraft('hearing');
-    setCourtEventTitleDraft('');
-    setCourtEventScheduledAtDraft('');
-    setCourtEventStatusDraft('scheduled');
-    setCourtEventCourtIdDraft('');
-    setCourtEventResultDraft('');
-    setCourtEventDocumentIdDraft('');
+    setCourtEventDrafts({});
     setCourtPartyNameDraft('');
     setCourtPartySideDraft('claimant');
     setCourtPartyRoleDraft('');
     setCourtPartyRepresentativeDraft('');
     setCourtPartyNotesDraft('');
-  }, [canViewFinance, canViewTasks, caseId, viewStateActor, retainedEditorDraft]);
+  }, [canOpenTab, caseId, viewStateActor, retainedEditorDraft]);
 
   useEffect(() => {
     if (!navigation || !captureScreen()) return;
-    setActiveTab(
-      (!canViewFinance && needsFinanceAccess(navigation.tab)) || (!canViewTasks && navigation.tab === 'tasks')
-        ? 'overview' : navigation.tab,
-    );
+    setActiveTab(canOpenTab(navigation.tab) ? navigation.tab : 'overview');
     if (navigation.courtOverview !== undefined) setCourtOverview(navigation.courtOverview);
+    if (canViewTasks && navigation.tab === 'conversation' && navigation.conversationPosition) {
+      retainedConversation.returnPosition = navigation.conversationPosition;
+      retainedConversation.source = navigation.conversationPosition.source;
+    }
     onNavigationApplied?.(navigation);
-  }, [canViewFinance, canViewTasks, captureScreen, navigation, onNavigationApplied]);
+  }, [canOpenTab, canViewTasks, captureScreen, navigation, onNavigationApplied, retainedConversation]);
 
   const visibleDetailTabs = useMemo(
-    () => DETAIL_TABS.filter((tab) =>
-      (canViewFinance || !needsFinanceAccess(tab.key))
-      && (canViewTasks || tab.key !== 'tasks'),
-    ),
-    [canViewFinance, canViewTasks],
+    () => DETAIL_TABS.filter(tab => canOpenTab(tab.key))
+      .map(tab => invoicesOnly && tab.key === 'finance' ? { ...tab, label: 'Счета' } : tab),
+    [canOpenTab, invoicesOnly],
   );
 
   useEffect(() => {
-    if ((!canViewFinance && needsFinanceAccess(activeTab)) || (!canViewTasks && activeTab === 'tasks')) {
+    if (!canOpenTab(activeTab)) {
       setActiveTab('overview');
     }
-  }, [activeTab, canViewFinance, canViewTasks]);
+  }, [activeTab, canOpenTab]);
 
   useEffect(() => {
     if (!canViewTasks && documentSourceType === 'task') {
@@ -2376,6 +2499,8 @@ function CaseDetailScreen({
         if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403) || isHttpErrorStatus(err, 404)) {
           retainedEditorDraft.current = null;
           retainedPostalAttempt.current = null;
+          retainedEnforcementAttempt.current = null;
+          setCourtEventDrafts({});
           setCaseEditDraftState(null);
           setEditPageOpen(false);
         }
@@ -2390,7 +2515,7 @@ function CaseDetailScreen({
       readController.abort();
       if (caseMainRead.current === readController) caseMainRead.current = null;
     };
-  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft, retainedPostalAttempt]);
+  }, [captureScreen, caseId, reloadToken, taskAccessKey, retainedEditorDraft, retainedPostalAttempt, retainedEnforcementAttempt]);
 
   useEffect(() => {
     if (caseItem?.id !== caseId) return;
@@ -2790,6 +2915,7 @@ function CaseDetailScreen({
 
   useEffect(() => {
     setLastCourtSyncResult(null);
+    setCourtSyncUnconfirmedAfter(null);
   }, [screenOwner.scope]);
 
   useEffect(() => {
@@ -2798,14 +2924,27 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
+    let reading = true;
+    const isReadCurrent = () => reading && owner.isCurrent();
     setCourtEventsLoading(true);
     setCourtEventsError(null);
-    apiService.getCaseCourtEvents(caseId, { signal: readController.signal })
+    void awaitAbortableRequest(readController, signal => apiService.getCaseCourtEvents(caseId, { signal }),
+      10_000, 'Не удалось дождаться судебных событий. Повторите загрузку.')
       .then((items) => {
         if (isReadCurrent()) {
-          const current = (items ?? []).filter(item => item.clientCaseId === caseId);
-          setCourtEvents([...new Map(current.map(item => [item.id, item])).values()]);
+          if (!Array.isArray(items)) throw new Error('Не удалось проверить список судебных событий.');
+          const current = new Map<number, ClientCaseCourtEvent>();
+          for (const event of items) {
+            if (!event || event.clientCaseId !== caseId) continue;
+            if (!Number.isSafeInteger(event.id) || event.id <= 0
+              || typeof event.title !== 'string' || typeof event.scheduledAt !== 'string'
+              || (current.has(event.id) && (current.get(event.id)?.clientCaseDocumentId ?? null) !== (event.clientCaseDocumentId ?? null))) {
+              throw new Error('Не удалось подтвердить события текущего дела.');
+            }
+            current.set(event.id, event);
+          }
+          if (items.length && !current.size) throw new Error('Не удалось подтвердить события текущего дела.');
+          setCourtEvents([...current.values()]);
         }
       })
       .catch((err) => {
@@ -2819,6 +2958,7 @@ function CaseDetailScreen({
       });
 
     return () => {
+      reading = false;
       readController.abort();
     };
   }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, courtEventsReadAttempt]);
@@ -2876,12 +3016,17 @@ function CaseDetailScreen({
     setCourtSyncLogsError(null);
     apiService.getCaseCourtSyncLogs(caseId, { signal: readController.signal })
       .then((items) => {
-        if (isReadCurrent()) setCourtSyncLogs(items ?? []);
+        if (!isReadCurrent()) return;
+        if (!Array.isArray(items) || items.some(row => row?.clientCaseId !== caseId)) {
+          throw new Error('Не удалось подтвердить журнал текущего дела.');
+        }
+        setCourtSyncLogs(items);
       })
       .catch((err) => {
         if (isReadCurrent()) {
           setCourtSyncLogs([]);
-          setCourtSyncLogsError(extractDisplayErrorMessage(err, 'Не удалось получить состояние судебной проверки.'));
+          if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403)) setLastCourtSyncResult(null);
+          setCourtSyncLogsError('Не удалось получить состояние судебной проверки.');
         }
       })
       .finally(() => {
@@ -2899,10 +3044,11 @@ function CaseDetailScreen({
     if (!owner) return;
     const readController = new AbortController();
     const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    apiService.getCaseFinance(financeRequest.caseId, { signal: readController.signal })
+    apiService.getCaseFinance(financeRequest.caseId, { signal: readController.signal, filters: financeRequest.filters })
       .then((detail) => {
         if (!isReadCurrent()) return;
-        const valid = isCaseFinanceDetail(detail, financeRequest.caseId);
+        const valid = isCaseFinanceDetail(detail, financeRequest.caseId)
+          && sameFinanceFilters(detail.filters, financeRequest.filters);
         if (valid) onFinanceAccess(true);
         setFinanceResult({ request: financeRequest, value: valid ? { status: 'ready', detail } : { status: 'error' } });
       })
@@ -2968,8 +3114,9 @@ function CaseDetailScreen({
     const owner = captureScreen();
     if (!owner) return;
     const controller = new AbortController();
+    const sequence = ++externalApprovalReadSequence.current;
     let active = true;
-    const current = () => active && owner.isCurrent();
+    const current = () => active && owner.isCurrent() && sequence === externalApprovalReadSequence.current;
     setExternalApprovalReady(false);
     setExternalApprovalReadError(null);
 
@@ -2983,6 +3130,7 @@ function CaseDetailScreen({
     }, 10_000, 'Сведения о внешнем согласовании не успели загрузиться.')
       .then(status => {
         if (!current()) return;
+        if (status !== null && !validApprovalStatus(status)) throw new Error('Не удалось подтвердить сведения о внешнем согласовании.');
         setExternalApprovalStatus(status);
         setExternalApprovalReady(true);
       })
@@ -2997,50 +3145,37 @@ function CaseDetailScreen({
   }, [captureScreen, activeTab, caseId, reloadToken, headerReloadToken, externalApprovalReadAttempt]);
 
   useEffect(() => {
-    if (!caseItem) return;
-    if (!externalApprovalRecipientName) {
-      setExternalApprovalRecipientName(caseItem.client?.name || caseItem.legalEntity?.shortName || '');
-    }
-    if (!externalApprovalRecipientEmail) {
-      setExternalApprovalRecipientEmail(caseItem.client?.email || caseItem.legalEntity?.email || '');
-    }
-  }, [caseItem, externalApprovalRecipientEmail, externalApprovalRecipientName]);
-
-  useEffect(() => {
     const availableIds = new Set(documents.map((document) => document.id));
     setExternalApprovalDocumentIds((current) => current.filter((id) => availableIds.has(id)).slice(0, 10));
   }, [documents]);
 
   useEffect(() => {
-    if (activeTab !== 'history') return;
-
+    if (!timelineRequest) return;
     const owner = captureScreen();
     if (!owner) return;
     const readController = new AbortController();
-    const isReadCurrent = () => !readController.signal.aborted && owner.isCurrent();
-    setTimelineLoading(true);
-    apiService.getCaseTimeline(caseId, { signal: readController.signal })
-      .then((items) => {
-        if (isReadCurrent()) setTimeline(items ?? []);
+    let active = true;
+    const current = () => active && owner.isCurrent();
+    void awaitAbortableRequest(readController,
+      signal => apiService.getCaseTimeline(timelineRequest.caseId, { signal }),
+      10_000, 'История дела долго не отвечает.')
+      .then(items => {
+        if (!current()) return;
+        const value: CaseTimelineRead = isCaseTimeline(items, timelineRequest.caseId)
+          ? { status: 'ready', entries: items } : { status: 'error' };
+        setTimelineResult({ request: timelineRequest, value });
       })
-      .catch(() => {
-        if (isReadCurrent()) {
-          setTimeline(splitHistory(caseItem?.eventHistory).map((line, index) => ({
-            id: index + 1,
-            clientCaseId: caseId,
-            occurredAt: null,
-            text: line,
-          })));
-        }
-      })
-      .finally(() => {
-        if (isReadCurrent()) setTimelineLoading(false);
+      .catch(error => {
+        if (!current()) return;
+        const denied = [401, 403, 404].some(status => error instanceof ApiHttpFailure ? error.status === status : isHttpErrorStatus(error, status));
+        setTimelineResult({ request: timelineRequest, value: { status: denied ? 'denied' : 'error' } });
       });
 
     return () => {
+      active = false;
       readController.abort();
     };
-  }, [captureScreen, activeTab, caseId, caseItem?.eventHistory, reloadToken, headerReloadToken]);
+  }, [captureScreen, timelineRequest]);
 
   useEffect(() => {
     if (activeTab !== 'conversation' || conversationSource !== 'case') return;
@@ -3128,6 +3263,8 @@ function CaseDetailScreen({
     if (isHttpErrorStatus(error, 401) || isHttpErrorStatus(error, 403)) {
       retainedEditorDraft.current = null;
       retainedPostalAttempt.current = null;
+      retainedEnforcementAttempt.current = null;
+      setCourtEventDrafts({});
       setCaseEditDraftState(null);
       setEditPageOpen(false);
       caseReadConfirmed.current = false; currentCase.current = null; setCaseItem(null);
@@ -3411,7 +3548,7 @@ function CaseDetailScreen({
     }
   };
 
-  const downloadDocument = async (caseDocument: ClientCaseDocument) => {
+  const downloadDocument = async (caseDocument: Pick<ClientCaseDocument, 'id' | 'originalFileName'>) => {
     if (!caseItem || !captureScreen() || !caseReadConfirmed.current) return;
 
     const operation = documentReadOwner.begin('document:downloadDocument');
@@ -3545,7 +3682,9 @@ function CaseDetailScreen({
 
   const uploadDocumentVersion = async (caseDocument: ClientCaseDocument, file: File | null | undefined) => {
     if (!caseItem || !file || !captureScreen()) return;
-    if (!canManageDocuments) return;
+    if (!canManageDocuments || !hasVersionTarget(caseDocument) || documentsLoading || documentsLoadError
+      || !documents.some(row => row.id === caseDocument.id && row.clientCaseId === caseItem.id
+        && row.documentKey === caseDocument.documentKey && row.version === caseDocument.version)) return;
 
     const operation = childCaseOwner.begin('document:uploadDocumentVersion');
     if (!operation) return;
@@ -3692,6 +3831,7 @@ function CaseDetailScreen({
     const result = await awaitOwnedUiResult(request, operation.isCurrent);
     if (!result || result.clientCaseId !== caseId) throw new Error('Не удалось подтвердить проверку текущего дела.');
     if (result.status === 'external-sync-completed') setReviewAfterSync(true);
+    if (result.status !== 'manual-check-recorded') setCourtSyncUnconfirmedAfter(null);
     setLastCourtSyncResult(result);
     setNotice(result.status === 'external-sync-completed' ? null : result.message);
     setActiveTab(result.status === 'external-sync-completed' ? 'court' : 'history');
@@ -3699,25 +3839,35 @@ function CaseDetailScreen({
   };
 
   const runCourtSync = async () => {
+    if (!caseItem) return;
     const operation = beginCourtCommand('court:sync');
     if (!operation) return;
     const controller = new AbortController();
     courtSyncRequest.current = controller;
+    const previous = getLatestCourtSyncSummaryRecord(caseItem, courtSyncLogs, lastCourtSyncResult);
+    const previousTime = Date.parse(previous?.occurredAt ?? '');
+    const checkpoint = Number.isFinite(previousTime) ? previousTime : Date.now();
+    setLastCourtSyncResult(null);
     setError(null);
     setNotice(null);
     try {
       const linked = activeTab === 'court' && (activeCourtInstance === 'appeal' || activeCourtInstance === 'cassation')
         && savedCourtInstance?.id && savedCourtInstance.courtUrl?.trim() && savedCourtInstance.courtCaseNumber?.trim()
-        && parseJudicialUid(savedCourtInstance.judicialUid ?? '') && caseItem && !caseSourceMatchesCourtInstance(caseItem, savedCourtInstance);
+        && parseJudicialUid(savedCourtInstance.judicialUid ?? '') && !caseSourceMatchesCourtInstance(caseItem, savedCourtInstance);
       await performCourtSync(operation, () => awaitAbortableRequest(controller,
         (signal) => apiService.runCaseCourtSync(caseId, linked ? { instance: activeCourtInstance } : undefined, signal), 120_000,
-        'Проверка судебного источника не подтвердилась. Проверьте журнал судебных проверок и вкладку «Документы».',
+        COURT_CHECK_UNCONFIRMED,
       ));
     } catch (err) {
       if (operation.isCurrent() && !(err instanceof StaleUiOperationError)) {
-        reportCaseError(err, 'Не удалось запустить проверку судебного источника.');
+        if (isHttpErrorStatus(err, 401) || isHttpErrorStatus(err, 403)) {
+          reportCaseError(new Error(isHttpErrorStatus(err, 401) ? 'HTTP 401' : 'HTTP 403'), 'Нет доступа к проверке суда.');
+          return;
+        }
+        setError(COURT_CHECK_UNCONFIRMED);
+        setCourtSyncUnconfirmedAfter(checkpoint);
+        setCourtSyncLogRevision((value) => value + 1);
         if (controller.signal.aborted) {
-          setCourtSyncLogRevision((value) => value + 1);
           setDocumentReloadToken((value) => value + 1);
           setUploadRevision((value) => value + 1);
         }
@@ -3905,6 +4055,8 @@ function CaseDetailScreen({
         }
         : current);
       updateCourtSearchResults([]);
+      setLastCourtSyncResult(null);
+      setCourtSyncUnconfirmedAfter(null);
       if (binding.syncedFromExternalSource) setReviewAfterSync(true);
       setNotice(binding.message || 'Судебная карточка привязана к делу.');
       setReloadToken((value) => value + 1);
@@ -3977,6 +4129,7 @@ function CaseDetailScreen({
       currentCase.current = nextCase;
       setCaseItem(nextCase);
       setLastCourtSyncResult(null);
+      setCourtSyncUnconfirmedAfter(null);
       setCourtSyncLogRevision(value => value + 1);
       setNotice(result.caseDetached ? 'Ссылка откреплена. Мониторинг дела отключён.' : 'Ссылка инстанции откреплена.');
     } catch (err) {
@@ -4126,42 +4279,61 @@ function CaseDetailScreen({
     }
   };
 
+  const changeCourtEventDraft = (change: Partial<CourtEventDraft>) => {
+    if (!canEdit || !courtContextIsCurrent() || childCaseOwner.busy || !caseReadConfirmed.current) return;
+    setCourtEventDrafts(current => ({
+      ...current,
+      [activeCourtInstance]: { ...(current[activeCourtInstance] ?? EMPTY_COURT_EVENT_DRAFT), ...change },
+    }));
+  };
+
   const addCourtEvent = async () => {
     if (!caseItem || !canEdit || !courtContextIsCurrent()) return;
-    if (!courtEventScheduledAtDraft) {
+    if (!courtSelectionReady || courtInstances.filter(row => row.instance === activeCourtInstance).length > 1) {
+      setError('Не удалось подтвердить судебную инстанцию. Обновите карточку дела.');
+      return;
+    }
+    const scheduledAt = fromDateTimeInput(courtEventDraft.scheduledAt);
+    if (!scheduledAt) {
       setError('Укажите дату судебного события.');
+      return;
+    }
+    const selectedCourt = courtDirectory.find(court => String(court.id) === courtEventDraft.courtId
+      && isCourtForInstance(court, activeCourtInstance));
+    if (courtEventDraft.courtId && (courtDirectoryLoading || !selectedCourt)) {
+      setError('Выберите суд текущей инстанции заново или укажите «Из карточки».');
       return;
     }
 
     const operation = beginCourtCommand('court:event'); if (!operation) return;
-    setSavingCourtEvent(true);
     setError(null);
     setNotice(null);
     try {
-      const selectedCourtInstance = courtInstances.find((item) => item.instance === activeCourtInstance);
-      const caseSourceIsSelected = caseSourceMatchesCourtInstance(caseItem, selectedCourtInstance);
+      const sameCourt = !selectedCourt || selectedCourt.id === savedCourtInstance?.courtId;
+      const instance = sameCourt ? savedCourtInstance : undefined;
+      const caseSource = caseSourceMatchesCourtInstance(caseItem, instance)
+        && !courtInstances.some(row => row.instance !== activeCourtInstance && caseSourceMatchesCourtInstance(caseItem, row))
+        ? caseItem : undefined;
       const item = await awaitOwnedUiResult(() => apiService.createCaseCourtEvent(caseItem.id, {
-        eventType: courtEventTypeDraft,
-        title: courtEventTitleDraft.trim() || undefined,
-        scheduledAt: fromDateTimeInput(courtEventScheduledAtDraft) ?? undefined,
-        allDay: courtEventTypeDraft !== 'hearing',
-        courtId: courtEventCourtIdDraft ? Number(courtEventCourtIdDraft) : undefined,
+        eventType: courtEventDraft.type,
+        title: courtEventDraft.title.trim() || undefined,
+        scheduledAt,
+        allDay: courtEventDraft.type !== 'hearing',
+        courtId: selectedCourt?.id,
         courtInstance: activeCourtInstance,
-        courtName: selectedCourtInstance?.courtName || (caseSourceIsSelected ? caseItem.courtName : undefined) || undefined,
-        courtCaseNumber: selectedCourtInstance?.courtCaseNumber || (caseSourceIsSelected ? caseItem.courtCaseNumber : undefined) || undefined,
-        courtroom: selectedCourtInstance?.courtroom || (caseSourceIsSelected ? caseItem.courtroom : undefined) || undefined,
-        movementStatus: courtEventStatusDraft,
-        resultSummary: courtEventResultDraft.trim() || undefined,
-        clientCaseDocumentId: courtEventDocumentIdDraft ? Number(courtEventDocumentIdDraft) : undefined,
+        courtName: selectedCourt?.name || instance?.courtName || caseSource?.courtName || undefined,
+        courtCaseNumber: instance?.courtCaseNumber || caseSource?.courtCaseNumber || undefined,
+        courtroom: instance?.courtroom || caseSource?.courtroom || undefined,
+        movementStatus: courtEventDraft.status,
+        resultSummary: courtEventDraft.result.trim() || undefined,
+        clientCaseDocumentId: courtEventDraft.documentId ? Number(courtEventDraft.documentId) : undefined,
       }), operation.isCurrent);
       if (!item || !Number.isSafeInteger(item.id) || item.id <= 0 || item.clientCaseId !== caseId)
         throw new Error('Не удалось подтвердить данные текущего дела.');
+      if (item.courtInstance !== activeCourtInstance || (selectedCourt && item.courtId !== selectedCourt.id))
+        throw new Error('Не удалось подтвердить событие текущей инстанции. Проверьте список событий перед повтором.');
       setCourtEvents((current) => [...current, item].sort((left, right) => Date.parse(left.scheduledAt) - Date.parse(right.scheduledAt)));
-      setCourtEventTitleDraft('');
-      setCourtEventScheduledAtDraft('');
-      setCourtEventCourtIdDraft('');
-      setCourtEventResultDraft('');
-      setCourtEventDocumentIdDraft('');
+      setCourtEventDrafts(current => ({ ...current, [activeCourtInstance]: EMPTY_COURT_EVENT_DRAFT }));
       setNotice('Судебное событие добавлено.');
       setReloadToken((value) => value + 1);
     } catch (err) {
@@ -4169,7 +4341,6 @@ function CaseDetailScreen({
         reportCaseError(err, 'Не удалось добавить судебное событие.');
       }
     } finally {
-      if (captureScreen()) setSavingCourtEvent(false);
       operation.finish();
     }
   };
@@ -4769,7 +4940,11 @@ function CaseDetailScreen({
   const sendExternalWorkOrderApproval = async (request: ExternalWorkOrderApprovalInput,
     preview: WorkOrderApprovalPreview, signal: AbortSignal) => {
     const owner = captureScreen();
-    if (!caseItem || !canEdit || !owner || signal.aborted || !externalApprovalAvailable || !externalApprovalReady || unconfirmedApprovalRevocation) return false;
+    if (!caseItem || !canEdit || !owner || signal.aborted || !externalApprovalAvailable || !externalApprovalReady
+      || externalApprovalSaving || unconfirmedApprovalRevocation || workOrder?.clientCaseId !== caseItem.id
+      || workOrder.status === 'invoice_created') return false;
+    const sequence = externalApprovalReadSequence.current;
+    const current = () => !signal.aborted && owner.isCurrent() && sequence === externalApprovalReadSequence.current;
 
     const confirmed = await confirm({
       signal,
@@ -4777,22 +4952,37 @@ function CaseDetailScreen({
       description: `Получатель: ${preview.recipientName} (${preview.recipientEmail}). Ссылка и код подтверждения придут по email${request.deliveryChannel === 'email_and_max' ? ', ссылка также придёт в MAX' : ''}.${externalApprovalStatus ? ' Предыдущая активная ссылка будет отозвана.' : ''}`,
       confirmLabel: 'Отправить',
     });
-    if (!confirmed || signal.aborted || !owner.isCurrent()) return false;
+    if (!confirmed || !current()) return false;
 
     setExternalApprovalSaving(true);
     setError(null);
+    setNotice(null);
+    const refreshStatus = () => {
+      // After an uncertain or outdated response, only re-read the latest version.
+      ++externalApprovalReadSequence.current;
+      setExternalApprovalReady(false);
+      setExternalApprovalReadAttempt(value => value + 1);
+    };
     try {
       const status = await apiService.createExternalWorkOrderApproval(caseItem.id, {
         ...request,
         expectedPreviewKey: preview.previewKey,
       });
       if (!owner.isCurrent()) return true;
+      if (!current() || !matchesSentApproval(request, preview, status) || status.publicId === externalApprovalStatus?.publicId) {
+        if (current()) setError('Отправка не подтверждена. Проверьте актуальную версию и получателя в истории согласования.');
+        refreshStatus();
+        return true;
+      }
       setExternalApprovalStatus(status);
       setNotice(`Версия ${status.version} отправлена на ${status.recipientEmail}.`);
       setWorkOrderLoading(true);
       setWorkOrderReadAttempt(value => value + 1);
     } catch (err) {
-      if (owner.isCurrent()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
+      if (owner.isCurrent()) {
+        if (current()) setError(extractDisplayErrorMessage(err, 'Не удалось отправить заказ-наряд клиенту.'));
+        refreshStatus();
+      }
     } finally {
       if (owner.isCurrent()) setExternalApprovalSaving(false);
     }
@@ -4845,6 +5035,9 @@ function CaseDetailScreen({
           apiService.getExternalWorkOrderApproval(caseItem.id, { signal }),
         ]), 10_000, 'История согласования долго не отвечает.', controller.signal);
         if (!isCurrent()) return;
+        if (!validApprovalPage(history, version + 1) || (latest && !validApprovalStatus(latest))) {
+          throw new Error('Не удалось подтвердить историю согласования.');
+        }
         const selected = history.items.find(item => item.version === version && item.publicId.toLowerCase() === publicId.toLowerCase());
         if (!selected) throw new Error('Не удалось найти выбранную версию в истории согласования.');
         setExternalApprovalStatus(current => {
@@ -5031,27 +5224,31 @@ function CaseDetailScreen({
   ) : null;
 
   const progress = caseItem.taskSummaryVisibility === 'none' ? null : caseItem.taskProgressPercent ?? 0;
+  const overviewTasks = getOverviewTaskCounts(caseItem, canViewTasks);
   const riskSummary = proceduralDeadlinesLoading
     ? { value: 'Проверяем сроки', tone: 'slate' as SummaryTone }
     : proceduralDeadlinesError
       ? { value: 'Сроки недоступны', tone: 'amber' as SummaryTone }
-      : getRiskSummary(caseItem, proceduralDeadlines);
+      : getRiskSummary(caseItem.status, proceduralDeadlines, overviewTasks);
   const nearestCaseDateSummary = proceduralDeadlinesLoading
     ? { value: 'Проверяем сроки', tone: 'slate' as SummaryTone }
     : proceduralDeadlinesError
       ? { value: 'Сроки недоступны', tone: 'amber' as SummaryTone }
       : getNearestCaseDateSummary(caseItem, proceduralDeadlines, new Date(), caseTimeZoneId);
-  const inactivitySummary = getInactivitySummary(caseItem, new Date(), caseTimeZoneId);
+  const inactivitySummary = getInactivitySummary(caseItem, canViewTasks, new Date(), caseTimeZoneId);
   const responsibleLastViewedAt = getResponsibleLastViewedAt(caseItem);
   const responsibleLastViewedByName = caseItem.lastViewedByResponsibleUserName ?? caseItem.lastViewedByUserName ?? null;
-  const courtSyncSummary = getCourtSyncSummary(
-    caseItem,
-    hasInstanceCourtBinding,
-    courtSyncLogs,
-    courtSyncLogsLoading,
-    courtSyncLogsError,
-    lastCourtSyncResult,
-  );
+  const courtSyncSummary = courtOwner.kind === 'court:sync'
+    ? { value: 'Идёт проверка', tone: 'slate' as const }
+    : getCourtSyncSummary(
+      caseItem,
+      hasInstanceCourtBinding,
+      courtSyncLogs,
+      courtSyncLogsLoading,
+      courtSyncLogsError,
+      lastCourtSyncResult,
+      courtSyncUnconfirmedAfter,
+    );
   const canRevealCaseSensitiveData = canEdit && (caseItem.canRevealSensitiveData ?? true);
   const canManageDocuments = canEdit;
   const canDeleteDocuments = canManageDocuments && canDelete;
@@ -5119,9 +5316,8 @@ function CaseDetailScreen({
 
   const openedDate = toRuDate(caseItem.createdAt);
   const hearingDate = formatRuDateTime(caseItem.nextHearingAt);
-  const taskSummaryAvailable = canViewTasks && (caseItem.taskSummaryVisibility === 'full' || caseItem.taskSummaryVisibility === 'partial');
-  const taskHint = taskSummaryAvailable && caseItem.openTaskCount != null && caseItem.overdueTaskCount != null
-    ? `${caseItem.taskSummaryVisibility === 'partial' ? 'Доступные задачи · ' : ''}Активные: ${caseItem.openTaskCount}, просрочено: ${caseItem.overdueTaskCount}`
+  const taskHint = overviewTasks
+    ? `${overviewTasks.partial ? 'Доступные задачи · ' : ''}Активные: ${overviewTasks.open}, просрочено: ${overviewTasks.overdue}`
     : undefined;
 
   const caseHeaderActionClass = 'flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50';
@@ -5522,6 +5718,7 @@ function CaseDetailScreen({
           {canViewFinance && activeTab === 'enforcement' ? (
             <CaseEnforcementJournal
               caseId={caseItem.id}
+              retainedAttempt={retainedEnforcementAttempt}
               canEdit={canEdit}
               timeZoneId={caseTimeZoneId}
               writSubmittedAt={caseItem.executiveWritSubmittedTo === 'fssp' ? caseItem.executiveWritSubmittedAt : null}
@@ -5551,7 +5748,7 @@ function CaseDetailScreen({
               <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                 <label className="min-w-0 text-xs font-medium text-slate-600">Поиск событий
                   <input type="search" value={eventSearch} onChange={event => setEventSearch(event.target.value)}
-                    placeholder="Название, описание, суд, результат" className="mt-1 w-full min-w-0 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+                    placeholder="Название, суд, номер дела, судья, зал" className="mt-1 w-full min-w-0 rounded-lg border border-slate-200 px-3 py-2 text-sm" />
                 </label>
                 <label className="min-w-0 text-xs font-medium text-slate-600">Тип события
                   <SystemSelect value={eventTypeFilter} onChange={event => setEventTypeFilter(event.target.value)} className="mt-1 w-full">
@@ -5606,6 +5803,8 @@ function CaseDetailScreen({
                           {event.description ? <div className="mt-1 text-sm text-slate-600">{event.description}</div> : null}
                           {event.resultSummary ? <div className="mt-1 text-sm text-slate-600">Результат: {event.resultSummary}</div> : null}
                           <CourtSourceProvenance item={event} />
+                          <CaseCourtEventDetails event={event} caseId={caseId} downloadBusy={documentReadOwner.busy}
+                            onDownload={file => void downloadDocument(file)} />
                         </div>
                       </li>
                     ))}
@@ -5668,13 +5867,7 @@ function CaseDetailScreen({
               courtPartiesLoading={courtPartiesLoading}
               courtPartiesError={courtPartiesError}
               onReloadCourtParties={() => setCourtPartiesReloadToken(value => value + 1)}
-              courtEventTypeDraft={courtEventTypeDraft}
-              courtEventTitleDraft={courtEventTitleDraft}
-              courtEventScheduledAtDraft={courtEventScheduledAtDraft}
-              courtEventStatusDraft={courtEventStatusDraft}
-              courtEventCourtIdDraft={courtEventCourtIdDraft}
-              courtEventResultDraft={courtEventResultDraft}
-              courtEventDocumentIdDraft={courtEventDocumentIdDraft}
+              courtEventDraft={courtEventDraft}
               courtPartyNameDraft={courtPartyNameDraft}
               courtPartySideDraft={courtPartySideDraft}
               courtPartyRoleDraft={courtPartyRoleDraft}
@@ -5701,7 +5894,7 @@ function CaseDetailScreen({
               courtSelectionReady={courtSelectionReady}
               savingCourtComplaint={savingCourtComplaint}
               archivingCourtComplaintId={archivingCourtComplaintId}
-              savingCourtEvent={savingCourtEvent}
+              savingCourtEvent={courtOwner.kind === 'court:event'}
               savingCourtParty={savingCourtParty}
               archivingCourtPartyId={archivingCourtPartyId}
               savingProceduralDeadline={savingProceduralDeadline}
@@ -5737,13 +5930,7 @@ function CaseDetailScreen({
                 setCourtComplaintDraft(buildCourtComplaintDraft(activeCourtInstance));
               }}
               onArchiveCourtComplaint={(complaint) => void archiveCourtComplaint(complaint)}
-              onCourtEventTypeChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventTypeDraft(value); }}
-              onCourtEventTitleChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventTitleDraft(value); }}
-              onCourtEventScheduledAtChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventScheduledAtDraft(value); }}
-              onCourtEventStatusChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventStatusDraft(value); }}
-              onCourtEventCourtIdChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventCourtIdDraft(value); }}
-              onCourtEventResultChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventResultDraft(value); }}
-              onCourtEventDocumentIdChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtEventDocumentIdDraft(value); }}
+              onCourtEventDraftChange={changeCourtEventDraft}
               onAddCourtEvent={() => void addCourtEvent()}
               onRecordHearingOutcome={recordHearingOutcome}
               onCourtPartyNameChange={(value) => { if (canEdit && courtContextIsCurrent() && !childCaseOwner.busy) setCourtPartyNameDraft(value); }}
@@ -5767,13 +5954,22 @@ function CaseDetailScreen({
             </div>
           ) : null}
 
+          {invoicesOnly && activeTab === 'finance' ? (
+            <CaseInvoicesPanel caseId={caseItem.id} onAccess={onFinanceAccess}
+              onCreateInvoice={createCaseInvoice ? () => createCaseInvoice(caseItem) : undefined} />
+          ) : null}
+
           {canViewFinance && activeTab === 'finance' ? (
             <FinancePanel
               caseItem={caseItem}
               read={financeRead}
+              filters={financeFilters}
+              onApply={setFinanceFilters}
+              canExport={canExportFinance}
+              onDownloadPower={power => void downloadDocument({ id: power.id, originalFileName: power.fileName })}
               onRetry={() => setFinanceReadAttempt(value => value + 1)}
               onOpenFinance={canUseFinance ? onOpenFinance : undefined}
-              onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
+              onCreateInvoice={createCaseInvoice}
               onCreatePayment={canUseFinance ? onCreatePayment : undefined}
             />
           ) : null}
@@ -5821,8 +6017,8 @@ function CaseDetailScreen({
               canEditExternalApproval={canEdit}
               captureApprovalOwner={captureScreen}
               externalApprovalStatus={externalApprovalStatus}
-              externalApprovalRecipientName={externalApprovalRecipientName}
-              externalApprovalRecipientEmail={externalApprovalRecipientEmail}
+              externalApprovalRecipientName={externalApprovalRecipientName ?? (caseItem.client?.name || caseItem.legalEntity?.shortName || '')}
+              externalApprovalRecipientEmail={externalApprovalRecipientEmail ?? (caseItem.client?.email || caseItem.legalEntity?.email || '')}
               externalApprovalRecipientType={externalApprovalRecipientType}
               externalApprovalDeliveryChannel={externalApprovalDeliveryChannel}
               externalApprovalSaving={externalApprovalSaving}
@@ -5835,14 +6031,19 @@ function CaseDetailScreen({
               onApprovalCommentChange={setWorkOrderApprovalComment}
               onExternalApprovalRecipientNameChange={setExternalApprovalRecipientName}
               onExternalApprovalRecipientEmailChange={setExternalApprovalRecipientEmail}
-              onExternalApprovalRecipientTypeChange={setExternalApprovalRecipientType}
+              onExternalApprovalRecipientTypeChange={type => {
+                if (type === externalApprovalRecipientType) return;
+                setExternalApprovalRecipientType(type);
+                setExternalApprovalRecipientName(type === 'client' ? undefined : '');
+                setExternalApprovalRecipientEmail(type === 'client' ? undefined : '');
+              }}
               onExternalApprovalDeliveryChannelChange={setExternalApprovalDeliveryChannel}
               onExternalApprovalDocumentIdsChange={setExternalApprovalDocumentIds}
               onSendExternalApproval={sendExternalWorkOrderApproval}
               onRevokeExternalApproval={() => void revokeExternalWorkOrderApproval()}
               onSaveHeader={() => void saveWorkOrderHeader()}
               onDeleteHeader={() => void deleteWorkOrder()}
-              onCreateInvoice={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
+              onCreateInvoice={canUseFinance && canViewInvoices && canCreateInvoices ? () => void createFinancialDocumentFromWorkOrder('invoice') : undefined}
               onCreateAct={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('act') : undefined}
               onCreateContract={canUseFinance ? () => void createFinancialDocumentFromWorkOrder('contract') : undefined}
               onPrint={() => void printWorkOrder()}
@@ -5953,7 +6154,7 @@ function CaseDetailScreen({
                         {canViewTasks ? <option value="task">Задача</option> : null}
                         <option value="courtEvent">Судебное событие</option>
                         <option value="workOrder" disabled={!canUseWorkOrderAsSource}>Заказ-наряд</option>
-                        {canViewFinance ? <option value="invoice" disabled={!canUseFinance || !financeDetail?.invoices.length}>Счет</option> : null}
+                        {canViewFinance ? <option value="invoice" disabled={!canUseFinance || !financeDetail?.invoices.some(invoice => invoice.canOpen !== false)}>Счет</option> : null}
                         <option value="stage">Этап дела</option>
                       </SystemSelect>
                     </label>
@@ -6044,7 +6245,7 @@ function CaseDetailScreen({
                 <div role="group" aria-label="Источник переписки" className="flex flex-wrap gap-2">
                   {(['case', 'tasks', 'all'] as const).map(source => (
                     <button key={source} type="button" aria-pressed={conversationSource === source}
-                      onClick={() => setConversationView({ caseId, source })}
+                      onClick={() => changeConversationSource(source)}
                       className={`rounded-lg border px-3 py-2 text-sm font-medium ${conversationSource === source
                         ? 'border-blue-600 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
                       {{ case: 'По делу', tasks: 'По задачам', all: 'Все сообщения' }[source]}
@@ -6120,14 +6321,30 @@ function CaseDetailScreen({
               ) : (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">Переписка доступна только для просмотра.</div>
               ))}
-              {conversationSource !== 'case' ? (
-                <CaseTaskConversation key={conversationFilters.scope + ':' + conversationSource} caseId={caseId}
-                  initialFilters={conversationFilters.filters} initialSearchDraft={conversationFilters.draft}
-                  onFiltersApplied={filters => { if (captureScreen()) conversationFilters.filters = filters; }}
-                  onSearchDraftChange={draft => { if (captureScreen()) conversationFilters.draft = draft; }}
+              {canViewTasks && conversationSource !== 'case' ? (
+                <CaseTaskConversation key={conversationSource} caseId={caseId}
+                  initialPosition={conversationPosition.current?.source === conversationSource ? conversationPosition.current : undefined}
+                  initialFilters={retainedConversation.filters} initialSearchDraft={retainedConversation.draft}
+                  onFiltersApplied={filters => { if (captureScreen()) retainedConversation.filters = filters; }}
+                  onSearchDraftChange={draft => {
+                    if (!captureScreen()) return;
+                    retainedConversation.draft = draft;
+                    if (retainedConversation.returnPosition) {
+                      retainedConversation.returnPosition = { ...retainedConversation.returnPosition, searchDraft: draft };
+                    }
+                  }}
+                  onPositionApplied={filters => {
+                    if (!conversationPosition.current || !captureScreen()) return;
+                    retainedConversation.filters = filters;
+                    retainedConversation.draft = conversationPosition.current.searchDraft;
+                    retainedConversation.returnPosition = conversationPosition.current;
+                    conversationPosition.current = undefined;
+                  }}
+                  onReturnPositionChange={saveConversationReturnPosition}
                   includeCaseMessages={conversationSource === 'all'} timeZoneId={caseTimeZoneId}
                   publication={conversationSource === 'all' ? conversationPublication : undefined}
-                  onOpenTask={onOpenTask} onDownloadCaseFile={file => void downloadConversationAttachment(file)} />
+                  onOpenTask={onOpenTask} onOpenTaskChat={onOpenTaskChat}
+                  onDownloadCaseFile={file => void downloadConversationAttachment(file)} />
               ) : conversationLoading ? (
                 <LoadingBlock label="Загрузка переписки по делу..." />
               ) : conversationError ? (
@@ -6169,12 +6386,20 @@ function CaseDetailScreen({
                   </button>
                 </div>
               </section>
-              {timelineLoading ? (
+              {!timeline ? (
                 <LoadingBlock label="Загрузка истории дела..." />
-              ) : timeline.length === 0 ? (
+              ) : timeline.status !== 'ready' ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                  <span>{timeline.status === 'denied' ? 'История дела недоступна. Проверьте доступ к делу.' : 'Не удалось загрузить историю дела.'}</span>
+                  <button type="button" className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold"
+                    onClick={() => { if (captureScreen()) setTimelineReadAttempt(value => value + 1); }}>
+                    Повторить загрузку истории
+                  </button>
+                </div>
+              ) : timeline.entries.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-slate-200 p-4 text-sm text-slate-500">История по делу пока не заполнена.</div>
               ) : (
-                <HistoryTimeline entries={timeline} />
+                <HistoryTimeline entries={timeline.entries} />
               )}
             </div>
           ) : null}
@@ -6306,7 +6531,7 @@ function CaseDetailScreen({
             onOpenClient={onOpenClient}
             onOpenLegalEntity={onOpenLegalEntity}
             onOpenFinance={canUseFinance ? onOpenFinance : undefined}
-            onCreateInvoice={canUseFinance ? onCreateInvoice : undefined}
+            onCreateInvoice={createCaseInvoice}
             onCreatePayment={canUseFinance ? onCreatePayment : undefined}
           />
         </aside>
@@ -7036,7 +7261,7 @@ function WorkOrderPanel({
     documentIds: externalApprovalDocumentIds,
   } satisfies ExternalWorkOrderApprovalInput;
   const approvalHistoryKey = JSON.stringify([
-    workOrder?.id, externalApprovalStatus?.publicId, externalApprovalStatus?.status,
+    workOrder?.id, externalApprovalStatus?.publicId, externalApprovalStatus?.version, externalApprovalStatus?.status,
   ]);
   const status = workOrder?.status ?? draft.status;
   const isWorkOrderLocked = status === 'pending_approval' || status === 'approved' || status === 'invoice_created';
@@ -7053,6 +7278,10 @@ function WorkOrderPanel({
       && document.sizeBytes <= 25 * 1024 * 1024
       && canAttachToExternalWorkOrder(document))
     .sort((left, right) => left.originalFileName.localeCompare(right.originalFileName, 'ru'));
+  const selectedApprovalDocuments = availableExternalDocuments
+    .filter(document => externalApprovalDocumentIds.includes(document.id))
+    .map(({ id, originalFileName, contentType, sizeBytes }) => ({ id, originalFileName, contentType, sizeBytes }));
+  const invoiced = status === 'invoice_created';
   const lockMessage = status === 'pending_approval'
     ? 'Заказ-наряд на согласовании: редактирование доступно после возврата на доработку.'
     : status === 'approved'
@@ -7218,9 +7447,12 @@ function WorkOrderPanel({
             ) : null}
           </div>
 
-          {canEditExternalApproval ? <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_170px_1fr]">
+          {invoiced ? (
+            <p className="mt-3 text-sm text-slate-700">По заказ-наряду уже выставлен счёт. Отправить новую версию на согласование нельзя.</p>
+          ) : canEditExternalApproval ? <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-[140px_1fr_170px_1fr]">
             <select
               aria-label="Тип получателя согласования"
+              disabled={externalApprovalSaving}
               value={externalApprovalRecipientType}
               onChange={(event) => onExternalApprovalRecipientTypeChange(event.target.value as 'client' | 'representative')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -7229,6 +7461,7 @@ function WorkOrderPanel({
             </select>
             <input
               value={externalApprovalRecipientName}
+              disabled={externalApprovalSaving}
               onChange={(event) => onExternalApprovalRecipientNameChange(event.target.value)}
               maxLength={256}
               placeholder="ФИО получателя"
@@ -7236,6 +7469,7 @@ function WorkOrderPanel({
             />
             <select
               aria-label="Канал доставки согласования"
+              disabled={externalApprovalSaving}
               value={externalApprovalDeliveryChannel}
               onChange={(event) => onExternalApprovalDeliveryChannelChange(event.target.value as 'email' | 'email_and_max')}
               className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100">
@@ -7245,6 +7479,7 @@ function WorkOrderPanel({
             <input
               type="email"
               value={externalApprovalRecipientEmail}
+              disabled={externalApprovalSaving}
               onChange={(event) => onExternalApprovalRecipientEmailChange(event.target.value)}
               maxLength={320}
               placeholder="Email получателя"
@@ -7252,7 +7487,7 @@ function WorkOrderPanel({
             />
           </div> : null}
 
-          {canEditExternalApproval && availableExternalDocuments.length ? (
+          {canEditExternalApproval && !invoiced && availableExternalDocuments.length ? (
             <fieldset className="mt-3 rounded-lg border border-blue-100 bg-white/80 p-3">
               <legend className="px-1 text-xs font-semibold uppercase tracking-[0.1em] text-slate-500">
                 Документы клиенту · до 10
@@ -7288,10 +7523,11 @@ function WorkOrderPanel({
             </fieldset>
           ) : null}
 
-          {canEditExternalApproval ? (
+          {canEditExternalApproval && !invoiced ? (
             <ExternalWorkOrderApprovalPreview
-              key={JSON.stringify([approvalHistoryKey, workOrder.updatedAt, approvalRequest])}
+              key={JSON.stringify([approvalHistoryKey, externalApprovalReady, workOrder.updatedAt, approvalRequest, selectedApprovalDocuments])}
               caseId={caseId} captureOwner={captureApprovalOwner} formatDate={formatRuDateTime}
+              previousVersion={externalApprovalStatus?.version} documents={selectedApprovalDocuments}
               request={approvalRequest} saving={externalApprovalSaving} hasPreviousVersion={Boolean(externalApprovalStatus)}
               disabled={!externalApprovalReady || checkingExternalApprovalRevocation || !items.length || workOrder.totalAmount <= 0 || !approvalRequest.recipientName || !approvalRequest.recipientEmail}
               onSend={onSendExternalApproval}
@@ -7501,9 +7737,15 @@ function WorkOrderTextInput({
   );
 }
 
+type FinancePower = NonNullable<ClientCaseFinanceDetail['powers']>[number];
+
 function FinancePanel({
   caseItem,
+  onDownloadPower,
   read,
+  filters,
+  onApply,
+  canExport,
   onRetry,
   onOpenFinance,
   onCreateInvoice,
@@ -7511,17 +7753,24 @@ function FinancePanel({
 }: {
   caseItem: ClientCase;
   read: CaseFinanceRead | null;
+  onDownloadPower: (power: FinancePower) => void;
+  filters?: CaseFinanceFilters;
+  onApply: (filters?: CaseFinanceFilters) => void;
+  canExport: boolean;
   onRetry: () => void;
   onOpenFinance?: (caseItem: ClientCase) => void;
   onCreateInvoice?: (caseItem: ClientCase) => void;
   onCreatePayment?: (caseItem: ClientCase) => void;
 }) {
+  const detail = read?.status === 'ready' ? read.detail : null;
   return (
     <section aria-label="Финансы дела" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">Финансы дела</h2>
-          <div className="mt-1 text-sm text-slate-500">Счета, платежи и договоры по этому делу.</div>
+          <div className="mt-1 text-sm text-slate-500">{filters?.section === 'operations'
+            ? 'Фактические операции из финансового журнала. Валюта указана в каждой строке.'
+            : 'Платежи, начисления и связанные документы. Суммы в рублях.'}</div>
         </div>
         {read && read.status !== 'denied' ? <div className="flex flex-wrap items-center gap-2">
           {onCreateInvoice ? (
@@ -7550,12 +7799,16 @@ function FinancePanel({
           ) : null}
         </div> : null}
       </div>
+      {read?.status !== 'denied' && (
+        <CaseFinanceControls caseId={caseItem.id} filters={filters} onApply={onApply} onAccessChange={onRetry}
+          canExport={canExport && detail?.canExport === true && hasFinanceRows(detail)} />
+      )}
       {!read ? (
         <div role="status" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-600">
           <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> Загрузка финансов по делу...
         </div>
       ) : read.status === 'ready' ? (
-        <FinanceDetails detail={read.detail} />
+        <FinanceDetails key={read.detail.caseId} detail={read.detail} onDownloadPower={onDownloadPower} />
       ) : (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
           {read.status === 'denied' ? 'Финансы этого дела недоступны. Если права изменились, откройте вкладку заново.' : (
@@ -7572,14 +7825,78 @@ function FinancePanel({
   );
 }
 
-function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
-  const { totals, invoices, payments, contracts, calendar: calendarSummary } = detail;
+function hasFinanceRows({ payments, invoices, contracts, acts = [], powers = [], operations = [] }: ClientCaseFinanceDetail) {
+  return payments.length + invoices.length + contracts.length + acts.length + powers.length + operations.length > 0;
+}
+
+function FinanceList<T>({ items, label, pageSize = 12, children }: {
+  items: T[];
+  label: string;
+  pageSize?: number;
+  children: (item: T) => ReactNode;
+}) {
+  const [page, setPage] = useState(1);
+  const current = Math.min(page, Math.max(1, Math.ceil(items.length / pageSize)));
+  const start = (current - 1) * pageSize;
+  return (
+    <div className="mt-3 space-y-2 [overflow-wrap:anywhere]">
+      <JournalPagination label={label} page={current} pageSize={pageSize} total={items.length} onChange={setPage} />
+      {items.slice(start, start + pageSize).map(children)}
+    </div>
+  );
+}
+
+function FinanceDetails({ detail, onDownloadPower }: {
+  detail: ClientCaseFinanceDetail; onDownloadPower: (power: FinancePower) => void;
+}) {
+  const { totals, invoices, payments, contracts, calendar: calendarSummary, filters, acts = [], powers = [] } = detail;
   const restricted = detail.hasCompletePaymentVisibility === false;
-  const calendarPayments = [...payments].sort((left, right) => {
-    const leftTime = Date.parse(left.plannedDate || left.date);
-    const rightTime = Date.parse(right.plannedDate || right.date);
-    return (Number.isFinite(leftTime) ? leftTime : 0) - (Number.isFinite(rightTime) ? rightTime : 0);
-  });
+  const section = filters?.section;
+  const filtered = !!(filters?.dateFrom || filters?.dateTo || filters?.search || section);
+  const showPayments = !section || section === 'payments';
+  const visibilityNotice = restricted && (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">
+      Показаны только доступные вам платежи. Итоги, долг и маржа по делу могут быть неполными.
+    </div>
+  );
+  if (filtered && !hasFinanceRows(detail)) {
+    return (
+      <>
+        {visibilityNotice}
+        <p role="status" className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-600">
+          По этим условиям ничего не найдено. Измените период, раздел или поисковую строку.
+        </p>
+      </>
+    );
+  }
+
+  if (section === 'operations') {
+    return (
+      <section className="rounded-xl border border-slate-200 bg-white p-3">
+        <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Денежные операции</h3>
+        <p className="mt-1 text-xs text-slate-600">
+          Здесь показаны доступные операции, связанные с делом. Они не прибавляются к платежам в сводке.
+        </p>
+        <FinanceList items={detail.operations ?? []} label="Страницы денежных операций">
+          {row => (
+            <div key={row.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-sm">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 font-semibold text-slate-900">
+                <span>{row.direction}{row.category && ` · ${row.category}`}</span>
+                <span>{row.amount.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {row.currency}</span>
+              </div>
+              <div className="mt-1 text-xs text-slate-600">
+                {toRuDate(row.date)}{row.number && ` · №${row.number}`}{row.counterpartyName && ` · ${row.counterpartyName}`}
+              </div>
+              {row.description && <div className="mt-1 text-slate-700">{row.description}</div>}
+            </div>
+          )}
+        </FinanceList>
+      </section>
+    );
+  }
+
+  const calendarPayments = [...payments].sort((left, right) =>
+    getPaymentCalendarDate(left).localeCompare(getPaymentCalendarDate(right)));
   const paymentCalendarGroups = groupPaymentCalendar(calendarPayments);
   const paymentCalendarPlanTotal = calendarSummary?.planTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.amount, 0);
   const paymentCalendarPaidTotal = calendarSummary?.paidTotal ?? calendarPayments.reduce((sum, payment) => sum + payment.paidAmount, 0);
@@ -7593,75 +7910,119 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
 
   return (
     <>
-      {restricted ? (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="note">
-          Показаны только доступные вам платежи. Итоги, долг и маржа по делу могут быть неполными.
+      {visibilityNotice}
+      {showPayments && <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold text-slate-800">{filtered ? 'Итоги по отобранным платежам' : 'Итоги по делу'}</h3>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
+            {!filtered && <>
+              <span>Гонорар <b>{formatMoney(totals.feeAmount)}</b></span>
+              <span>Долг <b>{formatMoney(totals.outstandingBalance)}</b></span>
+            </>}
+            <span>Маржа <b className={totals.paidMargin < 0 ? 'text-rose-700' : 'text-emerald-700'}>{formatMoney(totals.paidMargin)}</b></span>
+          </div>
         </div>
-      ) : null}
+        <FinanceTotalsRow label="Доходы" count={totals.incomeCount} total={totals.incomeTotal}
+          paid={totals.incomePaid} planned={totals.incomePlanned} overdue={totals.incomeOverdue} outstanding={totals.incomeOutstanding} />
+        <FinanceTotalsRow label="Расходы" count={totals.expenseCount} total={totals.expenseTotal}
+          paid={totals.expensePaid} planned={totals.expensePlanned} overdue={totals.expenseOverdue} outstanding={totals.expenseOutstanding} />
+        {filtered && <p className="text-xs text-slate-500">В итогах учтены только найденные платежи и начисления. Связанные документы показаны отдельно.</p>}
+      </div>}
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <SummaryCard label="Гонорар" value={formatMoney(totals.feeAmount)} />
-        <SummaryCard label="Счета" value={`${formatMoney(totals.incomeTotal)} · ${totals.incomeCount} шт.`} />
-        <SummaryCard label="Оплачено" value={formatMoney(totals.incomePaid)} tone="emerald" />
-        <SummaryCard label="Долг" value={formatMoney(totals.outstandingBalance)} tone={totals.outstandingBalance > 0 ? 'rose' : 'emerald'} />
-        <SummaryCard label="Расходы" value={`${formatMoney(totals.expenseTotal)} · ${totals.expenseCount} шт.`} />
-        <SummaryCard label="Расходы оплачено" value={formatMoney(totals.expensePaid)} />
-        <SummaryCard label="Расходы долг" value={formatMoney(totals.expenseOutstanding)} tone={totals.expenseOutstanding > 0 ? 'amber' : 'emerald'} />
-        <SummaryCard label="Маржа" value={formatMoney(totals.paidMargin)} tone={totals.paidMargin >= 0 ? 'emerald' : 'rose'} />
-      </div>
-
-      <div className="grid gap-3 xl:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 bg-white p-3">
-          <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
-          {contracts.length === 0 ? <FinanceEmpty label="Доступные вам договоры по делу не найдены." /> : null}
-          <div className="mt-3 space-y-2">
-            {contracts.map((contract) => (
-              <a key={contract.id} href={`/contracts/${contract.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-blue-700">Договор №{contract.number}</div>
-                    <div className="mt-1 text-sm text-slate-600">{contract.title || 'Без названия'}</div>
+      {(!section || section === 'contracts' || section === 'invoices') && (
+        <div className={section ? '' : 'grid gap-3 xl:grid-cols-2'}>
+          {(!section || section === 'contracts') && <section className="rounded-xl border border-slate-200 bg-white p-3">
+            <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Связанные договоры</h3>
+            {contracts.length === 0 && <FinanceEmpty label={filtered ? 'Нет договоров по заданным условиям.' : 'Доступные вам договоры по делу не найдены.'} />}
+            <FinanceList items={contracts} label="Страницы договоров">
+              {contract => (
+                <a key={contract.id} href={`/contracts/${contract.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-blue-700">Договор №{contract.number}</div>
+                      <div className="mt-1 text-sm text-slate-600">{contract.title || 'Без названия'}</div>
+                    </div>
+                    <FinanceBadge label={contract.status || '—'} />
                   </div>
-                  <FinanceBadge label={contract.status || '—'} />
-                </div>
-                <div className="mt-2 text-xs text-slate-500">{toRuDate(contract.date)} · {formatMoney(contract.amount)}</div>
-              </a>
-            ))}
-          </div>
-        </section>
+                  <div className="mt-2 text-xs text-slate-500">{toRuDate(contract.date)} · {formatMoney(contract.amount)}</div>
+                </a>
+              )}
+            </FinanceList>
+          </section>}
 
-        <section className="rounded-xl border border-slate-200 bg-white p-3">
-          <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
-          {invoices.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {invoices.map((invoice) => (
-              <a key={`${invoice.id}-${invoice.number}`} href={`/invoices/${invoice.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <div className="font-semibold text-blue-700">Счет №{invoice.number}</div>
-                    <div className="mt-1 text-xs text-slate-500">{toRuDate(invoice.date)}{invoice.contractNumber ? ` · договор ${invoice.contractNumber}` : ''}</div>
+          {(!section || section === 'invoices') && <section className="rounded-xl border border-slate-200 bg-white p-3">
+            <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Счета</h3>
+            {invoices.length === 0 ? <FinanceEmpty label={filtered ? 'Нет счетов по заданным условиям.' : restricted ? 'Нет доступных вам счетов по делу.' : 'Счета по делу пока не найдены.'} /> : null}
+            <FinanceList items={invoices} label="Страницы счетов">
+              {invoice => (
+                <a key={`${invoice.id}-${invoice.number}`} href={invoice.canOpen === false ? undefined : `/invoices/${invoice.id}`}
+                  className="block rounded-lg border border-slate-100 bg-slate-50 p-3 [&[href]]:hover:border-blue-200 [&[href]]:hover:bg-blue-50">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className={`font-semibold ${invoice.canOpen === false ? 'text-slate-800' : 'text-blue-700'}`}>Счет №{invoice.number}</div>
+                      {invoice.counterpartyName && <div className="mt-1 text-sm text-slate-600">{invoice.counterpartyName}</div>}
+                      <div className="mt-1 text-xs text-slate-500">{toRuDate(invoice.date)}{invoice.contractNumber ? ` · договор ${invoice.contractNumber}` : ''}</div>
+                    </div>
+                    <FinanceBadge label={formatFinanceStatus(invoice.status)} />
                   </div>
-                  <FinanceBadge label={formatFinanceStatus(invoice.status)} />
-                </div>
-                <div className="mt-2 grid gap-2 text-sm text-slate-600 sm:grid-cols-3">
-                  <span>Сумма: <b>{formatMoney(invoice.amount)}</b></span>
-                  <span>Оплачено: <b>{formatMoney(invoice.paidAmount)}</b></span>
-                  <span>Остаток: <b>{formatMoney(invoice.outstandingAmount)}</b></span>
-                </div>
-              </a>
-            ))}
-          </div>
-        </section>
-      </div>
+                  <div className="mt-2 grid gap-2 text-sm text-slate-600 sm:grid-cols-3">
+                    <span>Сумма: <b>{formatMoney(invoice.amount)}</b></span>
+                    <span>Оплачено: <b>{formatMoney(invoice.paidAmount)}</b></span>
+                    <span>Остаток: <b>{formatMoney(invoice.outstandingAmount)}</b></span>
+                  </div>
+                </a>
+              )}
+            </FinanceList>
+          </section>}
+        </div>
+      )}
 
-      <div className="grid gap-3 xl:grid-cols-2">
+      {(acts.length > 0 || powers.length > 0) && (
+        <div className={acts.length && powers.length ? 'grid gap-3 xl:grid-cols-2' : ''}>
+          {acts.length > 0 && (
+            <section className="rounded-xl border border-slate-200 bg-white p-3">
+              <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Акты</h3>
+              <FinanceList items={acts} label="Страницы актов">
+                {act => (
+                  <a key={act.id} href={`/acts/${act.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-blue-700">Акт №{act.number}</span>
+                      <FinanceBadge label={act.status} />
+                    </div>
+                    {act.title && <div className="mt-1 text-sm text-slate-600">{act.title}</div>}
+                    <div className="mt-1 text-xs text-slate-500">{toRuDate(act.date)} · {formatMoney(act.amount)}</div>
+                  </a>
+                )}
+              </FinanceList>
+            </section>
+          )}
+          {powers.length > 0 && (
+            <section className="rounded-xl border border-slate-200 bg-white p-3">
+              <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Доверенности в документах дела</h3>
+              <FinanceList items={powers} label="Страницы доверенностей">
+                {power => (
+                  <button key={power.id} type="button" onClick={() => onDownloadPower(power)}
+                    className="block w-full rounded-lg border border-slate-100 bg-slate-50 p-3 text-left hover:border-blue-200 hover:bg-blue-50">
+                    <span className="flex items-center gap-2 font-semibold text-blue-700">
+                      <Download className="size-4 shrink-0" aria-hidden="true" /> Скачать {power.fileName}
+                    </span>
+                    <span className="mt-1 block text-xs text-slate-500">Загружено {toRuDate(power.date)} · {power.status}</span>
+                  </button>
+                )}
+              </FinanceList>
+            </section>
+          )}
+        </div>
+      )}
+
+      {showPayments && <div className="grid gap-3 xl:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-3">
           <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Платежи и начисления</h3>
-          {payments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
-          <div className="mt-3 space-y-2">
-            {payments.slice(0, 12).map((payment) => (
+          {payments.length === 0 ? <FinanceEmpty label={filtered ? 'Нет платежей по заданным условиям.' : restricted ? 'Нет доступных вам платежей по делу.' : 'Платежи по делу пока не найдены.'} /> : null}
+          <FinanceList items={payments} label="Страницы платежей и начислений">
+            {payment => (
               <a key={payment.id} href={`/payments/${payment.id}`} className="block rounded-lg border border-slate-100 bg-slate-50 p-3 hover:border-blue-200 hover:bg-blue-50">
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="font-semibold text-slate-900">{formatDocumentKind(payment.documentKind)} · {formatFinanceType(payment.type)}</div>
                     <div className="mt-1 text-sm text-slate-600">{payment.description || payment.invoiceNumber || `Платеж #${payment.id}`}</div>
@@ -7670,12 +8031,15 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                 </div>
                 <div className="mt-2 text-xs text-slate-500">
                   {toRuDate(payment.date)} · {formatMoney(payment.amount)}
+                  {payment.counterpartyName && ` · ${payment.counterpartyName}`}
+                  {payment.contractNumber && ` · договор ${payment.contractNumber}`}
+                  {payment.description && payment.invoiceNumber && ` · счет №${payment.invoiceNumber}`}
                   {payment.paymentSourceName ? ` · ${payment.paymentSourceName}` : ''}
                   {payment.paymentOrderNumber ? ` · документ ${payment.paymentOrderNumber}` : ''}
                 </div>
               </a>
-            ))}
-          </div>
+            )}
+          </FinanceList>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-3">
@@ -7684,22 +8048,22 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
               <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-slate-500">Календарь оплат</h3>
               <div className="mt-1 text-sm text-slate-500">Плановые и фактические оплаты по делу, сгруппированные по месяцам.</div>
             </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{calendarPayments.length} платежей</span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{formatRussianCount(calendarPayments.length, ['платёж', 'платежа', 'платежей'])}</span>
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-3">
             <FinanceMiniStat label="План оплат" value={formatMoney(paymentCalendarPlanTotal)} />
             <FinanceMiniStat label="Оплачено" value={formatMoney(paymentCalendarPaidTotal)} tone="emerald" />
             <FinanceMiniStat label="Остаток" value={formatMoney(paymentCalendarOutstandingTotal)} tone={paymentCalendarOutstandingTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          <div className="mt-3 grid gap-2 sm:grid-cols-4">
+          <div className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-2">
             <FinanceMiniStat label="Следующая дата" value={toRuDate(paymentCalendarNextDate) || '—'} />
             <FinanceMiniStat label="Плановые" value={`${calendarSummary?.plannedCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'planned').length}`} tone="cyan" />
             <FinanceMiniStat label="Просроченные" value={`${calendarSummary?.overdueCount ?? calendarPayments.filter((payment) => getPaymentCalendarState(payment) === 'overdue').length}`} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
             <FinanceMiniStat label="Просрочка" value={formatMoney(paymentCalendarOverdueTotal)} tone={paymentCalendarOverdueTotal > 0 ? 'rose' : 'emerald'} />
           </div>
-          {calendarPayments.length === 0 ? <FinanceEmpty label={restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
-          <div className="mt-3 space-y-3">
-            {paymentCalendarGroups.slice(0, 8).map((group) => (
+          {calendarPayments.length === 0 ? <FinanceEmpty label={filtered ? 'Нет дат оплат по заданным условиям.' : restricted ? 'Нет плановых дат для доступных вам платежей.' : 'Плановых дат оплат пока нет.'} /> : null}
+          <FinanceList items={paymentCalendarGroups} pageSize={8} label="Страницы календаря оплат">
+            {group => (
               <div key={group.key} className="overflow-hidden rounded-lg border border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2">
                   <div className="font-semibold text-slate-800">{group.label}</div>
@@ -7713,7 +8077,7 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                 {group.items.map((payment) => {
                   const state = getPaymentCalendarState(payment);
                   return (
-                    <div key={`calendar-${payment.id}`} className="grid gap-2 border-t border-slate-100 p-3 text-sm md:grid-cols-[120px_1fr_auto]">
+                    <div key={`calendar-${payment.id}`} className="grid gap-2 border-t border-slate-100 p-3 text-sm md:grid-cols-[auto_minmax(0,1fr)_minmax(0,auto)]">
                       <div>
                         <div className="font-semibold text-slate-900">{toRuDate(getPaymentCalendarDate(payment))}</div>
                         {payment.paidDate ? <div className="mt-1 text-xs text-slate-500">Факт: {toRuDate(payment.paidDate)}</div> : null}
@@ -7736,11 +8100,27 @@ function FinanceDetails({ detail }: { detail: ClientCaseFinanceDetail }) {
                   );
                 })}
               </div>
-            ))}
-          </div>
+            )}
+          </FinanceList>
         </section>
-      </div>
+      </div>}
     </>
+  );
+}
+
+function FinanceTotalsRow({ label, count, total, paid, planned, overdue, outstanding }: {
+  label: 'Доходы' | 'Расходы'; count: number; total: number; paid: number; planned?: number; overdue?: number; outstanding: number;
+}) {
+  return (
+    <div role="group" aria-label={label} className="grid grid-cols-2 gap-2 md:grid-cols-5">
+      <div className="col-span-2 md:col-span-1">
+        <FinanceMiniStat label={`${label} · ${count}`} value={formatMoney(total)} tone={label === 'Доходы' ? 'emerald' : 'rose'} />
+      </div>
+      <FinanceMiniStat label="Оплачено" value={formatMoney(paid)} />
+      <FinanceMiniStat label="Ожидается" value={formatMoney(planned)} tone={planned ? 'amber' : 'slate'} />
+      <FinanceMiniStat label="Просрочено" value={formatMoney(overdue)} tone={overdue ? 'rose' : 'slate'} />
+      <FinanceMiniStat label="Остаток" value={formatMoney(outstanding)} />
+    </div>
   );
 }
 
@@ -7754,8 +8134,8 @@ function FinanceMiniStat({ label, value, tone = 'slate' }: { label: string; valu
         : 'bg-slate-50 text-slate-700';
 
   return (
-    <div className={`rounded-lg px-3 py-2 ${toneClass}`}>
-      <div className="text-xs font-semibold uppercase tracking-[0.12em] opacity-70">{label}</div>
+    <div className={`break-words rounded-lg p-2 ${toneClass}`}>
+      <div className="text-xs font-semibold uppercase tracking-wider opacity-70">{label}</div>
       <div className="mt-1 font-semibold">{value}</div>
     </div>
   );
@@ -8202,6 +8582,7 @@ function TaskList({
 }) {
   const { items: tasks, counts } = pageData;
   const filterGroupId = useId();
+  const asOf = new Date();
   const paginationTotal = pageData.loading || pageData.error ? counts?.[filter] ?? 0 : pageData.total;
   const totalPages = Math.max(1, Math.ceil(paginationTotal / pageData.pageSize));
   const hasRowActions = Boolean(onOpenTask) || canEditTasks || canEditTaskBilling || canExportTasks;
@@ -8319,10 +8700,11 @@ function TaskList({
               const typeOption = TASK_TYPE_OPTIONS.find((option) => option.value === task.type) ?? TASK_TYPE_OPTIONS[0];
               const TypeIcon = typeOption.icon;
               const assigneeName = task.assigneeName?.trim() || '—';
+              const overdue = isTaskOverdue(task, asOf);
               const initials = assigneeName === '—' ? '' : Array.from(assigneeName.split(/\s+/).slice(0, 2)
                 .map((part) => Array.from(part)[0]).join('').toLocaleUpperCase('ru')).slice(0, 2).join('');
               return (
-                <tr key={task.id}>
+                <tr key={task.id} className={selection.selected.has(task.id) ? 'bg-blue-50' : 'hover:bg-slate-50 focus-within:bg-slate-50'}>
                   {selection.enabled ? <td className="px-2 py-2"><SystemCheckbox
                     aria-label={`Выбрать задачу: ${task.title}`} checked={selection.selected.has(task.id)}
                     disabled={selection.busy} onChange={() => selection.toggle(task.id)} /></td> : null}
@@ -8348,9 +8730,12 @@ function TaskList({
                       <span className="min-w-0 [overflow-wrap:anywhere]">{assigneeName}</span>
                     </div>
                   </td>
-                  <td className="px-3 py-2 text-slate-700">{formatRuDateTime(task.dueAt) || '—'}</td>
+                  <td className="px-2 py-2 text-xs text-slate-700">
+                    {formatRuDateTime(task.dueAt) || '—'}
+                    {overdue && <span className="mt-1 block w-fit max-w-full rounded-md bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 [overflow-wrap:anywhere]">Просрочена</span>}
+                  </td>
                   <td className="px-2 py-2 text-xs [overflow-wrap:anywhere]"><span className={`inline-flex max-w-full rounded-md px-1.5 py-0.5 text-[11px] font-medium ${taskStatusClass(task.status)}`}>{TASK_STATUS_LABELS[task.status] ?? task.status}</span></td>
-                  <td className="px-3 py-2 text-xs text-slate-700 [overflow-wrap:anywhere]">{task.result || '—'}</td>
+                  <td className="whitespace-pre-line px-2 py-2 text-xs text-slate-700 [overflow-wrap:anywhere]">{task.result?.trim() || '—'}</td>
                   {hasRowActions ? <td className="px-1 py-2"><CaseTaskRowMenu task={task} caseId={caseId}
                     disabled={selection.busy} canSelect={selection.enabled} selected={selection.selected.has(task.id)}
                     onToggle={() => selection.toggle(task.id)} canExport={canExportTasks}
@@ -8718,13 +9103,7 @@ function CourtPanel({
   courtPartiesLoading,
   courtPartiesError,
   onReloadCourtParties,
-  courtEventTypeDraft,
-  courtEventTitleDraft,
-  courtEventScheduledAtDraft,
-  courtEventStatusDraft,
-  courtEventCourtIdDraft,
-  courtEventResultDraft,
-  courtEventDocumentIdDraft,
+  courtEventDraft,
   courtPartyNameDraft,
   courtPartySideDraft,
   courtPartyRoleDraft,
@@ -8774,13 +9153,7 @@ function CourtPanel({
   onEditCourtComplaint,
   onCancelCourtComplaintEdit,
   onArchiveCourtComplaint,
-  onCourtEventTypeChange,
-  onCourtEventTitleChange,
-  onCourtEventScheduledAtChange,
-  onCourtEventStatusChange,
-  onCourtEventCourtIdChange,
-  onCourtEventResultChange,
-  onCourtEventDocumentIdChange,
+  onCourtEventDraftChange,
   onAddCourtEvent,
   onRecordHearingOutcome,
   onCourtPartyNameChange,
@@ -8831,13 +9204,7 @@ function CourtPanel({
   courtPartiesLoading: boolean;
   courtPartiesError: string | null;
   onReloadCourtParties: () => void;
-  courtEventTypeDraft: string;
-  courtEventTitleDraft: string;
-  courtEventScheduledAtDraft: string;
-  courtEventStatusDraft: string;
-  courtEventCourtIdDraft: string;
-  courtEventResultDraft: string;
-  courtEventDocumentIdDraft: string;
+  courtEventDraft: CourtEventDraft;
   courtPartyNameDraft: string;
   courtPartySideDraft: string;
   courtPartyRoleDraft: string;
@@ -8887,13 +9254,7 @@ function CourtPanel({
   onEditCourtComplaint: (complaint: ClientCaseCourtComplaint) => void;
   onCancelCourtComplaintEdit: () => void;
   onArchiveCourtComplaint: (complaint: ClientCaseCourtComplaint) => void;
-  onCourtEventTypeChange: (value: string) => void;
-  onCourtEventTitleChange: (value: string) => void;
-  onCourtEventScheduledAtChange: (value: string) => void;
-  onCourtEventStatusChange: (value: string) => void;
-  onCourtEventCourtIdChange: (value: string) => void;
-  onCourtEventResultChange: (value: string) => void;
-  onCourtEventDocumentIdChange: (value: string) => void;
+  onCourtEventDraftChange: (change: Partial<CourtEventDraft>) => void;
   onAddCourtEvent: () => void;
   onRecordHearingOutcome: (courtEventId: number, outcome: 'postponed' | 'considered' | 'interim', note: string) => Promise<boolean>;
   onCourtPartyNameChange: (value: string) => void;
@@ -8943,7 +9304,7 @@ function CourtPanel({
   const selectedCourtEvents = courtEvents.filter((event) => event.courtInstance === activeCourtInstance);
   const selectedActiveCourtEvents = selectedCourtEvents.filter((event) => (event.movementStatus || '').trim().toLowerCase() !== 'archived');
   const selectedArchivedCourtEventsCount = selectedCourtEvents.length - selectedActiveCourtEvents.length;
-  const courtDirectoryForInstance = courtDirectory.filter((court) => court.instance === activeCourtInstance || (activeCourtInstance === 'supreme' && court.instance === 'supervision'));
+  const courtDirectoryForInstance = courtDirectory.filter(court => isCourtForInstance(court, activeCourtInstance));
   const searchCourts = courtDirectoryForInstance.filter(court => court.isActive && court.url?.trim());
   const transferAvailable = canEdit && !courtInstancesLoading && !courtInstancesError && !editingCourtComplaint;
   const [courtSafeModeExpanded, setCourtSafeModeExpanded] = useState(false);
@@ -9041,10 +9402,10 @@ function CourtPanel({
       </button>
     </div>
   ) : null;
-  const syncResultNotice = lastCourtSyncResult?.message ? (
+  const syncResultNotice = lastCourtSyncResult && (lastCourtSyncResult.message || lastCourtSyncResult.status === 'external-sync-completed') ? (
     <div className={`flex items-start gap-2 rounded-xl border p-3 text-sm ${lastCourtSyncResult.status === 'external-sync-error'
       ? 'border-rose-200 bg-rose-50 text-rose-800'
-      : (lastCourtSyncResult.pendingCourtActDocuments ?? 0) > 0 || (lastCourtSyncResult.conflictItems?.length ?? 0) > 0
+      : (lastCourtSyncResult.pendingCourtActDocuments ?? 0) > 0 || lastCourtSyncResult.conflictItems?.length || hasCourtConflicts(lastCourtSyncResult)
         ? 'border-amber-200 bg-amber-50 text-amber-900'
         : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
       {(lastCourtSyncResult.pendingCourtActDocuments ?? 0) > 0
@@ -9422,8 +9783,7 @@ function CourtPanel({
         </div>
       </div>
 
-      {lastCourtSyncResult?.status === 'external-sync-completed' ? (
-        courtSyncChangeGroups.length > 0 ? (
+      {lastCourtSyncResult?.status === 'external-sync-completed' && courtSyncChangeGroups.length > 0 ? (
           <section className="rounded-xl border border-slate-200 p-3">
             <div className="mb-3">
               <h2 className="text-sm font-semibold text-slate-900">Результат последней проверки</h2>
@@ -9441,11 +9801,6 @@ function CourtPanel({
               ))}
             </div>
           </section>
-        ) : (lastCourtSyncResult.pendingCourtActDocuments ?? 0) > 0 ? null : (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">
-            Судебный источник проверен: новых изменений и конфликтов нет.
-          </div>
-        )
       ) : null}
 
       {courtLinkActions}
@@ -9887,10 +10242,10 @@ function CourtPanel({
             </div>
           )}
         </div>
-        <div className="mt-4 grid gap-3 lg:grid-cols-2 2xl:grid-cols-[150px_1fr_180px_150px_1fr_1fr_1fr_auto]">
+        <div key={activeCourtInstance} className="mt-4 grid gap-3 lg:grid-cols-2 2xl:grid-cols-[150px_1fr_180px_150px_1fr_1fr_1fr_auto]">
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Тип</span>
-            <SystemSelect disabled={!canEdit} value={courtEventTypeDraft} onChange={(event) => onCourtEventTypeChange(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            <SystemSelect disabled={!canEdit || busy} value={courtEventDraft.type} onChange={(event) => onCourtEventDraftChange({ type: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
               <option value="hearing">Заседание</option>
               <option value="decision">Решение</option>
               <option value="postponement">Перенос</option>
@@ -9900,15 +10255,15 @@ function CourtPanel({
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Название</span>
-            <input disabled={!canEdit} value={courtEventTitleDraft} onChange={(event) => onCourtEventTitleChange(event.target.value)} placeholder="Например, предварительное заседание" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+            <input disabled={!canEdit || busy} value={courtEventDraft.title} onChange={(event) => onCourtEventDraftChange({ title: event.target.value })} placeholder="Например, предварительное заседание" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Дата и время</span>
-            <SystemDateInput disabled={!canEdit} type="datetime-local" value={courtEventScheduledAtDraft} onChange={(event) => onCourtEventScheduledAtChange(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+            <SystemDateInput disabled={!canEdit || busy} type="datetime-local" value={courtEventDraft.scheduledAt} onChange={(event) => onCourtEventDraftChange({ scheduledAt: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Статус</span>
-            <SystemSelect disabled={!canEdit} value={courtEventStatusDraft} onChange={(event) => onCourtEventStatusChange(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            <SystemSelect disabled={!canEdit || busy} value={courtEventDraft.status} onChange={(event) => onCourtEventDraftChange({ status: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
               <option value="scheduled">Назначено</option>
               <option value="held">Проведено</option>
               <option value="postponed">Отложено</option>
@@ -9920,11 +10275,11 @@ function CourtPanel({
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Итог</span>
-            <input disabled={!canEdit} value={courtEventResultDraft} onChange={(event) => onCourtEventResultChange(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+            <input disabled={!canEdit || busy} value={courtEventDraft.result} onChange={(event) => onCourtEventDraftChange({ result: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Документ</span>
-            <SystemSelect disabled={!canEdit} value={courtEventDocumentIdDraft} onChange={(event) => onCourtEventDocumentIdChange(event.target.value)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            <SystemSelect disabled={!canEdit || busy} value={courtEventDraft.documentId} onChange={(event) => onCourtEventDraftChange({ documentId: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
               <option value="">Без документа</option>
               {documents.map((document) => (
                 <option key={document.id} value={document.id}>
@@ -9935,8 +10290,11 @@ function CourtPanel({
           </label>
           <label className="text-sm font-medium text-slate-700">
             <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Суд</span>
-            <SystemSelect value={courtEventCourtIdDraft} onChange={(event) => onCourtEventCourtIdChange(event.target.value)} disabled={!canEdit || (courtDirectoryLoading)} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50">
+            <SystemSelect value={courtEventDraft.courtId} onChange={(event) => onCourtEventDraftChange({ courtId: event.target.value })} disabled={!canEdit || busy || courtDirectoryLoading} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50">
               <option value="">{courtDirectoryLoading ? 'Загрузка...' : 'Из карточки'}</option>
+              {courtEventDraft.courtId && !courtDirectoryForInstance.some(court => String(court.id) === courtEventDraft.courtId) ? (
+                <option value={courtEventDraft.courtId} disabled>{courtDirectoryLoading ? 'Загрузка...' : 'Выберите суд заново'}</option>
+              ) : null}
               {courtDirectoryForInstance.map((court) => (
                 <option key={court.id} value={court.id}>
                   {court.name}
@@ -9944,7 +10302,7 @@ function CourtPanel({
               ))}
             </SystemSelect>
           </label>
-          <button type="button" onClick={() => void onAddCourtEvent()} disabled={!canEdit || (savingCourtEvent)} className="inline-flex items-center justify-center gap-2 self-end rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+          <button type="button" onClick={() => void onAddCourtEvent()} disabled={!canEdit || busy || !courtSelectionReady || (Boolean(courtEventDraft.courtId) && courtDirectoryLoading)} className="inline-flex items-center justify-center gap-2 self-end rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
             {savingCourtEvent ? <Loader2 className="h-4 w-4 animate-spin" /> : <Gavel className="h-4 w-4" />} Добавить
           </button>
         </div>
@@ -10368,7 +10726,7 @@ function DocumentList({
             <tbody className="divide-y divide-slate-200">
               {sortedDocuments.map(({ document, timestamp }) => (
                 <DocumentTableRow
-                  key={document.id}
+                  key={JSON.stringify([document.id, document.documentKey, document.version])}
                   document={document}
                   uploadedAtTimestamp={timestamp}
                   versionSummary={versionSummaries.get(documentVersionGroupKey(document))}
@@ -10753,7 +11111,7 @@ function DocumentCard({
             <Send className="h-4 w-4" /> Мессенджер
           </button>
         ) : null}
-        {canEdit ? (
+        {canEdit && hasVersionTarget(document) ? (
           <label
             className={`inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 px-3 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 ${uploadingVersion || updating || deleting ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}`}
           >
@@ -10769,6 +11127,8 @@ function DocumentCard({
               }}
             />
           </label>
+        ) : canEdit ? (
+          <span className="text-xs text-slate-600">Новая версия недоступна. Проверьте ключ исходного документа.</span>
         ) : null}
         {canDelete ? (
           <button

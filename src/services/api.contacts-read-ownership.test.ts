@@ -28,10 +28,23 @@ describe('contact action read cancellation', () => {
     const file = new File(['<safe/>'], 'safe.xml'); const controller = new AbortController();
     await apiService.importYealinkContactsXml(file, { dryRun: true, signal: controller.signal });
     expect(String(fetch.mock.calls[0][0])).toMatch(/\/contacts\/imports\/yealink\?dryRun=true$/); expect(fetch.mock.calls[0][1].signal).toBe(controller.signal);
-    const decisions = [{ rowId: 1, action: 'skip' as const }];
+    const decisions = [
+      { rowId: 1, action: 'skip' as const },
+      { rowId: 2, action: 'updateExisting' as const, expectedSourceType: 'client' as const, expectedSourceId: 42 },
+      { rowId: 3, action: 'updateExisting' as const, expectedSourceType: 'external' as const, expectedSourceId: 42 },
+      { rowId: 4, action: 'createClient' as const },
+    ];
     await apiService.importYealinkContactsXml(file, { decisions, signal: controller.signal });
     const [url, options] = fetch.mock.calls[1]; expect(String(url)).toMatch(/\/contacts\/imports\/yealink$/); expect(options.signal).toBeUndefined();
     expect(JSON.parse(options.body.get('decisionsJson'))).toEqual(decisions); expect(options.body.get('file').name).toBe('safe.xml');
     await apiService.importYealinkContactsXml(file, true); expect(String(fetch.mock.calls[2][0])).toMatch(/\?dryRun=true$/);
+  });
+  it('CNT-08 forwards the stale import conflict without repeating the write', async () => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json({ message: 'Совпадение изменилось' }, { status: 409 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.importYealinkContactsXml(new File(['<safe/>'], 'safe.xml'), {
+      decisions: [{ rowId: 1, action: 'updateExisting', expectedSourceType: 'external', expectedSourceId: 17 }],
+    })).rejects.toMatchObject({ status: 409 });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

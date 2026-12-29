@@ -61,6 +61,25 @@ describe('canonical delivery PDF transport', () => {
 
 describe('act and contract independent image transport', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it.each(['hidden', 'delivery'] as const)('CMP-03 uses an HTML GET and preserves the %s act preview choice', async choice => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response('<p>Акт</p>', { headers: { 'Content-Type': 'text/html' } }));
+    vi.stubGlobal('fetch', request);
+    const { signal } = new AbortController();
+    const options = choice === 'hidden' ? { includeLogo: false, includeSeal: false, includeSignature: false, signal } : { signal };
+
+    await apiService.downloadActDocument(7, 'html', options);
+
+    expect(request).toHaveBeenCalledOnce();
+    const [target, init] = request.mock.calls[0];
+    const url = new URL(String(target), 'https://local.invalid');
+    expect(url.pathname).toMatch(/\/acts\/7\/document$/);
+    expect(Object.fromEntries(url.searchParams)).toEqual(choice === 'hidden'
+      ? { format: 'html', includeLogo: 'false', includeSeal: 'false', includeSignature: 'false' }
+      : { format: 'html' });
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    expect(init?.signal).toBe(signal);
+  });
   it.each(['acts', 'contracts'] as const)('sends explicit false and cancellation for every %s format', async section => {
     const request = vi.fn<typeof fetch>().mockImplementation(async () => new Response('document')); vi.stubGlobal('fetch', request);
     for (const format of ['word', 'pdf', 'html'] as const) {

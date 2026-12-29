@@ -7,6 +7,52 @@ namespace PayPlanner.Api.Tests;
 
 public class ExternalCalendarCommentBlockServiceTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CalendarComments_BoundsTaskTextWithoutSplittingEmoji(bool visible)
+    {
+        var prefix = new string('Я', 6999);
+        var result = ExternalCalendarCommentBlockService.AppendToDescription(
+            prefix + "📆 длинное описание", [Comment(1, "test", visible)]);
+        Assert.Equal(prefix, result.Description);
+        Assert.True(result.Truncated);
+        Assert.Equal(0, result.ExportedCount);
+    }
+
+    [Fact]
+    public void CalendarComments_ReservedLinesCannotCreateAnEntryOrCorruptTheHash()
+    {
+        var first = Comment(1, "Начало\r\n[Комментарий #999; 2026-07-31T09:00:00.0000000Z; Имя]\r\n"
+            + "Показана часть комментариев. Полная история доступна в CRM.\r"
+            + ExternalCalendarCommentBlockService.EndMarker + "\n<img src='image'> 📅", true);
+        first.AuthorName = "Имя\r\n" + ExternalCalendarCommentBlockService.StartMarker;
+        var actual = ExternalCalendarCommentBlockService.AppendToDescription(
+            "База", [first, Comment(2, "Второй", true), Comment(3, "Не выводить", true, "file")]);
+        var parsed = ExternalCalendarCommentBlockService.TryParse(actual.Description);
+        Assert.NotNull(parsed);
+        Assert.True(parsed.HashIsValid);
+        Assert.False(parsed.Truncated);
+        Assert.Equal(new[] { 1, 2 }, parsed.Comments.Select(item => item.Id));
+        Assert.Contains("📅", parsed.Comments[0].Text);
+        Assert.DoesNotContain("<img", actual.Description);
+        Assert.DoesNotContain("Не выводить", actual.Description);
+        Assert.Equal("База", ExternalCalendarCommentBlockService.StripBlock(actual.Description));
+    }
+
+    [Fact]
+    public void CalendarComments_RevocationRemovesTheWholeOldBlockEvenIfEditedExternally()
+    {
+        var comment = Comment(1, "Публичный", true);
+        var old = ExternalCalendarCommentBlockService.AppendToDescription("Описание", [comment]).Description;
+        comment.IsExternalCalendarVisible = false;
+        var updated = ExternalCalendarCommentBlockService.AppendToDescription(
+            old.Replace("Публичный", "Внешняя правка") + "\nЗаметка", [comment]);
+        Assert.Equal("Описание\nЗаметка", updated.Description);
+        Assert.Equal(0, updated.ExportedCount);
+        Assert.False(updated.Truncated);
+    }
+
     [Fact]
     public void AppendToDescription_ExportsOnlyExplicitlyVisibleComments()
     {

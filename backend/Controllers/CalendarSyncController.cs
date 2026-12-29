@@ -15,9 +15,10 @@ namespace PayPlanner.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/calendar-sync")]
-public sealed class CalendarSyncController : ControllerBase
+public sealed partial class CalendarSyncController : ControllerBase
 {
     private const string SettingsKey = "calendarSync.settings";
+    private const string ReviewOperation = "review-external-change";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IOptionsSnapshot<AppFeatureFlagsOptions> _featureFlags;
@@ -223,6 +224,8 @@ public sealed class CalendarSyncController : ControllerBase
     private IQueryable<CalendarSyncLogRaw> CreateGoogleLogQuery()
         => _db.GoogleCalendarSyncLogs
             .AsNoTracking()
+            // Proposals can contain task text even after a decision or loss of a link.
+            .Where(item => item.Operation != ReviewOperation)
             .Select(item => new CalendarSyncLogRaw
             {
                 Provider = "google-calendar",
@@ -243,7 +246,7 @@ public sealed class CalendarSyncController : ControllerBase
                 CalendarOwnerEmail = item.CalendarSyncCalendar == null || item.CalendarSyncCalendar.OwnerUser == null ? string.Empty : item.CalendarSyncCalendar.OwnerUser.Email,
                 Direction = item.Direction,
                 Operation = item.Operation,
-                Status = item.Status,
+                Status = item.Operation == "skip" && item.Status == "success" ? "skip" : item.Status,
                 Message = item.Message,
                 DetailsJson = item.DetailsJson,
                 CreatedAt = item.CreatedAt,
@@ -252,6 +255,7 @@ public sealed class CalendarSyncController : ControllerBase
     private IQueryable<CalendarSyncLogRaw> CreateYandexLogQuery()
         => _db.YandexCalendarSyncLogs
             .AsNoTracking()
+            .Where(item => item.Operation != ReviewOperation)
             .Select(item => new CalendarSyncLogRaw
             {
                 Provider = "yandex-calendar",
@@ -272,7 +276,7 @@ public sealed class CalendarSyncController : ControllerBase
                 CalendarOwnerEmail = item.CalendarSyncCalendar == null || item.CalendarSyncCalendar.OwnerUser == null ? string.Empty : item.CalendarSyncCalendar.OwnerUser.Email,
                 Direction = item.Direction,
                 Operation = item.Operation,
-                Status = item.Status,
+                Status = item.Operation == "skip" && item.Status == "success" ? "skip" : item.Status,
                 Message = item.Message,
                 DetailsJson = item.DetailsJson,
                 CreatedAt = item.CreatedAt,
@@ -288,7 +292,9 @@ public sealed class CalendarSyncController : ControllerBase
     {
         if (status is not null)
         {
-            query = query.Where(item => item.Status.ToLower() == status);
+            query = status is "skip" or "skipped"
+                ? query.Where(item => item.Status.ToLower() == "skip" || item.Status.ToLower() == "skipped")
+                : query.Where(item => item.Status.ToLower() == status);
         }
 
         if (operation is not null)
@@ -534,7 +540,11 @@ public sealed class CalendarSyncController : ControllerBase
             "success" => "Успешно",
             "error" => "Ошибка",
             "warning" => "Внимание",
-            "skipped" => "Пропущено",
+            "skip" or "skipped" => "Пропущено",
+            "accepted" => "Принято",
+            "rejected" => "Отклонено",
+            "pending" => "Ожидает решения",
+            "superseded" => "Заменено",
             _ => string.IsNullOrWhiteSpace(status) ? "Неизвестно" : status,
         };
 
@@ -697,6 +707,7 @@ public sealed class CalendarSyncController : ControllerBase
     private static string MapGoogleConflictMode(string mode)
         => mode switch
         {
+            "manualConfirmation" => "manualConfirmation",
             "crmWins" => "crmWins",
             "externalWins" => "googleWins",
             "latestWins" => "latestWins",

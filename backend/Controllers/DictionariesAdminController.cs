@@ -590,9 +590,10 @@ public class DictionariesAdminController : ControllerBase
     {
         var e = await _db.Services.FindAsync(id);
         if (e is null) return NotFound();
-        if (await _db.Payments.AsNoTracking().AnyAsync(p => p.ServiceId == id))
+        // The FK clears the reference on deletion, including rows in the recycle bin.
+        if (await _db.Payments.IgnoreQueryFilters().AnyAsync(p => p.ServiceId == id))
             return InUseError(e.Name);
-        if (await _db.InvoiceLineItems.AsNoTracking().AnyAsync(item => item.ServiceId == id))
+        if (await _db.InvoiceLineItems.IgnoreQueryFilters().AnyAsync(item => item.ServiceId == id))
             return InUseError(e.Name);
         _db.Services.Remove(e);
         await _db.SaveChangesAsync();

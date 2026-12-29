@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { StrictMode, type ReactNode } from 'react';
 import type { MenuUnreadSection } from './services/api';
+import type { ContractorBalancePeriod } from './services/authService';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App';
@@ -9,6 +10,8 @@ const userLastTabKey = `${LAST_TAB_STORAGE_KEY}.1`;
 import { apiService } from './services/api';
 import { USER_NOTIFICATIONS_EVENT } from './utils/userNotifications';
 import type { CaseDetailNavigation } from './components/Cases/CaseDetailPage';
+import type { CaseConversationPosition } from './components/Cases/CaseTaskConversation';
+import { documentCopyTestSession } from './test/documentCopySession';
 
 const caseNavigationTestState = vi.hoisted(() => ({
   current: null as { navigation: CaseDetailNavigation; apply: (navigation: CaseDetailNavigation) => void } | null,
@@ -108,12 +111,16 @@ vi.mock('./hooks/useRolePermissions', () => {
 });
 
 vi.mock('./components/Navigation/Navigation', () => ({
-  default: ({ activeTab, onOpenUnreadRecord }: {
+  default: ({ activeTab, onTabChange, onOpenUnreadRecord }: {
     activeTab: string;
+    onTabChange: (tab: string) => void;
     onOpenUnreadRecord?: (section: MenuUnreadSection, id: number, reopen: () => boolean) => void;
   }) => (
     <>
       <nav data-testid="navigation">{activeTab}</nav>
+      {['reports', 'tasks', 'calendar', 'requests'].map(tab => (
+        <button key={tab} type="button" onClick={() => onTabChange(tab)}>menu {tab}</button>
+      ))}
       <button type="button" onClick={() => onOpenUnreadRecord?.('tasks', 101, reopenUnreadRegister)}>open unread task</button>
       <button type="button" onClick={() => onOpenUnreadRecord?.('invoices', 528, reopenUnreadRegister)}>open unread invoice</button>
     </>
@@ -152,6 +159,12 @@ vi.mock('./components/Notifications/ForcedTaskRevisionModal', () => ({
   ForcedTaskRevisionModal: () => <section data-testid="forced-notification-queue" />,
 }));
 
+vi.mock('./components/Money/PendingBankImports', () => ({
+  PendingBankImports: ({ deferred }: { deferred: boolean }) => (
+    <section data-testid="bank-import-queue">{deferred ? 'waiting' : 'ready'}</section>
+  ),
+}));
+
 vi.mock('./components/Reports/Reports', () => ({
   Reports: ({
     onOpenCaseSection,
@@ -174,6 +187,8 @@ vi.mock('./components/Reports/Reports', () => ({
 vi.mock('./components/Tasks/TaskJournal', () => ({
   TaskJournal: ({
     routeTaskId,
+    openRouteTaskChat,
+    routeTaskChatMessageId,
     onRouteTaskChange,
     billingAnalysisMode,
     onCreateInvoiceDraft,
@@ -182,6 +197,8 @@ vi.mock('./components/Tasks/TaskJournal', () => ({
     onOpenCase,
   }: {
     routeTaskId?: number | null;
+    openRouteTaskChat?: boolean;
+    routeTaskChatMessageId?: number;
     onRouteTaskChange?: (taskId: number | null) => void;
     billingAnalysisMode?: boolean;
     onCreateInvoiceDraft?: (draft: unknown) => void;
@@ -191,6 +208,8 @@ vi.mock('./components/Tasks/TaskJournal', () => ({
   }) => (
     <section data-testid="task-journal">
       <span>task {routeTaskId}</span>
+      {openRouteTaskChat && <span>chat message {routeTaskChatMessageId}</span>}
+      {routeTaskId && <button type="button" onClick={() => onRouteTaskChange?.(92)}>open another task</button>}
       {billingAnalysisMode && <><span>accounting billing queue</span><input aria-label="billing queue state" />{onCreateInvoiceDraft && <button onClick={() => onCreateInvoiceDraft({ mode: 'create', billingTaskIds: [42] })}>prepare billing invoice</button>}</>}
       {billingAnalysisMode && <button onClick={() => onOpenLegalEntity?.(37)}>open billing organization</button>}
       {billingAnalysisMode && <button onClick={() => onOpenClient?.(42)}>open billing client</button>}
@@ -209,6 +228,11 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied,
     caseAccessKey,
     caseRefreshKey,
+    onOpenTask,
+    onOpenTaskChat,
+    canViewFinance,
+    canViewInvoices,
+    canCreateInvoices,
     canSendToYandexDisk,
     onOpenFinance,
     onBack,
@@ -219,21 +243,33 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
     onNavigationApplied?: (navigation: CaseDetailNavigation) => void;
     caseAccessKey?: string;
     caseRefreshKey?: number;
+    onOpenTask?: (taskId: number, position?: CaseConversationPosition) => void;
+    onOpenTaskChat?: (taskId: number, position: CaseConversationPosition) => void;
+    canViewFinance?: boolean;
+    canViewInvoices?: boolean;
+    canCreateInvoices?: boolean;
     canSendToYandexDisk?: boolean;
     onOpenFinance?: (caseItem: { id: number; clientId: number | null; legalEntityId: number | null }) => void;
     onBack?: () => void;
     backLabel?: string;
   }) => {
     caseNavigationTestState.current = navigation && onNavigationApplied ? { navigation, apply: onNavigationApplied } : null;
+    const position: CaseConversationPosition = {
+      source: 'all', messageId: 17, pageCount: 2, filters: { search: 'Сверка' },
+      searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' },
+    };
     return (
     <section data-testid="case-detail">
       <span>case {caseId}</span>
       <span data-testid="case-access-key">{caseAccessKey}</span>
       <span data-testid="case-refresh-key">{caseRefreshKey}</span>
+      <span data-testid="case-invoice-rights">{JSON.stringify({ canViewFinance, canViewInvoices, canCreateInvoices })}</span>
       <span data-testid="case-disk-admission">{canSendToYandexDisk ? 'allowed' : 'denied'}</span>
       <span data-testid="case-navigation">{navigation ? JSON.stringify({ activeTab: navigation.tab,
         ...(navigation.courtOverview ? { courtOverview: true } : {}) }) : ''}</span>
       <button type="button" onClick={onBack}>{backLabel ?? 'back from case'}</button>
+      {onOpenTask && <button type="button" onClick={() => onOpenTask(91, position)}>case message task</button>}
+      {onOpenTaskChat && <button type="button" onClick={() => onOpenTaskChat(91, position)}>case message chat</button>}
       <button type="button" onClick={() => onOpenFinance?.({ id: caseId, clientId: null, legalEntityId: 37 })}>
         open legal entity finance
       </button>
@@ -243,12 +279,16 @@ vi.mock('./components/Cases/CaseDetailPage', () => ({
 }));
 
 vi.mock('./components/Requests/SalesRequestsPage', () => ({
-  SalesRequestsPage: ({ currentUserId, onOpenCaseTasks }: {
+  SalesRequestsPage: ({ currentUserId, onOpenCaseTasks, initialRequestId, onDetailClose }: {
+    initialRequestId?: number | null;
+    onDetailClose?: () => void;
     currentUserId?: number | null;
     onOpenCaseTasks?: (caseId: number) => void;
   }) => (
     <section data-testid="requests-view">
       <span>request actor {currentUserId}</span>
+      <span>linked request {initialRequestId ?? 'none'}</span>
+      <button type="button" onClick={onDetailClose}>close linked request</button>
       <button type="button" disabled={!onOpenCaseTasks} onClick={() => onOpenCaseTasks?.(91)}>open existing case tasks</button>
     </section>
   ),
@@ -307,6 +347,19 @@ vi.mock('./components/Accounts/Accounts', () => ({
   ),
 }));
 
+vi.mock('./components/Money/MoneyOperations', () => ({
+  MoneyOperations: ({ source, onOpenPayment, initialCashflow }: {
+    source: string;
+    onOpenPayment: (id: number, type: 'Income' | 'Expense') => void;
+    initialCashflow?: boolean;
+  }) => (
+    <section data-testid="money-return">
+      {source} {initialCashflow ? 'cashflow' : 'journal'}
+      <button type="button" onClick={() => onOpenPayment(707, 'Income')}>open journal payment</button>
+    </section>
+  ),
+}));
+
 vi.mock('./components/Payments/Payments', () => ({
   Payments: ({ routePaymentId, onRoutePaymentExit }: { routePaymentId?: number | null; onRoutePaymentExit?: () => void }) => (
     <section data-testid="payments-view">
@@ -316,23 +369,43 @@ vi.mock('./components/Payments/Payments', () => ({
   ),
 }));
 
+vi.mock('./components/Users/Users', () => ({
+  Users: ({ onEditUser }: { onEditUser: (id: number) => void }) => (
+    <>
+      <button type="button" onClick={() => onEditUser(10)}>edit employee 10</button>
+      <button type="button" onClick={() => onEditUser(11)}>edit employee 11</button>
+    </>
+  ),
+}));
+
 vi.mock('./components/Users/UserDetailPage', () => ({
   UserDetailPage: ({
     userId,
     initialSection,
+    initialBalancePeriod,
+    onBack,
     canOpenContractorPaymentLinks,
     onOpenContractorPayment,
   }: {
     userId: number | null;
     initialSection?: string;
+    initialBalancePeriod?: ContractorBalancePeriod;
+    onBack: () => void;
     canOpenContractorPaymentLinks?: boolean;
-    onOpenContractorPayment?: (paymentId: number) => void;
+    onOpenContractorPayment?: (paymentId: number, period?: ContractorBalancePeriod) => void;
   }) => (
     <section data-testid="user-detail">
       user {userId}
       <span data-testid="user-detail-section">{initialSection ?? 'main'}</span>
       <span data-testid="user-payment-link-access">{String(canOpenContractorPaymentLinks)}</span>
+      <span data-testid="employee-period">{JSON.stringify(initialBalancePeriod ?? null)}</span>
       <button type="button" onClick={() => onOpenContractorPayment?.(2069)}>open employee payment</button>
+      <button type="button" onClick={() => {
+        const applied = { from: '2026-05-01', to: '2026-05-31' };
+        onOpenContractorPayment?.(2070, applied);
+        applied.from = '2026-06-01';
+      }}>open filtered payment</button>
+      <button type="button" onClick={onBack}>back to employees</button>
     </section>
   ),
 }));
@@ -363,6 +436,223 @@ describe('App calendar client navigation', () => {
     permissionsState.loaded = true;
     authState.loading = false;
     authState.userId = 1;
+  });
+
+  it('UX-01 keeps the initial deep link through StrictMode and processes later traversals once', async () => {
+    window.history.replaceState({}, '', '/?ppTab=requests&requestId=7');
+    window.localStorage.setItem(userLastTabKey, 'calendar');
+    const push = vi.spyOn(window.history, 'pushState');
+    try {
+      render(<StrictMode><App /></StrictMode>);
+      await screen.findByText('linked request 7');
+      expect(window.location.search).toBe('?ppTab=requests&requestId=7');
+      expect(push).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText('menu reports'));
+      await screen.findByTestId('reports-view');
+      window.history.back();
+      await screen.findByText('linked request 7');
+      window.history.forward();
+      await screen.findByTestId('reports-view');
+      expect(push).toHaveBeenCalledOnce();
+    } finally {
+      push.mockRestore();
+    }
+  });
+
+  it.each(['/tasks/untriaged', '/tasks/control', '/tasks/approvals', '/tasks/calendar'])(
+    'UX-01 traverses menu history from %s without duplicating the starting route',
+    async path => {
+      window.history.replaceState({ previous: 'discard' }, '', path);
+      const push = vi.spyOn(window.history, 'pushState');
+      try {
+        render(<App />);
+        await screen.findByTestId('task-journal');
+        expect(push).not.toHaveBeenCalled();
+        expect(window.history.state).toEqual({ ppOwnerId: 1, ppStep: 0 });
+        fireEvent.click(screen.getByText('menu reports'));
+        await screen.findByTestId('reports-view');
+        expect(window.location.pathname + window.location.search).toBe('/?ppTab=reports');
+        fireEvent.click(screen.getByText('menu reports'));
+        expect(push).toHaveBeenCalledOnce();
+
+        window.history.back();
+        await screen.findByTestId('task-journal');
+        expect(window.location.pathname).toBe(path);
+        window.history.forward();
+        await screen.findByTestId('reports-view');
+        expect(window.location.pathname + window.location.search).toBe('/?ppTab=reports');
+        expect(push).toHaveBeenCalledOnce();
+      } finally {
+        push.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['/clients/42', 'client-detail', 'client 42'],
+    ['/tasks/101', 'task-journal', 'task 101'],
+    ['/payments/2069?ppTab=paymentsExpense', 'payments-view', 'payment 2069'],
+    ['/invoices/528?ppTab=accountsIncome', 'accounts-view', 'invoice 528'],
+    ['/?ppTab=userDetail&userId=10', 'user-detail', 'user 10'],
+    ['/cases/15?ppCaseTab=documents', 'case-navigation', 'documents'],
+  ])('UX-01 restores the allowed deep link %s from its URL', async (path, view, label) => {
+    window.history.replaceState({}, '', path);
+    render(<App />);
+    expect((await screen.findByTestId(view)).textContent).toContain(label);
+    fireEvent.click(screen.getByText('menu reports'));
+    await screen.findByTestId('reports-view');
+    expect(window.location.pathname + window.location.search).toBe('/?ppTab=reports');
+    window.history.back();
+    expect((await screen.findByTestId(view)).textContent).toContain(label);
+    expect(window.location.pathname + window.location.search).toBe(path);
+  });
+
+  it('UX-01 keeps a request link for Back and drops it on explicit close', async () => {
+    window.history.replaceState({ summary: 'private' }, '', '/?ppTab=requests&requestId=7&summary=private');
+    render(<App />);
+    await screen.findByText('linked request 7');
+    fireEvent.click(screen.getByText('menu reports'));
+    await screen.findByTestId('reports-view');
+    expect(window.location.search).toBe('?ppTab=reports');
+    expect(window.history.state).toEqual({ ppOwnerId: 1, ppStep: 1 });
+    window.history.back();
+    await screen.findByText('linked request 7');
+    expect(window.location.search).toBe('?ppTab=requests&requestId=7');
+    fireEvent.click(screen.getByText('close linked request'));
+    await screen.findByText('linked request none');
+    expect(window.location.search).toBe('?ppTab=requests');
+    window.history.forward();
+    await screen.findByTestId('reports-view');
+    window.history.back();
+    await screen.findByText('linked request none');
+  });
+
+  it('UX-01 rechecks permissions on Back and removes inaccessible details', async () => {
+    window.history.replaceState({}, '', '/payments/2069');
+    const view = render(<App />);
+    await screen.findByTestId('payments-view');
+    fireEvent.click(screen.getByText('menu reports'));
+    await screen.findByTestId('reports-view');
+    permissionsState.paymentsCanView = false;
+    view.rerender(<App />);
+    window.history.back();
+    await screen.findByTestId('notification-center');
+    expect(screen.queryByTestId('payments-view')).toBeNull();
+    expect(window.location.pathname + window.location.search).toBe('/notifications');
+    expect(window.history.state).toEqual({ ppOwnerId: 1, ppStep: 0 });
+    window.history.forward();
+    await screen.findByTestId('reports-view');
+  });
+
+  it.each(['switch', 'reload'])('UX-01 ignores another employee’s request history on %s', async action => {
+    window.history.replaceState({}, '', '/?ppTab=requests&requestId=7&summary=private');
+    const view = render(<App />);
+    await screen.findByText('linked request 7');
+    window.localStorage.setItem(LAST_TAB_STORAGE_KEY + '.2', 'calendar');
+    if (action === 'switch') {
+      fireEvent.click(screen.getByText('menu reports'));
+      await screen.findByTestId('reports-view');
+    } else {
+      view.unmount();
+    }
+    authState.userId = 2;
+    if (action === 'switch') {
+      view.rerender(<App />);
+      await screen.findByTestId('calendar-view');
+      const replace = vi.spyOn(window.history, 'replaceState');
+      try {
+        window.history.back();
+        await waitFor(() => expect(replace).toHaveBeenCalledWith({ ppOwnerId: 2, ppStep: 0 }, '', '/?ppTab=calendar'));
+      } finally {
+        replace.mockRestore();
+      }
+    } else {
+      render(<App />);
+    }
+    await screen.findByTestId('calendar-view');
+    expect(screen.queryByTestId('requests-view')).toBeNull();
+    expect(window.location.search).toBe('?ppTab=calendar');
+    expect(window.history.state).toEqual({ ppOwnerId: 2, ppStep: 0 });
+  });
+
+  it('UX-01 keeps the direction of history traversal across an employee change at step two', async () => {
+    const view = render(<App />);
+    await screen.findByTestId('calendar-view');
+    fireEvent.click(screen.getByText('menu reports'));
+    await screen.findByTestId('reports-view');
+    fireEvent.click(screen.getByText('menu tasks'));
+    await screen.findByTestId('task-journal');
+    window.localStorage.setItem(LAST_TAB_STORAGE_KEY + '.2', 'calendar');
+    authState.userId = 2;
+    view.rerender(<App />);
+    await screen.findByTestId('calendar-view');
+    expect(window.history.state).toEqual({ ppOwnerId: 2, ppStep: 2 });
+    window.history.back();
+    await waitFor(() => expect(window.history.state).toEqual({ ppOwnerId: 2, ppStep: 1 }));
+    expect(window.location.search).toBe('?ppTab=calendar');
+    const field = document.createElement('textarea');
+    field.dataset.unsaved = 'true';
+    document.body.appendChild(field);
+    const go = vi.spyOn(window.history, 'go');
+    try {
+      window.history.forward();
+      await waitFor(() => expect(go).toHaveBeenCalledWith(-1));
+      await waitFor(() => expect(window.history.state).toEqual({ ppOwnerId: 2, ppStep: 1 }));
+      expect(screen.queryByTestId('reports-view')).toBeNull();
+    } finally {
+      field.remove();
+      go.mockRestore();
+    }
+  });
+
+  it('UX-01 protects an open editor without losing Back or Forward after close', async () => {
+    render(<App />);
+    await screen.findByTestId('calendar-view');
+    fireEvent.click(screen.getByText('menu reports'));
+    await screen.findByTestId('reports-view');
+    const field = document.createElement('textarea');
+    field.setAttribute('data-task-editor', 'true');
+    field.value = 'unsaved';
+    document.body.appendChild(field);
+    const go = vi.spyOn(window.history, 'go');
+    try {
+      fireEvent.click(screen.getByText('menu tasks'));
+      expect(screen.getByTestId('reports-view')).toBeTruthy();
+      window.history.back();
+      await waitFor(() => expect(go).toHaveBeenCalledWith(1));
+      await waitFor(() => expect(window.location.search).toBe('?ppTab=reports'));
+      expect(field.value).toBe('unsaved');
+      expect(screen.getByTestId('reports-view')).toBeTruthy();
+      field.readOnly = true;
+      window.history.back();
+      await screen.findByTestId('calendar-view');
+      window.history.forward();
+      await screen.findByTestId('reports-view');
+    } finally {
+      field.remove();
+      go.mockRestore();
+    }
+  });
+
+  it('UX-01 ignores read-only dialogs but respects explicit unsaved page state', async () => {
+    render(<App />);
+    await screen.findByTestId('calendar-view');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const field = document.createElement('input');
+    field.disabled = true;
+    dialog.appendChild(field);
+    document.body.appendChild(dialog);
+    try {
+      dialog.dataset.unsaved = 'true';
+      fireEvent.click(screen.getByText('menu reports'));
+      expect(screen.getByTestId('calendar-view')).toBeTruthy();
+      delete dialog.dataset.unsaved;
+      fireEvent.click(screen.getByText('menu reports'));
+      await screen.findByTestId('reports-view');
+    } finally {
+      dialog.remove();
+    }
   });
 
   it('opens the task journal when a saved link to the task calendar is inaccessible', async () => {
@@ -603,6 +893,53 @@ describe('App calendar client navigation', () => {
     expect(apiService.getLegalEntity).toHaveBeenCalledWith(37);
   });
 
+  it.each(['task', 'chat'])('MSG-01 returns to the selected case message from the %s', async destination => {
+    window.history.replaceState({}, '', '/cases/164');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'case message ' + destination }));
+    await screen.findByText('task 91');
+    expect(Boolean(screen.queryByText('chat message 17'))).toBe(destination === 'chat');
+    expect(window.location.pathname).toBe('/tasks/91');
+    expect(window.location.search).toBe('');
+    expect(Object.keys(window.history.state).sort()).toEqual(['ppOwnerId', 'ppStep']);
+    fireEvent.click(screen.getByRole('button', { name: 'save task' }));
+    await screen.findByText('case 164');
+    expect(caseNavigationTestState.current?.navigation).toEqual({
+      tab: 'conversation', conversationPosition: {
+        source: 'all', messageId: 17, pageCount: 2, filters: { search: 'Сверка' },
+        searchDraft: { searchInput: 'Черновик поиска', taskNumber: '', fromDate: '', toDate: '' },
+      },
+    });
+  });
+
+  it.each(['task', 'session'])('MSG-01 drops the message position after changing the %s', async change => {
+    const session = documentCopyTestSession();
+    try {
+      window.history.replaceState({}, '', '/cases/164');
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'case message chat' }));
+      await screen.findByText('chat message 17');
+      if (change === 'task') {
+        fireEvent.click(screen.getByRole('button', { name: 'open another task' }));
+        await screen.findByText('task 92');
+        expect(screen.queryByText('chat message 17')).toBeNull();
+      } else {
+        session.replace();
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'save task' }));
+      await screen.findByText('case 164');
+      expect(caseNavigationTestState.current).toBeNull();
+    } finally { session.restore(); }
+  });
+
+  it('MSG-01 hides the task and chat routes without task access', async () => {
+    permissionsState.tasksCanView = false;
+    window.history.replaceState({}, '', '/cases/164');
+    render(<App />);
+    await screen.findByText('case 164');
+    expect(screen.queryByRole('button', { name: /^case message/ })).toBeNull();
+  });
+
   it('uses the existing case task navigation with a clean route instead of carrying request parameters', async () => {
     window.history.replaceState({}, '', '/?ppTab=requests&requestId=7&summary=private-sales');
     const replaceRoute = vi.spyOn(window.history, 'replaceState');
@@ -731,6 +1068,27 @@ describe('App calendar client navigation', () => {
       expect(`${window.location.pathname}${window.location.search}`).toBe('/invoices/528');
       expect(window.localStorage.getItem(userLastTabKey)).toBe('accounts');
     });
+  });
+
+  it('BANK-05 only mounts for a current payment reader, independent of court access', async () => {
+    permissionsState.casesCanView = false;
+    permissionsState.loaded = false;
+    const rendered = render(<App />);
+    expect(screen.queryByTestId('bank-import-queue')).toBeNull();
+    permissionsState.loaded = true;
+    rendered.rerender(<App />);
+    expect((await screen.findByTestId('bank-import-queue')).textContent).toBe('ready');
+    permissionsState.paymentsCanView = false;
+    rendered.rerender(<App />);
+    expect(screen.queryByTestId('bank-import-queue')).toBeNull();
+  });
+
+  it('BANK-05 leaves an open invoice page in control of the screen', async () => {
+    permissionsState.casesCanView = false;
+    window.history.replaceState({}, '', '/invoices/528');
+    render(<App />);
+    expect((await screen.findByTestId('bank-import-queue')).textContent).toBe('waiting');
+    expect(window.location.pathname).toBe('/invoices/528');
   });
 
   it('starts the mandatory notification queue only after current role permissions have loaded', async () => {
@@ -867,6 +1225,22 @@ describe('App calendar client navigation', () => {
     expect(`${window.location.pathname}${window.location.search}`).toBe('/?ppTab=userDetail&userId=10');
   });
 
+  it.each([
+    ['moneyBank', 'Bank journal'], ['moneyCash', 'Cash journal'], ['moneyCards', 'Card journal'],
+    ['moneyEMoney', 'EMoney journal'], ['moneyTotal', 'Total cashflow'],
+  ])('BANK-12 opens the payment by its original ID and returns to %s', async (tab, label) => {
+    window.history.replaceState({}, '', `/?ppTab=${tab}`);
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'open journal payment' }));
+    expect((await screen.findByTestId('payments-view')).textContent).toContain('payment 707');
+    expect(screen.getByTestId('navigation').textContent).toBe('paymentsIncome');
+    await waitFor(() => expect(window.location.pathname).toBe('/payments/707'));
+    fireEvent.click(screen.getByRole('button', { name: 'finish employee payment' }));
+    expect((await screen.findByTestId('money-return')).textContent).toContain(label);
+    expect(screen.getByTestId('navigation').textContent).toBe(tab);
+    await waitFor(() => expect(window.location.pathname).toBe('/'));
+  });
+
   it('returns to the employee contractor balance after completing a payment opened from the user card', async () => {
     window.history.replaceState({}, '', '/?ppTab=userDetail&userId=10');
 
@@ -887,6 +1261,69 @@ describe('App calendar client navigation', () => {
       expect(screen.getByTestId('user-detail-section').textContent).toBe('contractorBalance');
       expect(`${window.location.pathname}${window.location.search}`).toBe('/?ppTab=userDetail&userId=10');
     });
+  });
+
+  it('SAL-02 restores only the applied dates for this employee and visit, without persisting them', async () => {
+    window.history.replaceState({}, '', '/?ppTab=userDetail&userId=10');
+    render(<App />);
+    const expectPrivateDates = () => {
+      const saved = JSON.stringify([window.location.href, window.history.state, window.localStorage, window.sessionStorage]);
+      expect(saved).not.toContain('2026-05-01');
+      expect(saved).not.toContain('2026-05-31');
+    };
+
+    fireEvent.click(await screen.findByText('open filtered payment'));
+    expect((await screen.findByTestId('payments-view')).textContent).toContain('payment 2070');
+    expect(screen.getByTestId('navigation').textContent).toBe('paymentsExpense');
+    expectPrivateDates();
+
+    fireEvent.click(screen.getByText('finish employee payment'));
+    expect((await screen.findByTestId('user-detail')).textContent).toContain('user 10');
+    expect(screen.getByTestId('user-detail-section').textContent).toBe('contractorBalance');
+    expect(screen.getByTestId('employee-period').textContent).toBe(JSON.stringify({ from: '2026-05-01', to: '2026-05-31' }));
+    expectPrivateDates();
+
+    for (const id of [11, 10]) {
+      fireEvent.click(screen.getByText('back to employees'));
+      fireEvent.click(await screen.findByText('edit employee ' + id));
+      expect((await screen.findByTestId('user-detail')).textContent).toContain('user ' + id);
+      expect(screen.getByTestId('user-detail-section').textContent).toBe('main');
+      expect(screen.getByTestId('employee-period').textContent).toBe('null');
+    }
+  });
+
+  it.each(['login', 'actor'] as const)('SAL-02 discards the employee return after replacing the %s', async change => {
+    const session = documentCopyTestSession();
+    try {
+      window.history.replaceState({}, '', '/?ppTab=userDetail&userId=10');
+      render(<App />);
+      fireEvent.click(await screen.findByText('open filtered payment'));
+      const finish = await screen.findByText('finish employee payment');
+      session.replace(change);
+      fireEvent.click(finish);
+      await waitFor(() => expect(screen.getByTestId('payments-view').textContent).toContain('payment none'));
+      expect(screen.queryByTestId('user-detail')).toBeNull();
+      expect(window.location.search).not.toContain('userId=');
+    } finally {
+      session.restore();
+    }
+  });
+
+  it('SAL-02 drops restored dates on a new login by the same administrator', async () => {
+    const session = documentCopyTestSession();
+    try {
+      window.history.replaceState({}, '', '/?ppTab=userDetail&userId=10');
+      const view = render(<App />);
+      fireEvent.click(await screen.findByText('open filtered payment'));
+      fireEvent.click(await screen.findByText('finish employee payment'));
+      expect((await screen.findByTestId('employee-period')).textContent).toContain('2026-05-31');
+      session.replace();
+      view.rerender(<App />);
+      expect(screen.getByTestId('employee-period').textContent).toBe('null');
+      expect(screen.getByTestId('user-detail-section').textContent).toBe('main');
+    } finally {
+      session.restore();
+    }
   });
 
   it('clears stale settings section when opening the profile page', async () => {
@@ -928,6 +1365,20 @@ describe('App calendar client navigation', () => {
     expect((await screen.findByTestId('case-disk-admission')).textContent).toBe(canExport && canCreate ? 'allowed' : 'denied');
   });
 
+
+  it.each([[false, true, false], [false, true, true], [true, false, true], [true, true, false]])(
+    'SEC-01 separates case payments %s, invoice reading %s and creation %s',
+    async (payments, view, create) => {
+      permissionsState.paymentsCanView = payments;
+      permissionsState.accountsCanView = view;
+      permissionsState.accountsCanCreate = create;
+      window.history.replaceState({}, '', '/cases/164');
+      render(<App />);
+      expect((await screen.findByTestId('case-invoice-rights')).textContent).toBe(JSON.stringify({
+        canViewFinance: payments, canViewInvoices: view, canCreateInvoices: view && create,
+      }));
+    },
+  );
 
   it('case reconnect: requests a fresh case without changing the semantic access identity', async () => {
     window.history.replaceState({}, '', '/cases/164');

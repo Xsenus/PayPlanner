@@ -1,3 +1,34 @@
+## 27 декабря 2026 года — распознавание задач автоконтроля
+
+Уточнён признак цикла при редактировании задачи и отборе дел. Состав 253 операций прежний. Сместились семь ссылок.
+
+- `backend/Controllers/TasksController.cs:5929`, `backend/Controllers/TasksController.cs:6160`, `backend/Controllers/TasksController.cs:6326`, `backend/Controllers/TasksController.cs:6644` удерживают задачу и связанные правила в транзакциях изменения и удаления.
+- `backend/Controllers/V2/CasesV2Controller.cs:5795`, `backend/Controllers/V2/CasesV2Controller.cs:6035`, `backend/Controllers/V2/CasesV2Controller.cs:6204` удерживают дело при работе с документами и фиксируют публикацию акта.
+
+## 27 декабря 2026 года — повтор передачи задач и актуализация ссылок
+
+Сверены 253 вызова. Добавлены три операции с проверкой числа затронутых строк.
+
+- `backend/Controllers/CalendarSyncController.Queue.cs:79` возвращает одно подтверждённо неудачное поручение в очередь. Текущие права администратора, состояние, источник, причина, пауза и отсутствие конфликтующих отправок проверяются в условии записи. Сигнал обработчику поступает только после успешного изменения.
+- `backend/Services/Banking/BankStatementPendingQueue.cs:78` обновляет персональную отметку просмотра выписки с проверкой предыдущего значения. Финансовые документы не изменяются.
+- `backend/Controllers/ContactsController.Merge.cs:130` переносит заявки при объединении клиентов, обновляет снимок и версию каждой заявки. Несовпадение числа заявок отменяет транзакцию.
+
+Изменились также номера строк ранее учтённых операций.
+
+- `backend/Data/PaymentContext.cs:5446`, `backend/Data/PaymentContext.cs:5449`, `backend/Data/PaymentContext.cs:5457` удерживают сотрудников и останавливают таймеры при удалении сотрудников и закрытии задач.
+- `backend/Controllers/TasksController.cs:3864`, `backend/Controllers/TasksController.cs:5917`, `backend/Controllers/TasksController.cs:6148`, `backend/Controllers/TasksController.cs:6314`, `backend/Controllers/TasksController.cs:6632` удерживают строки задачи и связанных правил при удалении файлов, повторных проверках и групповых изменениях.
+- `backend/Controllers/InternalChatController.cs:595`, `backend/Controllers/InternalChatController.cs:793` удерживают сообщения при изменениях.
+- `backend/Services/Requests/SalesRequestService.cs:354`, `backend/Services/Requests/SalesRequestService.cs:446`, `backend/Services/Requests/SalesRequestService.cs:663`, `backend/Services/Requests/SalesRequestService.cs:924` удерживают заявку в транзакции при изменениях, создании задач и контроле сроков.
+- `backend/Services/Requests/SalesRequestService.cs:1154`, `backend/Services/Requests/SalesRequestService.cs:1166`, `backend/Services/Requests/SalesRequestService.cs:1176`, `backend/Services/Requests/SalesRequestService.cs:1187` резервируют уведомление и отмечают результат доставки.
+
+## PAY-28 — отбор и выгрузка финансов дела
+
+Изменения чтения финансов сдвинули три вызова в контроллере дел. Состав 250 пакетных операций, условия блокировок и публикации сохранены.
+
+- При загрузке документа дело удерживается в `backend/Controllers/V2/CasesV2Controller.cs:5795`.
+- Публикация акта по заказу-наряду фиксируется в `backend/Controllers/V2/CasesV2Controller.cs:6035`.
+- При удалении документа дело удерживается в `backend/Controllers/V2/CasesV2Controller.cs:6204`.
+
 ## 1.14.996 — выбор договора при создании задачи
 
 Проверка договора сдвинула пять вызовов в контроллере задач. Состав 250 пакетных операций и условия блокировки сохранены.
@@ -52,7 +83,7 @@
 Сместились семь ссылок из 250. Сами пакетные операции и их условия не изменились.
 
 - `backend/Controllers/TasksController.cs:3745` удерживает задачу при удалении файла. Строки `backend/Controllers/TasksController.cs:5704` и `backend/Controllers/TasksController.cs:5935` удерживают задачу и правило договора при изменении расчёта. Строки `backend/Controllers/TasksController.cs:6101` и `backend/Controllers/TasksController.cs:6411` удерживают задачи при групповом и одиночном удалении.
-- `backend/Controllers/MoneyOperationsController.cs:2050` удерживает банковский счёт компании на время повторной проверки доступа к импорту выписки.
+- `backend/Controllers/MoneyOperationsController.cs:2056` удерживает банковский счёт компании на время повторной проверки доступа к импорту выписки.
 - `backend/Services/SpreadsheetImportService.Rollback.cs:447` записывает ошибку отката акта, если операция ещё не завершилась удалением или восстановлением.
 
 ## Перенос срока задачи администратором-исполнителем
@@ -231,8 +262,8 @@
 - `backend/Data/PaymentContext.cs:5293`
 - `backend/Data/PaymentContext.cs:5296`
 - `backend/Data/PaymentContext.cs:5304`
-- `backend/Services/CalendarSyncLogRetentionService.cs:199`
-- `backend/Services/CalendarSyncLogRetentionService.cs:210`
+- `backend/Services/CalendarSyncLogRetentionService.cs:208`
+- `backend/Services/CalendarSyncLogRetentionService.cs:219`
 - `backend/Services/Clients/TerminationFinalActTasks.cs:223`
 - `backend/Services/Clients/TerminationFinalActTasks.cs:228`
 - `backend/Services/Clients/TerminationFinalActTasks.cs:237`
@@ -251,8 +282,8 @@
 - `backend/Data/PaymentContext.cs:5280`
 - `backend/Data/PaymentContext.cs:5283`
 - `backend/Data/PaymentContext.cs:5291`
-- `backend/Services/Banking/BankStatementImportService.cs:654`
-- `backend/Services/Banking/BankStatementImportService.cs:660`
+- `backend/Services/Banking/BankStatementImportService.cs:690`
+- `backend/Services/Banking/BankStatementImportService.cs:696`
 
 При зачёте переплаты версия согласования обновляется только у актуального акта и согласованного черновика. Состояние отправки акта записывается по ключу текущей попытки в одной транзакции с событием аудита. Подтверждение банковского возврата связывает списание и задачу только один раз в транзакции импорта.
 
@@ -303,14 +334,14 @@
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:71`
 - `backend/Controllers/MoneyOperationsController.LateReceiptCredits.cs:74`
 - `backend/Controllers/V2/CasesV2Controller.cs:5549`
-- `backend/Controllers/V2/CasesV2Controller.cs:5789`
+- `backend/Controllers/V2/CasesV2Controller.cs:5795`
 - `backend/Controllers/V2/CasesV2Controller.cs:5958`
 - `backend/Data/PaymentContext.cs:5085`
 - `backend/Data/PaymentContext.cs:5088`
 - `backend/Data/PaymentContext.cs:5096`
 - `backend/Services/Banking/BankStatementImportService.cs:610`
 - `backend/Services/Banking/BankStatementImportService.cs:629`
-- `backend/Services/Banking/BankStatementImportService.cs:635`
+- `backend/Services/Banking/BankStatementImportService.cs:671`
 - `backend/Services/Clients/ReconciliationSignatureTasks.cs:208`
 - `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:193`
 - `backend/Services/MoneyOperationInvoiceAllocationService.cs:54`
@@ -508,7 +539,7 @@
 - `backend/Services/Storage/TaskFilePublicationProcessor.cs:147`
 - `backend/Services/Storage/TaskFilePublicationProcessor.cs:200`
 - `backend/Services/Storage/TaskFilePublicationProcessor.cs:266`
-- `backend/Services/Tax/TaxRegisterService.cs:87`
+- `backend/Services/Tax/TaxRegisterService.cs:88`
 - `backend/Services/UserActivity/UserActivityRetentionService.cs:109`
 - `backend/Services/YandexCalendarSyncService.cs:195`
 
@@ -688,7 +719,7 @@
 | backend/Services/Storage/TaskFilePublicationProcessor.cs:147 | ExecuteUpdateAsync |
 | backend/Services/Storage/TaskFilePublicationProcessor.cs:200 | ExecuteUpdateAsync |
 | backend/Services/Storage/TaskFilePublicationProcessor.cs:266 | ExecuteUpdateAsync |
-| backend/Services/Tax/TaxRegisterService.cs:87 | ExecuteUpdateAsync |
+| backend/Services/Tax/TaxRegisterService.cs:88 | ExecuteUpdateAsync |
 | backend/Services/UserActivity/UserActivityRetentionService.cs:109 | ExecuteDeleteAsync |
 | backend/Services/YandexCalendarSyncService.cs:195 | ExecuteUpdateAsync |
 

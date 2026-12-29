@@ -3,6 +3,23 @@ import { describe, expect, it } from 'vitest';
 import { AdminWebPushGuide, UserPushHelp } from './NotificationHelp';
 
 describe('NotificationHelp', () => {
+  it('exposes both help blocks as distinct named regions without opening links or details', () => {
+    render(<><UserPushHelp /><AdminWebPushGuide /></>);
+    const user = screen.getByRole('region', { name: 'Подсказка по Push-уведомлениям' });
+    const admin = screen.getByRole('region', { name: 'Инструкция администратора по Web Push' });
+    expect(user).not.toBe(admin);
+    expect(within(user).getByText('Как работают Push-уведомления')).toBeTruthy();
+    expect(within(admin).getByText('Короткая проверка для администратора')).toBeTruthy();
+    expect(within(user).queryByText('Короткая проверка для администратора')).toBeNull();
+    expect(within(admin).queryByText('Как работают Push-уведомления')).toBeNull();
+    expect(user.querySelector('details')?.open).toBe(false);
+    expect(admin.querySelector('details')?.open).toBe(false);
+    expect([...user.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/?ppTab=profile', '/notifications']);
+    expect([...admin.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/?ppTab=settings&settingsSection=notifications']);
+    expect(user.querySelector('button, form, input')).toBeNull();
+    expect(admin.querySelector('button, form, input')).toBeNull();
+  });
+
   it('explains push behavior for a regular user', () => {
     render(<UserPushHelp />);
 
@@ -50,10 +67,11 @@ describe('NotificationHelp', () => {
     render(<UserPushHelp />);
     const help = within(screen.getByLabelText('Типы и каналы уведомлений'));
 
-    expect(help.getByText(/Отключённое событие не создаёт новых уведомлений/)).toBeTruthy();
-    expect(help.getByText(/выключенный канал исключает только этот способ доставки/)).toBeTruthy();
+    expect(help.getByText(/Если доступен MAX, поставьте отметку рядом с ним/)).toBeTruthy();
+    expect(help.getByText(/«Окно» работает вместе с каналом «Центр» и заменяет всплывающее сообщение/)).toBeTruthy();
     expect(help.getByText(/Личные настройки имеют приоритет над правилами роли/)).toBeTruthy();
-    expect(help.getByText(/Ранее полученные уведомления этого типа не удаляются, но скрыты в центре/)).toBeTruthy();
+    expect(help.getByText(/прежние записи сохраняются/)).toBeTruthy();
+    expect(help.getByText(/«Изменение задачи».*может остаться видимой даже при выключенном типе «Задача выполнена»/)).toBeTruthy();
     expect(help.getByText(/не подключает бота или устройство автоматически/)).toBeTruthy();
     expect(help.getByText(/«Включить на этом устройстве»/)).toBeTruthy();
   });
@@ -76,7 +94,9 @@ describe('NotificationHelp', () => {
 
     expect(help.getByText(/Прочтение уведомления не согласовывает задачу и не отправляет ответ в чат/)).toBeTruthy();
     expect(help.getByText(/Откройте доступную вам переписку/)).toBeTruthy();
-    expect(help.getByText(/сообщение MAX само по себе не заменяет это действие/)).toBeTruthy();
+    expect(help.getByText(/Нажмите «К чату», чтобы перейти в переписку/)).toBeTruthy();
+    expect(help.getByText(/Само сообщение MAX решения не заменяет/)).toBeTruthy();
+    expect(help.getByText(/Отсрочка действует в ваших вкладках этого браузера/)).toBeTruthy();
   });
 
   it('limits common configuration instructions to authorised staff and preserves personal linking', () => {

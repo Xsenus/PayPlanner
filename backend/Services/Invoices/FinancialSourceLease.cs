@@ -16,14 +16,14 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
     // Fail closed on an oversized graph; never qualify only a truncated subset.
     private const int MaximumRoots = 5000;
     private readonly PaymentContext db;
-    private readonly IDbContextTransaction transaction;
+    private readonly IDbContextTransaction? transaction;
     private readonly SqliteTransaction? sqliteTransaction;
     private readonly bool closeConnection;
     private bool committed;
     private bool commitStarted;
     private bool trackerAdmitted;
 
-    private FinancialSourceLease(PaymentContext db, IDbContextTransaction transaction,
+    private FinancialSourceLease(PaymentContext db, IDbContextTransaction? transaction,
         SqliteTransaction? sqliteTransaction = null, bool closeConnection = false)
     {
         this.db = db;
@@ -32,8 +32,18 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
         this.closeConnection = closeConnection;
     }
 
-    public static async Task<ActionResult<T>> RunAsync<T>(PaymentContext db,
+    public static Task<ActionResult<T>> RunAsync<T>(PaymentContext db,
         Func<FinancialSourceLease, Task<ActionResult<T>>> action, CancellationToken ct)
+        => RunCoreAsync(db, action, ct, allowExisting: false);
+
+    // Correction creation already supports a caller-owned document transaction.
+    // Borrow only its locks. The caller alone decides to commit or roll back.
+    public static Task<ActionResult<T>> RunActCorrectionAsync<T>(PaymentContext db,
+        Func<FinancialSourceLease, Task<ActionResult<T>>> action, CancellationToken ct)
+        => RunCoreAsync(db, action, ct, allowExisting: true);
+
+    private static async Task<ActionResult<T>> RunCoreAsync<T>(PaymentContext db,
+        Func<FinancialSourceLease, Task<ActionResult<T>>> action, CancellationToken ct, bool allowExisting)
     {
         FinancialSourceLease? lease = null;
         try
@@ -41,7 +51,9 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
             // The request paths have only read/preflight work before admission.
             // Never save, detach, or discard unrelated pending work from a reused context.
             RequireCleanTracker(db);
-            lease = await BeginAsync(db, ct);
+            lease = allowExisting && db.Database.CurrentTransaction is not null
+                ? new FinancialSourceLease(db, null)
+                : await BeginAsync(db, ct);
             return await action(lease);
         }
         catch (Exception exception) when (lease?.commitStarted != true && IsConflict(exception))
@@ -105,7 +117,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
     public async Task CommitAsync(CancellationToken ct)
     {
         commitStarted = true;
-        await transaction.CommitAsync(ct);
+        if (transaction is not null) await transaction.CommitAsync(ct);
         committed = true;
     }
 
@@ -336,6 +348,7 @@ internal sealed class FinancialSourceLease : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (transaction is null) return;
         try
         {
             if (!committed)

@@ -131,6 +131,8 @@ const {
 });
 
 const permissionsState = vi.hoisted(() => ({
+  userId: 7,
+  companyIds: undefined as number[] | undefined,
   accountsCanView: true,
   accountsCanEdit: true,
   clientsCanView: true,
@@ -146,7 +148,7 @@ const testColumnState = vi.hoisted(() => ({ extra: false, matchStatus: false }))
 const expectAbortOptions = () => expect.objectContaining({ signal: expect.any(AbortSignal) });
 
 vi.mock('../../contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 7 } }),
+  useAuth: () => ({ user: { id: permissionsState.userId, companyIds: permissionsState.companyIds } }),
 }));
 
 vi.mock('../../hooks/useRolePermissions', () => ({
@@ -488,6 +490,8 @@ describe('MoneyOperations integration', () => {
     getLateReceiptCreditEvidenceMock.mockReset();
     creditLateReceiptMock.mockReset();
     upsertUserSettingMock.mockReset();
+    permissionsState.userId = 7;
+    permissionsState.companyIds = undefined;
     permissionsState.accountsCanView = true;
     permissionsState.accountsCanEdit = true;
     permissionsState.clientsCanView = true;
@@ -1912,6 +1916,140 @@ describe('MoneyOperations integration', () => {
     })));
   });
 
+  describe('BANK-04 bank facts in the journal editor', () => {
+    it.each(['Изменить', 'Уточнить'])('locks the imported movement via %s and preserves it through save', async action => {
+      const advance = action === 'Уточнить';
+      const operation: MoneyOperation = {
+        ...createOperation({
+          moneyAccountId: 101, direction: advance ? 'Income' : 'Expense', amount: 1220,
+          date: '2026-04-20T09:15:01.789Z', updatedAt: '2026-04-21T08:29:41.123456Z',
+          isAdvancePayment: false, paidInvoiceNumber: '', paidAccountName: '', paidAmount: 0,
+          matchStatus: 'ClarificationRequired',
+        }),
+        paymentOrderNumber: advance ? null : '000321', isBankImportProtected: true,
+      };
+      operations = [operation];
+      render(<MoneyOperations source="Bank" />);
+      fireEvent.click(await screen.findByRole('button', { name: action }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+      const order = editor.getByLabelText('Номер ПП');
+      expect(order).toHaveProperty('value', operation.paymentOrderNumber ?? '');
+      for (const field of [order, editor.getByLabelText('Сумма, RUB'), editor.getByLabelText('Дата'),
+        editor.getByRole('combobox', { name: /^Банковский счёт\./ }),
+        editor.getByRole('combobox', { name: /^Тип учёта денежной операции\./ }),
+        editor.getByRole('radio', { name: advance ? 'Расход' : 'Приход' })]) {
+        expect(field).toHaveProperty('disabled', true);
+      }
+      expect(editor.getByRole('button', { name: 'Выдача под отчёт' })).toHaveProperty('disabled', advance);
+      const category = editor.getByLabelText(advance ? 'Статья прихода' : 'Статья расхода');
+      for (const field of [category, editor.getByLabelText('Назначение'), editor.getByLabelText('ID счёта'),
+        editor.getByLabelText('НДС, %')]) expect(field).toHaveProperty('disabled', false);
+
+      // A synthetic change can bypass the disabled input. Only the opened movement is authoritative.
+      fireEvent.change(order, { target: { value: '999999' } });
+      fireEvent.change(category, { target: { value: 'Уточнённая статья' } });
+      fireEvent.change(editor.getByLabelText('Назначение'), { target: { value: 'Уточнение выписки' } });
+      if (!advance) fireEvent.change(editor.getByLabelText('ID счёта'), { target: { value: '37' } });
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      if (advance) {
+        expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+        fireEvent.click(await screen.findByRole('button', { name: 'Отметить как аванс' }));
+      }
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(operation.id, expect.objectContaining({
+        source: 'Bank', moneyAccountId: 101, amount: 1220, currency: 'RUB', direction: operation.direction,
+        accountingType: 'Fact', date: operation.date, paymentOrderNumber: operation.paymentOrderNumber,
+        updatedAt: operation.updatedAt, purpose: 'Уточнение выписки', categoryName: 'Уточнённая статья',
+        linkedInvoiceId: advance ? null : 37, isAdvancePayment: advance,
+      })));
+      expect(updateMoneyOperationMock.mock.calls[0][1]).not.toHaveProperty('isBankImportProtected');
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a manual bank operation editable even when the API explicitly returns false', async () => {
+      operations = [{ ...createOperation({ moneyAccountId: 101 }), isBankImportProtected: false }];
+      render(<MoneyOperations source="Bank" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+      const order = editor.getByLabelText('Номер ПП');
+      const amount = editor.getByLabelText('Сумма, RUB');
+      expect(order).toHaveProperty('disabled', false);
+      expect(amount).toHaveProperty('disabled', false);
+      fireEvent.change(order, { target: { value: '000007' } });
+      fireEvent.change(amount, { target: { value: '5100' } });
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({
+        paymentOrderNumber: '000007', amount: 5100,
+      })));
+      expect(updateMoneyOperationMock.mock.calls[0][1]).not.toHaveProperty('isBankImportProtected');
+    });
+  });
+
+  describe('BANK-03 version of the bank operation opened for editing', () => {
+    const version = '2026-04-21T08:29:41.123456Z';
+    const message = 'Операция изменилась. Обновите журнал и откройте операцию заново.';
+    const title = 'Редактировать операцию по банку';
+    const purpose = 'Уточнение назначения';
+
+    async function edit(operation: MoneyOperation) {
+      operations = [operation];
+      render(<MoneyOperations source="Bank" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: title }));
+      fireEvent.change(editor.getByLabelText('Назначение'), { target: { value: purpose } });
+      return editor;
+    }
+
+    it.each(['timestamp', 'null', 'omitted'] as const)('sends the opening marker for a %s updatedAt', async (marker) => {
+      const updatedAt = marker === 'timestamp' ? version : null;
+      const operation = createOperation({ moneyAccountId: 101, updatedAt });
+      if (marker === 'omitted') delete operation.updatedAt;
+      const editor = await edit(operation);
+      operations = [{ ...operation, updatedAt: '2026-04-21T08:29:41.123457Z' }];
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1));
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(operation.id, expect.objectContaining({ updatedAt, purpose }));
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['edit', 'advance'] as const)('keeps the draft and reports HTTP 409 once after %s', async (flow) => {
+      const advance = flow === 'advance';
+      const operation = createOperation({
+        moneyAccountId: 101, direction: advance ? 'Income' : 'Expense', isAdvancePayment: false,
+        paidInvoiceNumber: '', paidAccountName: '', paidAmount: 0,
+      });
+      operation.updatedAt = advance ? undefined : version;
+      let rejectUpdate!: (error: Error) => void;
+      updateMoneyOperationMock.mockImplementationOnce(() => new Promise((_, reject) => { rejectUpdate = reject; }));
+      const editor = await edit(operation);
+      const reads = getMoneyOperationsPagedMock.mock.calls.length;
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      if (advance) {
+        expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+        fireEvent.click(await screen.findByRole('button', { name: 'Отметить как аванс' }));
+      }
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(operation.id, expect.objectContaining({
+        updatedAt: operation.updatedAt ?? null, purpose, isAdvancePayment: advance,
+      }));
+      await act(async () => {
+        const error = new Error(`HTTP 409 Conflict at /money-operations/1 - ${JSON.stringify({ message })}`);
+        rejectUpdate(Object.assign(error, { status: 409 }));
+      });
+      expect(toastErrorMock).toHaveBeenCalledTimes(1);
+      expect(toastErrorMock).toHaveBeenCalledWith(message, 'Деньги');
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Отметить как аванс' })).toBeNull();
+      const draft = within(screen.getByRole('dialog', { name: title }));
+      expect(draft.getByLabelText('Назначение')).toHaveProperty('value', purpose);
+      expect(getMoneyOperationsPagedMock).toHaveBeenCalledTimes(reads);
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationTransferMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe('invoice VAT for manual money operations', () => {
     let session: ReturnType<typeof documentCopyTestSession>;
     beforeEach(() => { session = documentCopyTestSession(); });
@@ -2719,6 +2857,259 @@ describe('MoneyOperations integration', () => {
     );
   });
 
+  describe('BANK-12 editing an existing movement from all cashflow sources', () => {
+    let session: ReturnType<typeof documentCopyTestSession>;
+    beforeEach(() => { session = documentCopyTestSession(); });
+    afterEach(() => session.restore());
+
+    const editorTitle = /Редактировать операцию по/;
+
+    it.each(['Income', 'Expense'] as const)('returns to the cashflow view and opens the original %s payment without editing a movement', async direction => {
+      permissionsState.paymentsCanEdit = false;
+      const onOpenPayment = vi.fn();
+      operations = [createOperation({ id: -82, direction, relatedPaymentId: 82, isReadonly: true, purpose: 'Проведённый платёж', paymentOrderNumber: '000751' })];
+      render(<MoneyOperations source="Total" initialCashflow onOpenPayment={onOpenPayment} />);
+      expect(await screen.findByText('Поручение № 000751')).toBeTruthy();
+      fireEvent.click(await screen.findByRole('button', { name: 'Открыть платёж' }));
+      expect(onOpenPayment).toHaveBeenCalledExactlyOnceWith(82, direction);
+      expect(screen.queryByRole('button', { name: 'Изменить' })).toBeNull();
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expectNoWrite();
+    });
+
+    it('does not navigate to a mismatched payment or treat the projected row as a movement', async () => {
+      const onOpenPayment = vi.fn();
+      operations = [createOperation({ id: -82, relatedPaymentId: 83, isReadonly: true, purpose: 'Расхождение идентификаторов' })];
+      render(<MoneyOperations source="Total" initialCashflow onOpenPayment={onOpenPayment} />);
+      await screen.findByText('Расхождение идентификаторов');
+      expect(screen.queryByRole('button', { name: 'Открыть платёж' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Изменить' })).toBeNull();
+      expect(onOpenPayment).not.toHaveBeenCalled();
+      expectNoWrite();
+    });
+
+    async function openJournal(source: 'Cash' | 'Bank' = 'Cash', rowOverrides: Partial<MoneyOperation> = {}) {
+      permissionsState.companyIds = [1];
+      const account: MoneyAccount = {
+        id: source === 'Cash' ? 103 : 101, source, name: 'Уточнённое название', companyId: 1, currency: 'RUB',
+        isActive: true, isDefault: false, canUseForNewOperations: true, canEditExistingOperations: true,
+        createdAt: '2026-04-20T08:00:00Z',
+      };
+      const row = {
+        ...createOperation({ id: 81, source, moneyAccountId: account.id, accountName: 'Старое название',
+          purpose: 'Описание из списка', updatedAt: '2026-04-20T09:00:00Z' }),
+        ...rowOverrides,
+      };
+      operations = [row];
+      const detail: MoneyOperation = {
+        ...row, moneyAccount: { ...account, canEditExistingOperations: false, canUseForNewOperations: false },
+        accountName: account.name, purpose: 'Описание с сервера',
+        updatedAt: '2026-04-21T08:29:41.123456Z', isBankImportProtected: false,
+      };
+      const { rerender } = render(<MoneyOperations source="Total" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'ОДДС' }));
+      await screen.findByText('Описание из списка');
+      expect(getMoneyOperationsPagedMock).toHaveBeenLastCalledWith(expect.objectContaining({ source: undefined }), expectAbortOptions());
+      // The summary already loaded its own directory. Only a fresh account can authorize the editor.
+      getMoneyAccountsMock.mockClear().mockResolvedValue([account]);
+      getMoneyOperationMock.mockResolvedValue(detail);
+      return { account, detail, rerender };
+    }
+
+    function expectNoWrite() {
+      expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationTransferMock).not.toHaveBeenCalled();
+    }
+
+    it('opens the selected cash account and updates only the fresh version of the operation', async () => {
+      const { account, detail } = await openJournal();
+      getMoneyAccountsMock.mockResolvedValue([
+        { ...account, id: 104, companyId: 2, name: 'Чужая касса', isDefault: true }, account,
+      ]);
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по кассе' }));
+      expect(getMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(81, expect.any(AbortSignal));
+      expect(getMoneyAccountsMock).toHaveBeenCalledExactlyOnceWith(
+        { source: 'Cash', activeOnly: false, companyId: 1 }, expect.any(AbortSignal),
+      );
+      const select = editor.getByLabelText('Касса') as HTMLSelectElement;
+      expect(select.value).toBe('103');
+      expect(select.selectedOptions[0].textContent).toContain(account.name);
+      expect(Array.from(select.options, option => option.value)).not.toContain('104');
+      const purpose = editor.getByLabelText('Назначение');
+      expect(purpose).toHaveProperty('value', detail.purpose);
+      expect(editor.getByLabelText('Сумма, RUB')).toHaveProperty('disabled', false);
+      fireEvent.change(purpose, { target: { value: 'Расход по кассе' } });
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(81, expect.objectContaining({
+        source: 'Cash', moneyAccountId: 103, purpose: 'Расход по кассе', updatedAt: detail.updatedAt,
+      })));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull());
+      expect(await screen.findByText('Расход по кассе')).toBeTruthy();
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationTransferMock).not.toHaveBeenCalled();
+    });
+
+    it('rechecks bank import protection before clarification and keeps the exact bank movement on save', async () => {
+      const { detail } = await openJournal('Bank', { matchStatus: 'ClarificationRequired', isBankImportProtected: false });
+      const imported = { ...detail, isBankImportProtected: true, date: '2026-04-20T09:15:01.789Z', paymentOrderNumber: '000321' };
+      getMoneyOperationMock.mockResolvedValue(imported);
+      fireEvent.click(screen.getAllByRole('button', { name: 'Уточнить' })[0]);
+      const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+      const order = editor.getByLabelText('Номер ПП');
+      for (const field of [order, editor.getByLabelText('Сумма, RUB'), editor.getByLabelText('Дата'),
+        editor.getByLabelText('Банковский счёт'), editor.getByRole('radio', { name: 'Приход' })]) {
+        expect(field).toHaveProperty('disabled', true);
+      }
+      fireEvent.change(order, { target: { value: '999999' } });
+      fireEvent.change(editor.getByLabelText('Назначение'), { target: { value: 'Уточнение из ОДДС' } });
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledExactlyOnceWith(81, expect.objectContaining({
+        source: 'Bank', moneyAccountId: 101, direction: 'Expense', currency: 'RUB', amount: imported.amount,
+        date: imported.date, paymentOrderNumber: imported.paymentOrderNumber, purpose: 'Уточнение из ОДДС', updatedAt: imported.updatedAt,
+      })));
+      expect(updateMoneyOperationMock.mock.calls[0][1]).not.toHaveProperty('isBankImportProtected');
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['missing-company', 'nested-id', 'wrong-source', 'readonly', 'other-company', 'missing-account', '403'] as const)(
+      'refuses to open a movement when the fresh detail or directory fails validation (%s)', async mode => {
+        const { account, detail } = await openJournal();
+        if (mode === 'missing-company') getMoneyOperationMock.mockResolvedValue({ ...detail, moneyAccount: { ...account, companyId: null } });
+        if (mode === 'nested-id') getMoneyOperationMock.mockResolvedValue({ ...detail, moneyAccount: { ...account, id: 104 } });
+        if (mode === 'wrong-source') getMoneyOperationMock.mockResolvedValue({ ...detail, source: 'Bank' });
+        if (mode === 'readonly') getMoneyOperationMock.mockResolvedValue({ ...detail, isReadonly: true });
+        if (mode === 'other-company') getMoneyAccountsMock.mockResolvedValue([{ ...account, companyId: 2 }]);
+        if (mode === 'missing-account') getMoneyAccountsMock.mockResolvedValue([]);
+        if (mode === '403') getMoneyAccountsMock.mockRejectedValue(Object.assign(new Error('Закрытые сведения'), { status: 403 }));
+        fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+        await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(
+          'Операция недоступна для изменения. Обновите журнал.', 'Денежный журнал',
+        ));
+        expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+        expectNoWrite();
+      },
+    );
+
+    it.each([false, undefined])('keeps the account read-only without explicit history edit permission (%s)', async canEdit => {
+      const { account } = await openJournal();
+      getMoneyAccountsMock.mockResolvedValue([{ ...account, canEditExistingOperations: canEdit }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: editorTitle }));
+      expect(editor.getByText(/Историческая операция доступна только для просмотра/)).toBeTruthy();
+      const save = editor.getByRole('button', { name: 'Сохранить' });
+      expect(save).toHaveProperty('disabled', true);
+      fireEvent.click(save);
+      expectNoWrite();
+    });
+
+    it.each(['projection', 'no-edit'] as const)('cannot open the editor through either action for %s', async mode => {
+      permissionsState.paymentsCanEdit = mode !== 'no-edit';
+      await openJournal('Bank', {
+        matchStatus: 'ClarificationRequired',
+        ...(mode === 'projection' ? { id: -81, relatedPaymentId: 81, isReadonly: true } : {}),
+      });
+      for (const button of screen.queryAllByRole('button', { name: /^(Изменить|Уточнить)$/ })) fireEvent.click(button);
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expect(getMoneyAccountsMock).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      expectNoWrite();
+    });
+
+    it('discards a late detail after switching users and returning to the first user', async () => {
+      const { detail, rerender } = await openJournal();
+      let finish!: (value: MoneyOperation) => void;
+      getMoneyOperationMock.mockReturnValueOnce(new Promise<MoneyOperation>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      await waitFor(() => expect(getMoneyOperationMock).toHaveBeenCalledTimes(1));
+      const signal = getMoneyOperationMock.mock.calls[0][1] as AbortSignal;
+      permissionsState.userId = 8;
+      rerender(<MoneyOperations source="Total" />);
+      permissionsState.userId = 7;
+      rerender(<MoneyOperations source="Total" />);
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(detail));
+      expect(getMoneyAccountsMock).not.toHaveBeenCalledWith(expect.objectContaining({ companyId: 1 }), expect.anything());
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      expectNoWrite();
+    });
+
+    it.each(['company', 'permission', 'login'] as const)('discards a late account response after a change of %s', async mode => {
+      const { account, rerender } = await openJournal();
+      let finish!: (value: MoneyAccount[]) => void;
+      getMoneyAccountsMock.mockReturnValueOnce(new Promise<MoneyAccount[]>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      await waitFor(() => expect(getMoneyAccountsMock).toHaveBeenCalledTimes(1));
+      const signal = getMoneyAccountsMock.mock.calls[0][1] as AbortSignal;
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      if (mode === 'login') session.replace();
+      else {
+        if (mode === 'permission') permissionsState.paymentsCanEdit = false;
+        else permissionsState.companyIds = [2];
+        rerender(<MoneyOperations source="Total" />);
+        expect(signal.aborted).toBe(true);
+      }
+      await act(async () => finish([account]));
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      expectNoWrite();
+    });
+
+    it('does not read cashflow pages or accounts when the user lacks view permission from the start', async () => {
+      permissionsState.paymentsCanView = false;
+      render(<MoneyOperations source="Total" />);
+      const cashflow = screen.queryByRole('button', { name: 'ОДДС' });
+      if (cashflow) fireEvent.click(cashflow);
+      expect(getMoneyOperationsPagedMock).not.toHaveBeenCalled();
+      expect(getMoneyAccountsMock).not.toHaveBeenCalled();
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expectNoWrite();
+    });
+
+    it('hides the selected operation and stops reading the journal after view access is revoked', async () => {
+      const { rerender } = await openJournal();
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      await screen.findByRole('dialog', { name: editorTitle });
+      getMoneyOperationsPagedMock.mockClear();
+      getMoneyAccountsMock.mockClear();
+      getMoneyOperationMock.mockClear();
+      permissionsState.paymentsCanView = false;
+      rerender(<MoneyOperations source="Total" />);
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      expect(screen.queryByText('Описание из списка')).toBeNull();
+      expect(screen.queryByDisplayValue('Описание с сервера')).toBeNull();
+      expect(getMoneyOperationsPagedMock).not.toHaveBeenCalled();
+      expect(getMoneyAccountsMock).not.toHaveBeenCalled();
+      expect(getMoneyOperationMock).not.toHaveBeenCalled();
+      expectNoWrite();
+    });
+
+    it('drops the pending advance confirmation and the editor when the company changes', async () => {
+      const { rerender } = await openJournal('Bank', { direction: 'Income', isAdvancePayment: false });
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: editorTitle }));
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await screen.findByRole('button', { name: 'Отметить как аванс' });
+      permissionsState.companyIds = [2];
+      rerender(<MoneyOperations source="Total" />);
+      expect(screen.queryByRole('button', { name: 'Отметить как аванс' })).toBeNull();
+      expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull();
+      expectNoWrite();
+    });
+
+    it('closes the editor on a forbidden update without retrying or claiming success', async () => {
+      await openJournal();
+      updateMoneyOperationMock.mockRejectedValueOnce(Object.assign(new Error('HTTP 403'), { status: 403 }));
+      fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: editorTitle }));
+      fireEvent.click(editor.getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: editorTitle })).toBeNull());
+      expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1);
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      expect(createMoneyOperationMock).not.toHaveBeenCalled();
+    });
+  });
+
   it('renders the e-money journal with wallet labels', async () => {
     const user = userEvent.setup();
     operations = [
@@ -3268,6 +3659,98 @@ describe('MoneyOperations integration', () => {
     }));
     expect(createMoneyOperationMock).not.toHaveBeenCalled();
   }, 15000);
+
+  describe('BANK-09 manual invoice choice', () => {
+    async function openUnmatchedOperation(direction: 'Income' | 'Expense') {
+      const user = userEvent.setup();
+      operations = [createOperation({
+        id: 8, moneyAccountId: 101, direction, amount: 25000, isAdvancePayment: true,
+        counterpartyName: 'Сверка по двум счетам', linkedInvoiceId: null, matchStatus: 'None',
+        paidInvoiceNumber: 'REF-7', paidAccountName: 'Исходное значение', paidAmount: 750, matchComment: '',
+      })];
+      getMoneyOperationInvoiceCandidatesMock.mockResolvedValueOnce([31, 32].map(id => ({
+        invoiceId: id, paymentId: id * 10, invoiceNumber: `INV-${id}`, invoiceDate: '2026-04-20T00:00:00',
+        amount: 25000, paidAmount: 0, outstandingAmount: 25000, status: 'Pending', score: 160,
+      })));
+      render(<MoneyOperations source="Bank" />);
+      await screen.findByText('Сверка по двум счетам');
+      await user.click(screen.getByRole('button', { name: 'Изменить' }));
+      const editor = within(await screen.findByRole('dialog', { name: 'Редактировать операцию по банку' }));
+      const first = await editor.findByRole('button', { name: /Счёт INV-31/ });
+      const second = editor.getByRole('button', { name: /Счёт INV-32/ });
+      const invoiceId = editor.getByLabelText('ID счёта');
+      const number = editor.getByLabelText('Оплаченные счета');
+      const comment = editor.getByLabelText('Комментарий сверки');
+      const save = async () => {
+        expect(updateMoneyOperationMock).not.toHaveBeenCalled();
+        await user.click(editor.getByRole('button', { name: 'Сохранить' }));
+        await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1));
+        expect(createMoneyOperationMock).not.toHaveBeenCalled();
+      };
+      return { user, editor, first, second, invoiceId, number, comment, save };
+    }
+
+    it.each(['Income', 'Expense'] as const)('restores the manual draft after cancelling the candidate (%s)', async direction => {
+      const { user, editor, first, second, invoiceId, number, comment, save } = await openUnmatchedOperation(direction);
+      fireEvent.change(number, { target: { value: 'РУЧ-77' } });
+      fireEvent.change(comment, { target: { value: 'Уточнить основание' } });
+      await user.click(first);
+      await user.click(second);
+      expect(invoiceId).toHaveProperty('value', '32');
+      if (direction === 'Income') await user.clear(invoiceId);
+      else await user.selectOptions(editor.getByLabelText('Статус'), 'ClarificationRequired');
+      expect(invoiceId).toHaveProperty('value', '');
+      expect(number).toHaveProperty('value', 'РУЧ-77');
+      expect(comment).toHaveProperty('value', 'Уточнить основание');
+      await save();
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(8, expect.objectContaining({
+        direction, linkedInvoiceId: null, matchStatus: direction === 'Income' ? 'None' : 'ClarificationRequired',
+        paidInvoiceNumber: 'РУЧ-77', paidAccountName: 'Исходное значение', paidAmount: 750, matchComment: 'Уточнить основание',
+      }));
+    });
+
+    it('updates the suggested number and comment when choosing another candidate', async () => {
+      const { user, first, second, comment, save } = await openUnmatchedOperation('Income');
+      await user.click(first);
+      expect(comment).toHaveProperty('value', expect.stringContaining('INV-31'));
+      await user.click(second);
+      expect(comment).toHaveProperty('value', expect.stringContaining('INV-32'));
+      expect(comment).not.toHaveProperty('value', expect.stringContaining('INV-31'));
+      await save();
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(8, expect.objectContaining({
+        linkedInvoiceId: 32, matchStatus: 'Matched', paidInvoiceNumber: 'INV-32', paidAccountName: 'INV-32',
+        matchComment: expect.stringContaining('INV-32'),
+      }));
+    });
+
+    it('removes suggested fields when replacing the candidate with a manual invoice ID', async () => {
+      const { user, first, invoiceId, number, comment, save } = await openUnmatchedOperation('Expense');
+      await user.click(first);
+      fireEvent.change(invoiceId, { target: { value: '98' } });
+      expect(number).toHaveProperty('value', 'REF-7');
+      expect(comment).toHaveProperty('value', '');
+      await save();
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(8, expect.objectContaining({
+        linkedInvoiceId: 98, matchStatus: 'Matched', paidInvoiceNumber: 'REF-7', paidAccountName: 'Исходное значение',
+        matchComment: '',
+      }));
+    });
+
+    it('retains manual edits made after selection when the candidate is cleared', async () => {
+      const { user, first, invoiceId, number, comment, save } = await openUnmatchedOperation('Income');
+      await user.click(first);
+      fireEvent.change(number, { target: { value: 'РУЧ-99' } });
+      fireEvent.change(comment, { target: { value: 'Проверю договор' } });
+      await user.clear(invoiceId);
+      expect(number).toHaveProperty('value', 'РУЧ-99');
+      expect(comment).toHaveProperty('value', 'Проверю договор');
+      await save();
+      expect(updateMoneyOperationMock).toHaveBeenCalledWith(8, expect.objectContaining({
+        linkedInvoiceId: null, matchStatus: 'None', paidInvoiceNumber: 'РУЧ-99', paidAccountName: 'Исходное значение',
+        paidAmount: 750, matchComment: 'Проверю договор',
+      }));
+    });
+  });
 
   it.each(['Income', 'Expense'] as const)('hides loaded and late invoice candidates after changing direction (%s)', async (direction) => {
     const user = userEvent.setup();
@@ -4894,6 +5377,7 @@ describe('MoneyOperations integration', () => {
       await waitFor(() => expect(updateMoneyOperationMock).toHaveBeenCalledTimes(1));
       expect(updateMoneyOperationMock).toHaveBeenCalledWith(44, expect.objectContaining({
         linkedInvoiceId: 999, matchStatus: 'Matched', amount: operation.amount, date: operation.date,
+        paymentOrderNumber: operation.paymentOrderNumber,
         moneyAccountId: 101, source: 'Bank', direction: operation.direction, currency: operation.currency,
       }));
       expect(createMoneyOperationMock).not.toHaveBeenCalled();
@@ -5235,6 +5719,92 @@ describe('MoneyOperations integration', () => {
     expect(within(dialog).getByText('Поиск: «новый запрос». Найдено: 0 из 80.')).toBeTruthy();
     expect(within(dialog).queryByRole('button', { name: 'Далее' })).toBeNull();
   }, 15000);
+
+  describe('BANK-01 bank import journal visibility', () => {
+    const page = (id: number, fileName: string) => ({
+      items: [{
+        id, fileName, status: 'Applied', rowsRead: 1, createdRows: 1, skippedRows: 0, errorRows: 0,
+        rollbackRows: 0, createdAt: '2026-04-29T10:00:00Z', rolledBackAt: null,
+      }],
+      total: 1, page: 1, pageSize: 5,
+    });
+
+    async function openJournal() {
+      const user = userEvent.setup();
+      const { rerender } = render(<MoneyOperations source="Bank" />);
+      await user.click(await screen.findByRole('button', { name: 'Открыть журнал импортов выписки' }));
+      return { user, rerender };
+    }
+
+    it.each(['view scope', 'user'] as const)('keeps the journal open and replaces its rows on a change of %s', async (change) => {
+      let complete!: (result: ReturnType<typeof page>) => void;
+      getBankStatementImportsMock.mockResolvedValueOnce(page(91, 'previous.csv'))
+        .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+      const { rerender } = await openJournal();
+      expect(await screen.findByText('previous.csv')).toBeTruthy();
+
+      if (change === 'view scope') permissionsState.paymentsViewScope = 'own';
+      else permissionsState.userId = 8;
+      rerender(<MoneyOperations source="Bank" />);
+      expect(screen.queryByText('previous.csv')).toBeNull();
+      expect(screen.getByRole('heading', { name: 'Журнал импортов выписки' })).toBeTruthy();
+      expect(getBankStatementImportsMock).toHaveBeenCalledTimes(2);
+      await act(async () => complete(page(92, 'current.csv')));
+      expect(await screen.findByRole('button', { name: 'Открыть импорт выписки current.csv' })).toBeTruthy();
+      expect(screen.queryByText('previous.csv')).toBeNull();
+    });
+
+    it.each(['response', 'error'] as const)('ignores a late %s from the previous view scope', async (outcome) => {
+      let complete!: (result: ReturnType<typeof page>) => void;
+      let fail!: (error: Error) => void;
+      getBankStatementImportsMock.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        complete = resolve;
+        fail = reject;
+      })).mockResolvedValueOnce(page(92, 'current.csv'));
+      const { rerender } = await openJournal();
+      expect(getBankStatementImportsMock).toHaveBeenCalledTimes(1);
+      permissionsState.paymentsViewScope = 'own';
+      await act(async () => rerender(<MoneyOperations source="Bank" />));
+      await act(async () => {
+        if (outcome === 'response') complete(page(91, 'previous.csv'));
+        else fail(new Error('Ошибка старого журнала'));
+      });
+      expect(toastErrorMock).not.toHaveBeenCalled();
+      expect(screen.queryByText('previous.csv')).toBeNull();
+      expect(await screen.findByText('current.csv')).toBeTruthy();
+    });
+
+    it('removes the journal and its entry point when view permission is revoked', async () => {
+      getBankStatementImportsMock.mockResolvedValueOnce(page(91, 'previous.csv'));
+      const { rerender } = await openJournal();
+      expect(await screen.findByText('previous.csv')).toBeTruthy();
+      permissionsState.paymentsCanView = false;
+      rerender(<MoneyOperations source="Bank" />);
+      expect(screen.queryByText('previous.csv')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Журнал импортов выписки' })).toBeNull();
+      expect(screen.queryByRole('button', { name: /журнал импортов выписки/i })).toBeNull();
+      expect(getBankStatementImportsMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows read-only access to the journal and batch without rollback or reprocessing', async () => {
+      permissionsState.paymentsCanCreate = false;
+      permissionsState.paymentsCanEdit = false;
+      permissionsState.paymentsCanDelete = false;
+      permissionsState.paymentsViewScope = 'own';
+      const result = page(92, 'current.csv');
+      getBankStatementImportsMock.mockResolvedValueOnce(result);
+      getBankStatementImportMock.mockResolvedValueOnce({ ...result.items[0], hasReprocessableRows: true, rows: [] });
+      const { user } = await openJournal();
+      const open = await screen.findByRole('button', { name: 'Открыть импорт выписки current.csv' });
+      expect(screen.getByRole('button', { name: 'Откатить импорт выписки current.csv из списка' })).toHaveProperty('disabled', true);
+      await user.click(open);
+      const dialog = await screen.findByRole('dialog', { name: 'current.csv' });
+      expect(within(dialog).getByRole('button', { name: 'Откатить импорт выписки current.csv из карточки' })).toHaveProperty('disabled', true);
+      expect(within(dialog).getByRole('button', { name: 'Повторить обработку импорта выписки current.csv' })).toHaveProperty('disabled', true);
+      expect(rollbackBankStatementImportMock).not.toHaveBeenCalled();
+      expect(reprocessBankStatementImportMock).not.toHaveBeenCalled();
+    });
+  });
 
   it.each(['readonly-view', 'visibility-narrowed', 'edit-only'] as const)(
     'discards bank import row search results after a distinct permission change: %s', async (mode) => {

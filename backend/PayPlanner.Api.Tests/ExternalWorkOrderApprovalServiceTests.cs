@@ -202,6 +202,8 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
             CancellationToken.None);
 
         Assert.Equal("approved", result.Status);
+        Assert.Equal(opened.PublicId, result.PublicId);
+        Assert.Equal(opened.Snapshot.Version, result.Version);
         var workOrder = await fixture.Db.ClientCaseWorkOrders.SingleAsync();
         Assert.Equal("approved", workOrder.Status);
         Assert.Equal("Иван Иванов", workOrder.ApprovalDecisionByUserName);
@@ -220,6 +222,8 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
             "test-browser",
             CancellationToken.None);
         Assert.Equal(DateTimeKind.Utc, repeated.DecisionAt?.Kind);
+        Assert.Equal(result.PublicId, repeated.PublicId);
+        Assert.Equal(result.Version, repeated.Version);
         var reopened = await fixture.Service.OpenAsync(status.PublicId, fixture.Email.Token, CancellationToken.None);
         Assert.Equal(result.DecisionAt, reopened.DecisionAt);
         Assert.Equal(DateTimeKind.Utc, reopened.DecisionAt?.Kind);
@@ -500,6 +504,150 @@ public sealed class ExternalWorkOrderApprovalServiceTests(PostgreSqlModelTemplat
         Assert.Equal(5, persisted.FailedAttempts);
         Assert.Equal("locked", persisted.Status);
         Assert.Equal(0, fixture.Notifier.DecisionCount);
+    }
+
+    private static async Task<ExternalWorkOrderApprovalRequest> RecordPriorDecisionAsync(Fixture fixture, string decision)
+    {
+        await fixture.SendAsync();
+        var request = await fixture.Db.ExternalWorkOrderApprovalRequests.Include(item => item.WorkOrder).SingleAsync();
+        request.Status = request.Decision = decision;
+        request.DecisionComment = "Первое решение клиента";
+        request.DecisionAt = DateTime.UtcNow;
+        request.WorkOrder.Status = decision == "approved" ? "approved" : "revision_required";
+        request.WorkOrder.ApprovalDecisionAt = request.DecisionAt;
+        request.WorkOrder.ApprovalDecisionByUserName = request.RecipientName;
+        request.WorkOrder.ApprovalComment = request.DecisionComment;
+        await fixture.Db.SaveChangesAsync();
+        return request;
+    }
+
+    private static void AssertFreshApproval(ClientCaseWorkOrder order)
+    {
+        Assert.Equal("pending_approval", order.Status);
+        Assert.Null(order.ApprovalDecisionAt);
+        Assert.Null(order.ApprovalDecisionByUserId);
+        Assert.Empty(order.ApprovalDecisionByUserName);
+        Assert.Empty(order.ApprovalComment);
+    }
+
+    [Theory]
+    [InlineData("approved")]
+    [InlineData("rejected")]
+    [InlineData("revision_requested")]
+    public async Task Apr01_NewVersionClearsOnlyCurrentDecisionAndKeepsPreviousSnapshot(string decision)
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var previous = await RecordPriorDecisionAsync(fixture, decision);
+        if (decision != "approved")
+        {
+            previous.WorkOrder.Title = "Исправленный заказ-наряд";
+            await fixture.Db.SaveChangesAsync();
+        }
+
+        var sent = await fixture.SendAsync();
+        var current = await fixture.Db.ClientCaseWorkOrders.AsNoTracking().SingleAsync();
+        AssertFreshApproval(current);
+        Assert.Equal(sent.CreatedAt, current.ApprovalRequestedAt);
+        var requests = await fixture.Db.ExternalWorkOrderApprovalRequests.AsNoTracking().OrderBy(item => item.Version).ToListAsync();
+        Assert.Equal(new[] { decision, "pending" }, requests.Select(item => item.Status));
+        Assert.Equal(previous.SnapshotJson, requests[0].SnapshotJson);
+        Assert.Equal(previous.DecisionAt, requests[0].DecisionAt);
+        Assert.Equal(previous.DecisionComment, requests[0].DecisionComment);
+        var history = await fixture.Service.GetHistoryAsync(fixture.CaseId, null, CancellationToken.None);
+        Assert.Equal(new[] { 2, 1 }, history.Items.Select(item => item.Version));
+        Assert.Equal(decision, history.Items[1].Decision);
+        Assert.Equal(previous.DecisionComment, history.Items[1].DecisionComment);
+        Assert.Null(history.Items[0].DecisionAt);
+        Assert.Equal(0, fixture.Notifier.DecisionCount);
+        Assert.False(await fixture.Db.Payments.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData("approved")]
+    [InlineData("rejected")]
+    [InlineData("revision_requested")]
+    public async Task Apr01_DeliveryFailureRestoresPreviousDecisionWithoutChangingHistory(string decision)
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var previous = await RecordPriorDecisionAsync(fixture, decision);
+        ClientCaseWorkOrder? inFlight = null;
+        fixture.Email.SendCallback = async () =>
+        {
+            await using var observer = fixture.OpenAnotherContext();
+            inFlight = await observer.ClientCaseWorkOrders.AsNoTracking().SingleAsync();
+            throw new InvalidOperationException("Synthetic transport failure.");
+        };
+        var failure = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() => fixture.SendAsync());
+        Assert.Equal("delivery_failed", failure.Code);
+        AssertFreshApproval(Assert.IsType<ClientCaseWorkOrder>(inFlight));
+        var order = await fixture.Db.ClientCaseWorkOrders.AsNoTracking().SingleAsync();
+        Assert.Equal(previous.WorkOrder.Status, order.Status);
+        Assert.Equal(previous.CreatedAt, order.ApprovalRequestedAt);
+        Assert.Equal(previous.CreatedByUserId, order.ApprovalRequestedByUserId);
+        Assert.Equal(previous.CreatedByUserName, order.ApprovalRequestedByUserName);
+        Assert.Equal(previous.DecisionAt, order.ApprovalDecisionAt);
+        Assert.Null(order.ApprovalDecisionByUserId);
+        Assert.Equal(previous.RecipientName, order.ApprovalDecisionByUserName);
+        Assert.Equal(previous.DecisionComment, order.ApprovalComment);
+        var requests = await fixture.Db.ExternalWorkOrderApprovalRequests.AsNoTracking().OrderBy(item => item.Version).ToListAsync();
+        Assert.Equal(new[] { decision, "delivery_failed" }, requests.Select(item => item.Status));
+        Assert.Equal(previous.SnapshotJson, requests[0].SnapshotJson);
+        Assert.Null(requests[1].DecisionAt);
+        Assert.Equal(0, fixture.Notifier.DecisionCount);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apr01_InternalDecisionIsRestoredOnlyIfTheFailedRequestStillOwnsTheOrder(bool replaced)
+    {
+        await using var fixture = await Fixture.CreateAsync(enabled: true);
+        var before = await fixture.Db.ClientCaseWorkOrders.SingleAsync();
+        before.Status = "approved";
+        before.ApprovalRequestedAt = DateTime.UtcNow.AddDays(-2);
+        before.ApprovalDecisionAt = DateTime.UtcNow.AddDays(-1);
+        before.ApprovalDecisionByUserId = 33;
+        before.ApprovalDecisionByUserName = "Согласующий";
+        before.ApprovalComment = "Внутреннее решение";
+        await fixture.Db.SaveChangesAsync();
+        ClientCaseWorkOrder? inFlight = null;
+        fixture.Email.SendCallback = async () =>
+        {
+            await using var observer = fixture.OpenAnotherContext();
+            inFlight = await observer.ClientCaseWorkOrders.AsNoTracking().SingleAsync();
+            if (replaced)
+            {
+                // Another internal submission has its own initiator and instruction.
+                var pending = await observer.ClientCaseWorkOrders.SingleAsync();
+                pending.ApprovalRequestedByUserId = 44;
+                pending.ApprovalRequestedByUserName = "Другой сотрудник";
+                pending.ApprovalComment = "Проверить новую смету";
+                await observer.SaveChangesAsync();
+            }
+            throw new InvalidOperationException("Synthetic transport failure.");
+        };
+        var failure = await Assert.ThrowsAsync<ExternalWorkOrderApprovalException>(() => fixture.SendAsync());
+        Assert.Equal("delivery_failed", failure.Code);
+        AssertFreshApproval(Assert.IsType<ClientCaseWorkOrder>(inFlight));
+        var current = await fixture.Db.ClientCaseWorkOrders.AsNoTracking().SingleAsync();
+        if (replaced)
+        {
+            Assert.Equal("pending_approval", current.Status);
+            Assert.Equal(44, current.ApprovalRequestedByUserId);
+            Assert.Equal("Проверить новую смету", current.ApprovalComment);
+            Assert.Null(current.ApprovalDecisionAt);
+            Assert.Null(current.ApprovalDecisionByUserId);
+            Assert.Empty(current.ApprovalDecisionByUserName);
+        }
+        else
+        {
+            Assert.Equal("approved", current.Status);
+            Assert.Equal(before.ApprovalRequestedAt, current.ApprovalRequestedAt);
+            Assert.Equal(before.ApprovalDecisionAt, current.ApprovalDecisionAt);
+            Assert.Equal(before.ApprovalDecisionByUserId, current.ApprovalDecisionByUserId);
+            Assert.Equal(before.ApprovalDecisionByUserName, current.ApprovalDecisionByUserName);
+            Assert.Equal(before.ApprovalComment, current.ApprovalComment);
+        }
     }
 
     [Theory]

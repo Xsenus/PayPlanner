@@ -38,7 +38,7 @@ public static class ExpenseInvoiceCaseBackfillService
         }
         else
         {
-            query = query.Where(payment => !payment.ExpenseClientId.HasValue);
+            query = query.Where(payment => !payment.ExpenseClientId.HasValue && !payment.ExpenseLegalEntityId.HasValue);
         }
 
         var payments = await query
@@ -106,6 +106,11 @@ public static class ExpenseInvoiceCaseBackfillService
         if (!suggestedClientId.HasValue || suggestedClientId.Value <= 0)
         {
             return Skip(payment, "SkippedCaseWithoutClient", "У дела нет клиента-владельца, счет не изменен.");
+        }
+
+        if (payment.ExpenseLegalEntityId.HasValue)
+        {
+            return Skip(payment, "SkippedConflict", "В счёте уже указано юрлицо расхода. Проверьте привязку дела вручную.");
         }
 
         if (payment.ExpenseClientId.HasValue && payment.ExpenseClientId.Value == suggestedClientId.Value)

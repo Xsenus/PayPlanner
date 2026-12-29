@@ -24,7 +24,21 @@ public partial class MoneyOperationsControllerTests
     public async Task MoneyDocumentReferences_ProtectIndependentSectionsAndCompanyWithoutChangingMoney(
         bool postgres, string origin, string scenario)
     {
-        await using var fixture = await CreateAccountSessionsFixtureAsync(postgres, admin: scenario.StartsWith("admin-", StringComparison.Ordinal));
+        var fixture = await CreateAccountSessionsFixtureAsync(postgres, admin: scenario.StartsWith("admin-", StringComparison.Ordinal));
+        // A timed-out query can still be active on the server when cleanup runs.
+        // Preserve both failures instead of replacing the query error with a disposal error.
+        try { await VerifyMoneyDocumentReferencesAsync(fixture, origin, scenario); }
+        catch (Exception error)
+        {
+            try { await fixture.DisposeAsync(); }
+            catch (Exception cleanup) { throw new AggregateException(error, cleanup); }
+            throw;
+        }
+        await fixture.DisposeAsync();
+    }
+
+    private static async Task VerifyMoneyDocumentReferencesAsync(AccountSessionsFixture fixture, string origin, string scenario)
+    {
         await using var db = fixture.Open();
         var seed = fixture.Seed;
         const string contractNumber = "DOC-CONTRACT-ALPHA-481";

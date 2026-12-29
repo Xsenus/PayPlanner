@@ -14,22 +14,19 @@ import {
 } from 'react';
 import {
   ArrowLeft,
-  Archive,
   ArrowDown,
   BellRing,
-  Check,
   Download,
   ExternalLink,
   EyeOff,
   FilePlus2,
-  Hash,
+  Info,
   Loader2,
   MessageCircle,
   MoreHorizontal,
   Paperclip,
   Pencil,
   Pin,
-  Plus,
   Reply,
   Search,
   Send,
@@ -59,6 +56,9 @@ import {
 } from '../../services/realtimeNotifications';
 import { localChatDayKey } from '../../utils/chatDateTime';
 import { awaitAbortableRequest } from '../../utils/awaitAbortableRequest';
+import { MessengerThreadList } from './MessengerThreadList';
+import { PersonAvatar, ThreadAvatar } from './ChatAvatars';
+import { ChatDetails, NotificationSelect } from './ChatDetails';
 import { PendingChatSends } from './PendingChatSends';
 
 const REACTIONS = ['👍', '❤️', '👏', '✅', '👀'];
@@ -118,10 +118,27 @@ function readChatDraft(userId: number, threadId: number) {
   catch { return null; }
 }
 
-function saveChatDraft(userId: number, threadId: number, value: string) {
+function readDraftReply(userId: number, threadId: number, text: string | null): number | null {
+  if (text === null) return null;
   try {
-    if (value) sessionStorage.setItem(chatDraftKey(userId, threadId), value);
-    else sessionStorage.removeItem(chatDraftKey(userId, threadId));
+    const saved = sessionStorage.getItem(chatDraftKey(userId, threadId) + '.reply');
+    if (saved) {
+      const reply = JSON.parse(saved);
+      if (reply?.text === text && Number.isSafeInteger(reply.id) && reply.id > 0 && reply.id <= 2147483647) return reply.id;
+    }
+  } catch { /* Existing attempts can still restore their own reply ID. */ }
+  const pending = readPendingChatSend(userId, threadId);
+  return pending?.text === text && !pending.draftChanged ? pending.replyToId : null;
+}
+
+function saveChatDraft(userId: number, threadId: number, value: string, replyId: number | null) {
+  try {
+    const key = chatDraftKey(userId, threadId);
+    if (value) sessionStorage.setItem(key, value);
+    else sessionStorage.removeItem(key);
+    // Bind the reply to this draft, never store the quoted message or its author's name.
+    if (value && replyId) sessionStorage.setItem(key + '.reply', JSON.stringify({ text: value, id: replyId }));
+    else sessionStorage.removeItem(key + '.reply');
     return true;
   } catch { return false; }
 }
@@ -145,10 +162,6 @@ function formatFileSize(value: number) {
   if (value < 1024) return `${value} Б`;
   if (value < 1024 * 1024) return `${Math.round(value / 1024)} КБ`;
   return `${(value / 1024 / 1024).toFixed(1)} МБ`;
-}
-
-function threadIcon(kind: InternalChatThread['kind']) {
-  return kind === 'direct' ? UserRound : kind === 'task' ? Check : Hash;
 }
 
 function errorMessage(error: unknown) {
@@ -251,7 +264,7 @@ function ChatAttachment({ attachment, mine, onAccessDenied }: {
         disabled={downloading}
         aria-busy={downloading}
         className={url ? 'block w-full overflow-hidden rounded-lg disabled:opacity-60'
-          : `flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs disabled:opacity-60 ${mine ? 'bg-blue-500/60 text-white' : 'bg-slate-100 text-slate-700'}`}>
+          : `flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs disabled:opacity-60 ${mine ? 'bg-white text-blue-900' : 'bg-slate-100 text-slate-700'}`}>
         {url ? <img src={url} alt={attachment.fileName} className="max-h-72 w-full object-contain" /> : <>
           <Paperclip className="h-4 w-4" /><span className="min-w-0 flex-1 truncate">{attachment.fileName}</span>
           <span>{formatFileSize(attachment.size)}</span>
@@ -267,8 +280,10 @@ interface ConversationProps {
   thread: InternalChatThread;
   people: InternalChatPerson[];
   currentUserId: number;
+  initialMessageId?: number;
   compact?: boolean;
   onBack?: () => void;
+  onArchive?: () => void;
   onThreadChanged?: () => void;
   onMembershipChanged?: () => void;
   onOpenTask?: (taskId: number) => void;
@@ -280,9 +295,10 @@ type MessagePageRequest = [
   afterId?: number,
   replaceWithUnread?: boolean,
   forceBottom?: boolean,
+  refreshTail?: boolean,
 ];
 
-function ChatConversation({ thread, people, currentUserId, compact = false, onBack, onThreadChanged, onMembershipChanged, onOpenTask }: ConversationProps) {
+function ChatConversation({ thread, people, currentUserId, initialMessageId, compact = false, onBack, onArchive, onThreadChanged, onMembershipChanged, onOpenTask }: ConversationProps) {
   const { user, isAdmin } = useAuth();
   const permissions = useRolePermissions(user?.role?.id);
   const canCreateTasks = isAdmin() || permissions.tasks.canCreate;
@@ -294,6 +310,40 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [loadingNewer, setLoadingNewer] = useState(false);
   const [messagePageError, setMessagePageError] = useState<{ text: string; page: MessagePageRequest } | null>(null);
   const [historyAccessDenied, setHistoryAccessDenied] = useState(false);
+  const chatLayout = useRef<HTMLDivElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const detailsPanel = useRef<HTMLDivElement>(null);
+  const [roomForDetails, setRoomForDetails] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(true);
+  const [mobileDetails, setMobileDetails] = useState(false);
+  const detailsVisible = !compact && (roomForDetails ? detailsExpanded : mobileDetails);
+  const historyCovered = detailsVisible && !roomForDetails;
+
+  // Use the available width, including changes to the resizable list and CRM navigation.
+  useLayoutEffect(() => {
+    const layout = chatLayout.current;
+    if (!layout || compact || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const wide = layout.clientWidth >= 780;
+      setRoomForDetails(wide);
+      if (wide) setMobileDetails(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, [compact, historyAccessDenied]);
+
+  useLayoutEffect(() => {
+    if (historyCovered) detailsPanel.current?.focus();
+  }, [historyCovered]);
+
+  const closeDetails = () => {
+    if (roomForDetails) setDetailsExpanded(false);
+    else setMobileDetails(false);
+    requestAnimationFrame(() => detailsButton.current?.focus());
+  };
+
   const [hasMore, setHasMore] = useState(false);
   const [hasNewer, setHasNewer] = useState(false);
   const [unreadOutsidePage, setUnreadOutsidePage] = useState(false);
@@ -307,13 +357,15 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<InternalChatMessage | null>(null);
-  const [restoredReplyId, setRestoredReplyId] = useState(() => {
-    const pending = readPendingChatSend(currentUserId, thread.id);
-    return initialDraft !== null && pending?.text === initialDraft ? pending.replyToId : null;
-  });
+  const [restoredReplyId, setRestoredReplyId] = useState(() => readDraftReply(currentUserId, thread.id, initialDraft));
+  const draftReplyId = replyTo?.id ?? restoredReplyId;
   const [editing, setEditing] = useState<InternalChatMessage | null>(null);
   const editingRef = useRef<InternalChatMessage | null>(null);
   const [actionsFor, setActionsFor] = useState<number | null>(null);
+  const actionMenu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (actionsFor) actionMenu.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [actionsFor]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -335,7 +387,9 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
-  const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread'; height: number; top: number; unreadId?: number } | null>(null);
+  const scrollIntentRef = useRef<{ mode: 'bottom' | 'preserve' | 'prepend' | 'unread' | 'message'; height: number; top: number; messageId?: number } | null>(null);
+  const requestedMessage = useRef(initialMessageId);
+  const [messageLocation, setMessageLocation] = useState<number | 'unavailable'>();
   const hasLoadedMessagesRef = useRef(false);
   const lastReadMessageIdRef = useRef(thread.lastReadMessageId ?? 0);
   const readMarkerRequest = useRef<{ controller: AbortController; messageId: number; newerMessageVisible: boolean } | null>(null);
@@ -353,6 +407,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const pendingSendRef = useRef<({ threadId: number } & PendingChatSend) | null>(null);
   const [managedSendState, setManagedSendState] = useState<InternalChatSendState | null>(null);
   const [historyState, setHistoryState] = useState<InternalChatHistoryState | null>(null);
+  const renderedHistory = useRef({ messages, historyState });
+  useLayoutEffect(() => { renderedHistory.current = { messages, historyState }; }, [messages, historyState]);
   const [historyPending, setHistoryPending] = useState<{ cutoff: number | null; revision: number; attempted: boolean } | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyReloadSerial, setHistoryReloadSerial] = useState(0);
@@ -366,12 +422,11 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const historyAccessDeniedRef = useRef(false);
   const threadMemberIdsKey = `${(thread.memberUserIds ?? []).join(',')}|${(thread.guestUserIds ?? []).join(',')}`;
   const peopleById = useMemo(() => new Map(people.map((person) => [person.id, person])), [people]);
-  const otherMemberNames = (thread.memberUserIds ?? [])
-    .filter((id) => id !== currentUserId)
-    .map((id) => peopleById.get(id)?.name || `Участник #${id}`);
-  const memberSummary = otherMemberNames.length > 3
-    ? `${otherMemberNames.slice(0, 3).join(', ')} и ещё ${otherMemberNames.length - 3}`
-    : otherMemberNames.join(', ');
+  const members = thread.memberUserIds ?? [];
+  const otherMembers = members.filter(id => id !== currentUserId);
+  const memberNames = otherMembers.slice(0, 3).map(id => peopleById.get(id)?.name || `Участник #${id}`).join(', ');
+  const memberSummary = otherMembers.length > 3 ? `${memberNames} и ещё ${otherMembers.length - 3}` : memberNames;
+  const threadLabel = thread.kind === 'task' ? 'Чат задачи' : thread.kind === 'direct' ? 'Личный диалог' : 'Командный канал';
 
   useLayoutEffect(() => {
     editScopeRef.current = user?.id === currentUserId && currentUserId > 0
@@ -391,8 +446,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   useEffect(() => { editingRef.current = editing; }, [editing]);
 
   useEffect(() => {
-    if (!editing && !draftReadFailed) setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text));
-  }, [currentUserId, draftReadFailed, editing, text, thread.id]);
+    if (!editing && !draftReadFailed) setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text, draftReplyId));
+  }, [currentUserId, draftReadFailed, draftReplyId, editing, text, thread.id]);
 
   useEffect(() => {
     if (!profilePerson) return;
@@ -408,10 +463,13 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     const intent = scrollIntentRef.current;
     if (!container || !intent) return;
     if (intent.mode === 'bottom') container.scrollTop = container.scrollHeight;
-    else if (intent.mode === 'unread' && intent.unreadId) {
+    else if (intent.mode === 'unread' || intent.mode === 'message') {
       const target = Array.from(container.querySelectorAll<HTMLElement>('[data-message-id]'))
-        .find((element) => Number(element.dataset.messageId) === intent.unreadId);
-      if (target) container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+        .find((element) => Number(element.dataset.messageId) === intent.messageId);
+      if (target) {
+        if (intent.mode === 'message') target.focus({ preventScroll: true });
+        container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      }
     } else if (intent.mode === 'prepend') container.scrollTop = intent.top + container.scrollHeight - intent.height;
     else container.scrollTop = intent.top;
     scrollIntentRef.current = null;
@@ -442,6 +500,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     loadRequestId.current += 1;
     messagePageRequest.current?.abort();
     setMessagePageError(null);
+    setMessageLocation(undefined);
     editRevisionRef.current += 1;
     setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null); setMessages([]);
     hasLoadedMessagesRef.current = false;
@@ -453,6 +512,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   const hideUnavailableHistory = useCallback(() => {
     cancelReadMarker();
     historyAccessDeniedRef.current = true;
+    setMobileDetails(false);
     setHistoryAccessDenied(true);
     const scope = editScopeRef.current;
     if (scope) editScopeRef.current = { ...scope };
@@ -460,6 +520,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     messagePageRequest.current?.abort();
     messagePageRequest.current = null;
     setMessages([]);
+    setMessageLocation(undefined);
     setHasMore(false);
     setHasNewer(false);
     setUnreadOutsidePage(false);
@@ -489,7 +550,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
 
   const markLatestReadIfAtBottom = useCallback(() => {
     const container = messagesContainerRef.current;
-    if (historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
+    if (historyCovered || historyAccessDeniedRef.current || document.visibilityState !== 'visible') return;
+    if (requestedMessage.current !== undefined || messageLocation !== undefined) return;
     if (!container || unreadOutsidePage || hasNewer || appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe) return;
     if (container.scrollHeight - container.scrollTop - container.clientHeight > 96) return;
     const latestId = messages.at(-1)?.id;
@@ -525,7 +587,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       .finally(() => {
         if (readMarkerRequest.current === request) readMarkerRequest.current = null;
       });
-  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, hideUnavailableHistory, mentionedMe, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
+  }, [appliedSearch, authorUserId, currentUserId, dateFrom, dateTo, hasNewer, hideUnavailableHistory, historyCovered, mentionedMe, messageLocation, messages, onThreadChanged, showError, thread.id, unreadOutsidePage, visibleLastMessage]);
 
   useEffect(() => { markLatestReadIfAtBottom(); }, [markLatestReadIfAtBottom, readMarkerRevision]);
 
@@ -542,19 +604,24 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   }, [markLatestReadIfAtBottom]);
 
   const loadMessages = useCallback(async (...pageRequest: MessagePageRequest) => {
-    if (!editScopeRef.current) return;
-    const [beforeId, appendEarlier = false, afterId, replaceWithUnread = false, forceBottom = false] = pageRequest;
+    const scope = editScopeRef.current;
+    if (!scope) return;
+    const [beforeId, appendEarlier = false, requestedAfterId, replaceWithUnread = false, forceBottom = false, refreshTail = false] = pageRequest;
+    const isFiltered = Boolean(appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe);
+    const targetId = !hasLoadedMessagesRef.current && !isFiltered && !forceBottom ? requestedMessage.current : undefined;
+    let afterId = targetId !== undefined ? targetId - 1 : requestedAfterId;
     const requestId = ++loadRequestId.current;
     messagePageRequest.current?.abort();
     const controller = new AbortController();
     messagePageRequest.current = controller;
+    const isCurrent = () => editScopeRef.current === scope && requestId === loadRequestId.current && messagePageRequest.current === controller;
     const container = messagesContainerRef.current;
     setMessagePageError(null);
     if (appendEarlier) setLoadingEarlier(true);
-    else if (afterId !== undefined) setLoadingNewer(true);
+    else if (requestedAfterId !== undefined) setLoadingNewer(true);
     else if (!hasLoadedMessagesRef.current) setLoading(true);
     try {
-      const page = await awaitAbortableRequest(controller, signal => internalChatApi.getMessages(thread.id, {
+      const fetchPage = () => awaitAbortableRequest(controller, signal => internalChatApi.getMessages(thread.id, {
         beforeId,
         afterId,
         search: appliedSearch || undefined,
@@ -564,7 +631,24 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         mentionedMe,
         signal,
       }), chatHistoryReadTimeoutMs, 'Чат долго не отвечает.');
-      if (requestId !== loadRequestId.current) return;
+      let page = await fetchPage();
+      if (!isCurrent()) return;
+      const locatedId = targetId !== undefined && targetId > (page.historyHiddenThroughMessageId ?? 0)
+        && page.items.some(item => item.id === targetId && item.threadId === thread.id && !item.deletedAt)
+        ? targetId : undefined;
+      if (targetId !== undefined && locatedId === undefined) {
+        // Не публикуем промежуточную страницу с соседними сообщениями вместо запрошенного.
+        const revision = page.historyVisibilityRevision;
+        afterId = undefined;
+        page = await fetchPage();
+        if (!isCurrent()) return;
+        if (revision !== undefined && (page.historyVisibilityRevision ?? -1) < revision)
+          throw new Error('История изменилась. Повторите загрузку сообщений.');
+      }
+      if (requestedMessage.current !== undefined) {
+        const hiddenThrough = page.historyHiddenThroughMessageId ?? 0;
+        page = { ...page, items: page.items.filter(item => item.threadId === thread.id && item.id > hiddenThrough) };
+      }
       historyAccessDeniedRef.current = false;
       setHistoryAccessDenied(false);
       const revision = page.historyVisibilityRevision;
@@ -580,18 +664,46 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       if (validRevision && revision !== undefined) {
         historyRevisionRef.current = revision;
         setHistoryState({ hiddenThroughMessageId: cutoff, revision, latestMessageId: page.items.at(-1)?.id ?? 0 });
+        if (cutoff !== null) {
+          // A draft may have been closed while the user hid the conversation in another tab.
+          const pending = readPendingChatSend(currentUserId, thread.id);
+          setRestoredReplyId(id => id !== null && id <= cutoff
+            && (pending?.replyToId !== id || pending.draftChanged) ? null : id);
+        }
       }
       if (historyChanged) {
         editRevisionRef.current += 1;
         setReplyTo(null); setRestoredReplyId(readPendingChatSend(currentUserId, thread.id)?.replyToId ?? null); setActionsFor(null);
         if (appendEarlier || afterId !== undefined) {
+          setMessageLocation(undefined);
           setMessages([]); hasLoadedMessagesRef.current = false;
           initialUnreadCountRef.current = 0; firstUnreadMessageIdRef.current = undefined;
           setHistoryReloadSerial(value => value + 1);
           return;
         }
       }
-      const isFiltered = Boolean(appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe);
+      if (targetId !== undefined) setMessageLocation(locatedId ?? 'unavailable');
+      else if (!appendEarlier && (afterId === undefined || replaceWithUnread)) {
+        requestedMessage.current = undefined;
+        setMessageLocation(undefined);
+      }
+      const replacePage = replaceWithUnread || locatedId !== undefined;
+      // A realtime read only covers the last page. Keep the older, contiguous part of
+      // the current view only when the server confirms the same visibility boundary.
+      const rendered = renderedHistory.current;
+      const first = page.items[0]?.id;
+      const keepEarlier = refreshTail && !isFiltered && !historyChanged && targetId === undefined
+        && page.hasMore && validRevision && rendered.historyState?.revision === revision
+        && (rendered.historyState?.hiddenThroughMessageId ?? null) === cutoff
+        && rendered.messages.length > 0 && first !== undefined
+        && rendered.messages.every(item => item.threadId === thread.id && item.id > (cutoff ?? 0))
+        && page.items.every(item => item.threadId === thread.id && item.id > (cutoff ?? 0));
+      if (keepEarlier && first > rendered.messages[rendered.messages.length - 1].id) {
+        // More than one page arrived. Do not mark the gap as read or move the reader.
+        setHasNewer(true);
+        return;
+      }
+      const overlap = keepEarlier ? rendered.messages.findIndex(item => item.id === first) : -1;
       const openingUnread = !appendEarlier && afterId === undefined && !hasLoadedMessagesRef.current && !isFiltered && initialUnreadCountRef.current > 0;
       const loadedUnreadCount = openingUnread
         ? page.items.filter((message) => message.id > lastReadMessageIdRef.current && message.authorUserId !== currentUserId && !message.deletedAt).length
@@ -601,36 +713,39 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         ? page.items.find((message) => message.id > lastReadMessageIdRef.current && message.authorUserId !== currentUserId && !message.deletedAt)
         : undefined;
       if (unreadOutside) setUnreadOutsidePage(true);
-      else if (replaceWithUnread) setUnreadOutsidePage(false);
+      else if (replacePage) setUnreadOutsidePage(false);
       else if (forceBottom) setUnreadOutsidePage(false);
       else if (!appendEarlier && afterId === undefined && isFiltered) setUnreadOutsidePage(false);
-      if (container) {
-        const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 96;
+      if (container || locatedId !== undefined) {
+        const nearBottom = container && container.scrollHeight - container.scrollTop - container.clientHeight < 96;
         scrollIntentRef.current = {
-          mode: firstUnread || afterId !== undefined && page.items.length > 0 ? 'unread'
+          mode: locatedId !== undefined ? 'message' : firstUnread || afterId !== undefined && page.items.length > 0 ? 'unread'
             : forceBottom || !appendEarlier && afterId === undefined && (!hasLoadedMessagesRef.current || nearBottom) ? 'bottom'
             : appendEarlier ? 'prepend' : 'preserve',
-          height: container.scrollHeight,
-          top: container.scrollTop,
-          unreadId: firstUnread?.id ?? (afterId !== undefined ? page.items[0]?.id : undefined),
+          height: container?.scrollHeight ?? 0,
+          top: container?.scrollTop ?? 0,
+          messageId: locatedId ?? firstUnread?.id ?? (afterId !== undefined ? page.items[0]?.id : undefined),
         };
       }
       setLoading(false);
-      setMessages((current) => !historyChanged && (appendEarlier || afterId !== undefined && !replaceWithUnread)
-        ? mergeChatMessages(current, page.items)
-        : page.items);
+      setMessages((current) => {
+        if (!historyChanged && (appendEarlier || afterId !== undefined && !replacePage))
+          return mergeChatMessages(current, page.items);
+        if (overlap > 0) return [...rendered.messages.slice(0, overlap), ...page.items];
+        return page.items;
+      });
       hasLoadedMessagesRef.current = true;
-      if (historyChanged || afterId === undefined || replaceWithUnread) setHasMore(page.hasMore);
+      if (overlap <= 0 && (historyChanged || afterId === undefined || replacePage)) setHasMore(page.hasMore);
       if (historyChanged) setHasNewer(false);
       else if (afterId !== undefined) setHasNewer(Boolean(page.hasNewer));
       else if (!appendEarlier && (isFiltered || forceBottom)) setHasNewer(false);
     } catch (error) {
-      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+      if (isCurrent()) {
         if (isHistoryAccessDenied(error)) hideUnavailableHistory();
         else setMessagePageError({ text: errorMessage(error), page: pageRequest });
       }
     } finally {
-      if (messagePageRequest.current === controller && requestId === loadRequestId.current) {
+      if (isCurrent()) {
         messagePageRequest.current = null;
         setLoading(false);
         setLoadingEarlier(false);
@@ -644,7 +759,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   }, [threadMemberIdsKey]);
 
   useEffect(() => {
-    if (!hasLoadedMessagesRef.current && firstUnreadMessageIdRef.current) {
+    if (!hasLoadedMessagesRef.current && requestedMessage.current === undefined && firstUnreadMessageIdRef.current) {
       void loadMessages(undefined, false, firstUnreadMessageIdRef.current - 1, true);
     } else void loadMessages();
   }, [historyReloadSerial, loadMessages]);
@@ -667,7 +782,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       try {
         do {
           refresh.repeat = false;
-          const result = loadMessages();
+          const result = loadMessages(undefined, false, undefined, false, false, true);
           refresh.requestId = loadRequestId.current;
           await result;
         } while (refresh.repeat && scope === editScopeRef.current && refresh.requestId === loadRequestId.current);
@@ -701,7 +816,8 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   useEffect(() => {
     const connection = createNotificationsHubConnection();
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => {
-      if (!hasNewer) void refreshLatestMessages(); else void syncHistoryWhileBrowsing();
+      if (!hasNewer && requestedMessage.current === undefined) void refreshLatestMessages();
+      else void syncHistoryWhileBrowsing();
     });
     connection.on(REALTIME_USER_NOTIFICATION_CREATED_EVENT, () => undefined);
     void connection.start().catch(() => undefined);
@@ -729,6 +845,15 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     finally { if (editScopeRef.current === scope) { historyBusyRef.current = false; setHistoryBusy(false); } }
   };
 
+  const applyConfirmedHistory = (state: InternalChatHistoryState) => {
+    historyRevisionRef.current = state.revision;
+    setHistoryState(state);
+    setHistoryPending(null);
+    resetHistoryView();
+    emitUserNotificationsChanged({ source: 'system', reason: 'chat-visibility', objectType: 'internalChat', objectId: thread.id });
+    onThreadChanged?.();
+  };
+
   const confirmHistoryAction = async () => {
     const pending = historyPending;
     const scope = editScopeRef.current;
@@ -739,8 +864,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       if (editScopeRef.current !== scope) return;
       if (!validHistoryState(result) || result.revision !== pending.revision + 1 || result.hiddenThroughMessageId !== pending.cutoff)
         throw new Error('Не удалось подтвердить изменение истории.');
-      historyRevisionRef.current = result.revision; setHistoryState(result); setHistoryPending(null);
-      resetHistoryView(); onThreadChanged?.();
+      applyConfirmedHistory(result);
     } catch (error) {
       if (editScopeRef.current === scope) { setHistoryPending({ ...pending, attempted: true }); showError(error); }
     } finally { if (editScopeRef.current === scope) { historyBusyRef.current = false; setHistoryBusy(false); } }
@@ -758,10 +882,18 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       if (!validHistoryState(current)) throw new Error('Не удалось проверить состояние истории.');
       if (historyRevisionRef.current !== null && current.revision < historyRevisionRef.current)
         throw new Error('История уже изменилась. Повторите проверку.');
-      historyRevisionRef.current = current.revision; setHistoryState(current); setHistoryPending(null);
-      resetHistoryView(); onThreadChanged?.();
+      applyConfirmedHistory(current);
     } catch (error) { if (editScopeRef.current === scope) showError(error); }
     finally { if (editScopeRef.current === scope) { historyBusyRef.current = false; setHistoryBusy(false); } }
+  };
+
+  const showAttachmentMessage = (messageId: number) => {
+    if (historyCovered) setMobileDetails(false);
+    requestAnimationFrame(() => {
+      const target = messagesContainerRef.current?.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: 'center' });
+    });
   };
 
   const handleMessagesScroll = () => {
@@ -773,7 +905,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const jumpToBottom = async () => {
-    if (hasNewer || unreadOutsidePage) {
+    if (hasNewer || unreadOutsidePage || messageLocation !== undefined) {
       await loadMessages(undefined, false, undefined, false, true);
       return;
     }
@@ -812,8 +944,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       setDraftConflict(saved);
       return;
     }
-    const pending = readPendingChatSend(currentUserId, thread.id);
-    setRestoredReplyId(pending?.text === (text || saved) ? pending.replyToId : null);
+    setRestoredReplyId(readDraftReply(currentUserId, thread.id, text || saved));
     setText(text || saved);
     setDraftConflict(null);
     setDraftReadFailed(false);
@@ -828,7 +959,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     const end = element.selectionEnd;
     setText((value) => {
       const next = `${value.slice(0, start)}${left}${value.slice(start, end)}${right}${value.slice(end)}`;
-      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next);
+      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next, draftReplyId);
       return next;
     });
     window.setTimeout(() => element.focus(), 0);
@@ -843,7 +974,7 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
     const lineStart = cursor > 0 ? text.lastIndexOf('\n', cursor - 1) + 1 : 0;
     setText((value) => {
       const next = `${value.slice(0, lineStart)}${marker}${value.slice(lineStart)}`;
-      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next);
+      if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, next, draftReplyId);
       return next;
     });
     window.setTimeout(() => {
@@ -999,11 +1130,17 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   };
 
   const setMode = async (mode: InternalChatNotificationMode) => {
+    const scope = editScopeRef.current;
     try {
       await internalChatApi.setNotificationMode(thread.id, mode);
-      thread.notificationMode = mode;
-      onThreadChanged?.();
-    } catch (error) { toast.error(errorMessage(error)); }
+      if (scope !== editScopeRef.current) return;
+      if (compact) onMembershipChanged?.();
+      else onThreadChanged?.();
+    } catch (error) {
+      if (scope !== editScopeRef.current) return;
+      if (isHistoryAccessDenied(error)) hideUnavailableHistory();
+      else showError(error);
+    }
   };
 
   const submitTask = async () => {
@@ -1054,12 +1191,19 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
   );
 
   return (
-    <section className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-white ${compact ? 'rounded-xl border border-slate-200' : ''}`}>
-      <header className="flex items-center gap-2 border-b border-slate-200 px-3 py-2.5">
+    <div ref={chatLayout} className="relative flex min-h-0 min-w-0 flex-1">
+    <section className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white ${compact ? 'rounded-xl border border-slate-200' : ''} ${historyCovered ? 'invisible' : ''}`}>
+      <header className={`flex shrink-0 items-center border-b border-slate-100 px-2 py-2 sm:gap-1 sm:px-3 ${compact ? 'flex-wrap gap-1' : ''}`}>
         {onBack ? <button type="button" onClick={onBack} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" aria-label="К списку чатов"><ArrowLeft className="h-4 w-4" /></button> : null}
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1 text-sm font-semibold text-slate-900"><span className="truncate">{thread.name}</span>{thread.kind === 'task' && thread.taskJournalItemId && onOpenTask ? <button type="button" onClick={() => onOpenTask(thread.taskJournalItemId!)} className="shrink-0 rounded p-1 text-blue-600 hover:bg-blue-50" aria-label="Открыть задачу" title="Открыть карточку задачи"><ExternalLink className="h-3.5 w-3.5" /></button> : null}</div>
-          <div className="truncate text-xs text-slate-500">{thread.kind === 'task' ? `Чат задачи${memberSummary ? ` · Участники: ${memberSummary}` : ''}` : thread.kind === 'direct' ? `Личный диалог${memberSummary ? ` с ${memberSummary}` : ''}` : `Командный канал${memberSummary ? ` · Участники: ${memberSummary}` : ''}`}</div>
+        {!compact && <div className="mr-1 hidden sm:block">
+          <ThreadAvatar thread={thread} currentUserId={currentUserId} peopleById={peopleById} />
+        </div>}
+        <div className={compact ? "min-w-32 flex-1" : "min-w-0 flex-1"}>
+          <div className="flex min-w-0 items-center gap-1 text-sm font-semibold text-slate-900"><span className="truncate" title={thread.name}>{thread.name}</span>{thread.kind === 'task' && thread.taskJournalItemId && onOpenTask ? <button type="button" onClick={() => onOpenTask(thread.taskJournalItemId!)} className="shrink-0 rounded p-1 text-blue-600 hover:bg-blue-50" aria-label="Открыть задачу" title="Открыть карточку задачи"><ExternalLink className="h-3.5 w-3.5" /></button> : null}</div>
+          <div className="truncate text-xs text-slate-500" title={memberSummary}>
+            {compact && memberSummary ? `${threadLabel} · Участники: ${memberSummary}`
+              : thread.kind === 'direct' ? threadLabel : `${threadLabel} · ${members.length} чел.`}
+          </div>
         </div>
         <button type="button" onClick={() => {
           if (searchOpen) {
@@ -1071,18 +1215,30 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
             setMentionedMe(false);
           }
           setSearchOpen((value) => !value);
-        }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Поиск"><Search className="h-4 w-4" /></button>
+        }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Поиск" title="Поиск по сообщениям" aria-expanded={searchOpen}><Search className="h-4 w-4" /></button>
         {(thread.kind === 'channel' || thread.kind === 'task') && thread.role === 'owner' ? <button type="button" onClick={() => { setMemberUserIds(thread.memberUserIds ?? []); setMembersOpen(true); }} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Участники чата" title="Участники чата"><Users className="h-4 w-4" /></button> : null}
         <button type="button" onClick={() => void prepareHistoryAction()} disabled={loading || historyBusy || sending
           || editing !== null && historyState?.hiddenThroughMessageId == null || historyPending !== null}
           className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
           aria-label={historyState && historyState.hiddenThroughMessageId !== null ? 'Восстановить историю' : 'Скрыть историю у себя'}
           title={historyState && historyState.hiddenThroughMessageId !== null ? 'Восстановить историю' : 'Скрыть историю у себя'}><EyeOff className="h-4 w-4" /></button>
-        <select value={thread.notificationMode} onChange={(event) => void setMode(event.target.value as InternalChatNotificationMode)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-600" aria-label="Уведомления чата">
-          <option value="all">Все уведомления</option>
-          <option value="mentions">Только упоминания</option>
-          <option value="muted">Отключены</option>
-        </select>
+        {compact ? <NotificationSelect mode={thread.notificationMode} onChange={setMode} /> : (
+          <button type="button" ref={detailsButton} aria-expanded={detailsVisible} title="Информация о чате"
+            aria-label="Информация о чате" onClick={() => {
+              if (roomForDetails) setDetailsExpanded(value => !value);
+              else setMobileDetails(true);
+            }}
+            className={`flex items-center gap-2 rounded-lg p-2 hover:bg-blue-50 ${detailsVisible ? 'text-blue-700' : 'text-slate-600'}`}>
+            {roomForDetails && thread.kind !== 'direct' && (
+              <span className="flex -space-x-1.5" aria-hidden="true">
+                {otherMembers.slice(0, 4).map(id => (
+                  <PersonAvatar key={id} person={peopleById.get(id)} size="h-7 w-7 ring-2 ring-white" />
+                ))}
+              </span>
+            )}
+            <Info className="h-4 w-4" />
+          </button>
+        )}
       </header>
 
       {historyState && historyState.hiddenThroughMessageId !== null && !historyPending ? <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">История скрыта только у вас. Её можно восстановить.</div> : null}
@@ -1091,19 +1247,26 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
       {historyPending ? <div role="status" className="space-y-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-sm text-slate-700">
         <p>{historyPending.attempted ? 'Не удалось подтвердить изменение. Повторите действие или проверьте состояние.'
           : historyPending.cutoff === null ? 'Восстановить скрытую историю для вас?' : 'Скрыть историю только у вас? Другие участники сохранят доступ, историю можно восстановить.'}</p>
+        {!historyPending.attempted && <p>{historyPending.cutoff === null
+          ? 'Сохранённые уведомления снова появятся. Напоминания о сообщениях без ответа возобновятся.'
+          : 'Уведомления об этих сообщениях скроются. Напоминания об ответе приостановятся до восстановления истории.'}</p>}
         <div className="flex gap-2"><button type="button" disabled={historyBusy} onClick={() => void confirmHistoryAction()} className="rounded bg-blue-600 px-3 py-1.5 text-white disabled:opacity-50">{historyPending.attempted ? 'Повторить подтверждение' : historyPending.cutoff === null ? 'Восстановить' : 'Скрыть у меня'}</button>
           <button type="button" disabled={historyBusy} onClick={() => void cancelHistoryAction()} className="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-50">{historyPending.attempted ? 'Проверить состояние' : 'Отмена'}</button></div>
       </div> : null}
 
       {searchOpen ? (
-        <div className="grid gap-2 border-b border-slate-200 bg-slate-50 p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_180px_145px_145px_auto_auto]">
-          <input value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') setAppliedSearch(search.trim()); }} placeholder="Текст сообщения" className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm" />
-          <select value={authorUserId} onChange={(event) => setAuthorUserId(event.target.value)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm">
+        <div className="grid max-h-[40%] shrink-0 gap-2 overflow-y-auto border-b border-slate-200 bg-slate-50 p-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr))] [&>*]:min-w-0">
+          <input value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') setAppliedSearch(search.trim()); }} aria-label="Текст сообщения" placeholder="Текст сообщения" className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm" />
+          <select aria-label="Автор сообщения" value={authorUserId} onChange={(event) => setAuthorUserId(event.target.value)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm">
             <option value="">Все авторы</option>
             {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
           </select>
-          <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm" aria-label="Сообщения с даты" />
-          <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm" aria-label="Сообщения по дату" />
+          <label className="flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-600 focus-within:ring-2 focus-within:ring-blue-300">С
+            <input type="date" value={dateFrom} onChange={(event) => setDateFrom(event.target.value)} className="min-w-0 flex-1 bg-transparent" aria-label="Сообщения с даты" />
+          </label>
+          <label className="flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-600 focus-within:ring-2 focus-within:ring-blue-300">По
+            <input type="date" value={dateTo} onChange={(event) => setDateTo(event.target.value)} className="min-w-0 flex-1 bg-transparent" aria-label="Сообщения по дату" />
+          </label>
           <label className="inline-flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={mentionedMe} onChange={(event) => setMentionedMe(event.target.checked)} />Упомянули меня</label>
           <button type="button" onClick={() => { if (appliedSearch === search.trim()) void loadMessages(); else setAppliedSearch(search.trim()); }} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Найти</button>
         </div>
@@ -1116,24 +1279,36 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
-      <div ref={messagesContainerRef} onScroll={handleMessagesScroll} aria-label="Сообщения чата" className={`h-full min-h-0 overflow-y-auto bg-slate-50/60 p-3 ${compact ? 'max-h-[420px]' : ''}`}>
+      <div ref={messagesContainerRef} onScroll={handleMessagesScroll} aria-label="Сообщения чата" className={`h-full min-h-0 overflow-x-hidden overflow-y-auto bg-white p-3 ${compact ? 'max-h-[420px]' : ''}`}>
+        {messageLocation === 'unavailable' && <p role="status" className="mb-2 text-xs text-slate-600">
+          Выбранное сообщение недоступно. Показана доступная переписка.
+        </p>}
         {unreadOutsidePage ? <button type="button" onClick={() => void loadMessages(undefined, false, lastReadMessageIdRef.current, true)} className="mx-auto mb-3 block rounded-full border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs font-semibold text-blue-700">К первому непрочитанному</button> : null}
         {hasMore ? <button type="button" disabled={loadingEarlier} onClick={() => void loadMessages(messages[0]?.id, true)} className="mx-auto mb-3 block rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600">{loadingEarlier ? 'Загрузка...' : 'Показать более ранние'}</button> : null}
-        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 && !messagePageError ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">Сообщений пока нет. Начните обсуждение.</div> : groupedMessages.map((group) => (
+        {loading ? <div className="flex h-full items-center justify-center text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Загружаем сообщения</div> : messages.length === 0 && !messagePageError ? <div className="flex h-full min-h-48 items-center justify-center text-sm text-slate-500">{appliedSearch || authorUserId || dateFrom || dateTo || mentionedMe ? 'По вашему запросу сообщений нет.' : 'Сообщений пока нет. Начните обсуждение.'}</div> : groupedMessages.map((group) => (
           <div key={group.day}>
-            <div className="sticky top-0 z-10 mx-auto my-3 w-fit rounded-full bg-white/95 px-3 py-1 text-[11px] font-semibold text-slate-500 shadow-sm ring-1 ring-slate-200">{formatDay(group.items[0].createdAt)}</div>
+            <div className="mx-auto my-3 w-fit rounded-full bg-slate-100 px-3 py-1 text-[11px] font-medium text-slate-600">{formatDay(group.items[0].createdAt)}</div>
             <div className="space-y-2">
               {group.items.map((message) => {
                 const mine = message.authorUserId === currentUserId;
                 const deleted = Boolean(message.deletedAt);
                 return (
-                  <article key={message.id} data-message-id={message.id} className={`group flex ${mine ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`relative max-w-[88%] rounded-2xl px-3 py-2 text-sm shadow-sm ${deleted ? 'border border-dashed border-slate-200 bg-white text-slate-400' : mine ? 'bg-blue-600 text-white' : message.kind === 'task-link' ? 'border border-emerald-200 bg-emerald-50 text-slate-700' : 'border border-slate-200 bg-white text-slate-700'}`}>
-                      {message.isPinned ? <div className={`mb-1 flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-blue-100' : 'text-amber-700'}`}><Pin className="h-3 w-3" />Закреплено</div> : null}
-                      {mine && message.noReplyReminderEnabled ? <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-blue-100" title="Первое напоминание через 24 часа, затем раз в сутки до ответа"><BellRing className="h-3 w-3" />Напомнить, если нет ответа</div> : null}
-                      {!mine && !deleted ? <div className="mb-1 text-xs font-semibold text-slate-900">{message.authorName}</div> : null}
-                      {message.replyToMessageId ? <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-blue-200 bg-blue-500/40 text-blue-50' : 'border-slate-300 bg-slate-50 text-slate-500'}`} title="Ответ виден всем участникам этого чата"><strong>{message.replyAuthorName}</strong><div className="truncate">{message.replyPreview}</div></div> : null}
-                      {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap break-words"><ChatMessageText text={message.text} peopleById={peopleById} onOpenTask={onOpenTask} onOpenPerson={setProfilePerson} /></div>}
+                  <article key={message.id} data-message-id={message.id} tabIndex={-1}
+                    aria-label={messageLocation === message.id ? 'Сообщение из переписки дела' : undefined}
+                    className={`group flex gap-2 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-400 ${mine ? 'justify-end pl-8' : 'justify-start pr-8'} ${messageLocation === message.id ? 'ring-2 ring-blue-500' : ''}`}>
+                    {!mine && !deleted && message.kind === 'user' && !compact && (
+                      <PersonAvatar person={message.authorUserId ? peopleById.get(message.authorUserId) : undefined} name={message.authorName} />
+                    )}
+                    <div className={`relative min-w-0 max-w-[min(100%,38rem)] rounded-2xl px-3 py-2 text-sm [overflow-wrap:anywhere] ${deleted
+                      ? 'border border-dashed border-slate-200 bg-white text-slate-500'
+                      : mine ? 'rounded-br-md bg-blue-50 text-blue-950'
+                      : message.kind === 'task-link' ? 'border border-emerald-200 bg-emerald-50 text-slate-700'
+                      : 'rounded-tl-md bg-slate-50 text-slate-800'}`}>
+                      {message.isPinned ? <div className={`mb-1 flex items-center gap-1 text-[11px] font-semibold ${mine ? 'text-blue-700' : 'text-amber-700'}`}><Pin className="h-3 w-3" />Закреплено</div> : null}
+                      {mine && message.noReplyReminderEnabled ? <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-blue-700" title="Первое напоминание через 24 часа, затем раз в сутки до ответа"><BellRing className="h-3 w-3" />Напомнить, если нет ответа</div> : null}
+                      {!mine && !deleted ? <div className="mb-1 text-xs font-semibold text-blue-700">{message.authorName}</div> : null}
+                      {message.replyToMessageId ? <div className={`mb-2 rounded-lg border-l-2 px-2 py-1 text-xs ${mine ? 'border-blue-400 bg-white/70 text-blue-900' : 'border-slate-300 bg-slate-50 text-slate-500'}`} title="Ответ виден всем участникам этого чата"><strong>{message.replyAuthorName}</strong><div className="truncate">{message.replyPreview}</div></div> : null}
+                      {deleted ? <span>Сообщение удалено</span> : <div className="whitespace-pre-wrap leading-relaxed"><ChatMessageText text={message.text} peopleById={peopleById} onOpenTask={onOpenTask} onOpenPerson={setProfilePerson} /></div>}
                       {!deleted && message.attachments.length ? (
                         <div className="mt-2 space-y-1.5">
                           {message.attachments.map(attachment => (
@@ -1143,10 +1318,10 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
                       ) : null}
                       {message.createdTaskJournalItemId ? <button type="button" onClick={() => onOpenTask?.(message.createdTaskJournalItemId!)} className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white">Открыть задачу #{message.createdTaskJournalItemId}</button> : null}
                       {!deleted && message.reactions.length ? <div className="mt-2 flex flex-wrap gap-1">{message.reactions.map((reaction) => <button key={reaction.emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, reaction.emoji).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className={`rounded-full px-2 py-0.5 text-xs ring-1 ${reaction.userIds.includes(currentUserId) ? 'bg-amber-100 text-amber-900 ring-amber-300' : 'bg-white text-slate-700 ring-slate-200'}`}>{reaction.emoji} {reaction.count}</button>)}</div> : null}
-                      <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine && !deleted ? 'text-blue-100' : 'text-slate-400'}`} title={mine && message.readByUserIds?.length ? `Прочитали: ${message.readByUserIds.map((id) => peopleById.get(id)?.name || `Участник #${id}`).join(', ')}` : undefined}>{message.editedAt ? 'изменено · ' : ''}{formatMessageTime(message.createdAt)}{mine && (message.readByUserIds?.length ?? 0) > 0 ? ` · прочитано: ${message.readByUserIds.length}` : ''}</div>
-                      {!deleted ? <button type="button" onClick={() => setActionsFor(actionsFor === message.id ? null : message.id)} className={`absolute -top-2 ${mine ? '-left-8' : '-right-8'} rounded-full bg-white p-1.5 text-slate-500 shadow ring-1 ring-slate-200`} aria-label="Действия"><MoreHorizontal className="h-4 w-4" /></button> : null}
-                      {actionsFor === message.id ? <div className={`absolute top-7 z-20 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-xl ${mine ? 'right-0 sm:right-full sm:mr-2' : 'left-0 sm:left-full sm:ml-2'}`}>
-                        <button type="button" onClick={() => { setReplyTo(message); setRestoredReplyId(null); setActionsFor(null); textareaRef.current?.focus(); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Reply className="h-3.5 w-3.5" />Ответить</button>
+                      <div className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${mine && !deleted ? 'text-blue-700' : 'text-slate-500'}`} title={mine && message.readByUserIds?.length ? `Прочитали: ${message.readByUserIds.map((id) => peopleById.get(id)?.name || `Участник #${id}`).join(', ')}` : undefined}>{message.editedAt ? 'изменено · ' : ''}{formatMessageTime(message.createdAt)}{mine && (message.readByUserIds?.length ?? 0) > 0 ? ` · прочитано: ${message.readByUserIds.length}` : ''}</div>
+                      {!deleted ? <button type="button" onClick={() => setActionsFor(actionsFor === message.id ? null : message.id)} className={`absolute top-1 ${mine ? '-left-8' : '-right-8'} rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-800 focus:text-slate-800`} aria-label="Действия" aria-expanded={actionsFor === message.id}><MoreHorizontal className="h-4 w-4" /></button> : null}
+                      {actionsFor === message.id && !deleted ? <div ref={actionMenu} className={`relative z-20 mt-1 max-h-52 w-52 max-w-full overflow-y-auto rounded-xl border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-xl ${mine ? 'ml-auto' : ''}`}>
+                        <button type="button" onClick={() => { markPendingDraftChanged(); setReplyTo(message); setRestoredReplyId(null); setActionsFor(null); textareaRef.current?.focus(); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Reply className="h-3.5 w-3.5" />Ответить</button>
                         <div className="flex gap-1 border-y border-slate-100 px-2 py-2">{REACTIONS.map((emoji) => <button key={emoji} type="button" onClick={() => void internalChatApi.toggleReaction(message.id, emoji).then(refreshMessage)} className="rounded p-1 hover:bg-slate-100">{emoji}</button>)}</div>
                         <button type="button" onClick={() => void internalChatApi.setPinned(message.id, !message.isPinned).then(refreshMessage).catch((error) => toast.error(errorMessage(error)))} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50"><Pin className="h-3.5 w-3.5" />{message.isPinned ? 'Открепить' : 'Закрепить'}</button>
                         {mine && message.kind === 'user' ? <button type="button" onClick={() => { setActionsFor(null); void internalChatApi.setNoReplyReminder(message.id, !message.noReplyReminderEnabled).then((updated) => setMessages((current) => current.map((item) => item.id === updated.id ? updated : item))).catch((error) => toast.error(errorMessage(error))); }} className="flex w-full items-center gap-2 px-3 py-2 hover:bg-slate-50" title="Первое напоминание через 24 часа, затем раз в сутки до ответа"><BellRing className="h-3.5 w-3.5" />{message.noReplyReminderEnabled ? 'Отключить напоминание' : 'Напомнить, если нет ответа'}</button> : null}
@@ -1162,12 +1337,12 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
         ))}
         {hasNewer ? <button type="button" disabled={loadingNewer} onClick={() => void loadMessages(undefined, false, messages.at(-1)?.id)} className="mx-auto mt-3 block rounded-full border border-blue-200 bg-white px-4 py-1.5 text-xs font-semibold text-blue-700">{loadingNewer ? 'Загрузка...' : 'Показать более новые'}</button> : null}
       </div>
-      {showJumpToBottom || hasNewer ? <button type="button" onClick={() => void jumpToBottom()} className="absolute bottom-3 right-5 rounded-full border border-slate-200 bg-white p-2 text-blue-700 shadow-md" aria-label="К последним сообщениям" title="К последним сообщениям"><ArrowDown className="h-4 w-4" /></button> : null}
+      {showJumpToBottom || hasNewer || messageLocation !== undefined ? <button type="button" onClick={() => void jumpToBottom()} className="absolute bottom-3 right-5 rounded-full border border-slate-200 bg-white p-2 text-blue-700 shadow-md" aria-label="К последним сообщениям" title="К последним сообщениям"><ArrowDown className="h-4 w-4" /></button> : null}
       </div>
 
-      <footer className="border-t border-slate-200 bg-white p-3">
-        {replyTo || restoredReplyId || editing ? <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600"><Reply className="h-3.5 w-3.5" /><span className="min-w-0 flex-1 truncate">{editing ? 'Редактирование сообщения' : replyTo ? `Ответ на сообщение ${replyTo.authorName} (виден всем участникам чата): ${replyTo.text}` : `Ответ на сообщение №${restoredReplyId} · сохранённый черновик`}</span><button type="button" onClick={() => { setReplyTo(null); setRestoredReplyId(null); if (editing) { editRevisionRef.current += 1; setEditing(null); setText(draftBeforeEditRef.current); } }} aria-label="Отменить ответ или редактирование"><X className="h-4 w-4" /></button></div> : null}
-        {files.length ? <div className="mb-2 flex flex-wrap gap-1.5">{files.map((file, index) => <span key={`${file.name}-${index}`} className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-700"><Paperclip className="h-3 w-3" />{file.name}<button type="button" onClick={() => setFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X className="h-3 w-3" /></button></span>)}</div> : null}
+      <footer className="relative border-t border-slate-100 bg-white p-2">
+        {replyTo || restoredReplyId || editing ? <div className="mb-2 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600"><Reply className="h-3.5 w-3.5" /><span className="min-w-0 flex-1 truncate">{editing ? 'Редактирование сообщения' : replyTo ? `Ответ на сообщение ${replyTo.authorName} (виден всем участникам чата): ${replyTo.text}` : `Ответ на сообщение №${restoredReplyId} · сохранённый черновик`}</span><button type="button" onClick={() => { if (!editing) markPendingDraftChanged(); setReplyTo(null); setRestoredReplyId(null); if (editing) { editRevisionRef.current += 1; setEditing(null); setText(draftBeforeEditRef.current); } }} aria-label="Отменить ответ или редактирование"><X className="h-4 w-4" /></button></div> : null}
+        {files.length ? <div className="mb-2 flex max-h-20 flex-wrap gap-1.5 overflow-y-auto">{files.map((file, index) => <span key={`${file.name}-${index}`} className="inline-flex max-w-full items-center gap-1 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-700"><Paperclip className="h-3 w-3 shrink-0" /><span className="truncate">{file.name}</span><button type="button" aria-label={`Убрать файл ${file.name}`} onClick={() => setFiles((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X className="h-3 w-3" /></button></span>)}</div> : null}
         <div className="mb-1 flex flex-wrap items-center gap-1 text-xs text-slate-500">
           <div className="w-full"><PendingChatSends threadId={thread.id} actorId={currentUserId} initialKey={initialSendKey}
             statusRevision={sendStatusRevision} incoming={managedSendState} onPublished={acknowledgeRecoveredSend} onObserved={confirmManagedSend} /></div>
@@ -1176,27 +1351,30 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
           <button type="button" onClick={() => insertMarkup('`')} className="rounded px-2 py-1 font-mono hover:bg-slate-100" title="Код">&lt;/&gt;</button>
           <button type="button" onClick={() => insertListMarker('- ')} className="rounded px-2 py-1 hover:bg-slate-100" title="Маркированный список">• Список</button>
           <button type="button" onClick={() => insertListMarker('1. ')} className="rounded px-2 py-1 hover:bg-slate-100" title="Нумерованный список">1. Список</button>
-          <details className="relative"><summary className="list-none rounded px-2 py-1 hover:bg-slate-100" title="Упоминание уведомит участника, но сообщение увидят все в этом чате">@</summary><div className="absolute bottom-8 left-0 z-30 max-h-48 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"><div className="px-2 py-1 text-[11px] text-slate-500">Сообщение увидят все участники чата</div>{people.filter((person) => thread.memberUserIds.includes(person.id)).map((person) => <button key={person.id} type="button" onClick={() => insertMention(person)} className="block w-full truncate rounded-lg px-2 py-2 text-left hover:bg-slate-50">{person.name}</button>)}</div></details>
+          <details><summary className="cursor-pointer list-none rounded px-2 py-1 font-semibold text-blue-700 hover:bg-blue-50" aria-label="Упомянуть участника" title="Упоминание уведомит участника, но сообщение увидят все в этом чате">@</summary><div className="absolute bottom-full right-2 z-30 max-h-48 w-64 max-w-[95%] overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xl"><div className="px-2 py-1 text-[11px] text-slate-500">Сообщение увидят все участники чата</div>{people.filter((person) => thread.memberUserIds.includes(person.id)).map((person) => <button key={person.id} type="button" onClick={(event) => { event.currentTarget.closest('details')?.removeAttribute('open'); insertMention(person); }} className="block w-full truncate rounded-lg px-2 py-2 text-left hover:bg-slate-50">{person.name}</button>)}</div></details>
         </div>
         <div className="flex items-end gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2 focus-within:border-blue-300 focus-within:ring-2 focus-within:ring-blue-100">
           <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(event) => setFiles(Array.from(event.target.files ?? []).slice(0, 10))} />
           <button type="button" onClick={() => fileInputRef.current?.click()} className="rounded-lg p-2 text-slate-500 hover:bg-white" title="Прикрепить файлы"><Paperclip className="h-4 w-4" /></button>
-          <textarea ref={textareaRef} value={text} onChange={(event) => { if (editing) editRevisionRef.current += 1; else markPendingDraftChanged(); setText(event.target.value); if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, event.target.value); }} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composingRef.current) { event.preventDefault(); void submit(); } }} rows={3} maxLength={8000} placeholder="Напишите сообщение…" className="max-h-48 min-h-20 min-w-0 flex-1 resize-y overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm outline-none" />
+          <textarea ref={textareaRef} value={text} onChange={(event) => { if (editing) editRevisionRef.current += 1; else markPendingDraftChanged(); setText(event.target.value); if (!editing && !draftReadFailed) saveChatDraft(currentUserId, thread.id, event.target.value, draftReplyId); }} onCompositionStart={() => { composingRef.current = true; }} onCompositionEnd={() => { composingRef.current = false; }} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !composingRef.current) { event.preventDefault(); void submit(); } }} rows={3} maxLength={8000} aria-label="Напишите сообщение…" placeholder="Напишите сообщение…" className="max-h-[min(12rem,34dvh)] min-h-12 min-w-0 flex-1 resize-y overflow-y-auto border-0 bg-transparent px-1 py-2 text-sm outline-none" />
           <button type="button" onClick={() => void submit()} disabled={sending || (!text.trim() && files.length === 0)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-white disabled:bg-slate-300" aria-label="Отправить">{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</button>
         </div>
         {!editing && draftReadFailed
           ? <div role="alert" className="mt-1 text-xs text-amber-800">Не удалось прочитать сохранённый черновик. Текущий текст пока не сохраняется, чтобы не перезаписать прежний.{' '}
             {draftConflict !== null
-              ? <div>Найден другой черновик:<pre className="my-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-amber-50 p-2 font-sans">{draftConflict}</pre><div className="flex flex-wrap gap-x-3 gap-y-1"><button type="button" onClick={() => { const pending = readPendingChatSend(currentUserId, thread.id); setRestoredReplyId(pending?.text === draftConflict ? pending.replyToId : null); setText(draftConflict); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить текущий текст сохранённым</button><button type="button" onClick={() => { setRestoredReplyId(null); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить сохранённый текущим</button></div></div>
+              ? <div>Найден другой черновик:<pre className="my-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-amber-50 p-2 font-sans">{draftConflict}</pre><div className="flex flex-wrap gap-x-3 gap-y-1"><button type="button" onClick={() => { setReplyTo(null); setRestoredReplyId(readDraftReply(currentUserId, thread.id, draftConflict)); setText(draftConflict); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить текущий текст сохранённым</button><button type="button" onClick={() => { setRestoredReplyId(null); setDraftConflict(null); setDraftReadFailed(false); }} className="font-semibold underline">Заменить сохранённый текущим</button></div></div>
               : <button type="button" onClick={retryDraftRead} className="font-semibold underline">Повторить чтение</button>}</div>
           : !editing && draftSaveFailed
           ? <p role="alert" className="mt-1 text-xs text-amber-800">{text
             ? 'Не удалось сохранить черновик в этой вкладке. При переходе или перезагрузке текст может потеряться.'
             : 'Не удалось очистить сохранённый черновик. Предыдущий текст может снова появиться при открытии чата.'}{' '}
-            <button type="button" onClick={() => setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text))} className="font-semibold underline">{text ? 'Повторить сохранение' : 'Повторить очистку'}</button></p>
+            <button type="button" onClick={() => setDraftSaveFailed(!saveChatDraft(currentUserId, thread.id, text, draftReplyId))} className="font-semibold underline">{text ? 'Повторить сохранение' : 'Повторить очистку'}</button></p>
           : text && !editing ? <p className="mt-1 text-[11px] text-slate-500">Черновик сохранён в этой вкладке до её закрытия.</p> : null}
       </footer>
 
+      {taskSource ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Задача из сообщения</h2><button type="button" onClick={() => setTaskSource(null)}><X className="h-5 w-5" /></button></div><label className="mt-4 block text-xs font-semibold text-slate-600">Название<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={500} placeholder="Кратко назовите задачу" className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Описание<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} maxLength={4000} rows={3} className="mt-1 max-h-36 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Срок<input type="datetime-local" value={taskDueAt} onChange={(event) => setTaskDueAt(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Исполнитель<select value={taskAssigneeId} onChange={(event) => setTaskAssigneeId(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm"><option value="">Не назначен</option>{people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><button type="button" onClick={() => void submitTask()} disabled={taskSaving || !taskTitle.trim() || !taskDueAt} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{taskSaving ? 'Создаём...' : 'Создать задачу'}</button></div></div> : null}
+      {membersOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Участники чата</h2><button type="button" onClick={() => setMembersOpen(false)}><X className="h-5 w-5" /></button></div>{thread.kind === 'task' ? <p className="mt-2 text-xs text-slate-600">Участники задачи отмечены автоматически. Приглашённый сотрудник получает доступ только к переписке и файлам этого чата. Снятие отметки сразу закрывает ему доступ.</p> : null}<div className="mt-3 max-h-72 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.map((person) => { const selected = memberUserIds.includes(person.id); const owner = person.id === currentUserId; const automatic = thread.kind === 'task' && selected && !thread.guestUserIds?.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type="checkbox" checked={selected} disabled={owner || automatic} onChange={() => setMemberUserIds((current) => selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}{owner ? ' · постановщик' : automatic ? ' · участник задачи' : selected && thread.kind === 'task' ? ' · приглашён в чат' : ''}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" disabled={membersSaving} onClick={() => void saveMembers()} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{membersSaving ? 'Сохраняем...' : 'Сохранить участников'}</button></div></div> : null}
+    </section>
       {profilePerson ? (
         <div role="dialog" aria-modal="true" aria-label={`Профиль: ${profilePerson.name}`} className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4" onClick={() => setProfilePerson(null)}>
           <div className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-xl" onClick={(event) => event.stopPropagation()}>
@@ -1211,47 +1389,93 @@ function ChatConversation({ thread, people, currentUserId, compact = false, onBa
           </div>
         </div>
       ) : null}
-      {taskSource ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Задача из сообщения</h2><button type="button" onClick={() => setTaskSource(null)}><X className="h-5 w-5" /></button></div><label className="mt-4 block text-xs font-semibold text-slate-600">Название<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={500} placeholder="Кратко назовите задачу" className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Описание<textarea value={taskDescription} onChange={(event) => setTaskDescription(event.target.value)} maxLength={4000} rows={3} className="mt-1 max-h-36 w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Срок<input type="datetime-local" value={taskDueAt} onChange={(event) => setTaskDueAt(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /></label><label className="mt-3 block text-xs font-semibold text-slate-600">Исполнитель<select value={taskAssigneeId} onChange={(event) => setTaskAssigneeId(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm"><option value="">Не назначен</option>{people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><button type="button" onClick={() => void submitTask()} disabled={taskSaving || !taskTitle.trim() || !taskDueAt} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{taskSaving ? 'Создаём...' : 'Создать задачу'}</button></div></div> : null}
-      {membersOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Участники чата</h2><button type="button" onClick={() => setMembersOpen(false)}><X className="h-5 w-5" /></button></div>{thread.kind === 'task' ? <p className="mt-2 text-xs text-slate-600">Участники задачи отмечены автоматически. Приглашённый сотрудник получает доступ только к переписке и файлам этого чата. Снятие отметки сразу закрывает ему доступ.</p> : null}<div className="mt-3 max-h-72 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.map((person) => { const selected = memberUserIds.includes(person.id); const owner = person.id === currentUserId; const automatic = thread.kind === 'task' && selected && !thread.guestUserIds?.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type="checkbox" checked={selected} disabled={owner || automatic} onChange={() => setMemberUserIds((current) => selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}{owner ? ' · постановщик' : automatic ? ' · участник задачи' : selected && thread.kind === 'task' ? ' · приглашён в чат' : ''}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" disabled={membersSaving} onClick={() => void saveMembers()} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{membersSaving ? 'Сохраняем...' : 'Сохранить участников'}</button></div></div> : null}
-    </section>
+    {detailsVisible && onArchive && (
+      <div ref={detailsPanel} tabIndex={-1}
+        className={roomForDetails ? 'w-64 shrink-0 border-l border-slate-100' : 'absolute inset-0 z-40 focus:outline-none'}
+        onKeyDown={event => { if (event.key === 'Escape' && !profilePerson) closeDetails(); }}>
+        <ChatDetails thread={thread} currentUserId={currentUserId} people={peopleById} messages={messages}
+          onProfile={setProfilePerson} onMessage={showAttachmentMessage} onClose={closeDetails}
+          onMode={setMode} onArchive={onArchive} />
+      </div>
+    )}
+    </div>
   );
 }
 
-export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?: (taskId: number) => void; initialThreadId?: number }) {
+type MessengerProps = { onOpenTask?: (taskId: number) => void; initialThreadId?: number };
+
+export function InternalMessenger(props: MessengerProps) {
   const { user } = useAuth();
+  return user ? <MessengerSession key={user.id} {...props} currentUserId={user.id} /> : null;
+}
+
+function MessengerSession({ onOpenTask, initialThreadId, currentUserId }: MessengerProps & { currentUserId: number }) {
   const toast = useToast();
   const [threads, setThreads] = useState<InternalChatThread[]>([]);
   const [people, setPeople] = useState<InternalChatPerson[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(() => {
+  // Only the first load without a deep link can select a default conversation.
+  // null means the user is browsing the list, even after a realtime refresh.
+  const [activeId, setActiveId] = useState<number | null | undefined>(() => {
     if (initialThreadId) return initialThreadId;
     const value = new URLSearchParams(window.location.search).get('thread');
-    return value ? Number(value) || null : null;
+    return value === null ? undefined : Number(value) || null;
   });
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const listRequest = useRef(0);
+  const [listRevision, setListRevision] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [createKind, setCreateKind] = useState<'channel' | 'direct'>('channel');
   const [channelName, setChannelName] = useState('');
   const [selectedPeople, setSelectedPeople] = useState<number[]>([]);
   const [creating, setCreating] = useState(false);
-  const [filter, setFilter] = useState('');
-  const [scope, setScope] = useState<'all' | 'task' | 'channel' | 'direct' | 'archive'>('all');
-  const [threadActionsFor, setThreadActionsFor] = useState<number | null>(null);
-  const [sidebarWidth, setSidebarWidth] = useState(320);
+  const [preferredWidth, setSidebarWidth] = useState(340);
+  const [maxSidebarWidth, setMaxSidebarWidth] = useState(560);
+  const sidebarWidth = Math.min(preferredWidth, maxSidebarWidth);
   const [resizing, setResizing] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    // Keep the composer reachable even with the CRM navigation expanded.
+    const measure = () => setMaxSidebarWidth(Math.min(560, Math.max(240, container.clientWidth - 370)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   const load = useCallback(async () => {
+    const request = ++listRequest.current;
     try {
       const [nextThreads, nextPeople] = await Promise.all([internalChatApi.getThreads(), internalChatApi.getPeople()]);
+      if (request !== listRequest.current) return;
+      setLoadFailed(false);
       setThreads(nextThreads);
       setPeople(nextPeople);
-      setActiveId((current) => current && nextThreads.some((thread) => thread.id === current)
-        ? current : initialThreadId ? null : nextThreads[0]?.id ?? null);
-    } catch (error) { toast.error(errorMessage(error)); }
-    finally { setLoading(false); }
-  }, [initialThreadId, toast]);
+      setActiveId((current) => {
+        if (current === undefined) return nextThreads.find(thread => !thread.isArchived)?.id ?? null;
+        return current && nextThreads.some(thread => thread.id === current) ? current : null;
+      });
+    } catch (error) {
+      if (request !== listRequest.current) return;
+      if (isHistoryAccessDenied(error)) {
+        setThreads([]);
+        setPeople([]);
+        setActiveId(null);
+        setCreateOpen(false);
+      }
+      setLoadFailed(true);
+      toast.error(errorMessage(error));
+    } finally {
+      if (request === listRequest.current) setLoading(false);
+    }
+  }, [toast]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { listRequest.current += 1; };
+  }, [load]);
   useEffect(() => {
     const refreshUnread = (event: Event) => {
       if ((event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason === 'chat-register-read') void load();
@@ -1267,20 +1491,10 @@ export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?
     return () => { void stopNotificationsHubConnection(connection); };
   }, [load]);
   const active = threads.find((thread) => thread.id === activeId) ?? null;
-  const filtered = threads.filter((thread) =>
-    (scope === 'archive' ? thread.isArchived : !thread.isArchived && (scope === 'all' || thread.kind === scope))
-    && thread.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  const scopes = [
-    { key: 'all', label: 'Все' }, { key: 'task', label: 'Задачи' },
-    { key: 'direct', label: 'Личные' }, { key: 'channel', label: 'Команды' },
-    { key: 'archive', label: 'Архив' },
-  ] as const;
-
   const changePersonalState = async (threadId: number, state: 'visible' | 'hidden' | 'archived') => {
     try {
       await internalChatApi.setPersonalState(threadId, state);
-      setThreadActionsFor(null);
-      if (state === 'hidden') setActiveId(null);
+      if (state === 'hidden') setActiveId(current => current === threadId ? null : current);
       emitUserNotificationsChanged({ source: 'inbox', reason: 'chat-visibility' });
       await load();
     } catch (error) { toast.error(errorMessage(error)); }
@@ -1296,42 +1510,72 @@ export function InternalMessenger({ onOpenTask, initialThreadId }: { onOpenTask?
       setChannelName('');
       setSelectedPeople([]);
       await load();
+      setListRevision(value => value + 1);
       setActiveId(thread.id);
     } catch (error) { toast.error(errorMessage(error)); }
     finally { setCreating(false); }
   };
 
-  if (!user) return null;
   return (
-    <div ref={containerRef} className="flex h-[calc(100vh-5.5rem)] min-h-[520px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm" style={{ '--messenger-sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
-      <aside className={`${active ? 'hidden lg:flex' : 'flex'} w-full shrink-0 flex-col border-r border-slate-200 lg:w-[var(--messenger-sidebar-width)]`}>
-        <div className="flex items-center justify-between border-b border-slate-200 p-3"><div><h1 className="font-semibold text-slate-900">Мессенджер</h1><p className="text-xs text-slate-500">Задачи, команды и личные диалоги</p></div><button type="button" onClick={() => setCreateOpen(true)} className="rounded-lg bg-blue-600 p-2 text-white" aria-label="Новый чат"><Plus className="h-4 w-4" /></button></div>
-        <div className="p-3"><div className="flex items-center gap-2 rounded-lg border border-slate-200 px-2"><Search className="h-4 w-4 text-slate-400" /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Найти чат" className="h-9 min-w-0 flex-1 border-0 text-sm outline-none" /></div></div>
-        <nav className="flex gap-1 overflow-x-auto border-b border-slate-100 px-2 pb-2" aria-label="Разделы чатов">{scopes.map((item) => { const unread = threads.filter((thread) => item.key === 'archive' ? thread.isArchived : !thread.isArchived && (item.key === 'all' || thread.kind === item.key)).reduce((total, thread) => total + thread.unreadCount, 0); return <button key={item.key} type="button" onClick={() => setScope(item.key)} className={`relative shrink-0 rounded-lg px-2 py-1 text-xs ${scope === item.key ? 'bg-blue-50 font-semibold text-blue-700' : 'text-slate-600 hover:bg-slate-50'}`}>{item.label}{unread > 0 ? <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-rose-500" aria-label={`${unread} непрочитанных`} /> : null}</button>; })}</nav>
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">{loading ? <div className="p-3 text-sm text-slate-500">Загрузка…</div> : filtered.length === 0 ? <div className="p-3 text-sm text-slate-500">Чатов здесь пока нет.</div> : filtered.map((thread) => { const Icon = threadIcon(thread.kind); return <div key={thread.id} className={`relative mb-1 flex items-center rounded-xl ${activeId === thread.id ? 'bg-blue-50' : 'hover:bg-slate-50'}`}><button type="button" onClick={() => setActiveId(thread.id)} className="flex min-w-0 flex-1 items-center gap-2 p-2 text-left"><span className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${thread.kind === 'task' ? 'bg-emerald-100 text-emerald-700' : thread.kind === 'direct' ? 'bg-violet-100 text-violet-700' : 'bg-blue-100 text-blue-700'}`}><Icon className="h-4 w-4" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-slate-800">{thread.name}</span><span className="block truncate text-xs text-slate-500">{thread.lastMessagePreview || 'Нет сообщений'}</span></span>{thread.unreadCount > 0 ? <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">{thread.unreadCount}</span> : null}</button><button type="button" onClick={() => setThreadActionsFor(threadActionsFor === thread.id ? null : thread.id)} className="shrink-0 rounded-lg p-1.5 text-slate-500 hover:bg-white" aria-label={`Действия с чатом ${thread.name}`}><MoreHorizontal className="h-4 w-4" /></button>{threadActionsFor === thread.id ? <div className="absolute right-1 top-10 z-30 w-40 rounded-lg border border-slate-200 bg-white p-1 text-xs shadow-lg">{thread.isArchived ? <button type="button" onClick={() => void changePersonalState(thread.id, 'visible')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><Archive className="h-3.5 w-3.5" />Вернуть из архива</button> : <><button type="button" onClick={() => void changePersonalState(thread.id, 'hidden')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><EyeOff className="h-3.5 w-3.5" />Скрыть у себя</button><button type="button" onClick={() => void changePersonalState(thread.id, 'archived')} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-slate-50"><Archive className="h-3.5 w-3.5" />В архив</button></>}</div> : null}</div>; })}</div>
-      </aside>
-      <div role="separator" aria-label="Изменить ширину списка чатов" aria-orientation="vertical" tabIndex={0} className={`hidden w-1.5 shrink-0 cursor-col-resize bg-slate-100 hover:bg-blue-300 lg:block ${resizing ? 'bg-blue-300' : ''}`} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); setResizing(true); }} onPointerMove={(event) => { if (resizing && containerRef.current) setSidebarWidth(Math.min(560, Math.max(240, event.clientX - containerRef.current.getBoundingClientRect().left))); }} onPointerUp={(event) => { setResizing(false); event.currentTarget.releasePointerCapture(event.pointerId); }} onKeyDown={(event) => { if (event.key === 'ArrowLeft') setSidebarWidth((current) => Math.max(240, current - 20)); if (event.key === 'ArrowRight') setSidebarWidth((current) => Math.min(560, current + 20)); }} />
-      {active ? <ChatConversation key={`${user.id}:${active.id}`} thread={active} people={people} currentUserId={user.id} onBack={() => setActiveId(null)} onThreadChanged={load} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
-      {createOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div className="w-full max-w-lg rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Новый чат</h2><button type="button" onClick={() => setCreateOpen(false)}><X className="h-5 w-5" /></button></div><div className="mt-4 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setCreateKind('channel'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'channel' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200'}`}><Users className="mx-auto mb-1 h-5 w-5" />Командный канал</button><button type="button" onClick={() => { setCreateKind('direct'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'direct' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200'}`}><UserRound className="mx-auto mb-1 h-5 w-5" />Личный диалог</button></div>{createKind === 'channel' ? <input value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Название канала" maxLength={200} className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /> : null}<div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.filter((person) => person.id !== user.id).map((person) => { const selected = selectedPeople.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type={createKind === 'direct' ? 'radio' : 'checkbox'} checked={selected} onChange={() => setSelectedPeople((current) => createKind === 'direct' ? [person.id] : selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" onClick={() => void create()} disabled={creating || selectedPeople.length === 0 || (createKind === 'channel' && !channelName.trim())} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{creating ? 'Создаём...' : 'Открыть чат'}</button></div></div> : null}
+    <div ref={containerRef} className="flex h-[calc(100dvh-5.5rem)] min-h-80 min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" style={{ '--messenger-sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
+      <MessengerThreadList key={listRevision} threads={threads} people={people} currentUserId={currentUserId}
+        activeId={active?.id ?? null} loading={loading} loadFailed={loadFailed}
+        onRetry={() => { setLoading(true); void load(); }} onSelect={setActiveId}
+        onCreate={kind => { setCreateKind(kind); setSelectedPeople([]); setCreateOpen(true); }}
+        onPersonalState={changePersonalState} />
+      <div role="separator" aria-label="Изменить ширину списка чатов" aria-orientation="vertical"
+        aria-valuemin={240} aria-valuemax={maxSidebarWidth} aria-valuenow={sidebarWidth} tabIndex={0}
+        className={`hidden w-1.5 shrink-0 cursor-col-resize touch-none bg-slate-100 hover:bg-blue-300 lg:block ${resizing ? 'bg-blue-300' : ''}`}
+        onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setResizing(true); }}
+        onPointerMove={event => {
+          if (!resizing || !containerRef.current) return;
+          setSidebarWidth(Math.min(maxSidebarWidth, Math.max(240, event.clientX - containerRef.current.getBoundingClientRect().left)));
+        }}
+        onLostPointerCapture={() => setResizing(false)}
+        onKeyDown={event => {
+          if (event.key === 'ArrowLeft') setSidebarWidth(Math.max(240, sidebarWidth - 20));
+          if (event.key === 'ArrowRight') setSidebarWidth(Math.min(maxSidebarWidth, sidebarWidth + 20));
+        }}
+      />
+      {active ? <ChatConversation key={active.id} thread={active} people={people} currentUserId={currentUserId}
+        onBack={() => setActiveId(null)}
+        onArchive={() => void changePersonalState(active.id, active.isArchived ? 'visible' : 'archived')} onThreadChanged={load} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
+      {createOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div role="dialog" aria-modal="true" aria-label="Новый чат" className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Новый чат</h2><button type="button" aria-label="Закрыть создание чата" onClick={() => setCreateOpen(false)}><X className="h-5 w-5" /></button></div><div className="mt-4 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setCreateKind('channel'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'channel' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200'}`}><Users className="mx-auto mb-1 h-5 w-5" />Командный канал</button><button type="button" onClick={() => { setCreateKind('direct'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'direct' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200'}`}><UserRound className="mx-auto mb-1 h-5 w-5" />Личный диалог</button></div>{createKind === 'channel' ? <input value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Название канала" maxLength={200} className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /> : null}<div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.filter((person) => person.id !== currentUserId).map((person) => { const selected = selectedPeople.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type={createKind === 'direct' ? 'radio' : 'checkbox'} checked={selected} onChange={() => setSelectedPeople((current) => createKind === 'direct' ? [person.id] : selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" onClick={() => void create()} disabled={creating || selectedPeople.length === 0 || (createKind === 'channel' && !channelName.trim())} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{creating ? 'Создаём...' : 'Открыть чат'}</button></div></div> : null}
     </div>
   );
 }
 
-export function TaskChatPanel({ taskId, onOpenTask }: { taskId: number; onOpenTask?: (taskId: number) => void }) {
+type TaskChatProps = { taskId: number; initialMessageId?: number; onOpenTask?: (taskId: number) => void };
+
+export function TaskChatPanel(props: TaskChatProps) {
   const { user } = useAuth();
+  if (!user) return null;
+  return <TaskChatSession key={`${user.id}:${props.taskId}`} {...props} currentUserId={user.id} />;
+}
+
+function TaskChatSession({ taskId, initialMessageId, onOpenTask, currentUserId }: TaskChatProps & { currentUserId: number }) {
   const toast = useToast();
   const [thread, setThread] = useState<InternalChatThread | null>(null);
   const [people, setPeople] = useState<InternalChatPerson[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [membershipRevision, setMembershipRevision] = useState(0);
   useEffect(() => {
     let cancelled = false;
     Promise.all([internalChatApi.openTask(taskId), internalChatApi.getPeople()])
       .then(([nextThread, nextPeople]) => { if (!cancelled) { setThread(nextThread); setPeople(nextPeople); } })
-      .catch((reason) => { const message = errorMessage(reason); if (!cancelled) setError(message); toast.error(message); });
+      .catch((reason) => {
+        if (cancelled) return;
+        const message = errorMessage(reason);
+        setError(message);
+        toast.error(message);
+      });
     return () => { cancelled = true; };
-  }, [taskId, toast]);
-  if (!user) return null;
+  }, [membershipRevision, taskId, toast]);
   if (error) return <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>;
   if (!thread) return <div className="flex items-center justify-center p-5 text-sm text-slate-500"><Loader2 className="mr-2 h-4 w-4 animate-spin" />Открываем чат задачи</div>;
-  return <ChatConversation key={`${user.id}:${thread.id}`} thread={thread} people={people} currentUserId={user.id} compact onOpenTask={onOpenTask} onMembershipChanged={() => { void internalChatApi.openTask(taskId).then(setThread).catch((reason) => toast.error(errorMessage(reason))); }} />;
+  if (thread.kind !== 'task' || thread.taskJournalItemId !== taskId) return <p role="alert">Чат задачи недоступен.</p>;
+  const target = initialMessageId !== undefined && Number.isSafeInteger(initialMessageId) && initialMessageId > 0
+    && initialMessageId <= 2147483647 ? initialMessageId : undefined;
+  return <ChatConversation key={`${thread.id}:${target ?? ''}`} thread={thread} people={people} currentUserId={currentUserId}
+    initialMessageId={target} compact onOpenTask={onOpenTask} onMembershipChanged={() => setMembershipRevision(value => value + 1)} />;
 }

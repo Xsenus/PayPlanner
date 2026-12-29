@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest';
 import { useLegalEntities } from '../../hooks/useLegalEntities';
 import { useClients } from '../../hooks/useClients';
+import { formatDateTimeInTimeZone } from '../../utils/timeZoneDate';
 
 describe('TaskJournal', () => {
   setupTaskJournalTests();
@@ -418,6 +419,133 @@ describe('TaskJournal', () => {
     expect(await screen.findByLabelText('Новый срок для запроса переноса')).toBeTruthy();
     expect(apiMock.createTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
     expect(apiMock.approveTaskJournalDeadlineChangeRequest).not.toHaveBeenCalled();
+  });
+
+  describe.each(['legacy', 'modern'] as const)('TSK-02 deadline requests in the %s task card', (taskCardWindowMode) => {
+    const zone = 'Asia/Kamchatka';
+    const pending = {
+      id: 904, taskJournalItemId: 101, createdCommentId: 502, status: 'pending',
+      requestedByUserId: 7, requestedByName: 'Исполнитель', reviewerUserId: 8, reviewerName: 'Постановщик',
+      currentDueAt: '2026-06-03T09:00:00.000Z', requestedDueAt: '2026-06-04T20:30:00.000Z',
+      createdAt: '2026-06-02T06:00:00.000Z', reason: 'Нужно получить ответ суда',
+      requiresIndependentReviewer: true,
+    };
+
+    async function openCard(dueAt = pending.currentDueAt) {
+      authState.isAdmin = false;
+      authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+      apiMock.getUserSetting.mockImplementation(async (key: string) =>
+        key === 'profile.timeZoneId' ? { key, value: zone } : null);
+      await renderJournal([createTask({ status: 'inProgress', assigneeName: 'Исполнитель', dueAt })], {
+        settings: { taskCardWindowMode, restrictExecutorDeadlineChanges: true },
+      });
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      return within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    }
+
+    it('distinguishes requested, approved and later task deadlines and shows when the decision was made', async () => {
+      const approved = {
+        ...pending, status: 'approved', decisionDueAt: '2026-06-05T21:45:00.000Z',
+        decidedAt: '2026-06-02T16:05:00.000Z', decidedByName: 'Постановщик',
+      };
+      const rejectedAt = '2026-06-02T15:10:00.000Z';
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValue([
+        approved,
+        { ...pending, id: 903, createdCommentId: 501, status: 'rejected', decidedAt: rejectedAt, decisionComment: 'Срок оставлен без изменений' },
+        { ...pending, id: 902, createdCommentId: 500, status: 'approved', decisionDueAt: null, decidedAt: null },
+        { ...pending, id: 901, createdCommentId: 499, status: 'superseded', decidedAt: rejectedAt },
+      ]);
+      const card = await openCard('2026-06-08T08:00:00.000Z');
+      const section = await card.findByTestId('task-deadline-change-requests');
+      const [accepted, rejected, incomplete, superseded] = await within(section).findAllByRole('article');
+      const checkDate = (row: HTMLElement, label: string, value: string) => {
+        expect.soft(within(row).queryByText(label)?.parentElement?.textContent ?? '', label)
+          .toContain(formatDateTimeInTimeZone(value, zone));
+      };
+      checkDate(accepted, 'Срок на момент запроса', pending.currentDueAt);
+      checkDate(accepted, 'Запрошенный срок', pending.requestedDueAt);
+      checkDate(accepted, 'Согласованный срок', approved.decisionDueAt);
+      checkDate(accepted, 'Решение принято', approved.decidedAt);
+      checkDate(rejected, 'Решение принято', rejectedAt);
+      for (const row of [rejected, incomplete, superseded]) {
+        expect(within(row).queryByText('Согласованный срок')).toBeNull();
+      }
+      for (const row of [incomplete, superseded]) {
+        expect(within(row).queryByText('Решение принято')).toBeNull();
+      }
+    });
+
+    async function submitRequest() {
+      // The POST returns the system comment. Only the following GET supplies the request ID.
+      apiMock.createTaskJournalDeadlineChangeRequest.mockResolvedValue({
+        id: pending.createdCommentId, taskJournalItemId: 101, authorUserId: 7, authorName: 'Исполнитель',
+        kind: 'system', text: 'Исполнитель запросил перенос срока задачи.', createdAt: pending.createdAt,
+        metadataJson: JSON.stringify({
+          type: 'deadlineChangeRequest', requiresIndependentReviewer: true,
+          requestedDueAt: pending.requestedDueAt, reason: pending.reason,
+        }),
+      });
+      const card = await openCard();
+      fireEvent.click(await card.findByRole('button', { name: 'Запросить перенос срока' }));
+      const dialog = within(await screen.findByTestId('deadline-request-reason-dialog'));
+      fireEvent.change(dialog.getByLabelText('Новый срок для запроса переноса'), { target: { value: '2026-06-05T08:30' } });
+      fireEvent.change(dialog.getByLabelText('Причина запроса'), { target: { value: pending.reason } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Отправить запрос' }));
+      await waitFor(() => expect(apiMock.getTaskJournalDeadlineChangeRequests).toHaveBeenCalledTimes(2));
+      expect(apiMock.createTaskJournalDeadlineChangeRequest).toHaveBeenCalledExactlyOnceWith(101, {
+        requestedDueAt: pending.requestedDueAt, reason: pending.reason,
+      });
+      expect(screen.queryByTestId('deadline-request-reason-dialog')).toBeNull();
+      return card;
+    }
+
+    it('keeps the pending request when the initial empty list arrives after the confirmed request', async () => {
+      let finishInitialRead!: () => void;
+      const initialRead = new Promise<typeof pending[]>(resolve => { finishInitialRead = () => resolve([]); });
+      apiMock.getTaskJournalDeadlineChangeRequests.mockReturnValueOnce(initialRead).mockResolvedValue([pending]);
+      const card = await submitRequest();
+      await act(async () => { finishInitialRead(); await initialRead; });
+
+      expect.soft(card.queryByRole('button', { name: 'Запросить перенос срока' })).toBeNull();
+      const section = within(card.getByTestId('task-deadline-change-requests'));
+      expect(section.getByText('Ожидает решения')).toBeTruthy();
+      expect(section.getByText('Ожидает решения: Постановщик')).toBeTruthy();
+      expect(section.getByText(/Нужно получить ответ суда/)).toBeTruthy();
+    });
+
+    it('waits for the matching comment even if a refresh returns only an older decision', async () => {
+      const older = { ...pending, id: 903, createdCommentId: 501, status: 'approved' };
+      const decided = { ...pending, status: 'rejected', decisionComment: 'Срок остаётся прежним' };
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValueOnce([older])
+        .mockResolvedValueOnce([older]).mockResolvedValue([decided, older]);
+      const card = await submitRequest();
+      expect(card.queryByRole('button', { name: 'Запросить перенос срока' })).toBeNull();
+      const section = within(card.getByTestId('task-deadline-change-requests'));
+      fireEvent.click(section.getByRole('button', { name: 'Обновить запросы' }));
+      expect(await section.findByText('Отклонено')).toBeTruthy();
+      expect(section.queryByText('Ожидает решения')).toBeNull();
+      expect(card.getByRole('button', { name: 'Запросить перенос срока' })).toBeTruthy();
+      expect(apiMock.createTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps confirmation after a failed refresh and retries only the list read', async () => {
+      apiMock.getTaskJournalDeadlineChangeRequests.mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('Сетевой сбой при чтении запросов')).mockResolvedValue([pending]);
+      const card = await submitRequest();
+      expect.soft(card.queryByRole('button', { name: 'Запросить перенос срока' })).toBeNull();
+      const section = within(card.getByTestId('task-deadline-change-requests'));
+      expect(section.getByText('Ожидает решения')).toBeTruthy();
+      expect(section.queryByRole('button', { name: /Рассмотреть запрос/ })).toBeNull();
+      fireEvent.click(section.getByRole('button', { name: 'Обновить запросы' }));
+
+      await waitFor(() => expect(apiMock.getTaskJournalDeadlineChangeRequests).toHaveBeenCalledTimes(3));
+      expect(apiMock.getTaskJournalDeadlineChangeRequests).toHaveBeenLastCalledWith(101);
+      const updated = within(card.getByTestId('task-deadline-change-requests'));
+      expect(await updated.findByText('Ожидает решения: Постановщик')).toBeTruthy();
+      expect(updated.queryByRole('button', { name: 'Обновить запросы' })).toBeNull();
+      expect(card.queryByRole('button', { name: 'Запросить перенос срока' })).toBeNull();
+      expect(apiMock.createTaskJournalDeadlineChangeRequest).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('shows deadline change requests in the task card', async () => {

@@ -1047,6 +1047,45 @@ describe('TaskJournal', () => {
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
   });
 
+  it.each(['cancelled', 'done'] as const)('checks the current status of an off-page reconciliation task before drafting an invoice: %s', async status => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    const onCreateInvoiceDraft = vi.fn();
+    const chosen = createTask({ id: 453, title: 'Проверка документов', assigneeUserId: 9,
+      clientBillingClassification: 'billable', billingMode: 'Actual', billingStatus: 'unbilled' });
+    await renderJournal([chosen], { billingAnalysisMode: true, initialBillingFilter: 'unbilled', onCreateInvoiceDraft });
+    const other = createTask({ ...chosen, id: 454, title: 'Другая работа клиента' });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [chosen], total: 1 })
+      .mockResolvedValue({ items: [other], total: 101 });
+    apiMock.getTaskJournalItem.mockResolvedValue({ ...chosen, status, result: 'Документы проверены' });
+
+    fireEvent.click(await screen.findByRole('checkbox', { name: `Выбрать задачу ${chosen.title}` }));
+    fireEvent.click(screen.getByRole('button', { name: 'Сверка по клиенту' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Сверка по клиенту' }));
+    expect(await dialog.findByText(chosen.title)).toBeTruthy();
+    const prepare = () => dialog.getByRole('button', { name: 'Подготовить новый счёт' });
+    expect(prepare()).toHaveProperty('disabled', false);
+    fireEvent.click(dialog.getByRole('button', { name: 'Обновить' }));
+    expect(await dialog.findByText(other.title)).toBeTruthy();
+    expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(chosen.id, expect.objectContaining({ cache: 'no-store' }));
+    expect(dialog.getByRole('button', { name: 'Привязать к счёту' })).toHaveProperty('disabled', true);
+    if (status === 'cancelled') {
+      expect(dialog.queryByText(chosen.title)).toBeNull();
+      expect(dialog.getByRole('alert').textContent).toContain('Некоторые выбранные задачи недоступны');
+      expect(dialog.getByText('Выбрано задач: 0')).toBeTruthy();
+      expect(prepare()).toHaveProperty('disabled', true);
+      expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    } else {
+      expect(dialog.getByRole('checkbox', { name: new RegExp(chosen.title) })).toHaveProperty('checked', true);
+      fireEvent.click(prepare());
+      expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        billingTaskIds: [chosen.id], form: expect.objectContaining({ description: expect.stringContaining('Документы проверены') }),
+      }));
+    }
+    expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
+  });
+
   it('refreshes the current reconciliation selection when a newly selected task moves off the page', async () => {
     const initial = createTask({ id: 460, title: 'Задача, с которой открыли сверку', billingStatus: 'unbilled' });
     const added = createTask({ ...initial, id: 461, title: 'Задача, выбранная внутри сверки' });
@@ -1076,6 +1115,25 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalItem).toHaveBeenCalledExactlyOnceWith(added.id, expect.objectContaining({ cache: 'no-store' }));
     expect(apiMock.bulkLinkTaskBillingInvoice).not.toHaveBeenCalled();
     expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+  });
+
+  it('DOC-11 blocks a mixed invoice when an old list still contains a cancelled billable task', async () => {
+    const onCreateInvoiceDraft = vi.fn();
+    const completed = createTask({ id: 321, title: 'Анализ дела', status: 'done', billingStatus: 'unbilled',
+      clientBillingClassification: 'billable', billingMode: 'Actual' });
+    const cancelled = createTask({ ...completed, id: 322, title: 'Отменённая работа', status: 'cancelled' });
+    await renderJournal([completed], { billingAnalysisMode: true, onCreateInvoiceDraft, waitForTitle: null });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [completed, cancelled], total: 2, page: 1, pageSize: 25 });
+    fireEvent.click(within(screen.getByTestId('task-unbilled-reminder')).getByRole('button', { name: '1 задача без счёта у 1 клиента' }));
+    await screen.findByText('Отменённая работа');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать все задачи на странице' }));
+    const prepare = () => screen.getByRole('button', { name: /^Подготовить счёт/ });
+    expect(prepare()).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Сверка по клиенту' })).toHaveProperty('disabled', true);
+    expect(onCreateInvoiceDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Выбрать задачу Отменённая работа' }));
+    fireEvent.click(prepare());
+    expect(onCreateInvoiceDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ billingTaskIds: [321] }));
   });
 
   it('prepares one invoice draft from selected unbilled client tasks', async () => {

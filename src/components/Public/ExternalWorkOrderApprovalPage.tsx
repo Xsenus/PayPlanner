@@ -9,6 +9,7 @@ import { downloadBlob } from '../../utils/downloadBlob';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { getExternalWorkOrderApprovalPublicId } from '../../utils/externalWorkOrderApprovalRoute';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
+import { sameWorkOrderSnapshot, validWorkOrderSnapshot } from '../../utils/externalWorkOrderSnapshot';
 
 const decisionTimeoutMs = 15_000;
 const statusTimeoutMs = 10_000;
@@ -42,6 +43,18 @@ const decisionPresentation = {
 
 function isFinalDecision(status: string): status is WorkOrderApprovalDecision {
   return status === 'approved' || status === 'revision_requested' || status === 'rejected';
+}
+
+function checkPublicApproval(row: PublicWorkOrderApproval, publicId: string, current?: PublicWorkOrderApproval) {
+  if (row?.publicId?.toLowerCase() !== publicId.toLowerCase() || !validWorkOrderSnapshot(row.snapshot)
+    || (current && (row.recipientHint !== current.recipientHint || !sameWorkOrderSnapshot(row.snapshot, current.snapshot)))) {
+    throw new Error('Получен ответ по другой версии заказ-наряда.');
+  }
+  const open = row.status === 'pending' || row.status === 'opened';
+  if (open ? Boolean(row.decision || row.decisionAt || row.decisionComment)
+    : !isFinalDecision(row.status) || row.status !== row.decision) {
+    throw new Error('Не удалось подтвердить состояние заказ-наряда.');
+  }
 }
 
 function formatMoney(value: number, currency: string) {
@@ -119,9 +132,7 @@ export function ExternalWorkOrderApprovalPage() {
       'Проверка ссылки заняла слишком много времени.',
     ).then((result) => {
       if (!isCurrentOpening()) return;
-      if (result?.publicId?.toLowerCase() !== publicId.toLowerCase()) {
-        throw new Error('Получен ответ по другой версии заказ-наряда.');
-      }
+      checkPublicApproval(result, publicId);
       setApproval(result);
       if (isFinalDecision(result.status)) sessionStorage.removeItem(tokenStorageKey);
     }).catch((err) => {
@@ -165,16 +176,13 @@ export function ExternalWorkOrderApprovalPage() {
       const latest = await requestWithDeadline(signal, statusTimeoutMs, (requestSignal) =>
         apiService.openPublicWorkOrderApproval(publicId, token, requestSignal));
       if (!isCurrent(epoch)) return;
-      if (latest?.publicId?.toLowerCase() !== publicId.toLowerCase()) {
-        throw new Error('Получен ответ по другой версии заказ-наряда.');
-      }
-      if (isFinalDecision(latest.status) && latest.status === latest.decision) {
+      if (!approval) return;
+      checkPublicApproval(latest, publicId, approval);
+      if (isFinalDecision(latest.status)) {
         setApproval(latest);
         forgetToken();
-      } else if (latest.status === 'pending' || latest.status === 'opened') {
-        setError('Решение пока не сохранено. Можно повторить отправку.');
       } else {
-        throw new Error('Не удалось подтвердить состояние заказ-наряда.');
+        setError('Решение пока не сохранено. Можно повторить отправку.');
       }
       setDecisionCheckRequired(false);
     } catch (err) {
@@ -201,7 +209,7 @@ export function ExternalWorkOrderApprovalPage() {
   };
 
   const decide = async (decision: WorkOrderApprovalDecision) => {
-    if (decisionInFlight.current || decisionCheckRequired) return;
+    if (!approval || isFinalDecision(approval.status) || decisionInFlight.current || decisionCheckRequired) return;
     if (!confirmed) {
       setError('Подтвердите, что вы проверили состав и сумму заказ-наряда.');
       return;
@@ -229,7 +237,8 @@ export function ExternalWorkOrderApprovalPage() {
           comment: comment.trim(),
         }, signal));
       if (!isCurrent(epoch)) return;
-      if (result?.status !== decision || result.decision !== decision) {
+      if (result?.status !== decision || result.decision !== decision
+        || result.publicId?.toLowerCase() !== publicId.toLowerCase() || result.version !== approval.snapshot.version) {
         await checkDecision(epoch, controller.signal);
         return;
       }
@@ -310,7 +319,7 @@ export function ExternalWorkOrderApprovalPage() {
       <main className="grid min-h-screen place-items-center bg-slate-50 p-4">
         <section className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
           <FileCheck2 className="mx-auto h-10 w-10 text-rose-500" />
-          <h1 className="mt-3 text-xl font-semibold text-slate-900">Заказ-наряд недоступен</h1>
+          <h1 className="mt-3 text-xl font-semibold text-slate-900">{canRetryOpening ? 'Не удалось проверить ссылку' : 'Заказ-наряд недоступен'}</h1>
           <p className="mt-2 text-sm text-slate-600" role="alert">{error}</p>
           {canRetryOpening ? (
             <button type="button" onClick={() => setOpenAttempt((current) => current + 1)}

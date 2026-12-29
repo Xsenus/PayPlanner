@@ -140,6 +140,11 @@ export function applyTaskTemplateDefaults<T extends TaskJournalUpsertPayload>(
     }
 
     const templateValue = template[field] as string[] | undefined;
+    // An explicit opt-out overrides the initial reminders of a new task.
+    if (field === 'reminders' && Array.isArray(templateValue) && templateValue.length === 0) {
+      next.reminders = [];
+      continue;
+    }
     if (!hasTemplateValue(templateValue)) {
       continue;
     }

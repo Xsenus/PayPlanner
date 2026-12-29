@@ -426,6 +426,7 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
             "before7d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(7)),
             "before3d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(3)),
             "before1d" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromDays(1)),
+            "before12h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(12)),
             "before1h" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromHours(1)),
             "before15m" => IsInsideReminderWindow(nowUtc, dueAt, TimeSpan.FromMinutes(15)),
             "atDue" or TerminationRefundControl.DetailsDueReminder or TerminationRefundControl.DetailsEscalationReminder
@@ -448,6 +449,10 @@ public sealed class TaskJournalReminderNotificationService : BackgroundService
 
     private static bool IsInsideReminderWindow(DateTime nowUtc, DateTime dueAt, TimeSpan offset)
         => nowUtc >= dueAt.Subtract(offset) && nowUtc < dueAt;
+
+    internal static bool IsInboxReminderEnabled(string? remindersJson, string? channelsJson, string reminder)
+        => DeserializeList(remindersJson).Contains(reminder, StringComparer.Ordinal)
+            && DeserializeList(channelsJson).Contains(NotificationChannels.InApp, StringComparer.OrdinalIgnoreCase);
 
     private static IReadOnlyList<string> DeserializeList(string? raw)
     {

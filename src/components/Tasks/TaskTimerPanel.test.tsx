@@ -12,7 +12,7 @@ describe('TaskTimerPanel', () => {
     vi.clearAllMocks();
     api.getCurrentTaskTimer.mockResolvedValue(null);
   });
-  afterEach(() => { cleanup(); vi.useRealTimers(); });
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   it('updates the approximate elapsed time without polling and stops the clock on unmount', async () => {
     vi.useFakeTimers();
@@ -54,6 +54,43 @@ describe('TaskTimerPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Запустить таймер' }));
     await screen.findByText('Таймер этой задачи запущен.');
     expect(api.startTaskTimer.mock.calls[1][1]).toBe(first);
+  });
+
+  it('REL-01 reuses the secure start ID after reopening without crypto.randomUUID', async () => {
+    const storageKey = 'payplanner.task-timer.start.4.101';
+    const requestId = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(255));
+    vi.stubGlobal('crypto', { getRandomValues });
+    api.startTaskTimer.mockRejectedValue(new Error('response lost'));
+    const view = render(<TaskTimerPanel taskId={101} userId={4} canStart />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Запустить таймер' })).not.toHaveProperty('disabled', true));
+    fireEvent.click(screen.getByRole('button', { name: 'Запустить таймер' }));
+    await screen.findByRole('alert');
+    expect(getRandomValues).toHaveBeenCalledTimes(1);
+    expect(api.startTaskTimer).toHaveBeenCalledExactlyOnceWith(101, requestId);
+    expect(window.localStorage.getItem(storageKey)).toBe(requestId);
+    view.unmount();
+
+    api.startTaskTimer.mockResolvedValue({ ...running, id: requestId });
+    render(<TaskTimerPanel taskId={101} userId={4} canStart />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Запустить таймер' })).not.toHaveProperty('disabled', true));
+    fireEvent.click(screen.getByRole('button', { name: 'Запустить таймер' }));
+    await screen.findByText('Таймер этой задачи запущен.');
+    expect(api.startTaskTimer).toHaveBeenCalledTimes(2);
+    expect(api.startTaskTimer).toHaveBeenNthCalledWith(2, 101, requestId);
+    expect(getRandomValues).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it.each([undefined, {}])('REL-01 refuses a new start without either secure generator (%j)', async (source) => {
+    vi.stubGlobal('crypto', source);
+    render(<TaskTimerPanel taskId={101} userId={4} canStart />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Запустить таймер' })).not.toHaveProperty('disabled', true));
+    fireEvent.click(screen.getByRole('button', { name: 'Запустить таймер' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Запрос на запуск таймера не отправлен');
+    expect(screen.getByText('Таймер не запущен.')).toBeTruthy();
+    expect(api.startTaskTimer).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('payplanner.task-timer.start.4.101')).toBeNull();
   });
 
   it('reuses the same pending start in two open panels for the same employee and task', async () => {

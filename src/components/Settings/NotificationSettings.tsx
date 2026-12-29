@@ -1,3 +1,4 @@
+import { writeSettingsRoute } from '../../appBrowserHistory';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
@@ -184,7 +185,7 @@ function buildNotificationRouteHref(route: SenderRoute) {
 
 function pushNotificationRoute(route: SenderRoute) {
   if (typeof window === 'undefined') return;
-  window.history.pushState(null, '', buildNotificationRouteHref(route));
+  writeSettingsRoute(buildNotificationRouteHref(route));
 }
 
 type NotificationTemplateDraft = {

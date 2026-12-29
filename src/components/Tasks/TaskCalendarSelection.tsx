@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import type { TaskJournalAssignee } from '../../utils/taskJournalStore';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
-import { resolveCalendarSelection, normalizeCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
+import { labelCalendarEmployees, resolveCalendarSelection, normalizeCalendarSelection, type CalendarSelection } from './taskCalendarSelectionPreferences';
 
 export function TaskCalendarSelection({ selection, assignees, onChange, loading = false, error, onRetry }: {
   selection: CalendarSelection;
@@ -13,6 +13,7 @@ export function TaskCalendarSelection({ selection, assignees, onChange, loading 
 }) {
   const id = useId();
   const selected = new Set(resolveCalendarSelection(selection, assignees));
+  const employees = labelCalendarEmployees(assignees, person => person.id);
   const roles = new Map<number, string>();
   const departments = new Map<number, string>();
   const namedDepartments = new Map<string, string>();
@@ -63,7 +64,7 @@ export function TaskCalendarSelection({ selection, assignees, onChange, loading 
       <div className="mt-3 grid max-h-64 gap-3 overflow-y-auto sm:grid-cols-3" aria-label="Выбор отображаемых календарей">
         <fieldset className="min-w-0 space-y-1">
           <legend className="mb-1 text-xs font-semibold text-slate-600">Сотрудники</legend>
-          {assignees.map((assignee) => (
+          {employees.map((assignee) => (
             <label key={assignee.id} className="flex items-start gap-2 break-words text-sm" htmlFor={`${id}-user-${assignee.id}`}>
               <SystemCheckbox id={`${id}-user-${assignee.id}`} checked={selected.has(assignee.id)} onChange={(event) => {
                 const users = new Set(selected);
@@ -71,7 +72,7 @@ export function TaskCalendarSelection({ selection, assignees, onChange, loading 
                 else users.delete(assignee.id);
                 onChange({ all: false, userIds: Array.from(users), roleIds: [], departmentIds: [], departmentNames: [] });
               }} />
-              <span className="min-w-0 break-words">{assignee.name}</span>
+              <span className="min-w-0 break-words">{assignee.label}</span>
             </label>
           ))}
         </fieldset>

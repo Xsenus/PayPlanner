@@ -8,6 +8,13 @@ import {
   ChevronDown,
   Ban,
   UserRound,
+  Phone,
+  Mail,
+  MapPin,
+  Info,
+  FileText,
+  Briefcase,
+  ReceiptText,
   Users,
   TrendingUp,
   TrendingDown,
@@ -467,12 +474,13 @@ const SECTION_META: Record<
     actionLabel: string;
     placeholderTitle?: string;
     placeholderDescription?: string;
-    icon?: LucideIcon | null;
+    icon: LucideIcon;
   }
 > = {
   profile: {
     label: "Карточка клиента",
     actionLabel: "Сохранить",
+    icon: UserRound,
   },
   cases: {
     label: "Дела",
@@ -480,7 +488,7 @@ const SECTION_META: Record<
     placeholderTitle: "Дела клиента",
     placeholderDescription:
       "Здесь отображаются все дела, связанные с этим клиентом.",
-    icon: FileCheck2,
+    icon: Briefcase,
   },
   tasks: {
     label: "Задачи",
@@ -490,6 +498,7 @@ const SECTION_META: Record<
   payments: {
     label: "Платежи",
     actionLabel: "Добавить платёж",
+    icon: ReceiptText,
   },
   accounts: {
     label: "Счета",
@@ -1409,6 +1418,19 @@ const serializeClientExtendedProfile = (
     legacyNotes: profile.legacyNotes.trim(),
   });
 
+function profileText(value: string | null | undefined) {
+  return typeof value === "string" && value.trim() ? value : "Не указано";
+}
+
+function ProfileFact({ label, value }: { label: string; value?: string }) {
+  return (
+    <dl className="min-w-0">
+      <dt className="text-xs text-slate-500">{label}</dt>
+      <dd className="mt-0.5 text-sm text-slate-900 [overflow-wrap:anywhere]">{profileText(value)}</dd>
+    </dl>
+  );
+}
+
 function ProfileDocumentReadList({ title, entries }: { title: string; entries: Array<Array<{ label: string; value: string }>> }) {
   const populatedEntries = entries.filter((entry) => entry.some((field) => typeof field.value === 'string' && field.value.trim()));
   return (
@@ -1416,7 +1438,7 @@ function ProfileDocumentReadList({ title, entries }: { title: string; entries: A
       <h3 className="text-sm font-semibold text-slate-800">{title}</h3>
       {populatedEntries.length === 0 ? <p className="text-sm text-slate-500">Не указано</p> : populatedEntries.map((entry, index) => (
         <dl key={index} className="grid min-w-0 gap-2 border-b border-slate-200 pb-3 last:border-0 last:pb-0 md:grid-cols-2 xl:grid-cols-4">
-          {entry.map(({ label, value }) => <div key={label} className="min-w-0"><dt className="text-xs text-slate-500">{label}</dt><dd className="whitespace-pre-wrap text-sm text-slate-900 [overflow-wrap:anywhere]">{typeof value === 'string' && value.trim() ? value : 'Не указано'}</dd></div>)}
+          {entry.map(({ label, value }) => <div key={label} className="min-w-0"><dt className="text-xs text-slate-500">{label}</dt><dd className="whitespace-pre-wrap text-sm text-slate-900 [overflow-wrap:anywhere]">{profileText(value)}</dd></div>)}
         </dl>
       ))}
     </section>
@@ -5993,6 +6015,19 @@ function ClientDetailScreen({
     );
   }
 
+  const individual = profileReady && clientFormState.kind === "individual";
+  const readingIndividual = individual && !clientProfileEditing;
+  const birth = individual ? clientFormState.birthDate : "";
+  const age = birth ? getClientAgeLabel(birth, profileTimeZoneId) : "";
+  const summaryItems = [
+    { icon: CalendarIcon, value: birth ? `${formatClientBirthDate(birth)}${age ? ` (${age})` : ""}` : "" },
+    { icon: Phone, value: clientData?.phone },
+    { icon: Mail, value: clientData?.email },
+    { icon: MapPin, value: clientData?.address },
+  ].filter(item => item.value?.trim());
+  const profileSectionClass = readingIndividual
+    ? "md:col-span-2 min-w-0 rounded-xl border border-blue-100 bg-white p-3"
+    : "md:col-span-2 rounded-xl border border-gray-200 bg-gray-50/50 p-4";
   const profileCardTitles = {
     contacts: "Контактные данные",
     documents: "Документы",
@@ -6016,55 +6051,53 @@ function ClientDetailScreen({
       hasMissingRequiredList(profileCardRequiredKeys[group], profileCardGroupValues[group] ?? []),
     )
       ? "text-red-700"
-      : "text-gray-900";
+      : readingIndividual ? "text-blue-700" : "text-gray-900";
 
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="w-full min-w-0 p-3 lg:p-4">
-        <div className="mb-6 flex flex-wrap items-center gap-3">
+        <div className={individual ? "mb-3 flex min-w-0 flex-wrap items-center gap-3" : "mb-6 flex flex-wrap items-center gap-3"}>
           <button
             onClick={onBack}
-            className="p-1 hover:bg-gray-100 rounded-lg transition-colors shrink-0"
+            className={individual
+              ? "inline-flex shrink-0 items-center gap-1 rounded-lg p-1 text-sm font-medium text-blue-700 hover:bg-blue-50"
+              : "p-1 hover:bg-gray-100 rounded-lg transition-colors shrink-0"}
             title="Назад"
             aria-label="Назад"
           >
-            <ArrowLeft size={24} />
+            <ArrowLeft size={individual ? 18 : 24} aria-hidden="true" />
+            {individual && "Назад"}
           </button>
           <h1
-            className="flex-1 min-w-0 text-2xl font-bold text-gray-900 flex flex-wrap items-center gap-3"
+            className={individual
+              ? "order-1 flex min-w-0 basis-full flex-wrap items-center gap-2 text-xl font-bold text-blue-900 [overflow-wrap:anywhere] md:text-2xl"
+              : "flex-1 min-w-0 text-2xl font-bold text-gray-900 flex flex-wrap items-center gap-3"}
             title={clientName}
           >
-            <span className="truncate">{clientName}</span>
-            {clientData?.responsibleUserName && (
+            {individual && <UserRound className="h-10 w-10 shrink-0 rounded-full bg-blue-100 p-2 text-blue-700" aria-hidden="true" />}
+            <span className={individual ? "min-w-0 max-w-full" : "truncate"}>{clientName}</span>
+            {!individual && clientData?.responsibleUserName && (
               <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
                 Ответственный: {clientData.responsibleUserName}
               </span>
             )}
-            <ClientStatusBadge status={clientData?.clientStatus} />
+            <ClientStatusBadge status={clientData?.clientStatus} className={individual ? "min-w-0 max-w-full text-slate-900" : undefined} />
           </h1>
-          {(() => {
-            const isIndividual = clientFormState.kind === "individual";
-            const birth = isIndividual ? clientFormState.birthDate : "";
-            const age = getClientAgeLabel(birth, profileTimeZoneId);
-            const items = [
-              birth
-                ? `${formatClientBirthDate(birth)}${age ? ` (${age})` : ""}`
-                : "",
-              clientData?.phone ?? "",
-              clientData?.email ?? "",
-              clientData?.address ?? "",
-            ].filter((item) => item.trim());
-            return items.length ? (
-              <div
-                className="basis-full text-sm text-gray-600 flex flex-wrap gap-x-4 gap-y-1"
-                aria-label="Краткие сведения о клиенте"
-              >
-                {items.map((item) => (
-                  <span key={item}>{item}</span>
-                ))}
-              </div>
-            ) : null;
-          })()}
+          {summaryItems.length > 0 && (
+            <div
+              className={individual
+                ? "order-2 flex min-w-0 basis-full flex-wrap gap-x-4 gap-y-1 text-sm text-blue-800 md:pl-12"
+                : "basis-full text-sm text-gray-600 flex flex-wrap gap-x-4 gap-y-1"}
+              aria-label="Краткие сведения о клиенте"
+            >
+              {summaryItems.map(({ icon: Icon, value }, index) => (
+                <span key={index} className={individual ? "inline-flex min-w-0 items-start gap-1.5 [overflow-wrap:anywhere]" : undefined}>
+                  {individual && <Icon className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />}
+                  {value}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {canViewClientFinancialSummary ? (
               <button
@@ -6115,24 +6148,30 @@ function ClientDetailScreen({
         </div>
 
         <div className="flex flex-col gap-3 xl:flex-row">
-          <aside className="order-first shrink-0 xl:order-last xl:w-60">
+          <aside className={individual
+            ? "order-first min-w-0 shrink-0 rounded-xl border border-blue-100 bg-white p-3 xl:order-last xl:w-56 xl:self-start"
+            : "order-first shrink-0 xl:order-last xl:w-60"}>
         <div className="flex flex-col gap-3">
           <div className="flex flex-row flex-wrap gap-2 xl:flex-col xl:gap-1" role="navigation" aria-label="Разделы клиента">
             {visibleSections.map((section) => {
               const meta = SECTION_META[section];
               const isActive = activeSection === section;
+              const Icon = meta.icon;
               return (
                 <button
                   key={section}
                   type="button"
                   onClick={() => setActiveSection(section)}
                   aria-current={isActive ? "page" : undefined}
-                  className={`px-3 py-2 text-sm font-medium rounded-lg border transition-colors xl:w-full xl:text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
+                  className={individual ? `inline-flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium transition-colors focus-visible:outline-blue-500 xl:w-full ${
+                    isActive ? "bg-blue-100 text-blue-900 ring-1 ring-blue-200" : "text-blue-700 hover:bg-blue-50"
+                  }` : `px-3 py-2 text-sm font-medium rounded-lg border transition-colors xl:w-full xl:text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 ${
                     isActive
                       ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
                       : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50"
                   }`}
                 >
+                  {individual && <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />}
                   {section === "profile" && clientFormState.kind === "individual"
                     ? "Личные данные"
                     : meta.label}
@@ -6226,7 +6265,9 @@ function ClientDetailScreen({
               </div>
             )}
           </div>
-                  <dl className="rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-600 space-y-2" aria-label="Служебные сведения">
+          <dl className={individual
+            ? "grid min-w-0 gap-2 border-t border-blue-100 pt-3 text-sm text-blue-900 [overflow-wrap:anywhere] sm:grid-cols-3 xl:grid-cols-1"
+            : "rounded-lg border border-gray-200 bg-white p-3 text-sm text-gray-600 space-y-2"} aria-label="Служебные сведения">
             <div>
               <dt className="text-xs text-gray-500">№ клиента</dt>
               <dd className="font-semibold text-gray-900">{clientData?.id ?? clientId}</dd>
@@ -6234,7 +6275,9 @@ function ClientDetailScreen({
             {clientData?.createdAt ? (
               <div>
                 <dt className="text-xs text-gray-500">Дата создания</dt>
-                <dd>{formatClientDate(clientData.createdAt, profileTimeZoneId)}</dd>
+                <dd>{individual
+                  ? formatDateTimeInTimeZone(clientData.createdAt, profileTimeZoneId)
+                  : formatClientDate(clientData.createdAt, profileTimeZoneId)}</dd>
               </div>
             ) : null}
             {clientData?.responsibleUserName ? (
@@ -6258,12 +6301,13 @@ function ClientDetailScreen({
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 mb-3 p-3">
             <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
               <div>
-                <h2 className="text-lg font-semibold text-gray-900">
+                <h2 className={individual ? "flex items-center gap-2 text-lg font-semibold text-blue-800" : "text-lg font-semibold text-gray-900"}>
+                  {individual && <UserRound className="h-5 w-5" aria-hidden="true" />}
                   Карточка клиента
                 </h2>
-                <p className="text-sm text-gray-500">
+                {!individual && <p className="text-sm text-gray-500">
                   Обновляйте контактные данные клиента и юридическую информацию.
-                </p>
+                </p>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {clientPermissions.canEdit ? (
@@ -6281,7 +6325,7 @@ function ClientDetailScreen({
                     <button
                       type="button"
                       onClick={() => setClientProfileEditing(true)}
-                      className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700"
+                      className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-white shadow-sm transition-colors ${individual ? "bg-blue-600 hover:bg-blue-700" : "bg-emerald-600 hover:bg-emerald-700"}`}
                     >
                       <Edit className="h-4 w-4" />
                       Редактировать
@@ -6289,32 +6333,44 @@ function ClientDetailScreen({
                   )
                 ) : null}
               </div>
-              <div className="w-full max-w-2xl grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div>
-                  <LookupSelect
-                    label={"Ответственный" + requiredMark("ResponsibleUserId")}
-                    value={clientFormState.responsibleUserId}
-                    onChange={(value) => {
-                      if (!captureScreen() || !canManageClientResponsibleInProfile || responsibleLookup.loading || responsibleLookup.error
-                        || (value && !actResponsibles.some(item => String(item.id) === value))) return;
-                      setClientFormState((prev) => ({
-                        ...prev,
-                        responsibleUserId: value,
-                      }));
-                    }}
-                    options={clientResponsibleLookupOptions}
-                    placeholder="Не указан"
-                    title="Выбор ответственного"
-                    searchPlaceholder="Поиск ответственного"
-                    emptyOptionLabel="Не указан"
-                    disabled={!canManageClientResponsibleInProfile || responsibleLookup.loading || Boolean(responsibleLookup.error)}
-                    buttonClassName={`disabled:bg-gray-100 ${requiredInputClass("ResponsibleUserId", clientFormState.responsibleUserId)}`}
-                    helperText={
-                      canManageClientResponsible
-                        ? "По умолчанию подставляется пользователь, который создал клиента."
-                        : "Назначается автоматически при создании клиента. Изменение доступно администратору."
-                    }
-                  />
+              <div
+                className={readingIndividual ? "grid w-full min-w-0 grid-cols-2 gap-3 lg:grid-cols-4" : "w-full max-w-2xl grid grid-cols-1 gap-4 md:grid-cols-2"}
+                role={readingIndividual ? "group" : undefined}
+                aria-label={readingIndividual ? "Параметры карточки" : undefined}
+              >
+                {readingIndividual && <ProfileFact label="Тип карточки" value="Физическое лицо" />}
+                <div className="min-w-0">
+                  {readingIndividual ? (
+                    <ProfileFact
+                      label={"Ответственный" + requiredMark("ResponsibleUserId")}
+                      value={clientResponsibleOptions.find(person => String(person.id) === clientFormState.responsibleUserId)?.fullName}
+                    />
+                  ) : (
+                    <LookupSelect
+                      label={"Ответственный" + requiredMark("ResponsibleUserId")}
+                      value={clientFormState.responsibleUserId}
+                      onChange={(value) => {
+                        if (!captureScreen() || !canManageClientResponsibleInProfile || responsibleLookup.loading || responsibleLookup.error
+                          || (value && !actResponsibles.some(item => String(item.id) === value))) return;
+                        setClientFormState((prev) => ({
+                          ...prev,
+                          responsibleUserId: value,
+                        }));
+                      }}
+                      options={clientResponsibleLookupOptions}
+                      placeholder="Не указан"
+                      title="Выбор ответственного"
+                      searchPlaceholder="Поиск ответственного"
+                      emptyOptionLabel="Не указан"
+                      disabled={!canManageClientResponsibleInProfile || responsibleLookup.loading || Boolean(responsibleLookup.error)}
+                      buttonClassName={`disabled:bg-gray-100 ${requiredInputClass("ResponsibleUserId", clientFormState.responsibleUserId)}`}
+                      helperText={
+                        canManageClientResponsible
+                          ? "По умолчанию подставляется пользователь, который создал клиента."
+                          : "Назначается автоматически при создании клиента. Изменение доступно администратору."
+                      }
+                    />
+                  )}
                   {responsibleLookupNeeded && responsibleLookup.loading ? <p className="mt-1 text-xs text-slate-500">Загрузка ответственных...</p> : null}
                   {responsibleLookupNeeded && responsibleLookup.error ? (
                     <div role="alert" className="mt-1 text-xs text-rose-600">
@@ -6323,27 +6379,37 @@ function ClientDetailScreen({
                     </div>
                   ) : null}
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    {(t("clientStatus") || "Статус клиента") +
-                      requiredMark("ClientStatusId")}
-                  </label>
-                  <SystemSelect
-                    name="clientStatusId"
-                    value={clientFormState.clientStatusId}
-                    onChange={handleClientFormChange}
-                    disabled={!canEditClientProfile || clientStatusesLoading || Boolean(clientStatusesError)}
-                    className={`w-full px-3 py-2 border rounded-lg focus:ring-2 disabled:bg-gray-100 ${requiredInputClass("ClientStatusId", clientFormState.clientStatusId)}`}
-                  >
-                    <option value="">
-                      {t("clientStatusNotSelected") || "Без статуса"}
-                    </option>
-                    {sortedClientStatuses.map((status) => (
-                      <option key={status.id} value={status.id}>
-                        {status.name}
-                      </option>
-                    ))}
-                  </SystemSelect>
+                <div className="min-w-0">
+                  {readingIndividual ? (
+                    <ProfileFact
+                      label={(t("clientStatus") || "Статус клиента") + requiredMark("ClientStatusId")}
+                      value={selectedClientStatus?.name || t("clientStatusNotSelected") || "Без статуса"}
+                    />
+                  ) : (
+                    <>
+                      <label htmlFor={`${profileFieldId}-clientStatus`} className="block text-sm font-medium text-gray-700 mb-2">
+                        {(t("clientStatus") || "Статус клиента") +
+                          requiredMark("ClientStatusId")}
+                      </label>
+                      <SystemSelect
+                        id={`${profileFieldId}-clientStatus`}
+                        name="clientStatusId"
+                        value={clientFormState.clientStatusId}
+                        onChange={handleClientFormChange}
+                        disabled={!canEditClientProfile || clientStatusesLoading || Boolean(clientStatusesError)}
+                        className={`w-full px-3 py-2 border rounded-lg focus:ring-2 disabled:bg-gray-100 ${requiredInputClass("ClientStatusId", clientFormState.clientStatusId)}`}
+                      >
+                        <option value="">
+                          {t("clientStatusNotSelected") || "Без статуса"}
+                        </option>
+                        {sortedClientStatuses.map((status) => (
+                          <option key={status.id} value={status.id}>
+                            {status.name}
+                          </option>
+                        ))}
+                      </SystemSelect>
+                    </>
+                  )}
                   {clientStatusesLoading ? <p className="mt-1 text-xs text-slate-500">Загрузка статусов...</p> : null}
                   {clientStatusesError ? (
                     <div role="alert" className="mt-1 text-xs text-rose-600">
@@ -6352,29 +6418,33 @@ function ClientDetailScreen({
                     </div>
                   ) : null}
                   {selectedClientStatus?.description && (
-                    <p className="mt-2 text-xs text-gray-500">
+                    <p className="mt-2 text-xs text-gray-500 [overflow-wrap:anywhere]">
                       {selectedClientStatus.description}
                     </p>
                   )}
                 </div>
-                <label className="md:col-span-2 flex items-start gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-sm text-gray-700">
-                  <SystemCheckbox
-                    type="checkbox"
-                    name="isClientAndSupplier"
-                    checked={clientFormState.isClientAndSupplier}
-                    onChange={handleClientFormChange}
-                    disabled={!canEditClientProfile}
-                    className="mt-1 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-60"
-                  />
-                  <span>
-                    <span className="block font-medium text-gray-800">
-                      Является одновременно клиентом и поставщиком
+                {readingIndividual ? (
+                  <ProfileFact label="Клиент и поставщик одновременно" value={clientFormState.isClientAndSupplier ? "Да" : "Нет"} />
+                ) : (
+                  <label className="md:col-span-2 flex items-start gap-3 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-sm text-gray-700">
+                    <SystemCheckbox
+                      type="checkbox"
+                      name="isClientAndSupplier"
+                      checked={clientFormState.isClientAndSupplier}
+                      onChange={handleClientFormChange}
+                      disabled={!canEditClientProfile}
+                      className="mt-1 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-60"
+                    />
+                    <span>
+                      <span className="block font-medium text-gray-800">
+                        Является одновременно клиентом и поставщиком
+                      </span>
+                      <span className="mt-0.5 block text-xs text-gray-500">
+                        При включении контрагент доступен в обоих списках выбора.
+                      </span>
                     </span>
-                    <span className="mt-0.5 block text-xs text-gray-500">
-                      При включении контрагент доступен в обоих списках выбора.
-                    </span>
-                  </span>
-                </label>
+                  </label>
+                )}
               </div>
             </div>
             {!clientPermissions.canEdit && (
@@ -6387,7 +6457,7 @@ function ClientDetailScreen({
               onSubmit={handleClientFormSubmit}
               className="grid gap-4 md:grid-cols-2"
             >
-              <div className="md:col-span-2">
+              {!readingIndividual && <div className="md:col-span-2">
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Тип карточки
                 </label>
@@ -6417,12 +6487,12 @@ function ClientDetailScreen({
                     Юридическое лицо
                   </button>
                 </div>
-              </div>
+              </div>}
 
               {clientFormState.kind === "individual" ? (
                 <>
                   <section
-                    className={`md:col-span-2 rounded-xl border ${clientProfileEditing ? "border-gray-200 bg-gray-50/50 p-4" : "border-blue-100 bg-white p-3"}`}
+                    className={profileSectionClass}
                     aria-labelledby="client-profile-card-main-info"
                   >
                     <h3
@@ -6578,7 +6648,8 @@ function ClientDetailScreen({
                         },
                         {
                           label: "Дата рождения",
-                          value: clientFormState.birthDate ? formatClientBirthDate(clientFormState.birthDate) : "",
+                          value: formatClientBirthDate(birth),
+                          detail: age,
                         },
                         {
                           label: "Пол",
@@ -6597,7 +6668,8 @@ function ClientDetailScreen({
                         >
                           <dt className="min-w-0 text-sm text-gray-500">{field.label}</dt>
                           <dd className="min-w-0 text-sm text-gray-900 [overflow-wrap:anywhere]">
-                            {field.value || "Не указано"}
+                            {profileText(field.value)}
+                            {field.detail && <span className="whitespace-nowrap"> ({field.detail})</span>}
                           </dd>
                         </div>
                       ))}
@@ -6691,13 +6763,14 @@ function ClientDetailScreen({
 
               {clientFormState.kind === "individual" && (
                 <section
-                  className="md:col-span-2 rounded-xl border border-gray-200 bg-gray-50/50 p-4"
+                  className={profileSectionClass}
                   aria-labelledby="client-profile-card-contacts"
                 >
                   <h3
                     id="client-profile-card-contacts"
-                    className={`mb-3 text-base font-semibold ${profileCardTone(["main", "addresses"])}`}
+                    className={`mb-3 flex items-center gap-2 text-base font-semibold ${profileCardTone(["main", "addresses"])}`}
                   >
+                    {readingIndividual && <Phone className="h-5 w-5 shrink-0" aria-hidden="true" />}
                     {profileCardTitles.contacts}
                   </h3>
                   <div className="grid gap-4 md:grid-cols-2">
@@ -6765,11 +6838,13 @@ function ClientDetailScreen({
                           <dl className="md:col-span-2 grid gap-3 md:grid-cols-2" aria-label="Телефоны и email">
                             {(["phones", "emails"] as const).map((field) => (
                               <div key={field} className="min-w-0">
-                                <dt className="mb-2 text-sm text-gray-500">{field === "phones" ? "Телефоны" : "Email"}</dt>
+                                <dt className="mb-1 text-sm text-gray-500">
+                                  {field === "phones" ? "Телефоны" : "Email"}
+                                </dt>
                                 <dd className="min-w-0 text-sm text-gray-900">
                                   <ul className="space-y-1">
                                     {(clientFormState[field].length > 0 ? clientFormState[field] : [""]).map((value, index) => (
-                                      <li key={`${field}-${index}`} className="[overflow-wrap:anywhere]">{value || "Не указано"}</li>
+                                      <li key={`${field}-${index}`} className="[overflow-wrap:anywhere]">{profileText(value)}</li>
                                     ))}
                                   </ul>
                                 </dd>
@@ -6803,13 +6878,14 @@ function ClientDetailScreen({
 
               {clientFormState.kind === "individual" && (
                 <section
-                  className="md:col-span-2 rounded-xl border border-gray-200 bg-gray-50/50 p-4"
+                  className={profileSectionClass}
                   aria-labelledby="client-profile-card-documents"
                 >
                   <h3
                     id="client-profile-card-documents"
-                    className={`mb-3 text-base font-semibold ${profileCardTone(["passports", "birthCertificates", "militaryIds"])}`}
+                    className={`mb-3 flex items-center gap-2 text-base font-semibold ${profileCardTone(["passports", "birthCertificates", "militaryIds"])}`}
                   >
+                    {readingIndividual && <FileText className="h-5 w-5 shrink-0" aria-hidden="true" />}
                     {profileCardTitles.documents}
                   </h3>
                   <div className="grid gap-4 md:grid-cols-2">
@@ -7137,7 +7213,7 @@ function ClientDetailScreen({
 
               {clientFormState.kind === "individual" && (
                 <section
-                  className="md:col-span-2 rounded-xl border border-gray-200 bg-gray-50/50 p-4"
+                  className={profileSectionClass}
                   aria-label="Дополнительная информация"
                 >
                   <button
@@ -7149,10 +7225,11 @@ function ClientDetailScreen({
                       setProfileAdditionalOpen((open) => !open);
                     }}
                     aria-expanded={profileAdditionalOpen}
-                    className="flex w-full items-center justify-between text-left text-base font-semibold text-gray-900"
+                    className={`flex w-full items-center gap-2 text-left text-base font-semibold ${readingIndividual ? "text-blue-700" : "text-gray-900"}`}
                   >
+                    {readingIndividual && <Info className="h-5 w-5 shrink-0" aria-hidden="true" />}
                     <span>{profileAdditionalOpen ? "Скрыть дополнительную информацию" : "Дополнительная информация"}</span>
-                    <ChevronDown className={`h-5 w-5 transition-transform ${profileAdditionalOpen ? "rotate-180" : ""}`} />
+                    <ChevronDown aria-hidden="true" className={`ml-auto h-5 w-5 shrink-0 transition-transform ${profileAdditionalOpen ? "rotate-180" : ""}`} />
                   </button>
                   {profileAdditionalOpen ? (
                     <div className="mt-3 grid gap-4 md:grid-cols-2">
@@ -7791,13 +7868,13 @@ function ClientDetailScreen({
                       {"Комментарий к расширенной карточке" + requiredMark("Comment")}
                     </dt>
                     <dd className="min-w-0 whitespace-pre-wrap text-sm text-gray-900 [overflow-wrap:anywhere]">
-                      {clientFormState.comment || "Не указано"}
+                      {profileText(clientFormState.comment)}
                     </dd>
                   </div>
                   <div className="min-w-0">
                     <dt className="mb-2 text-sm text-gray-500">Исторические заметки (не удаляются)</dt>
                     <dd className="min-w-0 whitespace-pre-wrap text-sm text-gray-900 [overflow-wrap:anywhere]">
-                      {clientFormState.legacyNotes || "Не указано"}
+                      {profileText(clientFormState.legacyNotes)}
                     </dd>
                   </div>
                 </dl>
@@ -7834,23 +7911,24 @@ function ClientDetailScreen({
                   </div>
                 </div>
               )}
-              <div className="md:col-span-2 flex items-center gap-3">
-                <SystemCheckbox
-                  type="checkbox"
-                  name="isActive"
-                  checked={clientFormState.isActive}
-                  onChange={handleClientFormChange}
-                  disabled={!canEditClientProfile}
-                  className="h-4 w-4 text-emerald-600 focus:ring-emerald-500 border-gray-300 rounded"
-                  id="client-detail-is-active"
-                />
-                <label
-                  htmlFor="client-detail-is-active"
-                  className="text-sm text-gray-700"
-                >
-                  {t("activeClient")}
-                </label>
-              </div>
+              {readingIndividual ? (
+                <ProfileFact label={t("activeClient") || "Активный клиент"} value={clientFormState.isActive ? "Да" : "Нет"} />
+              ) : (
+                <div className="md:col-span-2 flex items-center gap-3">
+                  <SystemCheckbox
+                    type="checkbox"
+                    name="isActive"
+                    checked={clientFormState.isActive}
+                    onChange={handleClientFormChange}
+                    disabled={!canEditClientProfile}
+                    className="h-4 w-4 text-emerald-600 focus:ring-emerald-500 border-gray-300 rounded"
+                    id="client-detail-is-active"
+                  />
+                  <label htmlFor="client-detail-is-active" className="text-sm text-gray-700">
+                    {t("activeClient") || "Активный клиент"}
+                  </label>
+                </div>
+              )}
               {clientProfileEditing ? (
                 <div className="md:col-span-2 flex flex-wrap items-center gap-3">
                 <button

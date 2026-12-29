@@ -61,6 +61,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
       },
     });
     apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValue({
+      publicId: PUBLIC_ID, version: 2,
       status: 'approved',
       decision: 'approved',
       comment: '',
@@ -84,6 +85,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
       render(<ExternalWorkOrderApprovalPage />);
 
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
       expect(screen.getByText('Проверка ссылки заняла слишком много времени.')).toBeTruthy();
       expect((opening.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
       expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
@@ -121,10 +123,48 @@ describe('ExternalWorkOrderApprovalPage', () => {
 
     render(<ExternalWorkOrderApprovalPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Повторить' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить' });
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    fireEvent.click(retry);
     expect(await screen.findByText('Ссылка больше недоступна.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([408, 429, 503])('describes an HTTP %i opening failure as retryable, not an unavailable order', async (status) => {
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(status, 'Временная ошибка проверки.'));
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeNull();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe('safe-token');
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('keeps a different version response retryable without displaying its content', async () => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const snapshot = await opening();
+    opening.mockClear();
+    opening.mockResolvedValueOnce({ ...snapshot, publicId: ATTACHMENT_ID });
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Получен ответ по другой версии заказ-наряда.');
+    expect(screen.queryByText('Тестовое дело')).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a retry for an explicit forbidden link', async () => {
+    apiServiceMock.openPublicWorkOrderApproval.mockRejectedValueOnce(new ApiHttpFailure(403, 'Ссылка недоступна.'));
+    render(<ExternalWorkOrderApprovalPage />);
+
+    expect(await screen.findByRole('heading', { name: 'Заказ-наряд недоступен' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).toBeNull();
     expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
   });
 
@@ -152,6 +192,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
 
   it('records a refusal separately from a request for changes', async () => {
     apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValue({
+      publicId: PUBLIC_ID, version: 2,
       status: 'rejected',
       decision: 'rejected',
       decisionAt: '2026-07-31T05:00:00Z',
@@ -201,6 +242,79 @@ describe('ExternalWorkOrderApprovalPage', () => {
     expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
   });
+
+  it.each([
+    { status: 'approved', decision: 'rejected' },
+    { status: 'approved', decision: null },
+    { status: 'opened', decision: 'approved' },
+    { status: 'pending', decisionComment: 'От прежнего решения' },
+    { status: 'unrecognized' },
+  ])('does not publish an inconsistent state on opening $status / $decision', async invalid => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const current = await opening();
+    opening.mockResolvedValueOnce({ ...current, ...invalid });
+    render(<ExternalWorkOrderApprovalPage />);
+    expect(await screen.findByRole('heading', { name: 'Не удалось проверить ссылку' })).toBeTruthy();
+    expect(screen.queryByText('Заказ-наряд согласован')).toBeNull();
+    expect(screen.queryByText('Тестовое дело')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Заказ-наряд')).toBeTruthy();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { version: 0 }, { version: 1.5 }, { currency: 'invalid' }, { items: [] },
+    { totalAmount: Number.NaN }, { attachments: [{ publicId: ATTACHMENT_ID }] },
+  ])('does not offer a decision on an incomplete snapshot %j', async invalid => {
+    const opening = apiServiceMock.openPublicWorkOrderApproval;
+    const current = await opening();
+    opening.mockResolvedValueOnce({ ...current, snapshot: { ...current.snapshot, ...invalid } });
+    render(<ExternalWorkOrderApprovalPage />);
+    expect(await screen.findByRole('button', { name: 'Повторить' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Согласовать' })).toBeNull();
+    expect(apiServiceMock.decidePublicWorkOrderApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { publicId: ATTACHMENT_ID, version: 2 },
+    { publicId: PUBLIC_ID, version: 1 },
+    { publicId: PUBLIC_ID, version: undefined },
+  ])('reads back an unconfirmed decision receipt %j without resubmitting', async mismatch => {
+    apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValueOnce({ ...mismatch, status: 'approved', decision: 'approved' });
+    render(<ExternalWorkOrderApprovalPage />);
+    await approve();
+    expect(await screen.findByText('Решение пока не сохранено. Можно повторить отправку.')).toBeTruthy();
+    expect(screen.queryByText('Заказ-наряд согласован')).toBeNull();
+    expect(apiServiceMock.openPublicWorkOrderApproval).toHaveBeenCalledTimes(2);
+    expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['version', 'amount', 'items', 'attachment', 'recipient', 'decision'] as const)(
+    'keeps a changed %s out of the decision check until the original version is confirmed', async field => {
+      apiServiceMock.decidePublicWorkOrderApproval.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      render(<ExternalWorkOrderApprovalPage />);
+      await screen.findByText('Заказ-наряд');
+      const opening = apiServiceMock.openPublicWorkOrderApproval;
+      const opened = await opening.mock.results[0].value;
+      const saved = { ...opened, status: 'approved', decision: 'approved' };
+      const latest = structuredClone(saved);
+      if (field === 'version') latest.snapshot.version++;
+      if (field === 'amount') latest.snapshot.totalAmount = 123;
+      if (field === 'items') latest.snapshot.items[0].serviceName = 'Другая строка';
+      if (field === 'attachment') latest.snapshot.attachments[0].fileName = 'Другое.pdf';
+      if (field === 'recipient') latest.recipientHint = 'o***r@example.test';
+      if (field === 'decision') latest.status = 'opened';
+      opening.mockResolvedValueOnce(latest).mockResolvedValueOnce(saved);
+      await approve();
+      const retry = await screen.findByRole('button', { name: 'Проверить статус решения' });
+      expect(screen.queryByText('Заказ-наряд согласован')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Согласовать' })).toHaveProperty('disabled', true);
+      fireEvent.click(retry);
+      expect(await screen.findByText('Заказ-наряд согласован')).toBeTruthy();
+      expect(opening).toHaveBeenCalledTimes(3);
+      expect(apiServiceMock.decidePublicWorkOrderApproval).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps decisions disabled until an unavailable status can be checked', async () => {
     apiServiceMock.decidePublicWorkOrderApproval.mockResolvedValueOnce(undefined);
@@ -369,7 +483,7 @@ describe('ExternalWorkOrderApprovalPage', () => {
   it('retries a stalled attachment download after a recorded decision with a fresh grant', async () => {
     const opening = apiServiceMock.openPublicWorkOrderApproval;
     const approval = await opening();
-    opening.mockResolvedValue({ ...approval, status: 'approved' });
+    opening.mockResolvedValue({ ...approval, status: 'approved', decision: 'approved' });
     const grant = apiServiceMock.createPublicWorkOrderAttachmentGrant;
     grant.mockResolvedValueOnce({ grantToken: 'original-grant' });
     const download = apiServiceMock.downloadPublicWorkOrderAttachment;

@@ -379,6 +379,38 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Empty(api.Messages);
     }
 
+    [Theory]
+    [InlineData("allowed")]
+    [InlineData("revoked")]
+    [InlineData("missing-source")]
+    public async Task RequestChatDelivery_MaxChecksAccessAfterQueueing(string scenario)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var notification = await RequestChatDeliveryScenario.CreateAsync(fixture.Db, fixture.UserId);
+        var queued = await fixture.Outbox.QueueAsync(fixture.Request() with
+        {
+            EventKey = notification.EventKey, NotificationType = notification.Type
+        }, default);
+        if (scenario == "revoked") await RequestChatDeliveryScenario.RevokeAsync(fixture.Db, fixture.UserId);
+        if (scenario == "missing-source")
+            await fixture.Db.UserNotifications.Where(row => row.Id == notification.Id).ExecuteDeleteAsync();
+
+        var api = new RecordingApiClient();
+        Assert.Equal(1, await fixture.Processor(api).ProcessBatchAsync(default));
+        var stored = await fixture.Db.MaxOutboxMessages.AsNoTracking().SingleAsync(item => item.Id == queued.Id);
+        if (scenario == "allowed")
+        {
+            Assert.Equal(MaxOutboxStatuses.Sent, stored.Status);
+            Assert.Single(api.Messages);
+        }
+        else
+        {
+            Assert.Equal(MaxOutboxStatuses.Cancelled, stored.Status);
+            Assert.Equal("chat-access-revoked", stored.LastErrorCode);
+            Assert.Empty(api.Messages);
+        }
+    }
+
     [Fact]
     public async Task ProcessorSendsQueuedMessageAndStoresOnlyProviderId()
     {

@@ -248,7 +248,7 @@ public sealed class CasesRegistryPostgreSqlTests
             interceptor.Commands.Clear();
             var financeResult = await CreateController(db, principal).GetFinance(clientCase.Id, CancellationToken.None);
             Assert.IsType<OkObjectResult>(financeResult.Result);
-            // Five permission lookups and one bounded query each for the case,
+            // Five section access snapshots and one bounded query each for the case,
             // payments, contracts and user time zone. No per-item contract loads.
             Assert.Equal(9, interceptor.Commands.Count);
             var linkedContractsCommand = Assert.Single(interceptor.Commands, command =>

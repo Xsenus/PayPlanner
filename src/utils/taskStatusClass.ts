@@ -1,4 +1,18 @@
+import type { TaskJournalStatus } from './taskJournalStore';
+
 // Shared presentation of the existing journal statuses; does not define transitions.
+export const taskStatusOptions: Array<{ value: TaskJournalStatus; label: string }> = [
+  { value: 'new', label: 'Новая' },
+  { value: 'inProgress', label: 'В работе' },
+  { value: 'waiting', label: 'Ожидает' },
+  { value: 'onApproval', label: 'На согласовании' },
+  { value: 'approved', label: 'Согласовано' },
+  { value: 'revision', label: 'На доработке' },
+  { value: 'overdueApproval', label: 'Просрочено на согласовании' },
+  { value: 'done', label: 'Готово' },
+  { value: 'cancelled', label: 'Отменена' },
+];
+
 export function taskStatusClass(status: string): string {
   switch (status) {
     case 'done':

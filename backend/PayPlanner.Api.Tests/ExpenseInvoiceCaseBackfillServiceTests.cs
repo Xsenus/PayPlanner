@@ -98,6 +98,70 @@ public class ExpenseInvoiceCaseBackfillServiceTests
         Assert.Equal(conflictClient.Id, storedPayment.ExpenseClientId);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_ExcludesExpenseLegalEntityBeforeApplyingAutomaticLimit(bool dryRun)
+    {
+        await using var db = await CreateContextAsync();
+        var (_, _, assigned) = await CreateLegacyExpenseInvoiceAsync(db);
+        var owner = new LegalEntity { ShortName = "Существующий клиент расхода" };
+        db.LegalEntities.Add(owner);
+        assigned.ExpenseLegalEntity = owner;
+        assigned.Account = "EXP-ASSIGNED";
+        await db.SaveChangesAsync();
+        var (_, nextCase, unassigned) = await CreateLegacyExpenseInvoiceAsync(db);
+        db.ChangeTracker.Clear();
+
+        var result = await ExpenseInvoiceCaseBackfillService.RunAsync(db, dryRun, limit: 1);
+
+        Assert.Equal(1, result.Scanned);
+        Assert.Equal(1, result.Changed);
+        Assert.Equal(dryRun ? 0 : 1, result.Applied);
+        Assert.Equal(0, result.Skipped);
+        var item = Assert.Single(result.Items);
+        Assert.Equal(unassigned.Id, item.PaymentId);
+        Assert.Equal(dryRun ? "WouldUpdate" : "Updated", item.Action);
+        Assert.Equal(nextCase.ClientId, item.SuggestedExpenseClientId);
+        var stored = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == assigned.Id);
+        Assert.Equal(owner.Id, stored.ExpenseLegalEntityId);
+        Assert.Null(stored.ExpenseClientId);
+        Assert.Equal(assigned.SystemNotes, stored.SystemNotes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_SkipsExplicitExpenseLegalEntityWhenCaseBelongsToClient(bool dryRun)
+    {
+        await using var db = await CreateContextAsync();
+        var (supplier, clientCase, payment) = await CreateLegacyExpenseInvoiceAsync(db);
+        var owner = new LegalEntity { ShortName = "Указанное юрлицо расхода" };
+        db.LegalEntities.Add(owner);
+        payment.ExpenseLegalEntity = owner;
+        payment.SystemNotes = "Сохранить исходную запись";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await ExpenseInvoiceCaseBackfillService.RunAsync(
+            db, dryRun, limit: 1, paymentIds: new[] { payment.Id });
+
+        Assert.Equal(1, result.Scanned);
+        Assert.Equal(0, result.Changed);
+        Assert.Equal(0, result.Applied);
+        Assert.Equal(1, result.Skipped);
+        var item = Assert.Single(result.Items);
+        Assert.Equal(payment.Id, item.PaymentId);
+        Assert.Equal("SkippedConflict", item.Action);
+        Assert.Equal(clientCase.ClientId, item.SuggestedExpenseClientId);
+        var stored = await db.Payments.AsNoTracking().SingleAsync(row => row.Id == payment.Id);
+        Assert.Equal(supplier.Id, stored.ClientId);
+        Assert.Equal(clientCase.Id, stored.ClientCaseId);
+        Assert.Equal(owner.Id, stored.ExpenseLegalEntityId);
+        Assert.Null(stored.ExpenseClientId);
+        Assert.Equal(payment.SystemNotes, stored.SystemNotes);
+    }
+
     [Fact]
     public async Task BackfillExpenseInvoiceCases_RequiresConfirmBeforeApplying()
     {

@@ -12,6 +12,65 @@ namespace PayPlanner.Api.Tests;
 public partial class DatabaseImportServiceTests
 {
     [Fact]
+    public async Task ImportSqliteAsync_PreservesRecordedServicesAndMapsFirstReceipts()
+    {
+        var sourcePath = Path.Combine(Path.GetTempPath(), $"services-{Guid.NewGuid():N}.sqlite");
+        await using var target = await CreateOpenConnectionAsync();
+        var date = new DateTime(2026, 4, 10);
+        async Task SeedAsync(SqliteConnection connection, bool incoming)
+        {
+            await using var db = CreateContext(connection);
+            await db.Database.EnsureCreatedAsync();
+            var service = new ServiceDictionaryItem { Name = incoming ? "Incoming" : "Original" };
+            foreach (var label in new[] { "Paid", "Partial", "No service", "Reversed", "First receipt", "New" })
+            {
+                if (!incoming && label == "New") continue;
+                var payment = CreatePayment(date, 100m, label);
+                var withoutService = incoming ? label == "Partial" : label == "No service";
+                payment.Service = withoutService ? null : service;
+                if (incoming || label != "First receipt")
+                {
+                    payment.PaidAmount = label == "Partial" ? 30m : 100m;
+                    payment.IsPaid = label != "Partial";
+                    payment.Status = payment.IsPaid ? PaymentStatus.Completed : PaymentStatus.Pending;
+                }
+                db.Payments.Add(payment);
+            }
+            await db.SaveChangesAsync();
+            if (!incoming)
+            {
+                var reversed = await db.Payments.SingleAsync(p => p.Description == "Reversed");
+                reversed.PaidAmount = 0m;
+                reversed.Status = PaymentStatus.Pending;
+                reversed.IsPaid = false;
+                await db.SaveChangesAsync();
+            }
+        }
+
+        try
+        {
+            await using (var source = new SqliteConnection($"Data Source={sourcePath};Pooling=False"))
+            {
+                await source.OpenAsync();
+                await SeedAsync(source, true);
+            }
+            await SeedAsync(target, false);
+            var result = await CreateService(target).ImportSqliteAsync(sourcePath);
+            Assert.True(result.Success);
+            await using var verify = CreateContext(target);
+            var services = await verify.Payments.Select(p => new { p.Description, Name = p.Service == null ? null : p.Service.Name })
+                .ToDictionaryAsync(p => p.Description, p => p.Name);
+            Assert.Equal("Original", services["Paid"]);
+            Assert.Equal("Original", services["Partial"]);
+            Assert.Equal("Original", services["Reversed"]);
+            Assert.Null(services["No service"]);
+            Assert.Equal("Incoming", services["First receipt"]);
+            Assert.Equal("Incoming", services["New"]);
+        }
+        finally { TryDeleteFile(sourcePath); }
+    }
+
+    [Fact]
     public async Task ImportSqliteAsync_WhenDuplicatePaymentsShareKey_PreservesDeferredMappingsForRelations()
     {
         var sourcePath = Path.Combine(Path.GetTempPath(), $"payplanner-import-source-{Guid.NewGuid():N}.sqlite");

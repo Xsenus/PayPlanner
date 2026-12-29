@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Net;
 using System.Security;
 using System.Text;
 
@@ -303,7 +302,7 @@ internal static class CashOrderOpenXmlDocumentBuilder
             : Table(width, [width], [Row(18, Cell(width, Paragraph(notice, FitSize(notice, 6, 115, 5), bold: true, left: 4, before: 4, line: 6), BoxBorder()))], x: x, y: y);
 
     private static double FitSize(string value, double regular, int compactThreshold, double compact)
-        => Decode(value).Length > compactThreshold ? compact : regular;
+        => value.Length > compactThreshold ? compact : regular;
 
     private static string BuildMainOrder(CashOrderWordData data)
     {
@@ -616,7 +615,8 @@ internal static class CashOrderOpenXmlDocumentBuilder
         var indent = left > 0 || right > 0
             ? $"<w:ind w:left=\"{Twips(left)}\" w:right=\"{Twips(right)}\"/>"
             : string.Empty;
-        var runs = string.Join("<w:r><w:br/></w:r>", Decode(value).Split('\n').Select(part => Run(part, size, bold, widthScale)));
+        // The renderer has already extracted plain text from HTML. Only escape it for XML in Run.
+        var runs = string.Join("<w:r><w:br/></w:r>", value.Split('\n').Select(part => Run(part, size, bold, widthScale)));
         return $"<w:p><w:pPr><w:spacing w:before=\"{Twips(before)}\" w:after=\"{Twips(after)}\" w:line=\"{Twips(line)}\" w:lineRule=\"exact\"/>{alignment}{indent}</w:pPr>{runs}</w:p>";
     }
 
@@ -630,8 +630,6 @@ internal static class CashOrderOpenXmlDocumentBuilder
         var widthXml = widthScale == 100 ? string.Empty : $"<w:w w:val=\"{widthScale}\"/>";
         return $"<w:r><w:rPr><w:rFonts w:ascii=\"{FontName}\" w:hAnsi=\"{FontName}\" w:cs=\"{FontName}\"/><w:color w:val=\"333333\"/>{boldXml}{widthXml}<w:sz w:val=\"{HalfPoints(size)}\"/><w:szCs w:val=\"{HalfPoints(size)}\"/></w:rPr><w:t xml:space=\"preserve\">{escaped}</w:t></w:r>";
     }
-
-    private static string Decode(string value) => WebUtility.HtmlDecode(value ?? string.Empty);
 
     private static string BoxBorder(int size = 4)
         => Border(top: ("single", size), left: ("single", size), bottom: ("single", size), right: ("single", size));

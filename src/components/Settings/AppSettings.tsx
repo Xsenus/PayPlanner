@@ -1,3 +1,4 @@
+import { writeSettingsRoute } from '../../appBrowserHistory';
 import { InvoiceMenuCounterSettings } from './InvoiceMenuCounterSettings';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -166,7 +167,7 @@ function readIntegrationTabFromUrl(): IntegrationSettingsTab {
   return INTEGRATION_SETTINGS_TABS.find((item) => item.id === tab)?.id ?? 'dadata';
 }
 
-function pushSettingsSectionToUrl(section: SettingsSection, integrationTab: IntegrationSettingsTab) {
+function writeSettingsSectionToUrl(section: SettingsSection, integrationTab: IntegrationSettingsTab, replace = false) {
   if (typeof window === 'undefined') return;
 
   const url = new URL(window.location.href);
@@ -181,7 +182,7 @@ function pushSettingsSectionToUrl(section: SettingsSection, integrationTab: Inte
   url.searchParams.delete(NOTIFICATION_CHANNEL_PARAM);
   url.searchParams.delete(NOTIFICATION_SENDER_PARAM);
 
-  window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  writeSettingsRoute(`${url.pathname}${url.search}${url.hash}`, replace);
 }
 
 type AppSettingsProps = {
@@ -263,7 +264,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
 
   const selectSection = useCallback((section: SettingsSection) => {
     setActiveSection(section);
-    pushSettingsSectionToUrl(section, activeIntegrationTab);
+    writeSettingsSectionToUrl(section, activeIntegrationTab);
   }, [activeIntegrationTab]);
 
   const selectIntegrationTab = useCallback((tab: IntegrationSettingsTab) => {
@@ -272,7 +273,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     url.searchParams.set(SETTINGS_SECTION_PARAM, 'integrations');
     url.searchParams.set(INTEGRATION_TAB_PARAM, tab);
     if (url.hash === '#completed-task-calendar') url.hash = '';
-    window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    writeSettingsRoute(`${url.pathname}${url.search}${url.hash}`);
   }, []);
 
   useEffect(() => {
@@ -327,9 +328,10 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   useEffect(() => {
     if (!restrictedSettingsMode || restrictedAllowedSections.length === 0) return;
     if (!restrictedAllowedSections.includes(activeSection)) {
-      selectSection(restrictedAllowedSections[0]);
+      setActiveSection(restrictedAllowedSections[0]);
+      writeSettingsSectionToUrl(restrictedAllowedSections[0], activeIntegrationTab, true);
     }
-  }, [activeSection, restrictedAllowedSections, restrictedSettingsMode, selectSection]);
+  }, [activeIntegrationTab, activeSection, restrictedAllowedSections, restrictedSettingsMode]);
 
   const migrationDetails = useMemo(() => result?.details ?? [], [result]);
   const migrationDetailsTotalPages = useMemo(

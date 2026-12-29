@@ -185,6 +185,44 @@ public class PaymentContext : DbContext
         IReadOnlyCollection<AuditFieldChange> Changes,
         string? Reason = null);
 
+    // A reversal clears the live paid fields. Look only at the previous values
+    // of payment fields written by ApplyAuditMetadata, never at user notes.
+    internal async Task<HashSet<int>> PreviouslyPaidIdsAsync(int[] ids, CancellationToken ct)
+    {
+        var paidIds = new HashSet<int>();
+        if (ids.Length == 0) return paidIds;
+        var events = ObjectAuditEvents.AsNoTracking()
+            .Where(e => e.ObjectType == "payment" && e.Action == "Updated" && ids.Contains(e.ObjectId)
+                && e.MetadataJson != null && (e.MetadataJson.Contains("\"PaidAmount\"")
+                    || e.MetadataJson.Contains("\"PaidDate\"") || e.MetadataJson.Contains("\"LastPaymentDate\"")
+                    || e.MetadataJson.Contains("\"IsPaid\"") || e.MetadataJson.Contains("\"Status\"")))
+            .Select(e => new { e.ObjectId, e.MetadataJson });
+        await foreach (var item in events.AsAsyncEnumerable().WithCancellation(ct))
+        {
+            if (paidIds.Contains(item.ObjectId)) continue;
+            try
+            {
+                var update = JsonSerializer.Deserialize<AuditUpdateMetadata>(item.MetadataJson!, AuditMetadataJsonOptions);
+                if (update?.Changes?.Any(WasPaid) == true) paidIds.Add(item.ObjectId);
+            }
+            catch (JsonException)
+            {
+                // Old audit formats without a usable change list cannot establish a receipt.
+            }
+        }
+        return paidIds;
+
+        static bool WasPaid(AuditFieldChange change) => change.Field switch
+        {
+            nameof(Payment.PaidAmount) => decimal.TryParse(change.OldValue, NumberStyles.Number,
+                CultureInfo.InvariantCulture, out var amount) && amount > 0m,
+            nameof(Payment.PaidDate) or nameof(Payment.LastPaymentDate) => !string.IsNullOrWhiteSpace(change.OldValue),
+            nameof(Payment.IsPaid) => change.OldValue == "Да",
+            nameof(Payment.Status) => change.OldValue == nameof(PaymentStatus.Completed),
+            _ => false,
+        };
+    }
+
     private sealed record PassportEncryptionWorkItem(
         ClientPassport Passport,
         IReadOnlySet<string>? ModifiedPlaintextFields,
@@ -1035,6 +1073,15 @@ public class PaymentContext : DbContext
             entity.HasIndex(e => e.Number).HasDatabaseName("IX_Invoices_Number");
             entity.HasIndex(e => e.Date).HasDatabaseName("IX_Invoices_Date");
             entity.HasIndex(e => new { e.Number, e.Date }).HasDatabaseName("IX_Invoices_Number_Date");
+        });
+
+        modelBuilder.Entity<InvoiceCreateReceipt>(entity =>
+        {
+            entity.HasKey(receipt => receipt.RequestId);
+            entity.Property(receipt => receipt.RequestId).ValueGeneratedNever();
+            entity.Property(receipt => receipt.CommandSha256).HasMaxLength(64).IsRequired();
+            entity.ToTable(table => table.HasCheckConstraint("CK_InvoiceCreateReceipts_Identity",
+                "\"ActorUserId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND length(\"CommandSha256\") = 64"));
         });
 
         modelBuilder.Entity<InvoiceInstallmentSuspension>(entity =>
@@ -6057,6 +6104,7 @@ public class PaymentContext : DbContext
     /// Счета.
     /// </summary>
     public DbSet<Invoice> Invoices { get; set; }
+    public DbSet<InvoiceCreateReceipt> InvoiceCreateReceipts => Set<InvoiceCreateReceipt>();
     public DbSet<InvoiceInstallmentSuspension> InvoiceInstallmentSuspensions => Set<InvoiceInstallmentSuspension>();
 
     public DbSet<InvoiceLineItem> InvoiceLineItems { get; set; }

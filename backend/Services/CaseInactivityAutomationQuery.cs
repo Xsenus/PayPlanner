@@ -43,34 +43,33 @@ public static class CaseInactivityAutomationQuery
         var taskActivity = context.TaskJournalItems
             .IgnoreQueryFilters()
             .Where(task => task.ClientCaseId.HasValue)
-            .GroupBy(task => task.ClientCaseId)
+            .WithCaseControlMarker()
+            .GroupBy(row => row.Task.ClientCaseId)
             .Select(group => new CaseTaskActivityStats
             {
                 ClientCaseId = group.Key,
-                LastTaskAt = group.Max(task =>
-                    !task.TagsJson.Contains(AutomationTag)
-                        ? (DateTime?)(task.UpdatedAt ?? task.CreatedAt)
+                LastTaskAt = group.Max(row =>
+                    !row.IsControl
+                        ? (DateTime?)(row.Task.UpdatedAt ?? row.Task.CreatedAt)
                         : null),
                 LastControlCycleEndedAt = context.UseObjectAuditModel
-                    ? group.Max(task =>
-                        task.TagsJson.Contains(AutomationTag) &&
-                        ((task.Status == "done" || task.Status == "cancelled") ||
-                         EF.Property<bool>(task, "IsDeleted"))
-                            ? (DateTime?)(EF.Property<DateTime?>(task, "DeletedAt") ??
-                              task.UpdatedAt ??
-                              task.CreatedAt)
+                    ? group.Max(row =>
+                        row.IsControl &&
+                        ((row.Task.Status == "done" || row.Task.Status == "cancelled") ||
+                         EF.Property<bool>(row.Task, "IsDeleted"))
+                            ? (DateTime?)(EF.Property<DateTime?>(row.Task, "DeletedAt") ??
+                              row.Task.UpdatedAt ??
+                              row.Task.CreatedAt)
                             : (DateTime?)null)
-                    : group.Max(task =>
-                        task.TagsJson.Contains(AutomationTag) &&
-                        (task.Status == "done" || task.Status == "cancelled")
-                            ? (DateTime?)(task.UpdatedAt ?? task.CreatedAt)
+                    : group.Max(row =>
+                        row.IsControl &&
+                        (row.Task.Status == "done" || row.Task.Status == "cancelled")
+                            ? (DateTime?)(row.Task.UpdatedAt ?? row.Task.CreatedAt)
                             : null),
             });
 
-        var taskComments = context.TaskJournalComments
-            .Where(comment =>
-                comment.TaskJournalItem.ClientCaseId.HasValue &&
-                !comment.TaskJournalItem.TagsJson.Contains(AutomationTag))
+        var taskComments = context.TaskJournalItems.NonControlComments()
+            .Where(comment => comment.TaskJournalItem.ClientCaseId.HasValue)
             .GroupBy(comment => comment.TaskJournalItem.ClientCaseId)
             .Select(group => new CaseActivityStats
             {

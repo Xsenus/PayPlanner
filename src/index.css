@@ -1374,6 +1374,7 @@ html[data-payplanner-theme] .recharts-cartesian-grid line {
   --pp-toast-action-text: var(--pp-on-primary);
 }
 
+.pp-toast-variant-info.pp-toast-domain-chat,
 .pp-toast-variant-info.pp-toast-domain-calendar {
   --pp-toast-accent: var(--pp-info-solid);
   --pp-toast-foreground: var(--pp-info-text);

@@ -31,6 +31,10 @@ const authState = vi.hoisted(() => ({
   isAdmin: true,
 }));
 
+const viewsKey = 'pp.cases_registry_views.v2.user:7';
+const otherViewsKey = 'pp.cases_registry_views.v2.user:8';
+const tableKey = 'pp.cases_registry_table_settings.v2.user:7';
+
 const permissionsState = vi.hoisted(() => ({
   casesCanExport: true,
   casesCanEdit: true,
@@ -236,6 +240,9 @@ describe('CasesRegistry', () => {
     permissionsState.paymentsCanView = true;
     permissionsState.paymentsViewScope = 'all';
     window.localStorage.removeItem('pp.cases_registry_views.v1');
+    window.localStorage.removeItem(viewsKey);
+    window.localStorage.removeItem(otherViewsKey);
+    authState.user.id = 7;
     vi.mocked(apiService.getCasesV2).mockReset();
     vi.mocked(apiService.getCasesV2).mockResolvedValue({
       items: [createCase()],
@@ -852,6 +859,7 @@ describe('CasesRegistry', () => {
   });
 
   it('opens the filtered registry print form through the backend endpoint', async () => {
+    onTestFinished(documentCopyTestSession().restore);
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-print');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const { open, preview } = mockPrintWindow();
@@ -860,7 +868,7 @@ describe('CasesRegistry', () => {
       revokeObjectUrl.mockRestore();
     });
 
-    const storageKey = 'pp.cases_registry_table_settings.v1';
+    const storageKey = tableKey;
     const previousSettings = window.localStorage.getItem(storageKey);
     onTestFinished(() => {
       if (previousSettings === null) window.localStorage.removeItem(storageKey);
@@ -984,7 +992,8 @@ describe('CasesRegistry', () => {
   });
 
   it('adds the optional update column without changing saved columns and reuses its order for export', async () => {
-    const key = 'pp.cases_registry_table_settings.v1';
+    onTestFinished(documentCopyTestSession().restore);
+    const key = tableKey;
     const oldSettings = window.localStorage.getItem(key);
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-registry');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
@@ -1028,7 +1037,8 @@ describe('CasesRegistry', () => {
   });
 
   it('selects and sorts the court case number separately from the registry number and court', async () => {
-    const key = 'pp.cases_registry_table_settings.v1';
+    onTestFinished(documentCopyTestSession().restore);
+    const key = tableKey;
     const oldSettings = window.localStorage.getItem(key);
     const createObjectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cases-registry');
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
@@ -1908,6 +1918,7 @@ describe('CasesRegistry', () => {
   });
 
   it('allows the user to hide columns and persists the registry preset', async () => {
+    onTestFinished(documentCopyTestSession().restore);
     render(<CasesRegistry />);
 
     await screen.findByText('ЗЕМЦОВ - банкротство');
@@ -1931,8 +1942,234 @@ describe('CasesRegistry', () => {
     );
   });
 
+  describe('CASE-05 personal registry views', () => {
+    let session: ReturnType<typeof documentCopyTestSession>;
+    beforeEach(() => {
+      session = documentCopyTestSession();
+      return session.restore;
+    });
+
+    const rowTitle = 'ЗЕМЦОВ - банкротство';
+    const search = () => screen.getByPlaceholderText('Поиск по делу, клиенту, суду');
+    const select = () => screen.getByLabelText('Сохраненные представления');
+    const choose = (id: string) => fireEvent.change(select(), { target: { value: id } });
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Сохранить вид' }));
+    const remove = () => screen.getByRole('button', { name: 'Удалить сохраненное представление' });
+    const saved = (name: string, id = 'first') => ({ id, name, filters: { search: name, page: 1 } });
+    const selectRow = () => fireEvent.click(screen.getAllByLabelText('Выбрать дело 2026-001')[0]);
+    const deferName = () => {
+      let finish!: (name: string) => void;
+      dialogMock.prompt.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+      return finish;
+    };
+
+    it('isolates saved views, filters and the bulk draft across employees, even on remount', async () => {
+      const legacy = JSON.stringify([saved('Общий старый вид')]);
+      localStorage.setItem('pp.cases_registry_views.v1', legacy);
+      localStorage.setItem(otherViewsKey, JSON.stringify([saved('Личный вид коллеги')]));
+      const view = render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      expect(select().textContent).not.toMatch(/Общий старый вид|Личный вид коллеги/);
+      fireEvent.change(search(), { target: { value: 'Частный запрос' } });
+      dialogMock.prompt.mockResolvedValueOnce('Мой вид');
+      save();
+      await screen.findByText('Представление «Мой вид» сохранено.');
+      const mine = localStorage.getItem(viewsKey);
+      expect(mine).toContain('Частный запрос');
+      await waitFor(() => expect(apiService.getCasesV2).toHaveBeenCalledWith(
+        expect.objectContaining({ search: 'Частный запрос' }), expect.any(Object),
+      ));
+      selectRow();
+      fireEvent.change(screen.getByLabelText('Массово сменить стадию'), { target: { value: 'Чужой черновик' } });
+      vi.mocked(apiService.getCasesV2).mockClear();
+      authState.user.id = 8;
+      session.replace('actor');
+      view.rerender(<CasesRegistry />);
+      expect(select().textContent).not.toContain('Мой вид');
+      expect(select().textContent).toContain('Личный вид коллеги');
+      expect(search()).toHaveProperty('value', '');
+      expect(remove()).toHaveProperty('disabled', true);
+      await screen.findByText(rowTitle);
+      expect(apiService.getCasesV2).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ search: undefined, page: 1 }), expect.any(Object),
+      );
+      selectRow();
+      expect(screen.getByLabelText('Массово сменить стадию')).toHaveProperty('value', '');
+      expect(screen.getByRole('button', { name: 'Применить' })).toHaveProperty('disabled', true);
+      choose('first');
+      fireEvent.click(remove());
+      expect(localStorage.getItem(otherViewsKey)).toBe('[]');
+      expect(localStorage.getItem(viewsKey)).toBe(mine);
+      expect(localStorage.getItem('pp.cases_registry_views.v1')).toBe(legacy);
+      view.unmount();
+      authState.user.id = 7;
+      session.refresh();
+      render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      expect(select().textContent).toContain('Мой вид');
+      expect(select().textContent).not.toContain('Личный вид коллеги');
+      expect(search()).toHaveProperty('value', '');
+    });
+
+    it('retains a draft through token refresh, but only saved views survive a new login', async () => {
+      localStorage.setItem(viewsKey, JSON.stringify([saved('Личный вид')]));
+      const view = render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      choose('first');
+      fireEvent.change(search(), { target: { value: 'Не сохранено' } });
+      session.refresh();
+      view.rerender(<CasesRegistry />);
+      expect(search()).toHaveProperty('value', 'Не сохранено');
+      session.replace('login');
+      view.rerender(<CasesRegistry />);
+      expect(search()).toHaveProperty('value', '');
+      expect(select()).toHaveProperty('value', '');
+      expect(select().textContent).toContain('Личный вид');
+      expect(remove()).toHaveProperty('disabled', true);
+      await screen.findByText(rowTitle);
+    });
+
+    it.each(['actor', 'logout'] as const)('hides personal views while the auth context catches up after %s', async change => {
+      localStorage.setItem(viewsKey, JSON.stringify([saved('Личный вид')]));
+      const view = render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      expect(select().textContent).toContain('Личный вид');
+      vi.mocked(apiService.getUserSetting).mockClear();
+      session.replace(change);
+      view.rerender(<CasesRegistry />);
+      expect(select().textContent).not.toContain('Личный вид');
+      expect(screen.getByRole('button', { name: 'Сохранить вид' })).toHaveProperty('disabled', true);
+      await screen.findByText(rowTitle);
+      expect(apiService.getUserSetting).not.toHaveBeenCalledWith('cases_registry_table_settings_v1');
+    });
+
+    it.each(['login', 'employee', 'edit permission', 'filters', 'unmount'] as const)(
+      'ignores a pending name after a change to %s', async change => {
+        authState.isAdmin = false;
+        const view = render(<CasesRegistry />);
+        await screen.findByText(rowTitle);
+        const answer = deferName();
+        save();
+        save();
+        expect(dialogMock.prompt).toHaveBeenCalledOnce();
+        if (change === 'login') session.replace();
+        if (change === 'employee') {
+          authState.user.id = 8;
+          session.replace('actor');
+          view.rerender(<CasesRegistry />);
+        }
+        if (change === 'edit permission') {
+          permissionsState.casesCanEdit = false;
+          view.rerender(<CasesRegistry />);
+        }
+        if (change === 'filters') fireEvent.change(search(), { target: { value: 'Другой запрос' } });
+        if (change === 'unmount') view.unmount();
+        await act(async () => answer('Запоздалое имя'));
+        expect(localStorage.getItem(viewsKey)).toBeNull();
+        expect(localStorage.getItem(otherViewsKey)).toBeNull();
+        expect(screen.queryByText(/Запоздалое имя/)).toBeNull();
+      },
+    );
+
+    it('merges a view saved in another tab while naming a new one and handles storage events', async () => {
+      render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      const answer = deferName();
+      save();
+      const another = saved('Соседняя вкладка');
+      localStorage.setItem(viewsKey, JSON.stringify([another]));
+      await act(async () => answer('Эта вкладка'));
+      const current = JSON.parse(localStorage.getItem(viewsKey) ?? '[]');
+      expect(current).toEqual([expect.objectContaining({ name: 'Эта вкладка' }), another]);
+      expect(select().textContent).toContain('Соседняя вкладка');
+      choose(another.id);
+      localStorage.setItem(otherViewsKey, JSON.stringify([saved('Другая учётная запись')]));
+      fireEvent(window, new StorageEvent('storage', { key: otherViewsKey }));
+      expect(select().textContent).not.toContain('Другая учётная запись');
+      expect(select()).toHaveProperty('value', another.id);
+      localStorage.setItem(viewsKey, JSON.stringify([current[0]]));
+      fireEvent(window, new StorageEvent('storage', { key: viewsKey }));
+      expect(select().textContent).not.toContain('Соседняя вкладка');
+      expect(select()).toHaveProperty('value', '');
+      expect(remove()).toHaveProperty('disabled', true);
+      expect(search()).toHaveProperty('value', another.name);
+    });
+
+    it.each(['save', 'delete'] as const)('does not %s over a newer same-ID version before the storage event', async action => {
+      localStorage.setItem(viewsKey, JSON.stringify([saved('Исходный вид')]));
+      render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      choose('first');
+      const newer = JSON.stringify([saved('Обновлённый вид')]);
+      if (action === 'save') {
+        const answer = deferName();
+        save();
+        localStorage.setItem(viewsKey, newer);
+        await act(async () => answer('Предыдущее название'));
+      } else {
+        localStorage.setItem(viewsKey, newer);
+        fireEvent.click(remove());
+      }
+      expect(localStorage.getItem(viewsKey)).toBe(newer);
+      expect(select().textContent).toContain('Обновлённый вид');
+      expect(remove()).toHaveProperty('disabled', true);
+      expect(screen.getByText(/Представление изменено в другой вкладке/)).toBeTruthy();
+    });
+
+    it.each(['save', 'delete'] as const)('keeps the selected view on a blocked %s and allows retry', async action => {
+      const original = JSON.stringify([saved('Исходный вид')]);
+      localStorage.setItem(viewsKey, original);
+      render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      choose('first');
+      const write = Storage.prototype.setItem;
+      const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key === viewsKey) throw new DOMException('Blocked', 'QuotaExceededError');
+        write.call(this, key, value);
+      });
+      onTestFinished(() => blocked.mockRestore());
+      const perform = () => action === 'save' ? save() : fireEvent.click(remove());
+      perform();
+      await screen.findByText(/Не удалось записать изменения представлений/);
+      expect(localStorage.getItem(viewsKey)).toBe(original);
+      expect(select()).toHaveProperty('value', 'first');
+      expect(screen.queryByText(/Представление «.*» (сохранено|удалено)/)).toBeNull();
+      blocked.mockRestore();
+      perform();
+      await screen.findByText(/Представление «.*» (сохранено|удалено)/);
+      expect(localStorage.getItem(viewsKey)).not.toBe(original);
+      expect(screen.queryByText(/Не удалось записать изменения представлений/)).toBeNull();
+    });
+
+    it('keeps unreadable storage intact and still loads the registry', async () => {
+      localStorage.setItem(viewsKey, '{');
+      render(<CasesRegistry />);
+      await screen.findByText(rowTitle);
+      expect(screen.getByText(/Не удалось прочитать сохранённые представления/)).toBeTruthy();
+      await act(async () => { save(); });
+      expect(localStorage.getItem(viewsKey)).toBe('{');
+      expect(screen.queryByText(/Представление «.*» сохранено/)).toBeNull();
+    });
+
+    it('closes the case editor immediately after edit rights are removed', async () => {
+      authState.isAdmin = false;
+      const view = render(<DialogProvider><CasesRegistry /></DialogProvider>);
+      await screen.findByText(rowTitle);
+      fireEvent.contextMenu(screen.getAllByRole('button', { name: '2026-001' })[0]);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Редактировать дело' }));
+      const title = await screen.findByLabelText('Название дела');
+      fireEvent.change(title, { target: { value: 'Черновик для редактора' } });
+      permissionsState.casesCanEdit = false;
+      view.rerender(<DialogProvider><CasesRegistry /></DialogProvider>);
+      expect(screen.queryByDisplayValue('Черновик для редактора')).toBeNull();
+      expect(screen.queryByLabelText('Название дела')).toBeNull();
+      expect(apiService.updateCaseV2).not.toHaveBeenCalled();
+    });
+  });
+
   it('saves and applies registry filters and the current page', async () => {
-    const storageKey = 'pp.cases_registry_views.v1';
+    onTestFinished(documentCopyTestSession().restore);
+    const storageKey = viewsKey;
     window.localStorage.setItem(storageKey, JSON.stringify([{
       id: 'legacy-view',
       name: 'Прежнее представление',
@@ -2053,7 +2290,8 @@ describe('CasesRegistry', () => {
   });
 
   it('loads the last available page when a saved view now has fewer results', async () => {
-    window.localStorage.setItem('pp.cases_registry_views.v1', JSON.stringify([{
+    onTestFinished(documentCopyTestSession().restore);
+    window.localStorage.setItem(viewsKey, JSON.stringify([{
       id: 'saved-page',
       name: 'Банкротство',
       filters: { search: 'банкротство', page: 4, pageSize: 50 },

@@ -94,7 +94,7 @@ export interface StorageCasePublicationPageDto {
   nextCursor: string | null;
 }
 export class ApiHttpFailure extends Error {
-  constructor(public readonly status: number, message: string) { super(message); }
+  constructor(public readonly status: number, message: string, public readonly details?: unknown) { super(message); }
 }
 const AUTH_SESSION_EXPIRED_MESSAGE = 'Сессия истекла. Войдите снова.';
 const AUTH_TOKEN_STORAGE_KEYS = ['pp_token', 'auth_token', 'pp.jwt'];
@@ -532,6 +532,23 @@ export interface CalendarSyncLogEntryDto {
   createdAt: string;
 }
 
+export interface CalendarSyncQueueEntryDto {
+  id: string;
+  taskId: number;
+  provider: 'google-calendar' | 'yandex-calendar' | null;
+  status: 'failed' | 'unknown-outcome';
+  attemptCount: number;
+  updatedAt: string;
+  canRetry: boolean;
+  message: string;
+}
+
+export interface CalendarSyncQueuePageDto {
+  items: CalendarSyncQueueEntryDto[];
+  nextBeforeId: string | null;
+  pending: number;
+}
+
 export interface CalendarSyncLogPageDto {
   items: CalendarSyncLogEntryDto[];
   total: number;
@@ -602,6 +619,7 @@ export interface GoogleCalendarStatusDto {
   callbackUrl: string;
   connection?: GoogleCalendarConnectionDto | null;
   recentLogs: GoogleCalendarSyncLogDto[];
+  pendingChanges?: GoogleCalendarPendingChangeDto[];
 }
 
 export interface UpdateGoogleCalendarSettingsRequest {
@@ -676,7 +694,7 @@ export interface YandexCalendarSyncLogDto {
   createdAt: string;
 }
 
-export interface YandexCalendarPendingChangeDto {
+export interface CalendarPendingChangeDto {
   id: number;
   taskId: number;
   crmTitle: string;
@@ -691,6 +709,13 @@ export interface YandexCalendarPendingChangeDto {
   startAt?: string | null;
   crmDurationMinutes: number;
   durationMinutes?: number | null;
+}
+
+export type YandexCalendarPendingChangeDto = CalendarPendingChangeDto;
+
+export interface GoogleCalendarPendingChangeDto extends CalendarPendingChangeDto {
+  crmStatus: string;
+  status: string | null;
 }
 
 export interface YandexCalendarStatusDto {
@@ -2469,6 +2494,7 @@ export interface TaskJournalListParams {
   priority?: string;
   underControl?: boolean;
   assigneeUserId?: number;
+  assigneeUserIds?: number[];
   authorUserId?: number;
   participantRole?: 'observer' | 'approver';
   approvalScope?: boolean;
@@ -2491,10 +2517,10 @@ export interface TaskJournalListParams {
 }
 
 type TaskJournalExportParams = Pick<TaskJournalListParams,
-  'search' | 'status' | 'type' | 'priority' | 'underControl' | 'assigneeUserId' | 'authorUserId'
+  'search' | 'status' | 'type' | 'priority' | 'underControl' | 'assigneeUserId' | 'assigneeUserIds' | 'authorUserId'
   | 'participantRole' | 'approvalScope' | 'metric' | 'billingStatus' | 'untriaged'
   | 'from' | 'to' | 'todayFrom' | 'todayTo' | 'clientCaseId' | 'clientId' | 'legalEntityId' | 'calendarView'
-> & { assigneeUserIds?: number[] };
+>;
 
 /** Компактные счётчики журнала, рассчитанные сервером без выгрузки карточек. */
 export interface TaskJournalListSummary {
@@ -2761,6 +2787,7 @@ export interface MessengerDocumentDeliveryDto {
 
 export interface PreparedMessengerDocumentDeliveryDto {
   id: number;
+  recipientBindingId: number;
   publicId: string;
   documentType: string;
   documentId: number;
@@ -2930,10 +2957,9 @@ export interface YealinkContactImportResultDto {
 
 export type YealinkContactImportDecisionAction = 'skip' | 'createExternal' | 'createClient' | 'updateExisting';
 
-export interface YealinkContactImportDecisionDto {
-  rowId: number;
-  action: YealinkContactImportDecisionAction;
-}
+export type YealinkContactImportDecisionDto =
+  | { rowId: number; action: Exclude<YealinkContactImportDecisionAction, 'updateExisting'> }
+  | { rowId: number; action: 'updateExisting'; expectedSourceType: 'client' | 'external'; expectedSourceId: number };
 
 export interface LegacyAddressMigrationDetail {
   ownerType?: 'legal' | 'client' | string;
@@ -3148,6 +3174,41 @@ type ActsSortKey =
   | 'responsible'
   | 'createdAt';
 
+export type ActsSummaryParams = {
+  from?: string;
+  to?: string;
+  status?: ActStatus;
+  workflowStatus?: ActWorkflowStatus;
+  type?: PaymentKind;
+  clientId?: number;
+  clientIds?: string;
+  legalEntityId?: number;
+  caseId?: number;
+  contractId?: number;
+  invoiceId?: number;
+  paymentId?: number;
+  responsibleId?: number;
+  search?: string;
+};
+export type ActsQueryParams = ActsSummaryParams & {
+  sortBy?: ActsSortKey;
+  sortDir?: SortDir;
+  includeLineItems?: boolean;
+  page?: number;
+  pageSize?: number;
+};
+export type ActsExportParams = ActsQueryParams & { scope: 'page' | 'filtered'; pageIds?: string };
+
+function actsSelection({
+  from, to, status, workflowStatus, type, clientId, clientIds, legalEntityId, caseId,
+  contractId, invoiceId, paymentId, responsibleId, search,
+}: ActsSummaryParams) {
+  return {
+    from, to, status, workflowStatus, type, clientId, clientIds, legalEntityId, caseId,
+    contractId, invoiceId, paymentId, responsibleId, search,
+  };
+}
+
 type InvoicesSortKey =
   | 'date'
   | 'number'
@@ -3177,6 +3238,10 @@ function buildQuery(params: Record<string, string | number | boolean | ReadonlyA
   }
   const s = q.toString();
   return s ? `?${s}` : '';
+}
+
+function caseFinanceQuery({ dateFrom, dateTo, dateField, search, section, order }: CaseFinanceFilters = {}) {
+  return buildQuery({ dateFrom, dateTo, dateField, search, section, order });
 }
 
 function taskJournalExportFilters(params?: TaskJournalExportParams) {
@@ -3409,6 +3474,32 @@ export class ApiService {
         throw new ApiHttpFailure(401, `HTTP 401 Unauthorized at ${url} - ${AUTH_SESSION_EXPIRED_MESSAGE}`);
       }
 
+      if (response.status === 409 && fetchOptions.method === 'POST'
+          && /^\/(google|yandex)-calendar\/changes\/\d+\/decision$/.test(endpoint)) {
+        const problem = await response.clone().json().catch(() => null);
+        assertAuthSessionIdentity(session);
+        if (problem?.title === 'TaskDeadlineRequestUnavailable') {
+          throw new ApiHttpFailure(409, 'Проверьте срок и статус в карточке задачи.', { code: 'calendarTaskPolicy' });
+        }
+      }
+      if (response.status === 409 && ((fetchOptions.method === 'POST' && endpoint === '/acts')
+          || (fetchOptions.method === 'PUT' && /^\/acts\/\d+$/.test(endpoint)))) {
+        const conflict = await response.clone().json().catch(() => null);
+        assertAuthSessionIdentity(session);
+        if (conflict?.code === 'actInvoiceRemainderChanged') {
+          throw new ApiHttpFailure(409, 'Остаток по счёту изменился. Акт не сохранён.', { code: conflict.code });
+        }
+      }
+      if (response.status === 409 && fetchOptions.method === 'PUT' && /^\/tasks\/\d+$/.test(endpoint)) {
+        const conflict = await response.clone().json().catch(() => null);
+        assertAuthSessionIdentity(session);
+        if (conflict?.code === 'scheduleConflict' && typeof conflict.scheduleConfirmationToken === 'string'
+          && conflict.scheduleConfirmationToken.trim() && conflict.scheduleConfirmationToken.length <= 1024) {
+          throw new ApiHttpFailure(409, 'В это время исполнитель занят. Подтвердите пересечение расписания.', {
+            code: 'scheduleConflict', scheduleConfirmationToken: conflict.scheduleConfirmationToken,
+          });
+        }
+      }
       const text = await extractResponseErrorMessage(response);
       assertAuthSessionIdentity(session);
       throw new ApiHttpFailure(response.status,
@@ -3576,6 +3667,15 @@ export class ApiService {
     });
   }
 
+  async getCalendarSyncQueue(beforeId?: string) {
+    const query = beforeId ? `?beforeId=${encodeURIComponent(beforeId)}` : '';
+    return this.request<CalendarSyncQueuePageDto>(`/calendar-sync/queue${query}`, { cache: 'no-store' });
+  }
+
+  async retryCalendarSyncRequest(id: string) {
+    return this.request<void>(`/calendar-sync/queue/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+  }
+
   async getCalendarSyncLogs(params?: {
     provider?: string;
     status?: string;
@@ -3626,6 +3726,13 @@ export class ApiService {
   async syncGoogleCalendarNow() {
     return this.request<GoogleCalendarSyncNowResultDto>('/google-calendar/sync-now', {
       method: 'POST',
+    });
+  }
+
+  async resolveGoogleCalendarChange(id: number, accept: boolean, crmVersion: string) {
+    return this.request<GoogleCalendarStatusDto>(`/google-calendar/changes/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ accept, crmVersion }),
     });
   }
 
@@ -4006,52 +4113,75 @@ export class ApiService {
   }
 
   // ===== Acts =====
-  async getActs(params?: {
-    from?: string;
-    to?: string;
-    status?: ActStatus;
-    workflowStatus?: ActWorkflowStatus;
-    type?: PaymentKind;
-    clientId?: number;
-    legalEntityId?: number;
-    caseId?: number;
-    contractId?: number;
-    invoiceId?: number;
-    paymentId?: number;
-    clientIds?: string;
-    responsibleId?: number;
-    search?: string;
-    sortBy?: ActsSortKey;
-    sortDir?: SortDir;
-    includeLineItems?: boolean;
-    page?: number;
-    pageSize?: number;
-  }, options?: { signal?: AbortSignal }) {
+  async getActs(params: ActsQueryParams = {}, options?: { signal?: AbortSignal }) {
     const q = buildQuery({
-      ...(params ?? {}),
-      page: params?.page ?? 1,
-      pageSize: params?.pageSize ?? 20,
+      ...actsSelection(params),
+      sortBy: params.sortBy,
+      sortDir: params.sortDir,
+      includeLineItems: params.includeLineItems,
+      page: params.page ?? 1,
+      pageSize: params.pageSize ?? 20,
     });
     return this.request<PagedResult<Act>>(`/acts${q}`, { signal: options?.signal });
   }
 
-  async getActsSummary(params?: {
-    from?: string;
-    to?: string;
-    status?: ActStatus;
-    workflowStatus?: ActWorkflowStatus;
-    type?: PaymentKind;
-    clientId?: number;
-    legalEntityId?: number;
-    caseId?: number;
-    contractId?: number;
-    invoiceId?: number;
-    paymentId?: number;
-    responsibleId?: number;
-    search?: string;
-  }, options?: { signal?: AbortSignal }) {
-    const q = buildQuery(params ?? {});
+  async getActsSummary(params: ActsSummaryParams = {}, options?: { signal?: AbortSignal }) {
+    const q = buildQuery(actsSelection(params));
     return this.request<ActsSummary>(`/acts/summary${q}`, { signal: options?.signal });
+  }
+
+  async exportActsCsv(params: ActsExportParams, { signal }: { signal: AbortSignal }): Promise<{ blob: Blob; fileName: string }> {
+    signal.throwIfAborted();
+    const session = captureAuthSessionIdentity();
+    const current = () => {
+      signal.throwIfAborted();
+      assertAuthSessionIdentity(session);
+    };
+    const pageChanged = 'Состав страницы изменился. Обновите журнал и повторите выгрузку.';
+    const unavailable = 'Не удалось выгрузить акты. Повторите попытку позже.';
+    const empty = 'По выбранным условиям нет актов для выгрузки.';
+    if (params.scope === 'page' && !params.pageIds?.trim()) throw new ApiHttpFailure(409, pageChanged);
+    const q = buildQuery({
+      ...actsSelection(params),
+      sortBy: params.sortBy,
+      sortDir: params.sortDir,
+      scope: params.scope,
+      ...(params.scope === 'page' ? { page: params.page ?? 1, pageSize: params.pageSize ?? 20, pageIds: params.pageIds } : {}),
+    });
+    try {
+      const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(`${API_BASE_URL}/acts/export.csv${q}`, {
+        method: 'GET', signal, cache: 'no-store', redirect: 'error', headers: { Accept: 'text/csv' },
+      });
+      current();
+      const { status } = response;
+      if (status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
+      if (status !== 200) {
+        const messages: Record<number, string> = {
+          204: empty,
+          400: 'Проверьте фильтры. За один раз можно выгрузить не более 5000 актов.',
+          401: AUTH_SESSION_EXPIRED_MESSAGE,
+          403: 'Недостаточно прав для выгрузки актов.',
+          409: pageChanged,
+        };
+        throw new ApiHttpFailure(status, messages[status] ?? unavailable);
+      }
+      const invalid = 'Сервер не вернул корректный файл CSV. Повторите выгрузку.';
+      if (!/^text\/csv\s*;\s*charset\s*=\s*(?:utf-8|"utf-8")$/i.test(response.headers.get('content-type')?.trim() ?? '')) {
+        throw new ApiHttpFailure(status, invalid);
+      }
+      const blob = await response.blob();
+      current();
+      const prefix = (await blob.slice(0, 512).text()).trimStart();
+      current();
+      if (!prefix || prefix.startsWith('<')) throw new ApiHttpFailure(status, invalid);
+      const name = parseContentDispositionFileName(response.headers.get('content-disposition'));
+      const fileName = name && /^acts-[a-z0-9_-]{1,96}\.csv$/i.test(name) ? name : 'acts-export.csv';
+      return { blob, fileName };
+    } catch (error) {
+      if (error instanceof ApiHttpFailure || error instanceof AuthSessionChangedError) throw error;
+      current();
+      throw new ApiHttpFailure(0, unavailable);
+    }
   }
 
   async getActResponsibles(options?: { signal?: AbortSignal }) {
@@ -5578,9 +5708,17 @@ export class ApiService {
   }
 
   async createInvoice(payload: InvoiceInput) {
+    // A balance application already has its own request ID and receipt.
+    const keyed = !payload.creationCredit && payload.clientRequestId !== undefined;
     const invoice = await this.request<Invoice>('/invoices', {
-      method: 'POST', body: JSON.stringify(payload), expectedStatus: payload.creationCredit ? 201 : undefined,
+      method: 'POST',
+      body: JSON.stringify(payload.creationCredit ? { ...payload, clientRequestId: undefined } : payload),
+      expectedStatus: keyed || payload.creationCredit ? 201 : undefined,
     });
+    if (keyed && (!invoice || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
+      || !Number.isSafeInteger(invoice.invoiceEntityId) || (invoice.invoiceEntityId ?? 0) <= 0)) {
+      throw new Error('Сервер не подтвердил создание счёта.');
+    }
     if (payload.creationCredit && (!invoice || !Number.isSafeInteger(invoice.id) || invoice.id <= 0
       || invoice.sellerCompanyId !== payload.creationCredit.sellerCompanyId)) {
       throw new Error('Ответ сервера не подтвердил сохранение счёта с зачётом.');
@@ -5597,7 +5735,7 @@ export class ApiService {
   async updateInvoice(id: number, payload: InvoiceInput) {
     return this.request<Invoice>(`/invoices/${id}`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, clientRequestId: undefined }),
     });
   }
 
@@ -6001,6 +6139,7 @@ export class ApiService {
       priority: params?.priority,
       underControl: params?.underControl,
       assigneeUserId: params?.assigneeUserId,
+      assigneeUserIds: params?.assigneeUserIds,
       authorUserId: params?.authorUserId,
       participantRole: params?.participantRole,
       approvalScope: params?.approvalScope,
@@ -6026,7 +6165,7 @@ export class ApiService {
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */
   async getTaskJournalSummary(
-    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests'>,
+    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'assigneeUserIds'>,
     options?: Pick<RequestInit, 'signal'>,
   ) {
     const q = buildQuery({
@@ -6476,6 +6615,14 @@ export class ApiService {
     });
   }
 
+  async previewTaskSchedule(id: number, payload: TaskJournalUpsertPayload, options?: Pick<RequestInit, 'signal'>) {
+    return this.request<{ scheduleConfirmationToken: string | null }>(`/tasks/${id}/schedule-preview`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+    });
+  }
+
   async updateTaskJournalItem(id: number, payload: TaskJournalUpsertPayload) {
     return this.request<TaskJournalItem>(`/tasks/${id}`, {
       method: 'PUT',
@@ -6625,10 +6772,22 @@ export class ApiService {
     return this.request<TaskJournalComment[]>(`/tasks/${id}/comments`);
   }
 
-  async createTaskJournalComment(id: number, text: string, isExternalCalendarVisible = false) {
+  async getTaskCalendarCommentPreview(taskId: number) {
+    return this.request<{ comments: TaskJournalComment[]; truncated: boolean }>(
+      `/tasks/${taskId}/comments/calendar-preview`, { cache: 'no-store' },
+    );
+  }
+
+  async revokeTaskCalendarComment(taskId: number, commentId: number) {
+    return this.request<TaskJournalComment>(`/tasks/${taskId}/comments/${commentId}/calendar-visibility`, {
+      method: 'DELETE',
+    });
+  }
+
+  async createTaskJournalComment(id: number, text: string, isExternalCalendarVisible = false, clientRequestId?: string) {
     return this.request<TaskJournalComment>(`/tasks/${id}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ text, isExternalCalendarVisible }),
+      body: JSON.stringify({ text, isExternalCalendarVisible, clientRequestId }),
     });
   }
 
@@ -8035,6 +8194,13 @@ export class ApiService {
     });
   }
 
+  async getTomorrowCourtHearingsPage(options?: { cursor?: string; signal?: AbortSignal }) {
+    const query = buildQuery({ cursor: options?.cursor });
+    return this.request<{ items: CourtTomorrowHearing[]; nextCursor: string | null; date: string }>(
+      `/v2/cases/court-hearings/tomorrow/page${query}`, { signal: options?.signal, cache: 'no-store' },
+    );
+  }
+
   async getExpiringCaseAppeals(options?: { signal?: AbortSignal }) {
     return this.request<ExpiringCaseAppeal[]>('/v2/cases/appeal-deadlines/expiring', {
       signal: options?.signal,
@@ -8280,9 +8446,34 @@ export class ApiService {
     return this.request<ClientCaseSummary>(`/v2/cases/${caseId}/summary`);
   }
 
-  async getCaseFinance(caseId: number, options?: { signal?: AbortSignal }) {
+  async getCaseFinance(caseId: number, options?: { signal?: AbortSignal; filters?: CaseFinanceFilters }) {
     options?.signal?.throwIfAborted();
-    return this.request<ClientCaseFinanceDetail>(`/v2/cases/${caseId}/finance`, { signal: options?.signal, cache: 'no-store' });
+    return this.request<ClientCaseFinanceDetail>(`/v2/cases/${caseId}/finance${caseFinanceQuery(options?.filters)}`, {
+      signal: options?.signal, cache: 'no-store', redirect: 'error',
+    });
+  }
+
+  async exportCaseFinanceCsv(caseId: number, filters: CaseFinanceFilters, signal: AbortSignal): Promise<Blob> {
+    signal.throwIfAborted();
+    const session = captureAuthSessionIdentity();
+    const { response, sessionRefreshed } = await this.fetchWithSessionRefresh(
+      `${API_BASE_URL}/v2/cases/${caseId}/finance/export.csv${caseFinanceQuery(filters)}`,
+      { signal, cache: 'no-store', redirect: 'error', headers: { Accept: 'text/csv' } },
+    );
+    signal.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!response.ok) {
+      if (response.status === 401 && !sessionRefreshed) notifyAuthSessionExpired();
+      throw new ApiHttpFailure(response.status, 'Не удалось выгрузить финансы дела.');
+    }
+    if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/csv') {
+      throw new ApiHttpFailure(response.status, 'Сервер не подтвердил выгрузку CSV.');
+    }
+    const blob = await response.blob();
+    signal.throwIfAborted();
+    assertAuthSessionIdentity(session);
+    if (!blob.size) throw new ApiHttpFailure(response.status, 'Сервер вернул пустой файл.');
+    return blob;
   }
 
   async getCourtRecoveries(caseId: number, search = '', options?: { signal?: AbortSignal }) {
@@ -10653,9 +10844,9 @@ export class ApiService {
     return this.request<string[]>(`/money-operations/accounts${q}`);
   }
 
-  async getMoneyAccounts(params?: { source?: MoneyOperationSource; activeOnly?: boolean; companyId?: number }) {
+  async getMoneyAccounts(params?: { source?: MoneyOperationSource; activeOnly?: boolean; companyId?: number }, signal?: AbortSignal) {
     const q = buildQuery(params ?? {});
-    return this.request<MoneyAccount[]>(`/money-accounts${q}`);
+    return this.request<MoneyAccount[]>(`/money-accounts${q}`, { signal, cache: 'no-store' });
   }
 
   async createMoneyAccount(payload: MoneyAccount) {
@@ -10759,7 +10950,7 @@ export class ApiService {
   async createMoneyOperation(payload: MoneyOperation) {
     return this.request<MoneyOperation>('/money-operations', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, isBankImportProtected: undefined }),
     });
   }
 
@@ -10773,7 +10964,7 @@ export class ApiService {
   async updateMoneyOperation(id: number, payload: MoneyOperation) {
     return this.request<MoneyOperation>(`/money-operations/${id}`, {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, isBankImportProtected: undefined }),
     });
   }
 
@@ -10829,9 +11020,27 @@ export class ApiService {
     });
   }
 
-  async getBankStatementImports(params?: { page?: number; pageSize?: number }) {
+  async getBankStatementImports(params?: { page?: number; pageSize?: number }, signal?: AbortSignal) {
     const q = buildQuery(params ?? {});
-    return this.request<PagedResult<BankStatementImportBatch>>(`/money-operations/bank-statement/imports${q}`);
+    return this.request<PagedResult<BankStatementImportBatch>>(`/money-operations/bank-statement/imports${q}`, signal ? { signal } : undefined);
+  }
+
+  async getPendingBankStatementImports(signal?: AbortSignal) {
+    return this.request<{ batchIds: number[] }>('/money-operations/bank-statement/imports/pending', {
+      cache: 'no-store', signal,
+    });
+  }
+
+  async claimBankStatementImport(id: number, signal?: AbortSignal) {
+    return this.request<{ claimId: string; expiresAt: string }>(`/money-operations/bank-statement/imports/${id}/claim`, {
+      method: 'POST', signal,
+    });
+  }
+
+  async markBankStatementImportSeen(id: number, claimId: string, signal?: AbortSignal) {
+    return this.request<{ seen: boolean }>(`/money-operations/bank-statement/imports/${id}/seen`, {
+      method: 'POST', body: JSON.stringify({ claimId }), signal,
+    });
   }
 
   async getBankStatementImport(id: number, page?: number, search?: string, signal?: AbortSignal) {
@@ -11290,6 +11499,7 @@ import type {
   ClientCaseDocumentTemplate,
   ClientCaseDocumentTemplateToken,
   RenderedCaseDocumentTemplate,
+  CaseFinanceFilters,
   ClientCaseFinanceDetail,
   CourtRecoveryOverview,
   ClientCaseRelatedParty,

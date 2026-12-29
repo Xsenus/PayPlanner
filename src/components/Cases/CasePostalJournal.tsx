@@ -133,9 +133,13 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
   const zoneHelp = useId();
   const zoneLabel = USER_TIME_ZONE_OPTIONS.find(option => option.value === timeZoneId)?.label ?? timeZoneId;
   const { saving, saveError, clearSaveError } = journal;
-  // После конфликта новый статус или дата могут вывести отправление из фильтра или со страницы.
-  const changed = !!previous && !journal.loading && !journal.error &&
-    journal.items.find(row => row.entryId === previous.entryId)?.version !== previous.version;
+  // После конфликта нужно дождаться сверки. Новый статус или дата могут вывести отправление из фильтра или со страницы.
+  const checking = !!previous && journal.loading;
+  const checkFailed = !!previous && !!journal.error;
+  const currentRows = previous ? journal.items.filter(row => row.entryId === previous.entryId) : [];
+  const changed = !!previous && !checking && !checkFailed &&
+    (currentRows.length !== 1 || currentRows[0].id !== previous.id || currentRows[0].version !== previous.version);
+  const submitDisabled = saving || checking || checkFailed || changed || receiptText !== null;
   const tracked = isPostalTrackingStatus(draft.status);
   const preserveTime = tracked && previous?.status === draft.status;
   const occurredAt = preserveTime ? toTimeZoneDateTimeInput(previous.occurredAt, timeZoneId) : draft.occurredAt;
@@ -157,7 +161,7 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || changed || receiptText !== null) return;
+    if (submitDisabled) return;
     const payload = prepareDraft({ ...draft, occurredAt }, previous, timeZoneId);
     if (typeof payload === 'string') {
       setError(payload);
@@ -283,14 +287,21 @@ function PostalEditor({ caseId, timeZoneId, previous, quick, journal, onClose, o
       )}
       {!quick && <JournalDocumentPicker caseId={caseId} value={draft.documentId} documentName={previous?.documentName}
         disabled={saving} onChange={documentId => update({ documentId })} />}
-      {error || saveError || changed ? (
+      {checking ? (
+        <p role="status" className="text-slate-600">Проверяем текущую версию отправления…</p>
+      ) : checkFailed ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 p-2 text-amber-900">
+          Не удалось сверить версию отправления. Повторите проверку перед сохранением.
+          <button type="button" disabled={saving} className={secondary} onClick={journal.reload}>Повторить проверку</button>
+        </div>
+      ) : error || saveError || changed ? (
         <p role="alert" className="rounded-lg bg-rose-50 p-2 text-rose-800">
           {changed ? 'Запись уже изменилась. Закройте форму и откройте отправление заново, чтобы сверить данные.' : error || saveError}
         </p>
       ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" disabled={saving} className={secondary} onClick={onClose}>Отмена</button>
-        <button type="submit" disabled={saving || !!changed || receiptText !== null} className={primary}>
+        <button type="submit" disabled={submitDisabled} className={primary}>
           {saving ? 'Сохранение…' : action}
         </button>
       </div>
@@ -366,8 +377,8 @@ function PostalItem({ row, caseId, timeZoneId, history, saving, onHistory, onEdi
           )}
         </div>
       )}
-      {expanded || history ? (
-        <div id={detailsId} className="mb-2 ml-10 space-y-2 text-sm text-slate-700 [overflow-wrap:anywhere] sm:ml-[8.5rem]">
+      <div id={detailsId} hidden={!expanded && !history} className="mb-2 ml-10 space-y-2 text-sm text-slate-700 [overflow-wrap:anywhere] sm:ml-[8.5rem]">
+        {expanded || history ? <>
           {row.note ? <p className="whitespace-pre-wrap">{row.note}</p> : null}
           <p className="text-xs text-slate-500">
             {tracked ? 'Отслеживание' : 'Записано вручную'} · {formatDateTimeInTimeZone(row.createdAt, timeZoneId)}{row.authorName ? ` · ${row.authorName}` : ''}
@@ -381,8 +392,8 @@ function PostalItem({ row, caseId, timeZoneId, history, saving, onHistory, onEdi
               </button> : null}
             </div>
           ) : null}
-        </div>
-      ) : null}
+        </> : null}
+      </div>
     </li>
   );
 }

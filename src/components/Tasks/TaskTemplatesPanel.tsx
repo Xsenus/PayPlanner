@@ -18,6 +18,7 @@ import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { TASK_REMINDER_DEFAULT_OPTIONS } from '../../utils/taskNotificationDefaults';
 import type {
   TaskJournalAssignee,
   TaskJournalChannel,
@@ -77,16 +78,6 @@ const PRIORITY_OPTIONS: Array<{ value: TaskJournalPriority; label: string }> = [
   { value: 'normal', label: 'Обычный' },
   { value: 'high', label: 'Высокий' },
   { value: 'urgent', label: 'Срочно' },
-];
-
-const REMINDER_OPTIONS: Array<{ value: TaskJournalReminder; label: string }> = [
-  { value: 'atDue', label: 'В срок' },
-  { value: 'before15m', label: 'За 15 минут' },
-  { value: 'before1h', label: 'За 1 час' },
-  { value: 'before1d', label: 'За 1 день' },
-  { value: 'before3d', label: 'За 3 дня' },
-  { value: 'before7d', label: 'За 7 дней' },
-  { value: 'dailyOverdue', label: 'Ежедневно при просрочке' },
 ];
 
 const CHANNEL_OPTIONS: Array<{ value: TaskJournalChannel; label: string }> = [
@@ -515,9 +506,9 @@ export function TaskTemplatesPanel({ assignees, canCreate, canEdit, canDelete, o
             <div className="rounded-lg border border-slate-200 bg-white p-3">
               <div className="text-xs font-semibold uppercase text-slate-500">Уведомления</div>
               <div className="mt-2 flex flex-wrap gap-2">
-                {REMINDER_OPTIONS.map((option) => (
+                {TASK_REMINDER_DEFAULT_OPTIONS.map((option) => (
                   <label key={option.value} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-2 py-1.5 text-sm text-slate-700">
-                    <SystemCheckbox type="checkbox" checked={form.reminders.includes(option.value)} onChange={() => update('reminders', toggleValue(form.reminders, option.value))} />
+                    <SystemCheckbox type="checkbox" checked={form.reminders?.includes(option.value) ?? false} onChange={() => update('reminders', toggleValue(form.reminders ?? [], option.value))} />
                     {option.label}
                   </label>
                 ))}

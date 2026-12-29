@@ -508,6 +508,7 @@ public class PaymentsV2Controller : ControllerBase
         var paymentTimeZone = await ResolvePaymentTimeZoneAsync(ct);
 
         var originalDueDate = entity.Date.Date;
+        var preserveService = await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, entity, model.ServiceId, ct);
         var originalPlannedDate = (entity.PlannedDate == default ? entity.Date : entity.PlannedDate).Date;
         var originalPaidAmount = entity.PaidAmount;
         var originalStatus = entity.Status;
@@ -541,7 +542,10 @@ public class PaymentsV2Controller : ControllerBase
         entity.DealTypeId = model.DealTypeId;
         entity.IncomeTypeId = model.IncomeTypeId;
         entity.PaymentSourceId = model.PaymentSourceId;
-        entity.ServiceId = model.ServiceId;
+        if (!preserveService)
+        {
+            entity.ServiceId = model.ServiceId;
+        }
         entity.PaymentStatusId = model.PaymentStatusId;
         entity.InvoiceId = model.InvoiceId;
         entity.Account = string.IsNullOrWhiteSpace(model.Account) ? null : model.Account.Trim();

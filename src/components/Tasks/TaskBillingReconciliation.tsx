@@ -122,7 +122,8 @@ export function TaskBillingReconciliation({ anchor, initialIds, fixedSelection, 
     setTaskError('');
     const belongsInReconciliation = (task: TaskJournalItem) =>
       (task.clientId ?? null) === (clientId ?? null)
-      && (task.legalEntityId ?? null) === (legalEntityId ?? null) && task.billingStatus === 'unbilled';
+      && (task.legalEntityId ?? null) === (legalEntityId ?? null)
+      && task.billingStatus === 'unbilled' && task.status !== 'cancelled';
     const load = async () => {
       const page = fixedSelection ? null : await apiService.getTaskJournalItems({
         clientId: clientId ?? undefined, legalEntityId: legalEntityId ?? undefined,

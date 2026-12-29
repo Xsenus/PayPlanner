@@ -1,5 +1,5 @@
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi, afterEach } from 'vitest';
 let sharedTimezoneTestSession: ReturnType<typeof documentCopyTestSession>;
 beforeEach(() => { sharedTimezoneTestSession = documentCopyTestSession(); });
@@ -7,12 +7,16 @@ afterEach(() => sharedTimezoneTestSession.restore());
 
 
 import { CalendarSyncProviderSettings } from './CalendarSyncProviderSettings';
+import type { CalendarSyncQueueEntryDto, CalendarSyncQueuePageDto } from '../../services/api';
+import { USER_NOTIFICATIONS_EVENT } from '../../utils/userNotifications';
 
 const apiMock = vi.hoisted(() => ({
   getCalendarSyncProviders: vi.fn(),
   getCalendarSyncReadiness: vi.fn(),
   getCalendarSyncSettings: vi.fn(),
   getCalendarSyncLogs: vi.fn(),
+  getCalendarSyncQueue: vi.fn(),
+  retryCalendarSyncRequest: vi.fn(),
   updateCalendarSyncSettings: vi.fn(),
   getUserSetting: vi.fn(),
 }));
@@ -529,5 +533,173 @@ describe('CalendarSyncProviderSettings', () => {
     render(<CalendarSyncProviderSettings />);
 
     expect(await screen.findByText(/calendar api down/i)).toBeTruthy();
+  });
+
+  describe('CAL-03 очередь синхронизации', () => {
+    const failed: CalendarSyncQueueEntryDto = {
+      id: '9223372036854775806', taskId: 51, provider: 'google-calendar', status: 'failed',
+      attemptCount: 3, updatedAt: '2026-05-26T17:20:00Z', canRetry: true,
+      message: 'Календарь отклонил операцию. Проверьте подключение и права перед повтором.',
+    };
+    const firstPage: CalendarSyncQueuePageDto = { pending: 3, nextBeforeId: null, items: [failed] };
+    const region = () => within(screen.getByRole('region', { name: 'Очередь синхронизации' }));
+    const retry = () => region().getByRole('button', { name: /Повторить синхронизацию задачи №51/ });
+    const confirm = () => within(screen.getByRole('dialog', { name: 'Повторить синхронизацию?' }))
+      .getByRole('button', { name: 'Поставить в очередь' });
+    const open = async () => {
+      render(<CalendarSyncProviderSettings />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Показать очередь' }));
+      await region().findByText(failed.message);
+    };
+
+    beforeEach(() => {
+      apiMock.getCalendarSyncQueue.mockReset().mockResolvedValue(firstPage);
+      apiMock.retryCalendarSyncRequest.mockReset().mockResolvedValue(undefined);
+    });
+
+    it('loads a bounded page on demand, keeps the cursor exact and never links to a task', async () => {
+      apiMock.getCalendarSyncQueue.mockResolvedValueOnce({
+        pending: 4, nextBeforeId: failed.id,
+        items: [
+          { ...failed, id: '9223372036854775807', taskId: 52, provider: 'yandex-calendar',
+            status: 'unknown-outcome', message: 'Сначала сверьте событие с задачей.' },
+          failed,
+        ],
+      }).mockResolvedValueOnce({
+        pending: 2, nextBeforeId: null, items: [
+          { ...failed, id: '34', taskId: 53, provider: null, message: 'Проверьте подключение.' },
+          { ...failed, id: '33', taskId: 54, canRetry: false, message: 'Повтор пока недоступен.' },
+        ],
+      });
+      render(<CalendarSyncProviderSettings />);
+      const show = await screen.findByRole('button', { name: 'Показать очередь' });
+      expect(apiMock.getCalendarSyncQueue).not.toHaveBeenCalled();
+      fireEvent.click(show);
+      await region().findByText('В ожидании или в работе — 4');
+      expect(region().getByText('Задача №52 · Яндекс Календарь')).toBeTruthy();
+      expect(region().getByText('Результат не подтверждён')).toBeTruthy();
+      expect(region().getAllByRole('button', { name: /Повторить синхронизацию/ })).toEqual([retry()]);
+      expect(region().queryByRole('link')).toBeNull();
+      fireEvent.click(region().getByRole('button', { name: 'Показать ещё' }));
+      await region().findByText('Повтор пока недоступен.');
+      expect(apiMock.getCalendarSyncQueue).toHaveBeenLastCalledWith(failed.id);
+      expect(region().queryByText(failed.message)).toBeNull();
+      expect(region().queryByRole('button', { name: /Повторить|Показать ещё/ })).toBeNull();
+      expect(apiMock.retryCalendarSyncRequest).not.toHaveBeenCalled();
+    });
+
+    it.each(['google-calendar', 'yandex-calendar'] as const)('confirms a single retry for %s and reads the queue again', async provider => {
+      apiMock.getCalendarSyncQueue.mockResolvedValueOnce({ ...firstPage, items: [{ ...failed, provider }] })
+        .mockResolvedValueOnce({ pending: 4, nextBeforeId: null, items: [] });
+      let finish!: () => void;
+      apiMock.retryCalendarSyncRequest.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+      await open();
+      fireEvent.click(retry());
+      const prompt = within(screen.getByRole('dialog'));
+      expect(prompt.getByText(/Актуальное состояние задачи №51/).textContent).toContain(
+        provider === 'google-calendar' ? 'только в Google Calendar для доступных подключений'
+          : 'только в Яндекс Календарь для доступных подключений',
+      );
+      fireEvent.click(prompt.getByRole('button', { name: 'Отмена' }));
+      expect(apiMock.retryCalendarSyncRequest).not.toHaveBeenCalled();
+      fireEvent.click(retry());
+      const submit = confirm();
+      act(() => { fireEvent.click(submit); fireEvent.click(submit); });
+      expect(apiMock.retryCalendarSyncRequest).toHaveBeenCalledTimes(1);
+      expect(apiMock.retryCalendarSyncRequest).toHaveBeenCalledWith(failed.id);
+      expect(region().queryByText(/Повтор поставлен/)).toBeNull();
+      expect(apiMock.getCalendarSyncQueue).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(); });
+      await region().findByText('В ожидании или в работе — 4');
+      expect(region().getByText(/Повтор поставлен в очередь/)).toBeTruthy();
+      expect(region().getByText('Остановленных попыток нет.')).toBeTruthy();
+      expect(apiMock.getCalendarSyncQueue).toHaveBeenCalledTimes(2);
+      expect(apiMock.updateCalendarSyncSettings).not.toHaveBeenCalled();
+    });
+
+    it.each(['journal', 'queue', 'retry'])('clears sensitive content when %s is forbidden', async boundary => {
+      await open();
+      const denied = Object.assign(new Error('private-provider-response'), { status: 403 });
+      if (boundary === 'retry') {
+        apiMock.retryCalendarSyncRequest.mockRejectedValueOnce(denied);
+        fireEvent.click(retry());
+        fireEvent.click(confirm());
+      } else if (boundary === 'queue') {
+        apiMock.getCalendarSyncQueue.mockRejectedValueOnce(denied);
+        fireEvent.click(region().getByRole('button', { name: 'Обновить очередь' }));
+      } else {
+        apiMock.getCalendarSyncLogs.mockRejectedValueOnce(new Error('HTTP 403 Forbidden private-provider-response'));
+        fireEvent.click(screen.getByRole('button', { name: 'Обновить журнал' }));
+      }
+      await screen.findByText(/Нет доступа к .*журнал/);
+      expect(screen.queryByRole('region', { name: 'Очередь синхронизации' })).toBeNull();
+      expect(screen.queryByText('Событие создано.')).toBeNull();
+      expect(screen.queryByText(/private-provider-response|Повтор поставлен/)).toBeNull();
+    });
+
+    it.each([409, 503])('stops a retry after HTTP %i and shows no raw error or success', async status => {
+      apiMock.retryCalendarSyncRequest.mockRejectedValueOnce(new Error(`HTTP ${status} private-provider-response`));
+      await open();
+      fireEvent.click(retry());
+      fireEvent.click(confirm());
+      const alert = await region().findByRole('alert');
+      expect(alert.textContent).toContain(status === 409 ? 'Запись изменилась' : 'не подтверждена');
+      expect(region().queryByText(/private-provider-response|Повтор поставлен/)).toBeNull();
+      expect(region().queryByRole('button', { name: /Повторить синхронизацию/ })).toBeNull();
+      expect(apiMock.getCalendarSyncQueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not submit the retry again when the follow-up read fails', async () => {
+      await open();
+      apiMock.getCalendarSyncQueue.mockRejectedValueOnce(new Error('private-provider-response'));
+      fireEvent.click(retry());
+      fireEvent.click(confirm());
+      await region().findByText('Не удалось загрузить очередь. Повторите загрузку.');
+      expect(region().getByText(/Повтор поставлен в очередь/)).toBeTruthy();
+      expect(region().queryByText(/private-provider-response/)).toBeNull();
+      fireEvent.click(region().getByRole('button', { name: 'Обновить очередь' }));
+      await region().findByText(failed.message);
+      expect(region().queryByText(/Повтор поставлен/)).toBeNull();
+      expect(apiMock.retryCalendarSyncRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('discards a completed retry if the journal was refreshed while it was in flight', async () => {
+      let finish!: () => void;
+      apiMock.retryCalendarSyncRequest.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+      await open();
+      fireEvent.click(retry());
+      fireEvent.click(confirm());
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить журнал' }));
+      await screen.findByRole('button', { name: 'Показать очередь' });
+      await act(async () => { finish(); });
+      expect(region().queryByText(/Повтор поставлен/)).toBeNull();
+      expect(apiMock.getCalendarSyncQueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('discards pending queue results and closes the confirmation when a role changes', async () => {
+      await open();
+      fireEvent.click(retry());
+      const submit = confirm();
+      act(() => {
+        window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+          detail: { reason: 'user-role-changed', source: 'realtime' },
+        }));
+      });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByText(failed.message)).toBeNull();
+      fireEvent.click(submit);
+      expect(apiMock.retryCalendarSyncRequest).not.toHaveBeenCalled();
+    });
+
+    it('drops a late queue page after the session changes', async () => {
+      let finish!: (value: CalendarSyncQueuePageDto) => void;
+      apiMock.getCalendarSyncQueue.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      render(<CalendarSyncProviderSettings />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Показать очередь' }));
+      sharedTimezoneTestSession.replace('actor');
+      await act(async () => { finish(firstPage); });
+      expect(screen.queryByText(failed.message)).toBeNull();
+      expect(apiMock.retryCalendarSyncRequest).not.toHaveBeenCalled();
+    });
   });
 });

@@ -7,6 +7,7 @@ import { Archive, ArrowUpDown, Bookmark, Briefcase, ClipboardPlus, Download, Loa
 
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiHttpFailure, apiService } from '../../services/api';
+import { captureAuthSessionIdentity } from '../../services/authService';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useDialog } from '../../hooks/useDialog';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
@@ -199,7 +200,10 @@ const CASE_ACTIVITY_FILTER_OPTIONS: Array<{ value: CaseActivityFilter; label: st
   { value: 'active', label: 'Есть движение или контроль не нужен' },
   { value: 'inactive', label: 'Без движения по сроку' },
 ];
-const CASE_REGISTRY_VIEW_STORAGE_KEY = 'pp.cases_registry_views.v1';
+const MAX_REGISTRY_VIEWS = 20;
+const VIEW_READ_ERROR = 'Не удалось прочитать сохранённые представления. Проверьте доступ к хранилищу браузера.';
+const VIEW_WRITE_ERROR = 'Не удалось записать изменения представлений. Проверьте доступ к хранилищу браузера.';
+const VIEW_CONFLICT = 'Представление изменено в другой вкладке. Выберите его заново.';
 const MAX_REGISTRY_RESPONSIBLES = 500;
 const MAX_REGISTRY_SELECTED_CASES = 500;
 const REGISTRY_READ_TIMEOUT_MS = 30_000;
@@ -415,50 +419,49 @@ function getSavedResponsibleUserIds(filters: CaseRegistryViewState) {
     .slice(0, MAX_REGISTRY_RESPONSIBLES);
 }
 
-function loadSavedRegistryViews(): CaseRegistrySavedView[] {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-
+function loadSavedRegistryViews(storageKey: string | null): CaseRegistrySavedView[] | null {
+  if (!storageKey || typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(CASE_REGISTRY_VIEW_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-
+    const raw = window.localStorage.getItem(storageKey);
+    if (raw === null) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-
-    return parsed
-      .filter((item): item is CaseRegistrySavedView => (
-        Boolean(item)
-        && typeof item === 'object'
-        && typeof (item as CaseRegistrySavedView).id === 'string'
-        && typeof (item as CaseRegistrySavedView).name === 'string'
-        && Boolean((item as CaseRegistrySavedView).filters)
-      ))
-      .slice(0, 20);
+    // Не заменяем нечитаемую запись пустым набором при следующем сохранении.
+    if (!Array.isArray(parsed) || !parsed.every(view => view && typeof view.id === 'string' && view.id
+      && typeof view.name === 'string' && view.filters && typeof view.filters === 'object' && !Array.isArray(view.filters)
+      && ['search', 'caseType', 'stage'].every(key => view.filters[key] == null || typeof view.filters[key] === 'string'))
+      || new Set(parsed.map(view => view.id)).size !== parsed.length) return null;
+    return parsed.slice(0, MAX_REGISTRY_VIEWS);
   } catch {
-    return [];
+    return null;
   }
 }
 
-function persistSavedRegistryViews(views: CaseRegistrySavedView[]) {
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  window.localStorage.setItem(CASE_REGISTRY_VIEW_STORAGE_KEY, JSON.stringify(views.slice(0, 20)));
+function viewChanged(view: CaseRegistrySavedView, latest: CaseRegistrySavedView[]) {
+  return JSON.stringify(view) !== JSON.stringify(latest.find(item => item.id === view.id));
 }
 
+export function CasesRegistry(props: CasesRegistryProps) {
+  const { user, isAdmin } = useAuth();
+  const permissions = useRolePermissions(user?.role?.id);
+  let session: ReturnType<typeof captureAuthSessionIdentity>;
+  try {
+    session = captureAuthSessionIdentity();
+  } catch {
+    return <p role="alert">Не удалось проверить текущий вход. Проверьте доступ к хранилищу браузера.</p>;
+  }
+  // В другой вкладке уже мог смениться сотрудник, пока контекст ещё содержит прежний профиль.
+  const actor: unknown = session.actor ? JSON.parse(session.actor) : null;
+  const ownsViews = session.authenticated && Array.isArray(actor) && actor[1] === String(user?.id);
+  // Повторный вход сбрасывает открытые формы, но не личные настройки сотрудника.
+  const scope = JSON.stringify([session, user?.id, user?.role?.id, user?.departmentId, user?.department, user?.companyIds,
+    isAdmin(), props.allowCreate, permissions.cases, permissions.clients.canView, permissions.legalEntities.canView]);
+  return <CasesRegistryWorkspace key={scope} {...props} permissions={permissions} ownsViews={ownsViews} />;
+}
 
-
-export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onOpenCaseFinance, allowCreate = true }: CasesRegistryProps) {
+function CasesRegistryWorkspace({ onOpenCase, onOpenClient, onOpenLegalEntity, onOpenCaseFinance, allowCreate = true,
+  permissions, ownsViews }: CasesRegistryProps & { permissions: ReturnType<typeof useRolePermissions>; ownsViews: boolean }) {
   const { user, isAdmin } = useAuth();
   const { prompt } = useDialog();
-  const permissions = useRolePermissions(user?.role?.id);
   const canViewCases = isAdmin() || permissions.cases.canView;
   const canEditCases = isAdmin() || permissions.cases.canEdit;
   const canExportCases = isAdmin() || permissions.cases.canExport;
@@ -574,7 +577,12 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   const [maxFee, setMaxFee] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('createdAt');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [savedViews, setSavedViews] = useState<CaseRegistrySavedView[]>(() => loadSavedRegistryViews());
+  // У общего ключа v1 нет подтверждённого владельца. Не переносим его в профиль первого вошедшего.
+  const ownerId = ownsViews && canViewCases && user?.id && Number.isSafeInteger(user.id) && user.id > 0 ? user.id : null;
+  const viewStorageKey = ownerId ? `pp.cases_registry_views.v2.user:${ownerId}` : null;
+  const [storedViews, setStoredViews] = useState(() => loadSavedRegistryViews(viewStorageKey));
+  const savedViews = storedViews ?? [];
+  const [viewError, setViewError] = useState<string | null>(null);
   const [selectedSavedViewId, setSelectedSavedViewId] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
   const registryReadSequence = useRef(0);
@@ -623,7 +631,9 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     getTableWidth,
     resetTableSettings,
   } = usePersistedTableSettings<CaseColumnKey>({
-    storageKey: 'pp.cases_registry_table_settings.v1',
+    storageKey: `pp.cases_registry_table_settings.v2.user:${ownerId}`,
+    persistLocally: ownerId !== null,
+    enabled: ownerId !== null,
     settingsKey: 'cases_registry_table_settings_v1',
     columns: caseColumnConfigs.map((column) => ({
       key: column.key,
@@ -664,6 +674,26 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     minFee, maxFee, paymentRanges, sortBy, sortDir, items.map(item => item.id)]));
   const bulkWriteOwner = useDocumentDeliveryOwner(JSON.stringify([registryScope, canBulkEditCases]));
   const bulkSaving = bulkActionOwner.busy || bulkWriteOwner.busy;
+  const viewPrompt = useDocumentDeliveryOwner(JSON.stringify([viewStorageKey, pageFilterKey, page, sortBy, sortDir, selectedSavedViewId]));
+
+  useEffect(() => {
+    if (!viewStorageKey) return;
+    const syncViews = (event: StorageEvent) => {
+      if ((event.key !== null && event.key !== viewStorageKey) || !captureRegistry()) return;
+      const latest = loadSavedRegistryViews(viewStorageKey);
+      const selected = storedViews?.find(view => view.id === selectedSavedViewId);
+      setStoredViews(latest);
+      setNotice(null);
+      if (selected && (!latest || viewChanged(selected, latest))) {
+        setSelectedSavedViewId('');
+        setViewError(latest ? VIEW_CONFLICT : null);
+      } else {
+        setViewError(null);
+      }
+    };
+    window.addEventListener('storage', syncViews);
+    return () => window.removeEventListener('storage', syncViews);
+  }, [captureRegistry, selectedSavedViewId, storedViews, viewStorageKey]);
 
   useEffect(() => {
     const closePendingPrint = () => {
@@ -949,8 +979,8 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     }, { ...EMPTY_CASE_TEXT_FILTERS }));
     setHearingFrom(filters.hearingFrom ?? '');
     setHearingTo(filters.hearingTo ?? '');
-    setMinFee(filters.minFee ?? '');
-    setMaxFee(filters.maxFee ?? '');
+    setMinFee(canViewFinance ? filters.minFee ?? '' : '');
+    setMaxFee(canViewFinance ? filters.maxFee ?? '' : '');
     setPaymentRanges(canViewFinance ? PAYMENT_FILTER_FIELDS.reduce((ranges, { key }) => {
       const saved = filters.paymentRanges?.[key];
       ranges[key] = typeof saved === 'string' && parseRegistryAmount(saved) !== undefined ? saved : '';
@@ -969,34 +999,62 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
     });
   };
 
-  const saveCurrentView = async () => {
-    const currentView = savedViews.find((view) => view.id === selectedSavedViewId);
-    const name = (await prompt({
-      title: 'Сохранить представление',
-      label: 'Название представления',
-      defaultValue: currentView?.name ?? '',
-      confirmLabel: 'Сохранить',
-      cancelLabel: 'Отмена',
-    }))?.trim();
-    if (!name) {
+  const commitView = (original: CaseRegistrySavedView | undefined, next: CaseRegistrySavedView | null) => {
+    if (!viewStorageKey || !captureRegistry()) return;
+    setNotice(null);
+    // Событие storage может запоздать. Сохраняем чужие правки других представлений.
+    const latest = loadSavedRegistryViews(viewStorageKey);
+    if (!latest) {
+      setViewError(VIEW_READ_ERROR);
       return;
     }
+    if (original && viewChanged(original, latest)) {
+      setStoredViews(latest);
+      setSelectedSavedViewId('');
+      setViewError(VIEW_CONFLICT);
+      return;
+    }
+    const remaining = latest.filter(view => view.id !== original?.id);
+    const updated = next ? [next, ...remaining].slice(0, MAX_REGISTRY_VIEWS) : remaining;
+    try {
+      window.localStorage.setItem(viewStorageKey, JSON.stringify(updated));
+    } catch {
+      setViewError(VIEW_WRITE_ERROR);
+      return;
+    }
+    setStoredViews(updated);
+    setSelectedSavedViewId(next?.id ?? '');
+    setViewError(null);
+    setNotice(next ? `Представление «${next.name}» сохранено.` : `Представление «${original?.name}» удалено.`);
+  };
 
-    const viewId = currentView?.id ?? `view-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const nextView: CaseRegistrySavedView = {
-      id: viewId,
-      name,
-      filters: captureRegistryViewState(),
-      updatedAt: new Date().toISOString(),
-    };
-    const nextViews = [nextView, ...savedViews.filter((view) => view.id !== viewId)].slice(0, 20);
-    setSavedViews(nextViews);
-    setSelectedSavedViewId(viewId);
-    persistSavedRegistryViews(nextViews);
-    setNotice(`Представление «${name}» сохранено.`);
+  const saveCurrentView = async () => {
+    const operation = viewStorageKey && viewPrompt.begin();
+    if (!operation) return;
+    try {
+      const currentView = savedViews.find(view => view.id === selectedSavedViewId);
+      const name = (await prompt({
+        title: 'Сохранить представление',
+        label: 'Название представления',
+        defaultValue: currentView?.name ?? '',
+        confirmLabel: 'Сохранить',
+        cancelLabel: 'Отмена',
+      }))?.trim();
+      if (!name || !operation.isCurrent()) return;
+      commitView(currentView, {
+        id: currentView?.id ?? `view-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name,
+        filters: captureRegistryViewState(),
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      operation.finish();
+    }
   };
 
   const selectSavedView = (viewId: string) => {
+    if (!viewStorageKey || !captureRegistry()) return;
+    setViewError(null);
     setSelectedSavedViewId(viewId);
     const view = savedViews.find((item) => item.id === viewId);
     if (!view) {
@@ -1007,16 +1065,8 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
   };
 
   const deleteSelectedView = () => {
-    if (!selectedSavedViewId) {
-      return;
-    }
-
     const view = savedViews.find((item) => item.id === selectedSavedViewId);
-    const nextViews = savedViews.filter((item) => item.id !== selectedSavedViewId);
-    setSavedViews(nextViews);
-    setSelectedSavedViewId('');
-    persistSavedRegistryViews(nextViews);
-    setNotice(view ? `Представление «${view.name}» удалено.` : 'Представление удалено.');
+    if (view && !viewPrompt.busy) commitView(view, null);
   };
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -1850,6 +1900,7 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <SystemSelect
                 value={selectedSavedViewId}
+                disabled={!viewStorageKey || viewPrompt.busy}
                 onChange={(event) => selectSavedView(event.target.value)}
                 aria-label="Сохраненные представления"
                 className="h-10 min-w-[220px] rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700">
@@ -1861,13 +1912,14 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
               <button
                 type="button"
                 onClick={saveCurrentView}
+                disabled={!viewStorageKey || viewPrompt.busy}
                 className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100">
                 <Bookmark className="h-4 w-4" /> Сохранить вид
               </button>
               <button
                 type="button"
                 onClick={deleteSelectedView}
-                disabled={!selectedSavedViewId}
+                disabled={!selectedSavedViewId || viewPrompt.busy}
                 className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label="Удалить сохраненное представление">
                 <Trash2 className="h-4 w-4" /> Удалить
@@ -2322,6 +2374,11 @@ export function CasesRegistry({ onOpenCase, onOpenClient, onOpenLegalEntity, onO
 
         {bulkRefreshRequired ? (
           <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{REGISTRY_BULK_REFRESH_MESSAGE}</div>
+        ) : null}
+        {viewError || !storedViews ? (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            {viewError ?? VIEW_READ_ERROR}
+          </div>
         ) : null}
         {error ? (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>

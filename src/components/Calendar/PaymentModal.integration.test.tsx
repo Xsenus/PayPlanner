@@ -1605,6 +1605,73 @@ describe('PaymentModal integration', () => {
     }));
   });
 
+  describe('DOC-05 invoice creation from a payment', () => {
+    const clientRequestId = '15e2001a-f385-4d56-8415-585c79702249';
+    const openInvoice = async () => {
+      const props = { isOpen: true, payment: doc04Payment(), onClose: vi.fn(), onSubmit: vi.fn() };
+      const view = render(<PaymentModal {...props} />);
+      fireEvent.click(screen.getByRole('button', { name: /создать сч[её]т/i }));
+      await screen.findByTestId('invoice-create-modal');
+      const editor = invoiceModalPropsSpy.mock.lastCall?.[0] as { onSubmit: (payload: unknown) => Promise<void> };
+      return { props, view, editor };
+    };
+
+    it.each([
+      { clientRequestId },
+      { creationCredit: { requestId: clientRequestId, sellerCompanyId: 3, amount: 100 } },
+    ])('propagates the initial error and accepts the confirmed retry for %j', async (key) => {
+      const { editor } = await openInvoice();
+      const failure = new Error('Нет ответа');
+      createInvoiceMock.mockRejectedValueOnce(failure);
+      await act(async () => { await expect(editor.onSubmit(key)).rejects.toBe(failure); });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, submitting: false, errorMessage: 'Нет ответа' });
+      await act(async () => {
+        await editor.onSubmit(key);
+        await editor.onSubmit(key);
+      });
+      expect(screen.queryByTestId('invoice-create-modal')).toBeNull();
+      expect(screen.getByDisplayValue('31')).toBeTruthy();
+      await act(async () => { await editor.onSubmit(key); });
+      expect(createInvoiceMock.mock.calls).toEqual([[key], [key]]);
+    });
+
+    it('keeps errors without a request key in the invoice form', async () => {
+      const { editor } = await openInvoice();
+      createInvoiceMock.mockRejectedValueOnce(new Error('Ошибка записи'));
+      await act(async () => { await editor.onSubmit({ type: 'Income' }); });
+      expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ open: true, errorMessage: 'Ошибка записи' });
+      expect(createInvoiceMock).toHaveBeenCalledOnce();
+    });
+
+    it.each([null, 0, -1, 3.5])('does not substitute the payment row for invalid invoiceEntityId %s', async (invoiceEntityId) => {
+      const { editor } = await openInvoice();
+      createInvoiceMock.mockResolvedValueOnce({ id: 901, invoiceEntityId, number: 'wrong-link' });
+      await act(async () => {
+        await expect(editor.onSubmit({ clientRequestId })).rejects.toThrow('Не удалось подтвердить связь');
+      });
+      expect(screen.queryByDisplayValue('wrong-link')).toBeNull();
+      expect(screen.getByTestId('invoice-create-modal')).toBeTruthy();
+      expect(createInvoiceMock).toHaveBeenCalledOnce();
+    });
+
+    it('discards a late invoice response when the payment has changed', async () => {
+      const { props, view, editor } = await openInvoice();
+      let finish!: (invoice: unknown) => void;
+      createInvoiceMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      let pending!: Promise<void>;
+      act(() => { pending = editor.onSubmit({ clientRequestId }); });
+      view.rerender(<PaymentModal {...props} payment={doc04Payment({ id: 9902 })} />);
+      await act(async () => {
+        finish({ id: 901, invoiceEntityId: 31, number: 'stale-link' });
+        await pending;
+      });
+      expect(screen.queryByDisplayValue('stale-link')).toBeNull();
+      expect(screen.queryByTestId('invoice-create-modal')).toBeNull();
+      expect(toastSuccessMock).not.toHaveBeenCalled();
+      expect(createInvoiceMock).toHaveBeenCalledOnce();
+    });
+  });
+
   it('creates an invoice from the payment, applies the canonical link, and saves the payment with invoiceId only', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     getContractsMock.mockResolvedValue({ items: [{ id: 321 }] });
@@ -2065,6 +2132,10 @@ describe('PaymentModal integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     expect(await screen.findByText('Временный сбой сохранения')).toBeTruthy();
     expect(date?.value).toBe('2099-01-02');
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+    expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
+    expect(window.open).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith('Сначала сохраните оплату и дату ПКО, затем откройте печать.', 'Платежи');
     fireEvent.click(screen.getByRole('button', { name: 'save' }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
     for (const [payload] of onSubmit.mock.calls) {
@@ -2072,6 +2143,36 @@ describe('PaymentModal integration', () => {
     }
     expect(await screen.findByText('Платёж сохранён.')).toBeTruthy();
     expect(document.querySelector<HTMLInputElement>('input[name="paymentDocumentDate"]')?.value).toBe('2099-01-02');
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id));
+  });
+
+  it.each([
+    { type: 'Income', order: 'ПКО', form: /КО-1/ },
+    { type: 'Expense', order: 'РКО', form: /КО-2/ },
+  ] as const)('requires a saved $order date only for the official print form', async ({ type, order, form }) => {
+    const payment = doc04Payment({
+      type, paymentSourceId: 6, paymentOrderNumber: `${order}-2026-0001`,
+      paymentDocumentDate: '2026-04-11T00:00:00+07:00', lastPaymentDate: '2026-04-10',
+      status: 'Completed', isPaid: true, paidAmount: 100, outstandingAmount: 0,
+    });
+    render(<PaymentModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} payment={payment} />);
+    doc04Field('paymentDocumentDate', '2026-04-12');
+    const menu = screen.getByRole('button', { name: 'Выбрать другую печатную форму' });
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole('menuitem', { name: form }));
+    expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
+    expect(window.open).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith(`Сначала сохраните оплату и дату ${order}, затем откройте печать.`, 'Платежи');
+
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Старая форма платежа/ }));
+    expect(getLastPrintHtml()).toContain('12.04.2026');
+    expect(getCashOrderPrintHtmlForPaymentMock).not.toHaveBeenCalled();
+
+    doc04Field('paymentDocumentDate', '2026-04-11');
+    fireEvent.click(screen.getByRole('button', { name: 'Печать' }));
+    await waitFor(() => expect(getCashOrderPrintHtmlForPaymentMock).toHaveBeenCalledExactlyOnceWith(payment.id));
   });
 
   it.each(['save', 'print'] as const)('uses the saved invoice binding and cash order date for a transferred remainder (%s)', async (action) => {

@@ -285,36 +285,73 @@ public static partial class ClientCaseDeadlineTaskSyncService
         return plan;
     }
 
-    private static string CandidateVersion(TaskJournalItem task, PlannedTask slot)
-        => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+    private static string CandidateVersion(ClientCase clientCase, TaskJournalItem task, PlannedTask slot)
+    {
+        // A manual task can be offered for several simultaneous hearings, even in
+        // different cases. Bind the choice to both sources when exchanging tasks.
+        static object Source(PlannedTask item)
         {
-            task.Id,
-            task.ClientCaseId,
-            task.ClientId,
-            task.LegalEntityId,
-            task.Type,
-            task.Title,
-            task.Status,
-            DueAt = task.DueAt.Ticks,
-            UpdatedAt = task.UpdatedAt?.Ticks,
-            task.TagsJson,
-            task.AuthorUserId,
-            task.AssigneeUserId,
-            task.StatusTransitionToken,
+            var hearing = item.Deadline.CourtEvent;
+            return new
+            {
+                item.Deadline.Key,
+                item.Deadline.DateOnly,
+                item.Deadline.SourceTitle,
+                HearingAt = item.HearingAt.Ticks,
+                DueAt = item.DueAt.Ticks,
+                EventId = hearing?.Id,
+                CourtId = hearing?.CourtId,
+                CourtInstance = hearing?.CourtInstance,
+                CourtName = hearing?.CourtName,
+                CourtCaseNumber = hearing?.CourtCaseNumber,
+                Courtroom = hearing?.Courtroom,
+                JudgeName = hearing?.JudgeName,
+                ExternalKey = hearing?.ExternalKey,
+                SourceUrl = hearing?.SourceUrl,
+            };
+        }
+
+        static object TaskState(TaskJournalItem item) => new
+        {
+            item.Id,
+            item.ClientCaseId,
+            item.ClientId,
+            item.LegalEntityId,
+            item.Type,
+            item.Title,
+            item.Status,
+            DueAt = NormalizeDueAt(item.DueAt, false).Ticks,
+            UpdatedAt = item.UpdatedAt is DateTime updated ? NormalizeDueAt(updated, false).Ticks : (long?)null,
+            item.TagsJson,
+            item.AuthorUserId,
+            item.AssigneeUserId,
+            item.AssigneeName,
+            item.StatusTransitionToken,
+            // Participant-only edits need not update the task's timestamp.
+            Participants = item.Participants.OrderBy(p => p.Id).Select(p => new
+            {
+                p.Id, p.UserId, p.Role, p.SortOrder, p.DisplayName, p.Email, p.IsObserverSubscription, p.ApprovalStatus,
+            }),
+        };
+
+        var context = new
+        {
+            clientCase.Id,
+            clientCase.ClientId,
+            clientCase.LegalEntityId,
+            clientCase.CourtName,
+            clientCase.CourtCaseNumber,
+            Hearing = Source(slot),
+            Task = TaskState(task),
             Reassign = slot.Reassignments.TryGetValue(task.Id, out var donor) ? new
             {
-                donor.Deadline.Key,
-                slot.Generated!.Id,
-                slot.Generated.TagsJson,
-                slot.Generated.StatusTransitionToken,
-                slot.Generated.AuthorUserId,
-                slot.Generated.AssigneeUserId,
-                slot.Generated.AssigneeName,
-                slot.Generated.Title,
-                slot.Generated.Description,
-                UpdatedAt = slot.Generated.UpdatedAt?.Ticks,
+                Hearing = Source(donor),
+                Task = TaskState(slot.Generated!),
+                slot.Generated!.Description,
             } : null,
-        })));
+        };
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(context)));
+    }
 
     internal sealed record HearingAssignment(TaskJournalItem Task, bool Created, int? PreviousUserId = null, string? PreviousName = null);
 
@@ -385,7 +422,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                             access.Permission.CanEdit, access.Permission.CanEditOthers, restrictExecutor)))
                     && TaskModificationPolicy.Allows(task, access.Visibility.UserId, access.Visibility.IsAdmin,
                         access.Permission.CanEdit, access.Permission.CanEditOthers, restrictExecutor))
-                .Select(task => new HearingTaskCandidate(task.Id, task.Title, slot.DueAt, CandidateVersion(task, slot))).ToArray();
+                .Select(task => new HearingTaskCandidate(task.Id, task.Title, slot.DueAt, CandidateVersion(clientCase, task, slot))).ToArray();
             var canAssign = visible && editCase && !clientCase.IsHiddenFromExecutor && existing == slot.Generated
                 && !slot.Protected && status == "existing" && existing!.Status == "new"
                 && string.IsNullOrEmpty(existing.Result) && existing.Participants.Count(p => p.Role == "assignee") <= 1
@@ -395,7 +432,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                 hearing.DateOnly, string.IsNullOrWhiteSpace(hearing.SourceTitle) ? "Судебное заседание" : hearing.SourceTitle,
                 hearing.CourtEvent?.CourtCaseNumber, hearing.CourtEvent?.CourtInstance,
                 status, visible ? existing!.Id : null, editCase && access.Permission.CanCreate && existing is null, candidates,
-                visible ? existing!.AssigneeName : null, canAssign ? CandidateVersion(existing!, slot) : null);
+                visible ? existing!.AssigneeName : null, canAssign ? CandidateVersion(clientCase, existing!, slot) : null);
         }
 
         var review = summary with { Items = slots.Select(Map).ToArray() };
@@ -417,7 +454,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     throw new DbUpdateConcurrencyException();
                 var generated = await db.TaskJournalItems.Include(t => t.Participants)
                     .SingleAsync(t => t.Id == generatedId && t.ClientCaseId == clientCase.Id, ct);
-                if (CandidateVersion(generated, selected) != row.AssignmentVersion
+                if (CandidateVersion(clientCase, generated, selected) != row.AssignmentVersion
                     || generated.Participants.Any(p => p.UserId == employeeId && p.Role != "assignee"))
                     throw new DbUpdateConcurrencyException();
                 var before = generated.AssigneeUserId;
@@ -461,7 +498,7 @@ public static partial class ClientCaseDeadlineTaskSyncService
                     """, ct);
             var task = await db.TaskJournalItems.Include(item => item.Participants).ApplyTaskVisibility(access.Visibility, db)
                 .SingleOrDefaultAsync(item => item.Id == taskId, ct);
-            if (task is null || CandidateVersion(task, selected) != request.TaskVersion || !CanLink(task, owner.Value)
+            if (task is null || CandidateVersion(clientCase, task, selected) != request.TaskVersion || !CanLink(task, owner.Value)
                 || !TaskModificationPolicy.Allows(task, actorId, access.Visibility.IsAdmin,
                     access.Permission.CanEdit, access.Permission.CanEditOthers, restrictExecutor))
                 throw new DbUpdateConcurrencyException();
