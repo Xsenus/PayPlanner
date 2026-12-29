@@ -272,6 +272,130 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         Assert.Equal(new[] { responsibleId1, responsibleId2, responsibleId1, responsibleId2 }, installmentResponsibleIds);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Create_ValidatesCaseFreeTaskOwnerAndContractThenRetainsInvoiceLink(bool company)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Invoice author", roleName: "admin");
+        var owner = company ? await CreateLegalEntityAsync(db, "Company") : await CreateClientAsync(db, "Individual");
+        var contract = new Contract
+        {
+            Number = "TASK-SCOPE",
+            Date = DateTime.UtcNow.Date.AddDays(-2),
+            BillingMode = ContractBillingMode.Actual,
+            Status = ContractStatus.Concluded,
+        };
+        if (company) contract.LegalEntityContracts.Add(new LegalEntityContract { LegalEntityId = owner });
+        else contract.ClientContracts.Add(new ClientContract { ClientId = owner });
+        var task = new TaskJournalItem
+        {
+            Title = "Review",
+            ObjectName = "Review",
+            ClientId = company ? null : owner,
+            LegalEntityId = company ? owner : null,
+            AuthorUserId = actor,
+            AuthorName = "Invoice author",
+            DueAt = DateTime.UtcNow.AddDays(1),
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingContract = contract,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+            BillingDecisionAt = DateTime.UtcNow,
+        };
+        db.TaskJournalItems.Add(task);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = company ? CreateLegalEntityRequest("BILL-SCOPE", owner, DateTime.UtcNow.Date, 500m)
+            : CreateRequest("BILL-SCOPE", owner, DateTime.UtcNow.Date, 500m);
+        request.BillingTaskIds = [task.Id];
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        Assert.Empty(await db.Payments.AsNoTracking().ToArrayAsync());
+        request.ContractId = contract.Id;
+        var setting = new SystemSetting { Key = "tasks.allowActualInvoicesWithoutCase", Value = "false" };
+        db.SystemSettings.Add(setting);
+        await db.SaveChangesAsync();
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        setting.Value = "true";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var action = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(action.Result).Value);
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Equal(dto.Id, saved.BillingInvoiceId);
+        Assert.Null(saved.ClientCaseId);
+        var invoice = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == dto.Id);
+        Assert.Equal(contract.Id, invoice.ContractId);
+        Assert.Null(invoice.ClientCaseId);
+        Assert.Equal(saved.ClientId, invoice.ClientId);
+        Assert.Equal(saved.LegalEntityId, invoice.LegalEntityId);
+        request.ContractId = null;
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await controller.Update(dto.Id, request, CancellationToken.None)).Result);
+        Assert.Equal(contract.Id, (await db.Payments.AsNoTracking().SingleAsync(p => p.Id == dto.Id)).ContractId);
+    }
+
+    [Fact]
+    public async Task Create_CompanyTaskAcceptsFirstCaseAndContractOnlyTogether()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "Invoice author", roleName: "admin");
+        var company = await CreateLegalEntityAsync(db, "Company");
+        var contract = new Contract
+        {
+            Number = "FIRST-CASE",
+            Date = DateTime.UtcNow.Date.AddDays(-2),
+            BillingMode = ContractBillingMode.Actual,
+            Status = ContractStatus.Concluded,
+        };
+        contract.LegalEntityContracts.Add(new LegalEntityContract { LegalEntityId = company });
+        var first = new ClientCase { LegalEntityId = company, Title = "First", Status = ClientCaseStatus.Open };
+        var other = new ClientCase { LegalEntityId = company, Title = "Other", Status = ClientCaseStatus.Open };
+        db.ClientCases.AddRange(first, other);
+        db.SystemSettings.Add(new SystemSetting { Key = "tasks.allowActualInvoicesWithoutCase", Value = "false" });
+        TaskJournalItem CreateTask(string title) => new()
+        {
+            Title = title,
+            ObjectName = title,
+            LegalEntityId = company,
+            AuthorUserId = actor,
+            AuthorName = "Invoice author",
+            DueAt = DateTime.UtcNow.AddDays(1),
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingContract = contract,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+            BillingDecisionAt = DateTime.UtcNow,
+        };
+        var task = CreateTask("First");
+        var withoutCase = CreateTask("Other");
+        db.TaskJournalItems.AddRange(task, withoutCase);
+        await db.SaveChangesAsync();
+        task.ClientCaseId = first.Id;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var request = CreateLegalEntityRequest("BILL-FIRST", company, DateTime.UtcNow.Date, 500m);
+        request.ContractId = contract.Id;
+        request.BillingTaskIds = [task.Id];
+        var controller = CreateController(db, isAdmin: true, userId: actor);
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        request.ClientCaseIds = [other.Id];
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        request.ClientCaseIds = [first.Id];
+        request.BillingTaskIds = [task.Id, withoutCase.Id];
+        Assert.IsType<BadRequestObjectResult>((await controller.Create(request, CancellationToken.None)).Result);
+        Assert.Empty(await db.Payments.AsNoTracking().ToArrayAsync());
+        request.BillingTaskIds = [task.Id];
+        var result = await controller.Create(request, CancellationToken.None);
+        var dto = Assert.IsType<InvoiceDto>(Assert.IsType<CreatedResult>(result.Result).Value);
+        var invoice = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == dto.Id);
+        Assert.Equal(contract.Id, invoice.ContractId);
+        Assert.Equal(company, invoice.LegalEntityId);
+        Assert.Equal(first.Id, invoice.ClientCaseId);
+        Assert.Equal(dto.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == task.Id)).BillingInvoiceId);
+        Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == withoutCase.Id)).BillingInvoiceId);
+    }
+
     [Fact]
     public async Task Create_LinksBillableTasksAndMarksThemAsInvoiced()
     {

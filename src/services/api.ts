@@ -2571,6 +2571,7 @@ export interface TaskJournalSettingsDto extends CaseTaskBillingSettings {
   taskCardWindowMode: 'legacy' | 'modern';
   approvalQuickActionMode: 'completionButton' | 'separateButton';
   contractTaskBillingMode?: ContractTaskBillingMode;
+  allowActualInvoicesWithoutCase?: boolean;
   requireContractOnTaskCreation?: boolean;
   caseInactivityAutomationEnabled: boolean;
   caseInactivityDays: number;
@@ -2753,6 +2754,7 @@ export interface UpdateTaskJournalSettingsRequest extends CaseTaskBillingSetting
   taskCardWindowMode: 'legacy' | 'modern';
   approvalQuickActionMode: 'completionButton' | 'separateButton';
   contractTaskBillingMode?: ContractTaskBillingMode;
+  allowActualInvoicesWithoutCase?: boolean;
   requireContractOnTaskCreation?: boolean;
   caseInactivityAutomationEnabled: boolean;
   caseInactivityDays: number;
@@ -6723,7 +6725,7 @@ export class ApiService {
     id: number,
     classification: 'billable' | 'internal',
     billingContractId: number | null,
-    options?: { expectedUpdatedAt: string | null; allowContractClassification?: boolean },
+    options?: { expectedUpdatedAt: string | null; allowContractClassification?: boolean; billingReason?: string; coveredByContract?: boolean; confirmedContractReview?: boolean },
   ) {
     return this.request<TaskJournalItem>(`/tasks/${id}/billing-classification`, {
       method: 'PUT',
@@ -6731,6 +6733,9 @@ export class ApiService {
         classification,
         billingContractId,
         ...(options === undefined ? {} : { expectedUpdatedAt: options.expectedUpdatedAt, hasExpectedUpdatedAt: true }),
+        ...(options?.billingReason?.trim() ? { billingReason: options.billingReason.trim() } : {}),
+        ...(options?.coveredByContract ? { coveredByContract: true } : {}),
+        ...(options?.coveredByContract && options.confirmedContractReview ? { confirmedContractReview: true } : {}),
         ...(options?.allowContractClassification === true ? { allowContractClassification: true } : {}),
       }),
     });

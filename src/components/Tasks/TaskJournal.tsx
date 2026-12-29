@@ -17,7 +17,7 @@ import { submitTaskFileUpload, TaskFileUploadWaitingError } from '../../services
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { useTaskBulkBilling } from './useTaskBulkBilling';
-import { hasTaskBillingContract } from './taskBulkBilling';
+import { hasTaskBillingContract, isCaseFreeTaskGroup } from './taskBulkBilling';
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   AlarmClock,
@@ -158,7 +158,7 @@ import {
   type TaskJournalType,
   type TaskJournalUpsertPayload,
 } from '../../utils/taskJournalStore';
-import type { InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
+import { taskInvoiceDescription, type InvoiceEditorDraftState } from '../../utils/invoiceEditorBridge';
 import {
   DEFAULT_TASK_NOTIFICATION_DEFAULTS,
   parseTaskNotificationDefaults,
@@ -1285,29 +1285,20 @@ function buildInvoiceTaskUrl(taskId: number) {
   return new URL(`/tasks/${taskId}`, window.location.origin).toString();
 }
 
-function buildPaidTasksInvoiceDescription(tasks: TaskJournalItem[]) {
-  const taskLines = tasks.map((task, index) => {
-    const createdAt = formatInvoiceTaskDate(task.createdAt);
-    const completedAt = formatInvoiceTaskDate(task.updatedAt);
-    const completionText = task.status === 'done'
-      ? `выполнена ${completedAt}`
-      : task.status === 'approved'
-        ? `выполнена и согласована ${completedAt}`
-        : task.status === 'onApproval' || task.status === 'overdueApproval'
-          ? `выполнена и направлена на согласование ${completedAt}`
-          : `работа учтена ${completedAt}`;
-    const normalizedResult = task.result.replace(/\s+/g, ' ').trim();
-    const resultText = normalizedResult ? ` Результат: ${normalizedResult}` : '';
+function invoiceTaskDescription(task: TaskJournalItem) {
+  const createdAt = formatInvoiceTaskDate(task.createdAt);
+  const completedAt = formatInvoiceTaskDate(task.updatedAt);
+  const completionText = task.status === 'done'
+    ? `выполнена ${completedAt}`
+    : task.status === 'approved'
+      ? `выполнена и согласована ${completedAt}`
+      : task.status === 'onApproval' || task.status === 'overdueApproval'
+        ? `выполнена и направлена на согласование ${completedAt}`
+        : `работа учтена ${completedAt}`;
+  const normalizedResult = task.result.replace(/\s+/g, ' ').trim();
+  const resultText = normalizedResult ? ` Результат: ${normalizedResult}` : '';
 
-    return `${index + 1}. Задача №${task.id} от ${createdAt} — ${completionText}. ${task.title}.${resultText}\n${buildInvoiceTaskUrl(task.id)}`;
-  });
-
-  return [
-    'Счёт подготовлен на основе фактически выполненных услуг по задачам:',
-    '',
-    ...taskLines.flatMap((line) => [line, '']),
-    'Задачи созданы по поручению клиента и хранятся в электронном виде в CRM-системе исполнителя.',
-  ].join('\n');
+  return `Задача №${task.id} от ${createdAt} — ${completionText}. ${task.title}.${resultText}\n${buildInvoiceTaskUrl(task.id)}`;
 }
 
 function formatPeriodTitle(date: Date, mode: PeriodMode) {
@@ -5414,6 +5405,7 @@ export function TaskJournal({
   };
 
   const bulkBilling = useTaskBulkBilling({
+    isAdmin: isAdminUser,
     tasks: selectedTasksForBulk,
     requirePreview: true,
     includeCompletedByDefault: unbilledEntry,
@@ -5722,7 +5714,7 @@ export function TaskJournal({
       return false;
     }
 
-    if (selection.some(task => !task.clientCaseId)) {
+    if (selection.some(task => !task.clientCaseId) && !isCaseFreeTaskGroup(selection, taskSettings.allowActualInvoicesWithoutCase)) {
       toast.error('Для подготовки счёта выберите задачи с делом.', 'Платные задачи');
       return false;
     }
@@ -5741,6 +5733,16 @@ export function TaskJournal({
       .filter((id): id is number => typeof id === 'number' && id > 0)));
     const today = toLocalDateKey(new Date());
 
+    const lineItems = selection.map((task) => ({
+      id: `billing-task-${task.id}`,
+      name: `${task.title} (задача №${task.id} от ${new Date(task.createdAt).toLocaleDateString('ru-RU')})`,
+      taskDescription: invoiceTaskDescription(task),
+      quantity: '1',
+      unit: 'шт',
+      price: '0',
+      serviceCategoryId: '',
+      serviceId: '',
+    }));
     onCreateInvoiceDraft({
       mode: 'create',
       presentation: 'modal',
@@ -5758,8 +5760,8 @@ export function TaskJournal({
         expenseClientId: '',
         expenseLegalEntityId: '',
         contractId: contractIds.length === 1 ? contractIds[0] : '',
-        clientCaseReference: caseIds.length === 1 ? `Дело: ${first.clientCaseTitle || first.objectName}` : `${caseIds.length} дел(а) по платным задачам`,
-        description: buildPaidTasksInvoiceDescription(selection),
+        clientCaseReference: caseIds.length === 0 ? '' : caseIds.length === 1 ? `Дело: ${first.clientCaseTitle || first.objectName}` : `${caseIds.length} дел(а) по платным задачам`,
+        description: taskInvoiceDescription(lineItems),
         isNotForAccounting: false,
         actReference: '',
         paidDate: '',
@@ -5767,15 +5769,7 @@ export function TaskJournal({
           ? [String(taskSettings.financialDocumentsResponsibleUserId)]
           : [],
       },
-      lineItems: selection.map((task) => ({
-        id: `billing-task-${task.id}`,
-        name: `${task.title} (задача №${task.id} от ${new Date(task.createdAt).toLocaleDateString('ru-RU')})`,
-        quantity: '1',
-        unit: 'шт',
-        price: '0',
-        serviceCategoryId: '',
-        serviceId: '',
-      })),
+      lineItems,
       selectedActs: [],
       selectedClientCaseIds: caseIds,
       billingTaskIds: selection.map((task) => task.id),
@@ -7733,6 +7727,8 @@ export function TaskJournal({
         ) : null}
         {activeReconciliation ? (
           <TaskBillingReconciliation
+            isAdmin={isAdminUser}
+            allowActualInvoicesWithoutCase={taskSettings.allowActualInvoicesWithoutCase}
             anchor={activeReconciliation.anchor}
             initialIds={activeReconciliation.initialIds}
             fixedSelection={activeReconciliation.fixedSelection}
@@ -10057,6 +10053,7 @@ function TaskBillingBadge({
 }
 
 function TaskBillingEditDialog({
+  isAdmin,
   task: initialTask,
   taskSettings,
   canEdit,
@@ -10065,6 +10062,7 @@ function TaskBillingEditDialog({
   onUpdated,
 }: {
   task: TaskJournalItem;
+  isAdmin: boolean;
   taskSettings: TaskJournalSettingsDto;
   canEdit: boolean;
   scopeKey: string;
@@ -10076,6 +10074,9 @@ function TaskBillingEditDialog({
   const [task] = useState(() => ({ ...initialTask }));
   const hasContractContext = hasTaskBillingContract(task);
   const [preserveContractConfirmed, setPreserveContractConfirmed] = useState(false);
+  const [coveredByContract, setCoveredByContract] = useState(false);
+  const [confirmedContractReview, setConfirmedContractReview] = useState(false);
+  const [billingReason, setBillingReason] = useState('');
   const contractModeAllowed = taskSettings.contractTaskBillingMode === 'allowFutureClassification';
   const mounted = useRef(false);
   const savingRef = useRef(false);
@@ -10143,7 +10144,7 @@ function TaskBillingEditDialog({
   };
 
   const saveClassification = async () => {
-    if (savingRef.current || !currentScope() || isInvoiced
+    if (savingRef.current || !currentScope() || isInvoiced || (coveredByContract && !billingReason.trim())
       || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed))) return;
     savingRef.current = true;
     setSaving(true);
@@ -10161,7 +10162,9 @@ function TaskBillingEditDialog({
       const updated = await apiService.updateTaskBillingClassification(
         task.id, classification, hasContractContext ? task.billingContractId ?? null
           : classification === 'billable' && contractId ? Number(contractId) : null,
-        { expectedUpdatedAt: task.updatedAt ?? null, ...(hasContractContext ? { allowContractClassification: true } : {}) },
+        { expectedUpdatedAt: task.updatedAt ?? null, ...(hasContractContext ? { allowContractClassification: true } : {}),
+          ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}), ...(coveredByContract ? { coveredByContract } : {}),
+          ...(coveredByContract && isAdmin && confirmedContractReview ? { confirmedContractReview: true } : {}) },
       );
       if (!currentScope()) return;
       await onUpdated(updated);
@@ -10196,6 +10199,8 @@ function TaskBillingEditDialog({
     : classification === 'billable' && contractId ? Number(contractId) : null;
   const classificationChanged = classification !== task.clientBillingClassification
     || nextContractId !== (task.billingContractId ?? null);
+  const alreadyUnpaid = hasContractContext && task.clientBillingClassification === 'internal';
+  const unchangedUnpaid = alreadyUnpaid && !classificationChanged;
 
   return (
     <div className="fixed inset-0 z-[2500] flex items-center justify-center bg-slate-950/50 p-3" role="dialog" aria-modal="true" aria-label="Учёт задачи и счёт">
@@ -10214,13 +10219,31 @@ function TaskBillingEditDialog({
         ) : (
           <section className="space-y-2 rounded-xl border border-slate-200 p-3">
             <div className="text-sm font-semibold text-slate-800">Изменить тип оплаты</div>
-            <SystemSelect aria-label="Тип оплаты задачи" value={classification} onChange={(event) => setClassification(event.target.value as 'billable' | 'internal')} className="form-input w-full">
+            <SystemSelect aria-label="Тип оплаты задачи" value={coveredByContract ? 'covered' : classification} disabled={saving || !canEdit}
+              onChange={(event) => {
+                setConfirmedContractReview(false);
+                setCoveredByContract(event.target.value === 'covered');
+                setClassification(event.target.value === 'billable' ? 'billable' : 'internal');
+                setBillingReason('');
+                setPreserveContractConfirmed(false);
+              }} className="form-input w-full">
               <option value="internal">{hasContractContext ? 'Неоплачиваемая по договору' : 'Неоплачиваемая / внутренняя'}</option>
+              {hasContractContext ? <option value="covered" disabled={!contractModeAllowed || alreadyUnpaid}>Работа уже учтена в договоре</option> : null}
               <option value="billable" disabled={!task.clientCaseId}>Платная</option>
             </SystemSelect>
+            {unchangedUnpaid ? <p className="text-sm text-slate-700">Задача уже отмечена как неоплачиваемая по договору. Отдельный счёт не требуется. Повторно сохранять этот выбор не нужно.</p> : null}
+            {classification === 'internal' && !unchangedUnpaid ? <label className="block text-sm">Причина для истории задачи{coveredByContract ? ' (обязательно)' : ' (по желанию)'}
+              <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-blue-600" disabled={saving || !canEdit} maxLength={300} value={billingReason}
+                required={coveredByContract} onChange={event => { setConfirmedContractReview(false); setBillingReason(event.target.value); }} />
+            </label> : null}
+            {coveredByContract && isAdmin ? <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={confirmedContractReview} disabled={saving || !canEdit || !billingReason.trim()}
+                onChange={event => setConfirmedContractReview(event.target.checked)} />
+              Как администратор подтверждаю сверку актов и оплат по договору. У задачи нет своего счёта и расчёта с исполнителем.
+            </label> : null}
             {hasContractContext ? <div className="space-y-2 text-xs text-slate-700">
               <p>Договор №{task.billingContractNumber || task.billingContractId || 'не определён'} · {task.billingMode === 'Fixed' ? 'фиксированная оплата' : task.billingMode === 'Actual' ? 'по факту' : 'режим требует проверки'}. Договор, его сумма и прошлые начисления сохраняются. Фиксированная оплата не становится отдельным счётом.</p>
-              {contractModeAllowed ? <label className="flex items-start gap-2"><input type="checkbox" checked={preserveContractConfirmed} disabled={saving || !canEdit} onChange={(event) => setPreserveContractConfirmed(event.target.checked)} />Подтверждаю смену только будущего учёта без изменения договора и его суммы</label>
+              {contractModeAllowed ? !unchangedUnpaid && <label className="flex items-start gap-2"><input type="checkbox" checked={preserveContractConfirmed} disabled={saving || !canEdit} onChange={(event) => setPreserveContractConfirmed(event.target.checked)} />Подтверждаю смену только будущего учёта без изменения договора и его суммы</label>
                 : <p className="text-amber-800">Изменение договорных задач запрещено настройкой журнала. Сохранённые договор и учёт остаются без изменений.</p>}
             </div> : null}
             {!hasContractContext && classification === 'billable' && task.clientCaseId ? (
@@ -10235,12 +10258,17 @@ function TaskBillingEditDialog({
                 {task.clientBillingClassification !== 'internal' ? ' Без дела можно выбрать «Неоплачиваемая / внутренняя» и нажать «Сохранить тип оплаты».' : ''}
               </p>
             ) : null}
-            <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
+            <button type="button" onClick={() => void saveClassification()} disabled={!canEdit || !classificationChanged || saving || (coveredByContract && !billingReason.trim()) || (hasContractContext && (!contractModeAllowed || !preserveContractConfirmed)) || (!hasContractContext && classification === 'billable' && (contextLoading || !context))} className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">Сохранить тип оплаты</button>
           </section>
         )}
         {task.billingStatus === 'unbilled' ? (
           <section className="space-y-2 rounded-xl border border-slate-200 p-3">
             <div className="text-sm font-semibold text-slate-800">Привязать ранее выставленный счёт</div>
+            {!task.clientCaseId ? <p className="text-xs text-slate-700">
+              {isCaseFreeTaskGroup([task], taskSettings.allowActualInvoicesWithoutCase)
+                ? 'Подойдёт счёт без дела по тому же действующему договору с оплатой по факту.'
+                : 'Для привязки нужен счёт по делу. Проверьте настройки журнала и договор задачи.'}
+            </p> : null}
             <p className="text-xs text-slate-600">Привязка помечает задачу как учтённую, но не меняет сумму или услуги в счёте. Убедитесь, что работа уже входит в выбранный счёт.</p>
             <div className="flex gap-2">
               <input aria-label="Номер счёта" value={invoiceSearch} onChange={(event) => setInvoiceSearch(event.target.value)} className="form-input min-w-0 flex-1" placeholder="Номер счёта" />
@@ -13243,7 +13271,8 @@ function TaskModal({
 
   const billingEditDialog = billingEditOpen && state?.task ? (
     <TaskBillingEditDialog
-      key={`${currentUserId}:${state.task.id}:${chrome}`}
+      isAdmin={isAdminUser}
+      key={`${currentUserId}:${state.task.id}:${chrome}:${isAdminUser}`}
       task={state.task}
       taskSettings={taskSettings}
       canEdit={canSwitchToEdit}

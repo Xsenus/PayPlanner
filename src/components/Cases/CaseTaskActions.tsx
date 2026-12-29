@@ -39,7 +39,7 @@ export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBillin
   scopeKey?: string;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { confirm } = useDialog();
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const [action, setAction] = useState('status');
@@ -56,7 +56,7 @@ export function CaseTaskActions({ tasks, caseId, loading, canEdit, canEditBillin
   current.current = { tasks, selected, canEdit, loading, scopeKey, actorId: user?.id };
   const selectedTasks = tasks.filter((task) => selected.has(task.id));
   const enabled = canEdit || canEditBilling || canExport;
-  const billing = useTaskBulkBilling({ tasks: selectedTasks, scopeKey: `${user?.id}:${scopeKey}`, identityKey: String(user?.id),
+  const billing = useTaskBulkBilling({ tasks: selectedTasks, isAdmin: isAdmin?.() === true, scopeKey: `${user?.id}:${scopeKey}`, identityKey: String(user?.id),
     scopeLabel: `Задачи дела №${caseId}, выбранная страница`, canEdit: Boolean(user?.id && canEditBilling), invoiceAccessKey, loading: loading || busy,
     onApplied: (result) => {
       const done = new Set(result.items.filter((item) => item.outcome === 'updated' || item.outcome === 'unchanged').map((item) => item.id));

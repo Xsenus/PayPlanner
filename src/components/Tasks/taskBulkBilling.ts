@@ -18,6 +18,14 @@ export const BILLING_REASONS: Record<TaskBillingBulkReason, string> = {
   versionConflict: 'Задача изменилась. Сначала обновите сведения и подтвердите заново.',
 };
 
+export function isCaseFreeTaskGroup(tasks: TaskJournalItem[], enabled = true): boolean {
+  const first = tasks[0];
+  return Boolean(enabled && first?.billingContractId && Boolean(first.clientId) !== Boolean(first.legalEntityId)
+    && tasks.every(task => !task.clientCaseId && task.billingStatus === 'unbilled' && task.status !== 'cancelled'
+      && !task.billingInvoiceId && task.billingMode === 'Actual' && task.billingContractId === first.billingContractId
+      && (task.clientId ?? null) === (first.clientId ?? null) && (task.legalEntityId ?? null) === (first.legalEntityId ?? null)));
+}
+
 export const hasTaskBillingContract = (task: TaskJournalItem) => task.billingContractId != null || Boolean(task.billingMode);
 
 export function taskBillingDecisionLabel(task: TaskJournalItem, target: BillingTarget): string {
@@ -48,12 +56,15 @@ export function freezeBillingSelection(tasks: TaskJournalItem[], scopeKey: strin
   return { scopeKey, scopeLabel, tasks: [...unique.values()] };
 }
 
-export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean, allowContractClassification = false) {
+export function billingPayload(tasks: TaskJournalItem[], target: BillingTarget, includeCompleted: boolean, allowContractClassification = false, billingReason = '', coveredByContract = false, confirmedContractReview = false) {
   const fixed = freezeBillingSelection(tasks, '', '').tasks;
   return {
     ids: fixed.map((task) => task.id), billingClassification: target, includeCompleted,
     // Never parse/format these strings: API concurrency tokens can contain seven fractional digits.
     expectedUpdatedAtById: Object.fromEntries(fixed.map((task) => [String(task.id), task.updatedAt ?? null])),
+    ...(billingReason.trim() ? { billingReason: billingReason.trim() } : {}),
+    ...(coveredByContract ? { coveredByContract: true } : {}),
+    ...(coveredByContract && confirmedContractReview ? { confirmedContractReview: true } : {}),
     ...(allowContractClassification === true ? { allowContractClassification: true } : {}),
   };
 }
@@ -131,7 +142,16 @@ function checkedBillingRows<Outcome extends BillingOutcome>(
       || (reason === 'notAvailable' && updatedAt !== null)) return invalid();
     const contractBlock = reason === 'contractual' && typeof item.contractBlock === 'string'
       && Object.hasOwn(CONTRACT_BILLING_BLOCKS, item.contractBlock) ? item.contractBlock : undefined;
-    return { id: item.id, outcome: item.outcome, reason, updatedAt, ...(contractBlock ? { contractBlock } : {}) };
+    const review = contractBlock === 'reviewRequired' || contractBlock === 'financialHistory';
+    const contract = review && Number.isSafeInteger(item.reviewContractId) && (item.reviewContractId ?? 0) > 0;
+    const invoice = contract && contractBlock === 'financialHistory' && Number.isSafeInteger(item.reviewInvoiceId)
+      && (item.reviewInvoiceId ?? 0) > 0;
+    return { id: item.id, outcome: item.outcome, reason, updatedAt, ...(contractBlock ? { contractBlock } : {}),
+      ...(review && typeof item.contractDetail === 'string' ? { contractDetail: item.contractDetail } : {}),
+      ...(contract ? { reviewContractId: item.reviewContractId } : {}),
+      ...(invoice ? { reviewInvoiceId: item.reviewInvoiceId,
+        reviewInvoiceNumber: typeof item.reviewInvoiceNumber === 'string' ? item.reviewInvoiceNumber : '' } : {}),
+    };
   });
   if (expected.size) return invalid();
   return items;

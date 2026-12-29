@@ -829,6 +829,8 @@ public class TasksController : ControllerBase
         }
         if (request.ContractTaskBillingMode is not null)
             await UpsertSystemSettingAsync(ContractTaskBillingModeSettingKey, request.ContractTaskBillingMode, now, ct);
+        if (request.AllowActualInvoicesWithoutCase is bool allowWithoutCase)
+            await UpsertSystemSettingAsync(TaskInvoiceScope.Setting, allowWithoutCase ? "true" : "false", now, ct);
         if (request.RequireContractOnTaskCreation is bool requireContract)
             await UpsertSystemSettingAsync(RequireContractOnCreationKey, requireContract ? "true" : "false", now, ct);
         if (request.CourtHearingBillingClassification is not null)
@@ -4232,6 +4234,8 @@ public class TasksController : ControllerBase
             .Select(item => new { item.BillingContractId, item.BillingModeSnapshot }).FirstOrDefaultAsync(ct);
         if (existingBilling is null) return NotFound();
         var preservesContract = existingBilling.BillingContractId.HasValue || !string.IsNullOrEmpty(existingBilling.BillingModeSnapshot);
+        if (request.BillingReason?.Length > 300 || (request.CoveredByContract || request.ConfirmedContractReview) && !preservesContract)
+            return BadRequest(new { message = "Проверьте договор и причину смены учёта (до 300 символов)." });
         if (preservesContract || request.HasExpectedUpdatedAt && request.BillingContractId == existingBilling.BillingContractId)
         {
             if (!request.HasExpectedUpdatedAt)
@@ -4244,6 +4248,9 @@ public class TasksController : ControllerBase
                 BillingClassification = request.Classification,
                 IncludeCompleted = true,
                 AllowContractClassification = request.AllowContractClassification,
+                BillingReason = request.BillingReason,
+                CoveredByContract = request.CoveredByContract,
+                ConfirmedContractReview = request.ConfirmedContractReview,
                 ExpectedUpdatedAtById = new Dictionary<int, string?> { [id] = request.ExpectedUpdatedAt },
             }, access, ct);
             if (operation.Result is not OkObjectResult { Value: TaskBulkBillingResultDto result })
@@ -4254,7 +4261,7 @@ public class TasksController : ControllerBase
             {
                 if (row.Reason == "notAvailable") return NotFound();
                 if (row.Reason == "forbidden") return Forbid();
-                return BadRequest(new { message = DescribeTaskBillingProtection(row.Reason, row.ContractBlock) });
+                return BadRequest(new { message = row.ContractDetail ?? DescribeTaskBillingProtection(row.Reason, row.ContractBlock) });
             }
             var freshAccess = await GetTaskAccessAsync(ct);
             if (freshAccess is null) return Unauthorized();
@@ -4342,8 +4349,9 @@ public class TasksController : ControllerBase
         entity.UpdatedAt = entity.BillingDecisionAt;
         var nextStatus = ResolveTaskBillingStatus(entity);
         AddTaskHistory(entity, access,
-            $"Учёт задачи изменён: {DescribeTaskBillingStatus(previousStatus)} → {DescribeTaskBillingStatus(nextStatus)}.",
-            new { previousStatus, nextStatus, billing.ContractId });
+            $"Учёт задачи изменён: {DescribeTaskBillingStatus(previousStatus)} → {DescribeTaskBillingStatus(nextStatus)}."
+                + BillingReasonText(request.BillingReason, false),
+            new { previousStatus, nextStatus, billing.ContractId, request.BillingReason });
         await _db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
@@ -4382,6 +4390,8 @@ public class TasksController : ControllerBase
             return Forbid();
         }
 
+        if (!task.ClientCaseId.HasValue && !await TaskInvoiceScope.CanInvoiceAsync(_db, User, [task], task.BillingContractId, ct))
+            return Ok(Array.Empty<TaskBillingInvoiceOptionDto>());
         var query = EligibleTaskBillingInvoices(task, visibility).AsNoTracking();
         var term = search?.Trim();
         if (!string.IsNullOrEmpty(term))
@@ -4557,6 +4567,9 @@ public class TasksController : ControllerBase
             return Conflict(new { message = "Одна из задач изменилась. Обновите список задач перед привязкой." });
         }
 
+        var withoutCase = pending.Any(task => !task.ClientCaseId.HasValue);
+        if (withoutCase && !await TaskInvoiceScope.CanInvoiceAsync(_db, User, pending, pending[0].BillingContractId, ct))
+            return BadRequest(new { message = TaskInvoiceScope.Mismatch });
         var candidates = EligibleTaskBillingInvoices(pending[0], visibility);
         if (expected != null) candidates = ReconciliationInvoiceQuery(candidates).Include(item => item.Invoice);
         var invoice = await candidates.Include(item => item.InvoiceClientCases).FirstOrDefaultAsync(item => item.Id == invoiceId, ct);
@@ -4579,13 +4592,14 @@ public class TasksController : ControllerBase
 
         var invoiceCaseIds = invoice.InvoiceClientCases.Select(link => link.ClientCaseId).ToHashSet();
         if (pending.Any(entity => entity.ClientId != invoice.ClientId || entity.LegalEntityId != invoice.LegalEntityId
-            || !entity.ClientCaseId.HasValue || (invoice.ClientCaseId.HasValue || invoiceCaseIds.Count != 0)
-                && entity.ClientCaseId != invoice.ClientCaseId && !invoiceCaseIds.Contains(entity.ClientCaseId.Value)))
+            || (withoutCase ? invoice.ContractId != entity.BillingContractId || invoice.ClientCaseId.HasValue || invoiceCaseIds.Count != 0
+                : (invoice.ClientCaseId.HasValue || invoiceCaseIds.Count != 0)
+                    && entity.ClientCaseId != invoice.ClientCaseId && !invoiceCaseIds.Contains(entity.ClientCaseId!.Value))))
         {
             return BadRequest(new { message = "Выбранный счёт подходит не всем задачам. Проверьте контрагента и дела." });
         }
 
-        if (expected != null)
+        if (expected != null && !withoutCase)
         {
             var selectedCaseIds = pending.Select(entity => entity.ClientCaseId!.Value).Distinct().ToArray();
             if (invoice.ClientId.HasValue == invoice.LegalEntityId.HasValue
@@ -4623,7 +4637,8 @@ public class TasksController : ControllerBase
 
     private IQueryable<Payment> EligibleTaskBillingInvoices(TaskJournalItem task, DataVisibilityAccess visibility)
     {
-        if ((!task.ClientId.HasValue && !task.LegalEntityId.HasValue) || !task.ClientCaseId.HasValue)
+        if ((!task.ClientId.HasValue && !task.LegalEntityId.HasValue)
+            || !task.ClientCaseId.HasValue && !task.BillingContractId.HasValue)
         {
             return _db.Payments.Where(invoice => false);
         }
@@ -4636,9 +4651,16 @@ public class TasksController : ControllerBase
                 && invoice.InvoiceWorkflowStatus != InvoiceWorkflowStatus.Cancelled
                 && invoice.ClientId == task.ClientId
                 && invoice.LegalEntityId == task.LegalEntityId
-                && (invoice.ClientCaseId == task.ClientCaseId
-                    || invoice.InvoiceClientCases.Any(link => link.ClientCaseId == task.ClientCaseId)
-                    || (invoice.ClientCaseId == null && !invoice.InvoiceClientCases.Any())));
+                && !_db.TaskJournalItems.Any(bound => bound.BillingInvoiceId == invoice.Id
+                    && (bound.ClientCaseId.HasValue != task.ClientCaseId.HasValue
+                        || !task.ClientCaseId.HasValue && (bound.BillingContractId != task.BillingContractId
+                            || bound.BillingModeSnapshot != ContractBillingMode.Actual
+                            || bound.ClientId != task.ClientId || bound.LegalEntityId != task.LegalEntityId)))
+                && (task.ClientCaseId.HasValue
+                    ? invoice.ClientCaseId == task.ClientCaseId
+                        || invoice.InvoiceClientCases.Any(link => link.ClientCaseId == task.ClientCaseId)
+                        || (invoice.ClientCaseId == null && !invoice.InvoiceClientCases.Any())
+                    : invoice.ContractId == task.BillingContractId && invoice.ClientCaseId == null && !invoice.InvoiceClientCases.Any()));
     }
 
     [HttpPut("{id:int}")]
@@ -4689,7 +4711,17 @@ public class TasksController : ControllerBase
             return BadRequest(new { message = binding.Error });
         }
 
-        if (ValidateTaskBindingChange(entity, binding) is { } bindingError)
+        var attachCase = CanAddFirstContractCase(entity, binding);
+        if (attachCase)
+        {
+            var destination = await ResolveClientBindingAsync(request, ct, requireVisibleTarget: true);
+            if (destination.Error is not null) return BadRequest(new { message = destination.Error });
+            var eligible = await TaskInvoiceScope.MatchingTasksAsync(_db, User, [entity.Id], false, ct);
+            attachCase = eligible.Contains(entity.Id);
+            if (attachCase && await HasHistoricalTaskPayoutAsync([entity.Id], ct))
+                return BadRequest(new { message = DescribeTaskBillingProtection("contractorPaymentProtected", null) });
+        }
+        if (ValidateTaskBindingChange(entity, binding, attachCase) is { } bindingError)
             return BadRequest(new { message = bindingError });
 
         TaskBillingDecision? newBindingBilling = null;
@@ -5413,9 +5445,11 @@ public class TasksController : ControllerBase
             return (null, null, "Название клиента и дела превышает 300 символов.");
 
         var changed = tasks.Where(task => ChangesTaskBinding(task, binding)).ToList();
+        var attachIds = changed.Where(task => CanAddFirstContractCase(task, binding)).Select(task => task.Id).ToArray();
+        var allowed = await TaskInvoiceScope.MatchingTasksAsync(_db, User, attachIds, false, ct);
         foreach (var task in changed)
         {
-            if (ValidateTaskBindingChange(task, binding) is { } error) return (null, null, error);
+            if (ValidateTaskBindingChange(task, binding, allowed.Contains(task.Id)) is { } error) return (null, null, error);
             if (task.ContractorPaymentId.HasValue || task.ContractorPaymentEnabled || task.ContractorPaymentOnResult
                 || task.ContractorPaymentAmount.GetValueOrDefault() != 0 || task.ContractorPaymentDueDate.HasValue
                 || task.ContractorPaymentResultDelayDays.GetValueOrDefault() != 0)
@@ -5439,18 +5473,20 @@ public class TasksController : ControllerBase
                 return (null, null, "Для привязки задачи к делу откройте карточку и выберите действующий договор.");
         }
 
-        // Legacy payouts can refer to tasks only through payment notes, even after archival.
-        if (changed.Count > 0)
-        {
-            var ids = changed.Select(task => task.Id).ToHashSet();
-            var notes = _db.Payments.IgnoreQueryFilters().AsNoTracking()
-                .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
-                .Select(payment => payment.SystemNotes);
-            await foreach (var note in notes.AsAsyncEnumerable().WithCancellation(ct))
-                if (ReadContractorPaymentTaskIds(note).Any(ids.Contains))
-                    return (null, null, DescribeTaskBillingProtection("contractorPaymentProtected", null));
-        }
+        if (changed.Count > 0 && await HasHistoricalTaskPayoutAsync(changed.Select(task => task.Id).ToHashSet(), ct))
+            return (null, null, DescribeTaskBillingProtection("contractorPaymentProtected", null));
         return (binding, firstBilling, null);
+    }
+
+    private async Task<bool> HasHistoricalTaskPayoutAsync(HashSet<int> ids, CancellationToken ct)
+    {
+        // Legacy payouts can refer to tasks only through payment notes, even after archival.
+        var notes = _db.Payments.IgnoreQueryFilters().AsNoTracking()
+            .Where(payment => payment.SystemNotes != null && payment.SystemNotes.Contains(ContractorPaymentMarker + ":"))
+            .Select(payment => payment.SystemNotes);
+        await foreach (var note in notes.AsAsyncEnumerable().WithCancellation(ct))
+            if (ReadContractorPaymentTaskIds(note).Any(ids.Contains)) return true;
+        return false;
     }
 
     [HttpPost("bulk")]
@@ -5979,6 +6015,14 @@ public class TasksController : ControllerBase
         }
 
         var classification = TaskClientBillingClassification.NormalizeDecision(request.BillingClassification);
+        var billingReason = request.BillingReason?.Trim();
+        if (request.ConfirmedContractReview && !access.IsAdmin) return Forbid();
+        if (request.ConfirmedContractReview && !request.CoveredByContract)
+            return BadRequest(new { message = "Сверка истории применяется только к работе, уже учтённой в договоре." });
+        if (request.BillingReason?.Length > 300 || request.CoveredByContract
+            && (string.IsNullOrWhiteSpace(billingReason) || !request.AllowContractClassification
+                || classification != TaskClientBillingClassification.Internal))
+            return BadRequest(new { message = "Для отметки об учтённой работе выберите договорную задачу и укажите причину (до 300 символов)." });
         var results = ids.Select(id => new TaskBulkBillingRowResultDto
         {
             Id = id,
@@ -6013,7 +6057,9 @@ public class TasksController : ControllerBase
             if (!preview && allowContractClassification)
             {
                 var contractAccess = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct);
-                var preliminaryEligibility = await GetContractTaskBillingEligibilityAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct);
+                var preliminaryEligibility = request.ConfirmedContractReview
+                    ? await GetContractTaskBillingEligibilityAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct, confirmedReview: true)
+                    : await GetContractTaskBillingEligibilityAsync(visibleIds, preliminaryContractIds, contractAccess?.Visibility, ct);
                 // A historical foreign or hidden contract must never grant a raw financial root lease.
                 contractRoots = preliminary.Where(task => preliminaryEligibility.Eligible.Contains(task.Id))
                     .Select(task => task.BillingContractId!.Value).Distinct().OrderBy(id => id).ToArray();
@@ -6072,10 +6118,12 @@ public class TasksController : ControllerBase
             var changedContractIds = entities.Where(task => originalContracts[task.Id].BillingContractId != task.BillingContractId
                     || originalContracts[task.Id].BillingModeSnapshot != task.BillingModeSnapshot)
                 .Select(task => task.Id).ToHashSet();
+            if (request.ConfirmedContractReview && !access.IsAdmin) return Forbid();
             var freshContractAccess = allowContractClassification
                 ? await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Contracts, ct) : null;
             var contractEligibility = allowContractClassification
-                ? await GetContractTaskBillingEligibilityAsync(freshVisibleIds, preliminaryContractIds, freshContractAccess?.Visibility, ct, explainFinancialHistory: true)
+                ? await GetContractTaskBillingEligibilityAsync(freshVisibleIds, preliminaryContractIds, freshContractAccess?.Visibility, ct, explainFinancialHistory: true,
+                    confirmedReview: request.ConfirmedContractReview)
                 : (Eligible: new HashSet<int>(), FinancialHistory: new HashSet<int>());
             var allowedContractRoots = contractRoots.ToHashSet();
             var payoutTaskIds = entities.Where(task => task.ContractorPaymentId.HasValue)
@@ -6134,6 +6182,12 @@ public class TasksController : ControllerBase
                 else if (string.Equals(entity.Status, "done", StringComparison.OrdinalIgnoreCase)
                          && entity.ContractorPaymentEnabled && entity.ContractorPaymentOnResult) reason = "contractorPaymentProtected";
                 else if (changedContractIds.Contains(entity.Id)) reason = "versionConflict";
+                else if (request.CoveredByContract && !entity.BillingContractId.HasValue)
+                {
+                    reason = "contractual";
+                    result.ContractBlock = ContractBillingReviewRequired;
+                    result.ContractDetail = "В задаче нет договора. Для разовой работы выберите внутренний учёт.";
+                }
                 else if ((entity.BillingContractId.HasValue || !string.IsNullOrEmpty(entity.BillingModeSnapshot))
                          && (entity.ContractorPaymentEnabled || entity.ContractorPaymentAmount.HasValue && entity.ContractorPaymentAmount != 0m
                              || entity.ContractorPaymentDueDate.HasValue || entity.ContractorPaymentOnResult
@@ -6200,13 +6254,26 @@ public class TasksController : ControllerBase
                 mutation.BillingDecisionAt = now;
                 mutation.UpdatedAt = now;
                 AddTaskHistory(mutation, access,
-                    $"Учёт задачи изменён: {previousStatus} → {DescribeTaskBillingStatus(ResolveTaskBillingStatus(mutation), mutation.BillingContractId.HasValue)}.",
-                    new { previousClassification, previousDecisionAt, classification, mutation.BillingContractId, mutation.BillingModeSnapshot });
+                    $"Учёт задачи изменён: {previousStatus} → {DescribeTaskBillingStatus(ResolveTaskBillingStatus(mutation), mutation.BillingContractId.HasValue)}."
+                        + BillingReasonText(billingReason, request.CoveredByContract)
+                        + (request.ConfirmedContractReview ? " Администратор подтвердил сверку документов по договору." : string.Empty),
+                    new
+                    {
+                        previousClassification,
+                        previousDecisionAt,
+                        classification,
+                        mutation.BillingContractId,
+                        mutation.BillingModeSnapshot,
+                        billingReason,
+                        request.CoveredByContract,
+                        request.ConfirmedContractReview
+                    });
                 changedIds.Add(entity.Id);
                 result.Outcome = "updated";
                 result.Reason = null;
             }
 
+            await ExplainContractBlocksAsync(results, freshContractAccess?.Visibility, ct);
             if (changedIds.Count > 0)
             {
                 await _db.SaveChangesAsync(ct);
@@ -6248,6 +6315,81 @@ public class TasksController : ControllerBase
     private static IEnumerable<int> ReadContractorPaymentTaskIds(string? notes)
         => TaskContractorPaymentBackfillService.ReadContractorPaymentTaskIds(notes);
 
+    private static string BillingReasonText(string? reason, bool covered)
+        => (covered ? " Работа уже учтена в договоре." : string.Empty)
+            + (string.IsNullOrWhiteSpace(reason) ? string.Empty : $" Причина: {reason.Trim()}");
+
+    private async Task ExplainContractBlocksAsync(Dictionary<int, TaskBulkBillingRowResultDto> rows,
+        DataVisibilityAccess? visibility, CancellationToken ct)
+    {
+        if (visibility is null) return;
+        var ids = rows.Values.Where(row => row.ContractBlock is ContractBillingReviewRequired or ContractBillingFinancialHistory)
+            .Select(row => row.Id).ToArray();
+        if (ids.Length == 0) return;
+        var today = await TaskInvoiceScope.TodayAsync(_db, User, ct);
+        var matches = await (from task in _db.TaskJournalItems.AsNoTracking()
+                             join contract in _db.Contracts.AsNoTracking().ApplyContractVisibility(visibility)
+                                 on task.BillingContractId equals contract.Id
+                             where ids.Contains(task.Id)
+                                 && (task.ClientId.HasValue && !task.LegalEntityId.HasValue && contract.ClientContracts.Any(link => link.ClientId == task.ClientId)
+                                     || task.LegalEntityId.HasValue && !task.ClientId.HasValue && contract.LegalEntityContracts.Any(link => link.LegalEntityId == task.LegalEntityId))
+                             select new
+                             {
+                                 task.Id,
+                                 task.ClientId,
+                                 task.LegalEntityId,
+                                 task.BillingModeSnapshot,
+                                 ContractId = contract.Id,
+                                 contract.BillingMode,
+                                 contract.Status,
+                                 contract.CancelledAt,
+                                 contract.TerminationDate,
+                                 contract.Date,
+                                 contract.StartDate,
+                                 contract.ValidUntil
+                             }).ToArrayAsync(ct);
+        foreach (var match in matches)
+        {
+            var row = rows[match.Id];
+            row.ReviewContractId = match.ContractId;
+            row.ContractDetail = match.Status is ContractStatus.Terminated or ContractStatus.Cancelled
+                || match.CancelledAt.HasValue || match.TerminationDate.HasValue ? "Договор отменён или расторгнут."
+                : match.Date.Date > today || match.StartDate?.Date > today ? "Договор ещё не вступил в силу."
+                : match.ValidUntil?.Date < today ? "Срок действия договора истёк."
+                : match.BillingModeSnapshot != match.BillingMode ? "Способ оплаты задачи отличается от способа оплаты в договоре."
+                : null;
+        }
+
+        // Only disclose a currently accessible document of the same counterparty.
+        var blocked = matches.Where(match => rows[match.Id].ContractBlock == ContractBillingFinancialHistory).ToArray();
+        if (blocked.Length == 0) return;
+        var access = await _db.ResolveDataVisibilityAsync(User, RolePermissionCatalog.Accounts, ct);
+        if (access is null) return;
+        var invoices = ReconciliationInvoiceQuery(_db.Payments.AsNoTracking().ApplyPaymentVisibility(access));
+        var financialIds = blocked.Select(match => match.Id).ToArray();
+        var links = await _db.TaskJournalItems.AsNoTracking().Where(task => financialIds.Contains(task.Id))
+            .Select(task => new
+            {
+                task.Id,
+                Invoice = invoices.Where(invoice =>
+                invoice.ContractId == task.BillingContractId && invoice.ClientId == task.ClientId && invoice.LegalEntityId == task.LegalEntityId
+                && !_db.TaskJournalItems.Any(other => other.BillingInvoiceId == invoice.Id))
+                .OrderByDescending(invoice => invoice.Id).Select(invoice => (int?)invoice.Id).FirstOrDefault()
+            })
+            .ToArrayAsync(ct);
+        var invoiceIds = links.Where(link => link.Invoice.HasValue).Select(link => link.Invoice!.Value).Distinct().ToArray();
+        if (invoiceIds.Length == 0) return;
+        var numbers = await invoices.Where(invoice => invoiceIds.Contains(invoice.Id))
+            .ToDictionaryAsync(invoice => invoice.Id, invoice => invoice.Account, ct);
+        foreach (var link in links)
+        {
+            if (link.Invoice is not int id || !numbers.TryGetValue(id, out var number)) continue;
+            rows[link.Id].ReviewInvoiceId = id;
+            rows[link.Id].ReviewInvoiceNumber = number;
+            rows[link.Id].ContractDetail = "По договору есть счёт без привязки к задачам. Сверьте его состав, чтобы не выставить работу повторно.";
+        }
+    }
+
     private async Task<int> LockTaskContractBillingPolicyAsync(CancellationToken ct, bool shared = false)
     {
         if (shared && _db.Database.IsNpgsql())
@@ -6262,7 +6404,8 @@ public class TasksController : ControllerBase
     }
 
     private async Task<(HashSet<int> Eligible, HashSet<int> FinancialHistory)> GetContractTaskBillingEligibilityAsync(
-        int[] taskIds, int[] contractIds, DataVisibilityAccess? contractVisibility, CancellationToken ct, bool explainFinancialHistory = false)
+        int[] taskIds, int[] contractIds, DataVisibilityAccess? contractVisibility, CancellationToken ct,
+        bool explainFinancialHistory = false, bool confirmedReview = false)
     {
         if (contractVisibility is null || taskIds.Length == 0 || contractIds.Length == 0) return ([], []);
         // A current invoice with explicit task links can be protected at task level.
@@ -6295,7 +6438,7 @@ public class TasksController : ControllerBase
                     && !taskLinkedInvoiceIds.Contains(payment.Id))
                 .Select(payment => payment.ContractId!.Value))
             .ToArrayAsync(ct);
-        var today = DateTime.UtcNow.Date;
+        var today = await TaskInvoiceScope.TodayAsync(_db, User, ct);
         var eligibleStatuses = ContractStatus.All.Where(status => status != ContractStatus.Cancelled && status != ContractStatus.Terminated).ToArray();
         var visibleContracts = _db.Contracts.AsNoTracking().ApplyContractVisibility(contractVisibility);
         var matchedTasks = await _db.TaskJournalItems.AsNoTracking().Where(task => taskIds.Contains(task.Id)
@@ -6321,6 +6464,14 @@ public class TasksController : ControllerBase
                     || task.LegalEntityId.HasValue && contract.LegalEntityContracts.Any(link => link.LegalEntityId == task.LegalEntityId.Value))))
             .Select(task => new { task.Id, ContractId = task.BillingContractId!.Value }).ToArrayAsync(ct);
         var protectedRoots = protectedContractIds.ToHashSet();
+        // Only contract-wide history is reviewable. Invoice links, contractor calculations and
+        // payouts are always checked per task under the same locks in BulkUpdateTaskBillingAsync.
+        if (confirmedReview && contractVisibility.IsAdmin && protectedRoots.Count > 0)
+        {
+            var concluded = await visibleContracts.Where(c => contractIds.Contains(c.Id)
+                && c.Status == ContractStatus.Concluded).Select(c => c.Id).ToArrayAsync(ct);
+            protectedRoots.ExceptWith(concluded);
+        }
         var eligible = matchedTasks.Where(task => !protectedRoots.Contains(task.ContractId)).Select(task => task.Id).ToHashSet();
         if (!explainFinancialHistory || protectedRoots.Count == 0) return (eligible, []);
 
@@ -7870,6 +8021,7 @@ public class TasksController : ControllerBase
                 item.Key == ApprovalDueDaysSettingKey ||
                 item.Key == TaskCardWindowModeSettingKey ||
                 item.Key == ContractTaskBillingModeSettingKey ||
+                item.Key == TaskInvoiceScope.Setting ||
                 item.Key == RequireContractOnCreationKey ||
                 item.Key == TaskBillingDefaults.CourtHearingKey ||
                 item.Key == TaskBillingDefaults.CourtAttendanceKey ||
@@ -7966,6 +8118,7 @@ public class TasksController : ControllerBase
             TaskCardWindowMode = NormalizeTaskCardWindowMode(settings.GetValueOrDefault(TaskCardWindowModeSettingKey)),
             ContractTaskBillingMode = settings.GetValueOrDefault(ContractTaskBillingModeSettingKey) == AllowFutureContractClassification
                 ? AllowFutureContractClassification : RetainContractTasks,
+            AllowActualInvoicesWithoutCase = TaskInvoiceScope.Enabled(settings.GetValueOrDefault(TaskInvoiceScope.Setting)),
             RequireContractOnTaskCreation = ParseBoolSetting(settings.GetValueOrDefault(RequireContractOnCreationKey), true),
             CourtHearingBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtHearingKey)),
             CourtAttendanceBillingClassification = TaskBillingDefaults.Read(settings.GetValueOrDefault(TaskBillingDefaults.CourtAttendanceKey)),
@@ -8408,12 +8561,20 @@ public class TasksController : ControllerBase
         => task.ClientId != binding.ClientId || task.LegalEntityId != binding.LegalEntityId
             || task.ClientCaseId != binding.ClientCaseId;
 
-    private static string? ValidateTaskBindingChange(TaskJournalItem task, TaskClientBinding binding)
+    private static bool CanAddFirstContractCase(TaskJournalItem task, TaskClientBinding binding)
+        => task.BillingContractId.HasValue && !task.BillingInvoiceId.HasValue && task.Status != "cancelled"
+            && !task.ClientCaseId.HasValue && binding.ClientCaseId.HasValue
+            && binding.ClientId == task.ClientId && binding.LegalEntityId == task.LegalEntityId
+            && !task.ContractorPaymentId.HasValue && !task.ContractorPaymentEnabled && !task.ContractorPaymentOnResult
+            && task.ContractorPaymentAmount.GetValueOrDefault() == 0m && !task.ContractorPaymentDueDate.HasValue
+            && task.ContractorPaymentResultDelayDays.GetValueOrDefault() == 0;
+
+    private static string? ValidateTaskBindingChange(TaskJournalItem task, TaskClientBinding binding, bool addFirstCase)
     {
         if (!ChangesTaskBinding(task, binding)) return null;
         if (task.BillingInvoiceId.HasValue)
             return "Задача уже включена в счёт. Сначала исправьте счёт, затем меняйте контрагента или дело задачи.";
-        if (task.BillingContractId.HasValue || !string.IsNullOrEmpty(task.BillingModeSnapshot))
+        if (!addFirstCase && (task.BillingContractId.HasValue || !string.IsNullOrEmpty(task.BillingModeSnapshot)))
             return "Задача сохраняет договорной учёт. Изменение клиента или дела требует отдельной проверки договорной связи.";
         return null;
     }

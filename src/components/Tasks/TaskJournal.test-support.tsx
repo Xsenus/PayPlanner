@@ -718,7 +718,8 @@ export function setupTaskJournalTests() {
     apiMock.returnTaskForApprovalCorrection.mockReset();
     apiMock.completeTaskWithoutApproval.mockResolvedValue(createTask({ status: 'done', result: 'Готово' }));
     apiMock.updateTaskJournalControl.mockResolvedValue(createTask({ isUnderControl: true }));
-    apiMock.bulkUpdateTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
+    apiMock.bulkLinkTaskBillingInvoice.mockReset();
+    apiMock.bulkUpdateTaskJournalItems.mockReset().mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.previewTaskBilling.mockReset();
     apiMock.bulkDeleteTaskJournalItems.mockResolvedValue({ requested: 1, updated: 1, skipped: 0 });
     apiMock.updateTaskJournalApproval.mockResolvedValue(createTask({ status: 'approved' }));

@@ -24,6 +24,7 @@ using PayPlanner.Api.Services.Documents;
 using PayPlanner.Api.Services.Invoices;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Payments;
+using PayPlanner.Api.Services.Tasks;
 using PayPlanner.Api.Services.Tax;
 
 namespace PayPlanner.Api.Controllers;
@@ -1732,7 +1733,8 @@ public partial class InvoicesController : ControllerBase
             return expenseClientValidationError;
         }
 
-        var contractValidationError = await ValidateContractClientLinkAsync(request.ContractId, request.ClientId, existingInvoiceId: null, ct);
+        var contractValidationError = await ValidateContractClientLinkAsync(request.ContractId, request.ClientId, existingInvoiceId: null, ct,
+            request.BillingTaskIds?.Any(taskId => taskId > 0) == true ? request.LegalEntityId : null);
         if (contractValidationError is not null)
         {
             return contractValidationError;
@@ -1814,9 +1816,23 @@ public partial class InvoicesController : ControllerBase
             return BadRequest(new { message = "Все выбранные задачи должны относиться к контрагенту счёта." });
         }
 
-        if (billingTasks.Any(task => !task.ClientCaseId.HasValue || !clientCaseValidation.ClientCaseIds.Contains(task.ClientCaseId.Value)))
+        if (billingTasks.Any(task => !task.ClientCaseId.HasValue))
+        {
+            if (request.Type != PaymentType.Income || clientCaseValidation.ClientCaseIds.Count != 0
+                || !await TaskInvoiceScope.CanInvoiceAsync(_db, User, billingTasks, request.ContractId, ct))
+                return BadRequest(new { message = TaskInvoiceScope.Mismatch });
+            if (!await TaskInvoiceScope.CanEditTasksAsync(_db, User, billingTaskIds.ToArray(), ct)) return Forbid();
+        }
+        else if (billingTasks.Any(task => !clientCaseValidation.ClientCaseIds.Contains(task.ClientCaseId!.Value)))
         {
             return BadRequest(new { message = "Добавьте в счёт все дела, к которым относятся выбранные задачи." });
+        }
+        else if (billingTasks.Count > 0 && request.LegalEntityId.HasValue && request.ContractId.HasValue)
+        {
+            if (request.Type != PaymentType.Income
+                || !await TaskInvoiceScope.CanInvoiceAsync(_db, User, billingTasks, request.ContractId, ct, withCase: true))
+                return BadRequest(new { message = "Проверьте договор организации и условия оплаты выбранных задач по делам." });
+            if (!await TaskInvoiceScope.CanEditTasksAsync(_db, User, billingTaskIds.ToArray(), ct)) return Forbid();
         }
 
         var actValidation = await ValidateInvoiceActsAsync(request.ClientId, request.LegalEntityId, request, null, null, ct);
@@ -2003,7 +2019,8 @@ public partial class InvoicesController : ControllerBase
             return expenseClientValidationError;
         }
 
-        var contractValidationError = await ValidateContractClientLinkAsync(request.ContractId, request.ClientId, id, ct);
+        var contractValidationError = await ValidateContractClientLinkAsync(request.ContractId, request.ClientId, id, ct,
+            payment.ContractId == request.ContractId && payment.LegalEntityId == request.LegalEntityId ? request.LegalEntityId : null);
         if (contractValidationError is not null)
         {
             return contractValidationError;
@@ -2084,8 +2101,12 @@ public partial class InvoicesController : ControllerBase
         var linkedTaskBindings = await _db.TaskJournalItems
             .AsNoTracking()
             .Where(task => task.BillingInvoiceId == payment.Id)
-            .Select(task => new { task.ClientId, task.LegalEntityId, task.ClientCaseId })
+            .Select(task => new { task.ClientId, task.LegalEntityId, task.ClientCaseId, task.BillingContractId })
             .ToListAsync(ct);
+        if (linkedTaskBindings.Any(task =>
+                !task.ClientCaseId.HasValue && task.BillingContractId.HasValue
+                && (task.BillingContractId != request.ContractId || request.Type != PaymentType.Income)))
+            return Conflict(new { message = TaskInvoiceScope.Mismatch });
         if (linkedTaskBindings.Any(task =>
                 task.ClientId != request.ClientId
                 || task.LegalEntityId != request.LegalEntityId
@@ -4750,10 +4771,11 @@ public partial class InvoicesController : ControllerBase
         return NormalizeIds(ids);
     }
 
-    private async Task<ActionResult?> ValidateContractClientLinkAsync(int? contractId, int? clientId, int? existingInvoiceId, CancellationToken ct)
+    private async Task<ActionResult?> ValidateContractClientLinkAsync(int? contractId, int? clientId, int? existingInvoiceId,
+        CancellationToken ct, int? taskLegalEntityId = null)
     {
         if (!contractId.HasValue) return null;
-        if (!clientId.HasValue || clientId.Value <= 0) return BadRequest("Contract can be linked only when a client counterparty is selected.");
+        if (clientId is not > 0 && taskLegalEntityId is not > 0) return BadRequest("Contract can be linked only when a client counterparty is selected.");
 
         var contractStatus = await _db.Contracts.AsNoTracking()
             .Where(c => c.Id == contractId.Value)
@@ -4772,8 +4794,11 @@ public partial class InvoicesController : ControllerBase
             }
         }
 
-        var linkExists = await _db.Set<ClientContract>().AsNoTracking()
-            .AnyAsync(x => x.ContractId == contractId.Value && x.ClientId == clientId.Value, ct);
+        var linkExists = taskLegalEntityId is > 0 && clientId is null
+            ? await _db.Set<LegalEntityContract>().AsNoTracking()
+                .AnyAsync(x => x.ContractId == contractId.Value && x.LegalEntityId == taskLegalEntityId, ct)
+            : await _db.Set<ClientContract>().AsNoTracking()
+                .AnyAsync(x => x.ContractId == contractId.Value && x.ClientId == clientId, ct);
         if (!linkExists) return BadRequest("Client is not linked to selected contract.");
 
         return null;

@@ -607,6 +607,16 @@ export function TaskJournalSettings({
         <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-gray-700">
           <h5 className="font-semibold text-gray-900">Учёт задач по делу</h5>
           <label className="mt-2 flex items-start gap-2">
+            <input type="checkbox" checked={settings.allowActualInvoicesWithoutCase !== false}
+              disabled={loading || loadFailed || saving}
+              onChange={event => {
+                const checked = event.target.checked;
+                setSettings(current => ({ ...current, allowActualInvoicesWithoutCase: checked }));
+              }} />
+            Разрешать счета без дела по действующему договору с оплатой по факту
+          </label>
+          <p className="mt-1 text-xs text-gray-600">Для подготовки и привязки счёта выберите задачи одного клиента по одному договору. Задачи с делом оформляются отдельно.</p>
+          <label className="mt-2 flex items-start gap-2">
             <input type="checkbox" checked={settings.requireContractOnTaskCreation !== false}
               disabled={loading || loadFailed || saving}
               onChange={event => {

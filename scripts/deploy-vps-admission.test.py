@@ -659,6 +659,34 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.use_payment_reconciliation_baseline('deployment-baseline-corrections.json')
         self.check_corrections_evidence('1', 3)
 
+    def test_installed_1007_admits_only_1008_without_replaying_migrations_or_prior_seeds(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1007-installed.json')
+        original = self.plan
+        previous = json.loads((self.scripts/'deployment-baseline-1.14.1002-installed.json').read_text(encoding='utf-8'))
+        self.assertEqual(original['previousRevision'], 'b752d13b82250e4b239ed9b6725599c66b047b45')
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 277)
+        for key in ('expectedBaselineMigrationRows', 'expectedBaselineMigrations', 'expectedBaselineMigrationIdsSha256',
+                    'expectedProtectedTables', 'expectedAddedProtectedTables', 'policy'):
+            self.assertEqual(original[key], previous[key])
+        seeds = original['expectedReleaseSeeds']
+        self.assertEqual([seed['version'] for seed in seeds], ['1.14.1008'])
+        self.assertEqual(seeds[0]['releaseId'], '2026-12-28-payplanner-task-contract-review')
+        self.assertTrue(seeds[0].get('releasedAt'))
+        for change in (dict(previousRevision=previous['previousRevision']),
+                       dict(expectedReleaseSeeds=[]),
+                       dict(expectedReleaseSeeds=[dict(seeds[0], releasedAt=None)]),
+                       dict(expectedReleaseSeeds=seeds + previous['expectedReleaseSeeds']),
+                       dict(expectedMigration=original['expectedBaselineMigrations'][-1]),
+                       dict(expectedReleaseCatalogSha256=previous['expectedReleaseCatalogSha256']),
+                       dict(expectedPreviousApiSha256=previous['expectedPreviousApiSha256']),
+                       dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1])):
+            with self.subTest(field=next(iter(change))):
+                self.plan = dict(original, **change)
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.check_corrections_evidence('0', 0)
+
     def test_installed_1002_requires_all_five_releases_without_replaying_migrations(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1002-installed.json')
         original = self.plan
@@ -729,7 +757,17 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.assertIn('Qualified candidate catalog binding differs', self.admission(1).stderr)
 
     def test_installed_1000_manual_transfer_requires_its_own_rollback(self):
-        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1000-installed.json')
+        self.check_manual_transfer_rollback(1000,
+            '05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5',
+            'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df')
+
+    def test_installed_1007_manual_transfer_requires_its_own_rollback(self):
+        self.check_manual_transfer_rollback(1007,
+            '9228290a4311bf8d7fa1b27ad4697d77c8b94904f08d21ba4f549c45e41984e1',
+            '9454148c40c336de94fd1c995ed0baf92e7fe19b7d85e31bafb3c4d462262a39')
+
+    def check_manual_transfer_rollback(self, version, previous, expected):
+        self.use_payment_reconciliation_baseline(f'deployment-baseline-1.14.{version}-installed.json')
         for profile in ('security-center', 'corrections'):
             for kind in ('review', 'delta'):
                 name = f'deploy-{profile}-{kind}.json'
@@ -741,9 +779,9 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.history.update(sourceHardlinkRecords=[], manualTransfer=dict(transfer, originalManifestBase64='',
             archiveSha256=refs[0]['sha256'], manualEntriesSha256='4bd1b543ee0efeebb00660656d0e0b22f4a6a80dbb3d5d414c1b72cab6881654'))
         self.plan['historyTransfer'] = dict(transfer, previousRevision=self.plan['previousRevision'],
-            releaseSha=self.revision, rollbackSha256='05e20747d19df432afdc48914a69f42bf4bbc27c69c41e40baf672fd8d3b26e5')
-        self.assertIn('Wrong 1000 rollback archive', self.admission(1).stderr)
-        self.plan['historyTransfer']['rollbackSha256'] = 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df'
+            releaseSha=self.revision, rollbackSha256=previous)
+        self.assertIn(f'Wrong {version} rollback archive', self.admission(1).stderr)
+        self.plan['historyTransfer']['rollbackSha256'] = expected
         # Even the reviewed rollback cannot authorize the empty synthetic source manifest.
         self.assertIn('Unexpected original history manifest', self.admission(1).stderr)
 

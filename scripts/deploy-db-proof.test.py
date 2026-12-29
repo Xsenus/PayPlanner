@@ -1310,6 +1310,37 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'Unexpected migration schema'):
             self.compare('startup')
 
+    def test_installed_task_links_preserve_all_five_workflow_releases_and_admit_only_1008(self):
+        self.corrections_fixture()
+        self.apply_fixture()
+        for installed in ('1.14.1000', '1.14.1001', '1.14.1002'):
+            previous = proof.read_json(Path(__file__).with_name(f'deployment-baseline-{installed}-installed.json'))
+            for seed in previous['expectedReleaseSeeds']:
+                self.add_seed(seed, update_plan=False)
+        self.assertEqual(proof.TASK_LINKS_REQUIRED_RELEASES,
+                         {s['releaseId']: s['version'] for s in previous['expectedReleaseSeeds']})
+        self.check_installed_security_release('1.14.1007', proof.TASK_LINKS_INSTALLED_REVISION, '1.14.1008')
+        prior = {row.get('Version'): row['Id'] for row in self.before['releaseRows']}
+        for version in range(1001, 1008):
+            release = prior[f'1.14.{version}']
+            item = next(row for row in self.after['releaseItems'] if row['AppReleaseId'] == release)
+            with self.subTest(version=version), patch.dict(item, Text='Changed prior item'):
+                with self.assertRaisesRegex(AssertionError, 'Previously published/manual release items changed'):
+                    self.compare('startup')
+        for version in range(1003, 1008):
+            release = prior[f'1.14.{version}']
+            with self.subTest(missing_before=version):
+                source = dict(self.before,
+                              releaseRows=[r for r in self.before['releaseRows'] if r['Id'] != release],
+                              releaseItems=[i for i in self.before['releaseItems'] if i['AppReleaseId'] != release])
+                with self.assertRaisesRegex(AssertionError, f'Missing or invalid installed release 1.14.{version}'):
+                    proof.validate_installed_andrey_source(source, self.plan['previousRevision'])
+            with self.subTest(missing_after=version), patch.dict(self.after,
+                    releaseRows=[r for r in self.after['releaseRows'] if r['Id'] != release],
+                    releaseItems=[i for i in self.after['releaseItems'] if i['AppReleaseId'] != release]):
+                with self.assertRaisesRegex(AssertionError, 'Unexpected release insertion/removal'):
+                    self.compare('startup')
+
     def test_installed_workflows_preserve_financial_history_and_admit_exactly_1003_to_1007(self):
         self.corrections_fixture()
         self.apply_fixture()

@@ -7,10 +7,10 @@ import type { TaskJournalItem } from '../../utils/taskJournalStore';
 import { CaseTaskActions } from './CaseTaskActions';
 
 const confirm = vi.hoisted(() => vi.fn());
-const actor = vi.hoisted(() => ({ user: { id: 7 } }));
+const actor = vi.hoisted(() => ({ user: { id: 7 }, isAdmin: vi.fn(() => false) }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => actor }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm }) }));
-vi.mock('../../services/api', () => ({ apiService: { bulkUpdateTaskJournalItems: vi.fn(), getTaskJournalAssignees: vi.fn(), getTaskJournalItem: vi.fn(), getTaskJournalSettings: vi.fn(), getInvoice: vi.fn() } }));
+vi.mock('../../services/api', () => ({ apiService: { previewTaskBilling: vi.fn(), bulkUpdateTaskJournalItems: vi.fn(), getTaskJournalAssignees: vi.fn(), getTaskJournalItem: vi.fn(), getTaskJournalSettings: vi.fn(), getInvoice: vi.fn() } }));
 vi.mock('../../utils/caseTaskCsv', async (original) => ({ ...await original<typeof import('../../utils/caseTaskCsv')>(), downloadCaseTaskCsv: vi.fn() }));
 
 const rows = [{ id: 10, title: 'Первая', status: 'new' }, { id: 11, title: 'Вторая', status: 'new' }] as TaskJournalItem[];
@@ -33,9 +33,39 @@ const selectPage = () => fireEvent.click(screen.getByRole('button', { name: 'В�
 const apply = () => fireEvent.click(screen.getByRole('button', { name: 'Применить к выбранным' }));
 const changeSelect = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label, { selector: 'select' }), { target: { value } });
 
-beforeEach(() => { vi.clearAllMocks(); confirm.mockResolvedValue(true); vi.mocked(apiService.getTaskJournalSettings).mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' } as Awaited<ReturnType<typeof apiService.getTaskJournalSettings>>); vi.mocked(apiService.bulkUpdateTaskJournalItems).mockResolvedValue({ requested: 2, updated: 2, skipped: 0 }); });
+beforeEach(() => { vi.clearAllMocks(); actor.isAdmin.mockReturnValue(false); confirm.mockResolvedValue(true); vi.mocked(apiService.getTaskJournalSettings).mockResolvedValue({ contractTaskBillingMode: 'retainContractTasks' } as Awaited<ReturnType<typeof apiService.getTaskJournalSettings>>); vi.mocked(apiService.bulkUpdateTaskJournalItems).mockResolvedValue({ requested: 2, updated: 2, skipped: 0 }); });
 
 describe('case task page actions', () => {
+  it.each([true, false])('confirms contract history from the case only for an administrator (%s)', async admin => {
+    actor.isAdmin.mockReturnValue(admin);
+    const task: TaskJournalItem = { ...rows[0], clientCaseId: 3, billingMode: 'Actual', billingContractId: 51,
+      clientBillingClassification: 'billable', billingStatus: 'unbilled' };
+    vi.mocked(apiService.getTaskJournalSettings).mockResolvedValue({ contractTaskBillingMode: 'allowFutureClassification' } as Awaited<ReturnType<typeof apiService.getTaskJournalSettings>>);
+    render(<View tasks={[task]} />);
+    selectPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт выбранных' }));
+    fireEvent.click(await screen.findByRole('combobox', { name: /^Новый тип учёта выбранных задач/ }));
+    const option = await screen.findByRole('option', { name: 'Работа уже учтена в договоре' });
+    await waitFor(() => expect(option).toHaveProperty('disabled', false));
+    fireEvent.click(option);
+    fireEvent.change(screen.getByRole('textbox', { name: /Причина для истории/ }), { target: { value: 'Включено в договор' } });
+    const reviewed = screen.queryByRole('checkbox', { name: /Как администратор подтверждаю сверку/ });
+    if (!admin) {
+      expect(reviewed).toBeNull();
+      return;
+    }
+    vi.mocked(apiService.previewTaskBilling).mockResolvedValueOnce({ requested: 1, items: [{ id: 10, outcome: 'eligible', reason: null, updatedAt: null }] });
+    vi.mocked(apiService.bulkUpdateTaskJournalItems).mockResolvedValueOnce({ requested: 1, updated: 1, unchanged: 0, skipped: 0, conflicted: 0,
+      items: [{ id: 10, outcome: 'updated', reason: null, updatedAt: '2026-10-24T02:03:04.7654321Z' }] });
+    fireEvent.click(reviewed!);
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить без изменения' }));
+    await screen.findByText('Можно перевести → «Неоплачиваемая по договору».');
+    const checked = expect.objectContaining({ ids: [10], coveredByContract: true, confirmedContractReview: true, billingReason: 'Включено в договор' });
+    expect(apiService.previewTaskBilling).toHaveBeenCalledWith(checked, expect.anything());
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить учёт' }));
+    await waitFor(() => expect(apiService.bulkUpdateTaskJournalItems).toHaveBeenCalledWith(checked));
+  });
+
   it('verifies the linked invoice from the case and clears the link when finance visibility changes', async () => {
     const task = { ...rows[0], billingInvoiceId: 87 };
     vi.mocked(apiService.getTaskJournalItem).mockResolvedValueOnce(task);

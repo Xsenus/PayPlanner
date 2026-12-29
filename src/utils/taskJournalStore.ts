@@ -333,6 +333,9 @@ export interface TaskJournalBulkUpdatePayload {
   billingClassification?: 'billable' | 'internal';
   includeCompleted?: boolean;
   allowContractClassification?: boolean;
+  billingReason?: string;
+  coveredByContract?: boolean;
+  confirmedContractReview?: boolean;
   expectedUpdatedAtById?: Record<string, string | null>;
 }
 
@@ -344,6 +347,10 @@ export interface TaskBillingBulkItemResult {
   id: number;
   outcome: 'updated' | 'unchanged' | 'skipped' | 'conflict';
   reason: TaskBillingBulkReason | null;
+  contractDetail?: string;
+  reviewContractId?: number;
+  reviewInvoiceId?: number;
+  reviewInvoiceNumber?: string;
   contractBlock?: 'notIncluded' | 'policyDisabled' | 'reviewRequired' | 'financialHistory';
   updatedAt: string | null;
 }
