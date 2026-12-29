@@ -5340,6 +5340,48 @@ describe('CaseDetailPage', () => {
         expect(read).toHaveBeenCalledTimes(2);
       });
 
+      function choosePaymentState(name: string) {
+        fireEvent.click(panel().getByRole('combobox', { name: /Состояние платежа/u }));
+        fireEvent.click(screen.getByRole('option', { name }));
+      }
+
+      it('applies calendar state to all pages, summary, calendar and fresh CSV, preserving case totals', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths();
+        const payments = detail.payments.map(row => row.id === 13
+          ? { ...row, status: 'Overdue', paidAmount: 30000, outstandingAmount: 5000 } : row);
+        const current = { ...detail, canExportPayments: true, calendar: null, payments };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const before = totals.textContent;
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        choosePaymentState('Просрочено');
+        expect(visiblePaymentIds()).toEqual(['13']);
+        expect(panel().getByText('Найдено: 1 из 13')).toBeTruthy();
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        const summary = panel().getByRole('region', { name: 'Суммы по платежам' });
+        expect(within(summary).getByText('Просрочено').nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('5000₽');
+        expect(totals.textContent).toBe(before);
+        expect(read).toHaveBeenCalledOnce();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        expect(download.mock.calls[0][1].split('\r\n').slice(1).map(row => row.split(';')[0])).toEqual(['13']);
+        read.mockResolvedValueOnce({ ...current, payments: detail.payments });
+        fireEvent.click(button);
+        expect(await panel().findByText(/Список обновился/u)).toBeTruthy();
+        expect(download).toHaveBeenCalledOnce();
+        expect(panel().queryByRole('region', { name: 'Суммы по платежам' })).toBeNull();
+        expect(button.hasAttribute('disabled')).toBe(true);
+        fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
+        expect(visiblePaymentIds()[0]).toBe('1');
+        expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
+        expect(document.activeElement).toBe(panel().getByRole('searchbox'));
+      });
+
       it('filters both lists and CSV by direction without guessing unknown payment types or including other rows', async () => {
         const download = observeDownload();
         const detail = await financeForMonths([1, 2, 3, 4]);
@@ -5663,9 +5705,11 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Финансы' }).at(-1)!);
 
     expect((await screen.findAllByText('Закрыт сторно')).length).toBeGreaterThan(0);
-    const reversed = await screen.findByText('Списано сторно');
-    expect(reversed.parentElement?.parentElement?.textContent).toContain('Закрытый взнос');
-    expect(screen.getAllByText('Оплачено').length).toBeGreaterThan(0);
+    const calendar = within(screen.getByRole('heading', { name: 'Календарь оплат' }).closest('section')!);
+    const installment = (description: string) => within(calendar.getByText(description).parentElement!.parentElement!);
+    expect(installment('Закрытый взнос').getByText('Списано сторно')).toBeTruthy();
+    expect(installment('Закрытый взнос').queryByText('Оплачено')).toBeNull();
+    expect(installment('Оплата по счету №8').getByText('Оплачено')).toBeTruthy();
   });
 
   it('hides finance tab and skips finance loading without finance permission', async () => {

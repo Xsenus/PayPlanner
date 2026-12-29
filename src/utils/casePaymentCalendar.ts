@@ -1,6 +1,7 @@
-import type { ClientCaseFinancePayment } from '../../types';
+import type { ClientCaseFinancePayment } from '../types';
 
-export type PaymentCalendarState = 'paid' | 'planned' | 'overdue' | 'cancelled' | 'reversed';
+export const paymentCalendarStates = ['planned', 'overdue', 'paid', 'cancelled', 'reversed'] as const;
+export type PaymentCalendarState = typeof paymentCalendarStates[number];
 
 export function getPaymentCalendarState(payment: ClientCaseFinancePayment): PaymentCalendarState {
   if (payment.status === 'ClosedByTermination') {

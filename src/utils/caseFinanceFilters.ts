@@ -1,4 +1,5 @@
 import type { ClientCaseFinanceDetail, ClientCaseFinancePayment } from '../types';
+import { getPaymentCalendarState, type PaymentCalendarState } from './casePaymentCalendar';
 import { toDateInputValue } from './dateUtils';
 
 const PAYMENT_STATUS_LABELS: Record<string, string> = {
@@ -90,15 +91,21 @@ export function sortCasePayments(rows: ClientCaseFinancePayment[], order: string
   }
 }
 
-export type CaseFinanceFilters = { search: string; from: string; to: string; kind?: '' | 'Income' | 'Expense' };
+export type CaseFinanceFilters = {
+  search: string;
+  from: string;
+  to: string;
+  kind?: '' | 'Income' | 'Expense';
+  paymentState?: PaymentCalendarState;
+};
 
 export function filterCaseFinance(
   { contracts, invoices, payments }: Pick<ClientCaseFinanceDetail, 'contracts' | 'invoices' | 'payments'>,
-  { search, from, to, kind }: CaseFinanceFilters,
+  { search, from, to, kind, paymentState }: CaseFinanceFilters,
 ) {
   const query = normalize(search);
   const invalid = Boolean(from && to && from > to);
-  const active = Boolean(query || from || to || kind);
+  const active = Boolean(query || from || to || kind || paymentState);
   if (!active) return { contracts, invoices, payments, active, invalid };
   if (invalid) return { contracts: [], invoices: [], payments: [], active, invalid };
 
@@ -114,7 +121,9 @@ export function filterCaseFinance(
       && matches(row.number, row.title, row.status)),
     invoices: invoices.filter(row => withinPeriod(financeDate(row.date))
       && matches(row.number, row.contractNumber, formatFinanceStatus(row.status))),
-    payments: payments.filter(row => (!kind || row.type === kind) && withinPeriod(getPaymentCalendarDate(row))
+    payments: payments.filter(row => (!kind || row.type === kind)
+      && (!paymentState || getPaymentCalendarState(row) === paymentState)
+      && withinPeriod(getPaymentCalendarDate(row))
       && matches(`#${row.id}`, financePaymentDescription(row), row.invoiceNumber, row.paymentOrderNumber, row.paymentSourceName,
         formatFinanceStatus(row.status), formatDocumentKind(row.documentKind), formatFinanceType(row.type))),
   };
