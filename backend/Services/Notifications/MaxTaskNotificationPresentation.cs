@@ -131,11 +131,10 @@ internal static class MaxTaskNotificationPresentation
 
         // Format only the approved fields, never the saved outbox text or a custom template.
         static string Escape(string value) => System.Net.WebUtility.HtmlEncode(value);
-        var alert = taskPriority == "Срочно" ? label + " — СРОЧНО" : heading;
-        var formatted = new List<string> { $"<b>{Escape(alert)}</b>" };
+        // The heading describes the event. The task has its own priority next to its deadline.
+        var formatted = new List<string> { $"<b>{Escape(heading)}</b>" };
         if (client is not null)
         {
-            formatted.Add($"Клиент: <b>{Escape(client)}</b>");
             foreach (var separator in new[] { " — ", " - ", " – " })
             {
                 var prefix = client + separator;
@@ -146,10 +145,19 @@ internal static class MaxTaskNotificationPresentation
                 }
             }
         }
-        formatted.Add($"<b>{Escape(taskNumber)} — {Escape(title)}</b>");
-        var explanation = notificationType is UserNotificationTypes.TaskChanged or UserNotificationTypes.TaskReminder
-            && summary.Length > 0 ? summary.TrimEnd('.') + ". " : string.Empty;
-        formatted.Add($"<b>Действие:</b> {Escape(explanation + action)}");
+        var taskHeading = $"<b>{Escape(taskNumber)} — {Escape(title)}</b>";
+        if (client is not null)
+        {
+            var clientLine = $"Клиент: <b>{Escape(client)}</b>";
+            if (summary.Length == 0)
+                formatted.Add(clientLine);
+            else
+                taskHeading = $"{clientLine} · {taskHeading}";
+        }
+        formatted.Add(taskHeading);
+        if (summary.Length > 0)
+            formatted.Add($"<b>Суть:</b> {Escape(summary)}");
+        formatted.Add($"<b>Действие:</b> {Escape(action)}");
         formatted.Add($"<b>Срок:</b> {dueAt} ({Escape(NormalizeLine(timeZone.Id, 64, "UTC"))}) · {Escape(details)}");
         formatted.Add($"<b>Исполнитель:</b> {Escape(NormalizeLine(task.AssigneeName, 80, "не назначен"))}");
         formatted.Add(string.Empty);

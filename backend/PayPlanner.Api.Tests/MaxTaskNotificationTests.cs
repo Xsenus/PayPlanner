@@ -53,8 +53,19 @@ public sealed partial class MaxOutboxServiceTests
         var lines = result.Html!.Split('\n');
         Assert.Equal(8, lines.Length);
         Assert.StartsWith("<b>", lines[0], StringComparison.Ordinal);
-        Assert.Equal("Клиент: <b>Примеров А.Б.</b>", lines[1]);
-        Assert.Equal("<b>Задача №42 — Проверить договор</b>", lines[2]);
+        const string client = "Клиент: <b>Примеров А.Б.</b>";
+        const string subject = "<b>Задача №42 — Проверить договор</b>";
+        if (type == UserNotificationTypes.TaskReminder)
+        {
+            Assert.Equal(client, lines[1]);
+            Assert.Equal(subject, lines[2]);
+            Assert.DoesNotContain("<b>Суть:</b>", result.Html, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal($"{client} · {subject}", lines[1]);
+            Assert.StartsWith("<b>Суть:</b> ", lines[2], StringComparison.Ordinal);
+        }
         Assert.StartsWith("<b>Действие:</b> ", lines[3], StringComparison.Ordinal);
         Assert.Equal("<b>Срок:</b> 29.12.2026 10:00 (Asia/Novosibirsk) · Статус: В работе · Приоритет: Обычный", System.Net.WebUtility.HtmlDecode(lines[4]));
         Assert.Equal("<b>Исполнитель:</b> Иван &amp; Пётр", lines[5]);
@@ -62,25 +73,31 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Equal("<a href=\"https://crm.example.test/tasks/42\">Открыть задачу</a>", lines[7]);
         Assert.DoesNotContain("private", result.Html, StringComparison.Ordinal);
         if (type == UserNotificationTypes.TaskChanged)
-            Assert.Contains("Изменены поля: статус", lines[3], StringComparison.Ordinal);
+            Assert.Equal("<b>Суть:</b> Изменены поля: статус", lines[2]);
     }
 
+    public static TheoryData<string, string, string, string> MaxTaskEventCases => new()
+    {
+        { UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения" },
+        { UserNotificationTypes.TaskReminder, " — СРОЧНО", "", "Проверить выполнение задачи и действующий срок" },
+        { UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи" },
+        { UserNotificationTypes.TaskComment, "", "В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи" },
+        { UserNotificationTypes.TaskCompleted, "", "Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи" },
+        { UserNotificationTypes.TaskCancelled, " — ВЫСОКИЙ", "Задача отменена.", "не требуется" },
+        { UserNotificationTypes.TaskScheduleConflict, " — ВЫСОКИЙ", "Обнаружено пересечение задач в расписании.", "Проверить расписание и сроки задач" },
+        { UserNotificationTypes.TaskApprovalRequested, " — ВЫСОКИЙ", "Задача передана на согласование.", "Принять решение в карточке задачи" },
+        { UserNotificationTypes.TaskApproved, "", "Задача согласована.", "не требуется" },
+        { UserNotificationTypes.TaskRevisionRequested, " — ВЫСОКИЙ", "Запрошена доработка задачи.", "Ознакомиться с замечаниями и доработать задачу" },
+        { UserNotificationTypes.TaskDeadlineChangeRequested, " — ВЫСОКИЙ", "Запрошен перенос срока задачи.", "Рассмотреть запрос в карточке задачи" },
+        { UserNotificationTypes.TaskDeadlineChangeApproved, "", "Перенос срока задачи согласован.", "Ознакомиться с новым сроком задачи" },
+        { UserNotificationTypes.TaskDeadlineChangeRejected, " — ВЫСОКИЙ", "Запрос переноса срока задачи отклонён.", "Проверить действующий срок и решение в карточке задачи" },
+        { UserNotificationTypes.TaskApprovalOverdue, " — СРОЧНО", "Срок согласования задачи истёк.", "Рассмотреть задачу в карточке согласования" },
+    };
+
     [Theory]
-    [InlineData(UserNotificationTypes.TaskAssigned)]
-    [InlineData(UserNotificationTypes.TaskReminder)]
-    [InlineData(UserNotificationTypes.TaskChanged)]
-    [InlineData(UserNotificationTypes.TaskComment)]
-    [InlineData(UserNotificationTypes.TaskCompleted)]
-    [InlineData(UserNotificationTypes.TaskCancelled)]
-    [InlineData(UserNotificationTypes.TaskScheduleConflict)]
-    [InlineData(UserNotificationTypes.TaskApprovalRequested)]
-    [InlineData(UserNotificationTypes.TaskApproved)]
-    [InlineData(UserNotificationTypes.TaskRevisionRequested)]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRequested)]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeApproved)]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRejected)]
-    [InlineData(UserNotificationTypes.TaskApprovalOverdue)]
-    public async Task MaxTaskDelivery_FormatsOnlyVisibleFieldsAndUsesOneTrustedTaskLink(string type)
+    [MemberData(nameof(MaxTaskEventCases))]
+    public async Task MaxTaskDelivery_FormatsOnlyVisibleFieldsAndUsesOneTrustedTaskLink(
+        string type, string prioritySuffix, string summary, string action)
     {
         await using var fixture = await Fixture.CreateAsync();
         var task = await AddMaxTaskAsync(fixture, "Ответить <b>срочно</b> & проверить");
@@ -108,7 +125,12 @@ public sealed partial class MaxOutboxServiceTests
         Assert.Contains("<b>Исполнитель:</b> Тест &lt;a&gt;", html, StringComparison.Ordinal);
         Assert.DoesNotContain("PRIVATE", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Клиент:", html, StringComparison.Ordinal);
-        Assert.Contains("СРОЧНО", html, StringComparison.Ordinal);
+        var lines = System.Net.WebUtility.HtmlDecode(html).Split('\n');
+        Assert.Equal($"<b>{UserNotificationTypes.Find(type)!.Label}{prioritySuffix}</b>", lines[0]);
+        Assert.Equal(summary.Length == 0 ? 7 : 8, lines.Length);
+        if (summary.Length > 0)
+            Assert.Equal($"<b>Суть:</b> {summary}", lines[2]);
+        Assert.Equal($"<b>Действие:</b> {action}", lines[^5]);
         Assert.Equal(2, html.Split("https://", StringSplitOptions.None).Length);
         Assert.EndsWith($"<a href=\"https://crm.example.test/tasks/{task.Id}\">Открыть задачу</a>", html, StringComparison.Ordinal);
     }
@@ -413,20 +435,7 @@ public sealed partial class MaxOutboxServiceTests
     }
 
     [Theory]
-    [InlineData(UserNotificationTypes.TaskAssigned, " — ВЫСОКИЙ", "Задача назначена исполнителю.", "Ознакомиться с задачей и сроком выполнения")]
-    [InlineData(UserNotificationTypes.TaskReminder, " — СРОЧНО", "", "Проверить выполнение задачи и действующий срок")]
-    [InlineData(UserNotificationTypes.TaskChanged, "", "Изменены данные задачи.", "Проверить изменения в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskComment, "", "В задаче появился новый комментарий.", "Прочитать комментарий в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskCompleted, "", "Работа по задаче завершена.", "Ознакомиться с результатом в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskCancelled, " — ВЫСОКИЙ", "Задача отменена.", "не требуется")]
-    [InlineData(UserNotificationTypes.TaskScheduleConflict, " — ВЫСОКИЙ", "Обнаружено пересечение задач в расписании.", "Проверить расписание и сроки задач")]
-    [InlineData(UserNotificationTypes.TaskApprovalRequested, " — ВЫСОКИЙ", "Задача передана на согласование.", "Принять решение в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskApproved, "", "Задача согласована.", "не требуется")]
-    [InlineData(UserNotificationTypes.TaskRevisionRequested, " — ВЫСОКИЙ", "Запрошена доработка задачи.", "Ознакомиться с замечаниями и доработать задачу")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRequested, " — ВЫСОКИЙ", "Запрошен перенос срока задачи.", "Рассмотреть запрос в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeApproved, "", "Перенос срока задачи согласован.", "Ознакомиться с новым сроком задачи")]
-    [InlineData(UserNotificationTypes.TaskDeadlineChangeRejected, " — ВЫСОКИЙ", "Запрос переноса срока задачи отклонён.", "Проверить действующий срок и решение в карточке задачи")]
-    [InlineData(UserNotificationTypes.TaskApprovalOverdue, " — СРОЧНО", "Срок согласования задачи истёк.", "Рассмотреть задачу в карточке согласования")]
+    [MemberData(nameof(MaxTaskEventCases))]
     public async Task TaskNotification_RendersFreshTitleEventAndCanonicalLink(string type, string prioritySuffix, string summary, string action)
     {
         await using var fixture = await Fixture.CreateAsync();
