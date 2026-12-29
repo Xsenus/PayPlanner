@@ -11,6 +11,9 @@
         /// </summary>
         public decimal CollectedAmount { get; set; }
 
+        /// <summary>По полностью видимому счёту квитанции расходятся с учтённой оплатой.</summary>
+        public bool HasInvoicePaymentMismatch { get; set; }
+
         /// <summary>
         /// Сумма платежей со статусом Completed (выполнено/оплачено).
         /// </summary>
