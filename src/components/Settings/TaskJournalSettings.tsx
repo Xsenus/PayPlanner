@@ -260,6 +260,8 @@ export function TaskJournalSettings({
   const availableAssigneeIds = new Set(assignees.map((user) => user.id));
   const deadlineSelectionRef = useRef<HTMLFieldSetElement>(null);
   const [confirmedDeadlineIds, setConfirmedDeadlineIds] = useState<ReadonlySet<number>>(() => new Set<number>());
+  const [deadlineDraft, setDeadlineDraft] = useState<Pick<TaskJournalSettingsDto,
+    'restrictExecutorDeadlineChanges' | 'deadlineChangeRestrictionMode' | 'deadlineChangeRestrictedUserIds'> | null>(null);
   const selectedDeadlineIds = new Set(settings.deadlineChangeRestrictedUserIds ?? []);
   const selectDeadlineEmployees = settings.restrictExecutorDeadlineChanges && settings.deadlineChangeRestrictionMode === 'selected';
   // При сбое справочника можно сохранить только прежний непустой выбор. Сервер проверит активность сотрудников.
@@ -289,6 +291,7 @@ export function TaskJournalSettings({
     }
   };
   const setDeadlineSelection = (key: typeof deadlineExceptions[number]['key'] | 'deadlineChangeRestrictedUserIds', id: number, selected: boolean) => {
+    if (key === 'deadlineChangeRestrictedUserIds') setDeadlineDraft(null);
     setSettings((current) => {
       const ids = new Set(current[key] ?? []);
       if (selected) ids.add(id);
@@ -343,6 +346,7 @@ export function TaskJournalSettings({
       .then(([response, nextAssignees, nextDiagnostics]) => {
         if (active) {
           setSettings(settingsForForm(response));
+          setDeadlineDraft(null);
           setConfirmedDeadlineIds(savedDeadlineSelection(response));
           setAssignees(nextAssignees ?? []);
           setAssigneeStatus(nextAssignees ? 'ready' : 'failed');
@@ -433,17 +437,23 @@ export function TaskJournalSettings({
         completionApprovalOnRevision: approvalEnabled ? onRevision : undefined,
       });
       const saved = settingsForForm(response);
+      setSettings(saved);
       setConfirmedDeadlineIds(savedDeadlineSelection(saved));
+      setDeadlineDraft(null);
       notifyTaskJournalSettingsChanged();
       void refreshDiagnostics();
       const savedDeadlineIds = new Set(saved.deadlineChangeRestrictedUserIds ?? []);
       if (Boolean(saved.restrictExecutorDeadlineChanges) !== Boolean(settings.restrictExecutorDeadlineChanges)
         || saved.deadlineChangeRestrictionMode !== settings.deadlineChangeRestrictionMode
         || !sameDeadlineIds(selectedDeadlineIds, savedDeadlineIds)) {
-        toast.error('Сервер не подтвердил настройки запрета переноса срока. Проверьте режим и список сотрудников.', 'Журнал задач');
+        setDeadlineDraft({
+          restrictExecutorDeadlineChanges: settings.restrictExecutorDeadlineChanges,
+          deadlineChangeRestrictionMode: settings.deadlineChangeRestrictionMode,
+          deadlineChangeRestrictedUserIds: [...selectedDeadlineIds],
+        });
+        toast.error('Сервер не подтвердил настройки запрета переноса срока. В форме показаны сохранённые значения.', 'Журнал задач');
         return;
       }
-      setSettings(saved);
       if (approvalEnabled && ((saved.completionApprovalStageOrder ?? 'keepOrder') !== stageOrder
         || (saved.completionApprovalOnRevision ?? 'resume') !== onRevision)) {
         toast.error('Сервер не подтвердил порядок согласования или правило доработки. Проверьте сохранённые значения.', 'Журнал задач');
@@ -1293,7 +1303,10 @@ export function TaskJournalSettings({
             <SystemCheckbox
               type="checkbox"
               checked={Boolean(settings.restrictExecutorDeadlineChanges)}
-              onChange={(event) => setSettings((prev) => ({ ...prev, restrictExecutorDeadlineChanges: event.target.checked }))}
+              onChange={(event) => {
+                setDeadlineDraft(null);
+                setSettings((prev) => ({ ...prev, restrictExecutorDeadlineChanges: event.target.checked }));
+              }}
               disabled={loading || saving}
               className="mt-0.5 h-4 w-4 rounded border-gray-300"
             />
@@ -1302,6 +1315,18 @@ export function TaskJournalSettings({
               <span className="mt-1 block text-gray-500">Запрет действует и для задач, которые исполнитель поставил себе. Для администраторов учитываются исключения по ролям.</span>
             </span>
           </label>
+          {deadlineDraft && (
+            <div role="alert" className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              <p>Сохранённые настройки отличаются от вашего выбора. Чтобы повторить попытку, верните свой выбор и нажмите «Сохранить».</p>
+              <button type="button" className="font-medium underline" disabled={loading || saving}
+                onClick={() => {
+                  setSettings((current) => ({ ...current, ...deadlineDraft }));
+                  setDeadlineDraft(null);
+                }}>
+                Вернуть мой выбор сотрудников и режим
+              </button>
+            </div>
+          )}
           {settings.restrictExecutorDeadlineChanges ? (
             <label className="grid min-w-0 max-w-md gap-1 font-medium">
               На кого действует запрет
@@ -1310,6 +1335,7 @@ export function TaskJournalSettings({
                 value={settings.deadlineChangeRestrictionMode ?? 'all'}
                 onChange={(event) => {
                   const mode: 'selected' | 'all' = event.target.value === 'selected' ? 'selected' : 'all';
+                  setDeadlineDraft(null);
                   setSettings((prev) => ({ ...prev, deadlineChangeRestrictionMode: mode }));
                 }}
                 disabled={loading || saving}

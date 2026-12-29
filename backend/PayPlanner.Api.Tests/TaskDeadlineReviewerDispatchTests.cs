@@ -121,7 +121,7 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ReviewerDispatch_SettlementTimeoutAfterQueue_ReplaysOnlyTheSameAssignment(bool postgres)
+    public async Task ReviewerDispatch_SettlementTimeoutAfterQueue_DoesNotDuplicateInAppOrMax(bool postgres)
     {
         await using var h = await Harness.CreateAsync(postgres ? databases : null);
         var id = await h.SeedAsync();
@@ -154,6 +154,9 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
         Assert.True(timeout.Cancelled);
         var notice = await first.UserNotifications.AsNoTracking().SingleAsync();
         var queued = await first.MaxOutboxMessages.AsNoTracking().SingleAsync();
+        var expectedReviewerId = request.ReviewerUserId!.Value;
+        Assert.Equal(expectedReviewerId, notice.RecipientUserId);
+        Assert.Equal(expectedReviewerId, queued.RecipientUserId);
         Assert.True((await first.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerDispatchPending);
 
         await using var retry = h.Context();
@@ -161,9 +164,15 @@ public sealed class TaskDeadlineReviewerDispatchTests(PostgreSqlModelTemplate da
         Assert.False(await processor.ProcessAsync(id, default));
         clock.Advance(TimeSpan.FromMinutes(3));
         Assert.True(await processor.ProcessAsync(id, default));
-        Assert.Equal(notice.Id, (await retry.UserNotifications.AsNoTracking().SingleAsync()).Id);
-        Assert.Equal(queued.Id, (await retry.MaxOutboxMessages.AsNoTracking().SingleAsync()).Id);
-        Assert.False((await retry.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync()).ReviewerDispatchPending);
+        var finalNotice = await retry.UserNotifications.AsNoTracking().SingleAsync();
+        var finalMessage = await retry.MaxOutboxMessages.AsNoTracking().SingleAsync();
+        var saved = await retry.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(notice.Id, finalNotice.Id);
+        Assert.Equal(queued.Id, finalMessage.Id);
+        Assert.Equal(expectedReviewerId, finalNotice.RecipientUserId);
+        Assert.Equal(expectedReviewerId, finalMessage.RecipientUserId);
+        Assert.Equal(expectedReviewerId, saved.ReviewerUserId);
+        Assert.False(saved.ReviewerDispatchPending);
     }
 
     private sealed class CancelReviewerSettlement : DbCommandInterceptor
