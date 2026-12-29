@@ -3921,6 +3921,7 @@ function ClientDetailScreen({
   const {
     payments,
     total: paymentsTotal,
+    hasCurrentTotal: paymentTotalConfirmed,
     loading: loadingPayments,
     error: paymentsError,
     refresh: refreshPayments,
@@ -4324,11 +4325,11 @@ function ClientDetailScreen({
   }, [paymentPageSize, paymentsTotal]);
 
   useEffect(() => {
-    if (activeSection === "payments" && paymentPermissions.canView && !loadingPayments &&
+    if (paymentTotalConfirmed && !loadingPayments &&
       !paymentsError && paymentPage > paymentTotalPages) {
       setPaymentPage(page => Math.min(page, paymentTotalPages));
     }
-  }, [activeSection, paymentPermissions.canView, loadingPayments, paymentsError, paymentPage, paymentTotalPages]);
+  }, [paymentTotalConfirmed, loadingPayments, paymentsError, paymentPage, paymentTotalPages]);
 
   const caseFilterBadges = useMemo(() => {
     const badges: string[] = [];

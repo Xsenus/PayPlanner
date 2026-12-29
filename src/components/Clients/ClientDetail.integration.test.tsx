@@ -113,6 +113,7 @@ const {
     refresh: vi.fn(),
   },
   emptyPaymentsResult: {
+    hasCurrentTotal: true,
     payments: [] as unknown[],
     total: 0,
     loading: false,
@@ -4184,6 +4185,10 @@ describe('ClientDetail integration', () => {
     await screen.findByText('Платёж клиента 502');
     const paging = tablePaginationPropsSpy.mock.calls.at(-1)?.[0] as Parameters<typeof import('../ui/TablePagination').TablePagination>[0];
     act(() => paging.onPageChange(2));
+    expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Задачи' }));
+    usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, hasCurrentTotal: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Платежи' }));
     expect(usePaymentsPagedMock.mock.lastCall?.[0].page).toBe(2);
     usePaymentsPagedMock.mockReturnValue({ ...emptyPaymentsResult, loading: true });
     view.rerender(<ClientDetail {...props} />);
