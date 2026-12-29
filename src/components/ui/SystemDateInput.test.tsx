@@ -17,6 +17,61 @@ function ControlledDate({ initial = '' }: { initial?: string }) {
 }
 
 describe('SystemDateInput', () => {
+  it('keeps the existing explicit confirmation by default', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<><SystemDateInput aria-label="Срок" type="date" value="2026-07-21" onChange={onChange} />
+      <button type="button">Далее</button></>);
+    await user.click(screen.getByRole('button', { name: 'Выбрать: Срок' }));
+    await user.click(screen.getByRole('button', { name: '22.07.2026' }));
+    await user.click(screen.getByRole('button', { name: 'Далее' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['{Enter}', ' '])('keeps keyboard focus in the bulk deadline calendar after opening with %s', async key => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<><SystemDateInput aria-label="Срок" type="datetime-local" value="2026-07-21T10:30" commitOnBlur onChange={onChange} />
+      <button type="button">Далее</button></>);
+    const trigger = screen.getByRole('button', { name: 'Выбрать: Срок' });
+    await user.tab();
+    expect(document.activeElement).toBe(trigger);
+    await user.keyboard(key);
+    await user.tab();
+    expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '22.07.2026' }));
+    await user.keyboard('{Enter}{Escape}');
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Далее' }));
+  });
+
+  it('commits only edited drafts on focus change and lets Escape discard the draft', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<><SystemDateInput aria-label="Срок" type="date" commitOnBlur applyLabel="Выбрать срок" onChange={onChange} />
+      <button type="button">Далее</button></>);
+    const trigger = screen.getByRole('button', { name: 'Выбрать: Срок' });
+    const next = screen.getByRole('button', { name: 'Далее' });
+    await user.click(trigger);
+    await user.click(next);
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Сегодня' }));
+    await user.keyboard('{Escape}');
+    await user.click(next);
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: 'Сегодня' }));
+    expect(screen.getByRole('button', { name: 'Выбрать срок' })).toBeTruthy();
+    fireEvent.focusIn(next);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it.each([
     { type: 'date' as const, value: '2026-07-21', restriction: 'disabled' as const },
     { type: 'date' as const, value: '2026-07-21', restriction: 'readOnly' as const },

@@ -405,8 +405,10 @@ describe('TaskJournal', () => {
 
   it.each([
     { taskCardWindowMode: 'legacy' as const, legalEntity: false, caseId: null },
+    { taskCardWindowMode: 'modern' as const, legalEntity: false, caseId: null },
     { taskCardWindowMode: 'modern' as const, legalEntity: false, caseId: '100' },
     { taskCardWindowMode: 'legacy' as const, legalEntity: true, caseId: null },
+    { taskCardWindowMode: 'modern' as const, legalEntity: true, caseId: null },
     { taskCardWindowMode: 'modern' as const, legalEntity: true, caseId: '200' },
   ])('creates an unpaid counterparty task without a contract check in the $taskCardWindowMode card', async ({ taskCardWindowMode, legalEntity, caseId }) => {
     await renderJournal([], {
@@ -426,6 +428,10 @@ describe('TaskJournal', () => {
     }));
     if (caseId) {
       fireEvent.change(screen.getByTestId('task-billing-wizard-case'), { target: { value: caseId } });
+    } else {
+      const cases = screen.getByTestId<HTMLSelectElement>('task-billing-wizard-case');
+      expect(cases.selectedOptions[0].textContent).toBe('Только клиент, без дела');
+      expect(screen.getByText(/Чтобы оставить только клиента/)).toBeTruthy();
     }
 
     expect(unpaidButton.disabled).toBe(false);

@@ -5778,12 +5778,14 @@ export function TaskJournal({
     return true;
   };
 
-  const resetBulkFields = () => {
+  // Keep the whole draft scoped to the same selection and revisions as the author and client.
+  const bulkSelectionKey = JSON.stringify([wizardReferenceScope, selectedTasksForBulk.map(task => [task.id, task.updatedAt])]);
+  useEffect(() => {
     setBulkAssigneeUserId('');
     setBulkPriority('');
     setBulkStatus('');
     setBulkDueAt('');
-  };
+  }, [bulkSelectionKey]);
 
   const handleBulkUpdate = async (links?: BulkTaskLinks) => {
     if (bulkBilling.busy || bulkSaving || bulkDeleting) return;
@@ -5809,7 +5811,7 @@ export function TaskJournal({
     }
     if (bulkDueAt) {
       payload.dueAt = fromLocalInputValue(bulkDueAt);
-      payload.expectedDueAtById = Object.fromEntries(tasks.filter((task) => selectedTaskIds.has(task.id)).map((task) => [task.id, task.dueAt]));
+      payload.expectedDueAtById = Object.fromEntries(selectedTasksForBulk.map(task => [task.id, task.dueAt]));
     }
 
     if (!links && !payload.assigneeUserId && !payload.priority && !payload.status && !payload.dueAt) {
@@ -5828,7 +5830,7 @@ export function TaskJournal({
         if (!links.owner.isCurrent()) return;
         const accepted = await confirm({
           title: 'Изменить выбранные задачи?',
-          description: `Выбрано задач: ${ids.length}. ${links.description} Остальные заполненные поля панели также будут применены.`,
+          description: `Выбрано задач: ${ids.length}. ${links.description}`,
           confirmLabel: 'Применить',
           cancelLabel: 'Отмена',
         });
@@ -5840,7 +5842,6 @@ export function TaskJournal({
       const deadlineText = result.deadlineSkipped ? ` Срок не изменён у задач: ${result.deadlineSkipped}. Откройте карточку, чтобы проверить срок или запросить перенос.` : '';
       toast.success(`Обновлено задач: ${result.updated}.${skippedText}${deadlineText}`, 'Журнал задач');
       clearBulkSelection();
-      resetBulkFields();
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
@@ -5880,7 +5881,6 @@ export function TaskJournal({
       const skippedText = result.skipped > 0 ? ` Пропущено: ${result.skipped}.` : '';
       toast.success(`Удалено задач: ${result.updated}.${skippedText}`, 'Журнал задач');
       clearBulkSelection();
-      resetBulkFields();
       await refreshTasks();
       emitTaskChange();
     } catch (error) {
@@ -7758,7 +7758,9 @@ export function TaskJournal({
 
         {viewMode === 'list' && !isApprovalsMode && selectedTasksForBulk.length > 0 && !hasInvoiceOnlySelection ? (
           <TaskBulkActionsPanel
-            key={JSON.stringify([wizardReferenceScope, selectedTasksForBulk.map(task => [task.id, task.updatedAt])])}
+            key={bulkSelectionKey}
+            currentUserId={currentUserId}
+            taskSettings={taskSettings}
             selectedTasks={selectedTasksForBulk}
             canChangeAuthor={isAdminUser}
             authorsReady={canReadTaskAssignees && !assigneeSnapshot.loading && !assigneeSnapshot.error}
@@ -9257,6 +9259,8 @@ type BulkTaskLinks = {
 
 function TaskBulkActionsPanel({
   selectedTasks,
+  currentUserId,
+  taskSettings,
   canChangeAuthor,
   authorsReady,
   canViewCases,
@@ -9281,6 +9285,8 @@ function TaskBulkActionsPanel({
   onBilling,
 }: {
   selectedTasks: TaskJournalItem[];
+  currentUserId: number | null;
+  taskSettings: TaskJournalSettingsDto;
   canChangeAuthor: boolean;
   authorsReady: boolean;
   canViewCases: boolean;
@@ -9312,6 +9318,13 @@ function TaskBulkActionsPanel({
   const [caseId, setCaseId] = useState('');
   const [classification, setClassification] = useState<'' | 'internal' | 'billable'>('');
   const author = canChangeAuthor && authorsReady ? assignees.find(user => String(user.id) === authorId) : undefined;
+  const executor = assignees.find(user => String(user.id) === assigneeUserId);
+  const nextDueAt = dueAt ? fromLocalInputValue(dueAt) : null;
+  const blockedMoves = nextDueAt && taskSettings.restrictExecutorDeadlineChanges
+    ? selectedTasks.filter(task => parseInstant(task.dueAt).getTime() !== parseInstant(nextDueAt).getTime()
+      && isDirectDeadlineMoveBlocked(task, currentUserId, canChangeAuthor, taskSettings,
+        author?.id ?? task.authorUserId, executor ? executor.id === currentUserId : undefined, status || task.status)).length
+    : 0;
   const client = canChooseClient ? counterpartyOptions.find(option => option.value === counterparty) : undefined;
   const [kind, rawId] = counterparty.split(':');
   const clientId = client && kind === 'client' ? Number(rawId) : undefined;
@@ -9326,8 +9339,13 @@ function TaskBulkActionsPanel({
   const selectedCase = openCases.find(item => String(item.id) === caseId);
   const needsBilling = Boolean(client) && selectedTasks.some(task => !task.clientId && !task.legalEntityId);
   const needsCase = selectedTasks.some(task => task.clientBillingClassification === 'billable');
-  const clientOnly = caseId === 'none' && !needsCase;
-  const incomplete = searchPending || Boolean(authorId && !author)
+  // Never infer consent to unlink an existing case or to classify the work.
+  const hasLinkedCase = selectedTasks.some(task => task.clientCaseId);
+  const firstBinding = needsBilling && !needsCase && !hasLinkedCase
+    && selectedTasks.every(task => !task.clientId && !task.legalEntityId);
+  const caseChoice = caseId || (firstBinding ? 'none' : '');
+  const clientOnly = caseChoice === 'none' && !needsCase;
+  const incomplete = searchPending || Boolean(authorId && !author) || Boolean(assigneeUserId && !executor)
     || Boolean(counterparty && (!client || (!clientOnly && !selectedCase) || (needsBilling && !classification)));
   const owner = useDocumentDeliveryOwner(JSON.stringify([
     author?.id, counterparty, client?.label, selectedCase?.id, clientOnly, classification, incomplete,
@@ -9352,12 +9370,17 @@ function TaskBulkActionsPanel({
       fields.clientCaseId = selectedCase?.id ?? null;
       changes.push(selectedCase
         ? `Клиент — ${client.label}, дело — ${selectedCase.title}.`
-        : `Клиент — ${client.label}, без дела. Прежние связи с делами будут сняты.`);
+        : `Клиент — ${client.label}, без дела.`);
+      if (clientOnly && hasLinkedCase) changes.push('Прежние связи с делами будут сняты.');
       if (needsBilling && classification) {
         fields.clientBillingClassification = classification;
         changes.push(`Задачи без клиента станут ${classification === 'billable' ? 'платными' : 'внутренними'}.`);
       }
     }
+    if (executor) changes.push(`Исполнитель — ${executor.name} (заменит всех исполнителей).`);
+    changes.push(nextDueAt ? `Срок — ${formatDateTime(nextDueAt)}.` : 'Срок не изменится.');
+    if (priority) changes.push(`Приоритет — ${getPriorityLabel(priority)}.`);
+    if (status) changes.push(`Статус — ${getStatusLabel(status)}.`);
     onApply({ fields, description: changes.join(' '), owner: captured });
   }
 
@@ -9393,11 +9416,11 @@ function TaskBulkActionsPanel({
               <div className="min-w-0">
                 <label className="block">
                   <span className="text-xs font-semibold text-slate-500">Дело</span>
-                  <SystemSelect aria-label="Дело для выбранных задач" value={caseId}
+                  <SystemSelect aria-label="Дело для выбранных задач" value={caseChoice}
                     disabled={busy || !client || searchPending || loading || Boolean(error)}
                     onChange={event => { setCaseId(event.target.value); setClassification(''); }}
                     className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700">
-                    <option value="">{!client ? 'Не менять' : loading ? 'Загрузка дел…' : needsCase ? 'Выберите дело' : 'Выберите вариант'}</option>
+                    {!firstBinding && <option value="">{!client ? 'Не менять' : loading ? 'Загрузка дел…' : needsCase ? 'Выберите дело' : 'Выберите вариант'}</option>}
                     {client && !needsCase && <option value="none">Только клиент, без дела</option>}
                     {openCases.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
                   </SystemSelect>
@@ -9408,25 +9431,38 @@ function TaskBulkActionsPanel({
                   </button>
                 ) : client && needsCase ? (
                   <p className="mt-1 text-xs text-slate-700">Для платных задач обязательно открытое дело.</p>
-                ) : clientOnly ? (
+                ) : clientOnly && hasLinkedCase ? (
                   <p role="status" className="mt-1 text-xs text-amber-900">Прежние связи с делами будут сняты.</p>
+                ) : firstBinding && loading ? (
+                  <p role="status" className="mt-1 text-xs text-slate-700">Загружаем дела…</p>
                 ) : null}
               </div>
               {needsBilling && (
                 <label className="block min-w-0">
-                  <span className="text-xs font-semibold text-slate-500">Учёт задач без клиента</span>
-                  <SystemSelect aria-label="Учёт задач без клиента" value={classification}
-                    disabled={busy || (!selectedCase && !clientOnly)}
+                  <span className="text-xs font-semibold text-slate-500">Учёт при первой привязке</span>
+                  <SystemSelect aria-label="Учёт при первой привязке" value={classification} required
+                    disabled={busy || searchPending || (!selectedCase && !clientOnly)}
                     onChange={event => setClassification(event.target.value as typeof classification)}
                     className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700">
                     <option value="">Выберите учёт</option>
                     <option value="internal">Внутренние</option>
                     {selectedCase && <option value="billable">Платные</option>}
                   </SystemSelect>
+                  {clientOnly && (
+                    <span className="mt-1 block text-xs text-slate-700">Для платной задачи выберите дело.</span>
+                  )}
                 </label>
               )}
             </>
           )}
+        </div>
+      )}
+      {blockedMoves > 0 && (
+        <div role="status" className="mb-2 text-sm text-amber-900">
+          Срок нельзя изменить напрямую у задач: {blockedMoves}. Проверьте исполнителя и постановщика.
+          {author || client ? ' Без разрешения на перенос вся операция будет отклонена.' : ' Эти задачи будут пропущены.'}
+          {' '}<button type="button" className="font-semibold underline" disabled={busy}
+            onClick={() => onDueAtChange('')}>Оставить прежние сроки</button>
         </div>
       )}
       {assigneeUserId && (
@@ -9446,6 +9482,7 @@ function TaskBulkActionsPanel({
               value={assigneeUserId}
               onChange={(event) => onAssigneeChange(event.target.value)}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              disabled={busy}
               aria-label="Массово назначить исполнителя"
             >
               <option value="">Не менять</option>
@@ -9460,6 +9497,7 @@ function TaskBulkActionsPanel({
               value={priority}
               onChange={(event) => onPriorityChange(event.target.value as TaskJournalPriority | '')}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              disabled={busy}
               aria-label="Массово изменить приоритет"
             >
               <option value="">Не менять</option>
@@ -9474,6 +9512,7 @@ function TaskBulkActionsPanel({
               value={status}
               onChange={(event) => onStatusChange(event.target.value as TaskJournalStatus | '')}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              disabled={busy}
               aria-label="Массово изменить статус"
             >
               <option value="">Не менять</option>
@@ -9487,6 +9526,9 @@ function TaskBulkActionsPanel({
             <SystemDateInput
               type="datetime-local"
               value={dueAt}
+              disabled={busy}
+              commitOnBlur
+              applyLabel="Выбрать срок"
               onChange={(event) => onDueAtChange(event.target.value)}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить срок"
@@ -12267,7 +12309,9 @@ function TaskBillingCreateWizard({
               onSearchPendingChange={setCounterpartySearchPending}
               placeholder="Выберите клиента или юридическое лицо"
               searchPlaceholder="Поиск по ФИО, названию, ИНН, телефону или email"
-              helperText="Начните вводить ФИО, название, ИНН, телефон или email."
+              helperText={canCompleteBinding && !clientCaseId && availableCases.length > 0
+                ? 'Чтобы оставить только клиента, нажмите «Неоплачиваемая задача». Для платной задачи выберите дело.'
+                : 'Начните вводить ФИО, название, ИНН, телефон или email.'}
               presentation="inline-search"
               required
             />
@@ -12281,7 +12325,7 @@ function TaskBillingCreateWizard({
                 className="mt-1.5 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400 disabled:bg-slate-50"
                 data-testid="task-billing-wizard-case"
               >
-                <option value="">{casesLoading ? 'Загрузка дел…' : 'Выберите дело'}</option>
+                <option value="">{casesLoading ? 'Загрузка дел…' : ownerId ? 'Только клиент, без дела' : 'Выберите дело'}</option>
                 {clientCaseId && !availableCases.some(item => String(item.id) === clientCaseId) ? <option value={clientCaseId}>Выбранное дело</option> : null}
                 {availableCases.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
               </SystemSelect>

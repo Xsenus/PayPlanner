@@ -1311,6 +1311,12 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
             self.compare('startup')
 
     def test_installed_task_links_preserve_all_five_workflow_releases_and_admit_only_1008(self):
+        self.check_installed_task_release(1007, proof.TASK_LINKS_INSTALLED_REVISION)
+
+    def test_installed_contract_review_preserves_all_prior_items_and_admits_only_1009(self):
+        self.check_installed_task_release(1008, proof.CONTRACT_REVIEW_INSTALLED_REVISION)
+
+    def check_installed_task_release(self, version, revision):
         self.corrections_fixture()
         self.apply_fixture()
         for installed in ('1.14.1000', '1.14.1001', '1.14.1002'):
@@ -1319,15 +1325,20 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                 self.add_seed(seed, update_plan=False)
         self.assertEqual(proof.TASK_LINKS_REQUIRED_RELEASES,
                          {s['releaseId']: s['version'] for s in previous['expectedReleaseSeeds']})
-        self.check_installed_security_release('1.14.1007', proof.TASK_LINKS_INSTALLED_REVISION, '1.14.1008')
+        if version == 1008:
+            journal = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.1007-installed.json'))
+            for seed in journal['expectedReleaseSeeds']:
+                self.add_seed(seed, update_plan=False)
+        last_version = version
+        self.check_installed_security_release(f'1.14.{version}', revision, f'1.14.{version + 1}')
         prior = {row.get('Version'): row['Id'] for row in self.before['releaseRows']}
-        for version in range(1001, 1008):
+        for version in range(1001, last_version + 1):
             release = prior[f'1.14.{version}']
             item = next(row for row in self.after['releaseItems'] if row['AppReleaseId'] == release)
             with self.subTest(version=version), patch.dict(item, Text='Changed prior item'):
                 with self.assertRaisesRegex(AssertionError, 'Previously published/manual release items changed'):
                     self.compare('startup')
-        for version in range(1003, 1008):
+        for version in range(1003, last_version + 1):
             release = prior[f'1.14.{version}']
             with self.subTest(missing_before=version):
                 source = dict(self.before,

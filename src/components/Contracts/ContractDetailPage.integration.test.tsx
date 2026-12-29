@@ -2595,6 +2595,32 @@ describe('ContractDetailPage integration', () => {
     }],
   };
 
+  it('keeps an edited installment choice and explains how to save while the document picker is open', async () => {
+    rolePermissionsResult.contracts.canEdit = true;
+    rolePermissionsResult.accounts.canView = true;
+    vi.mocked(apiService.getContractTerminationCheck).mockResolvedValue(installmentCheck);
+    vi.mocked(apiService.getContractTerminationCases).mockResolvedValue({ items: [], hasMore: false });
+    vi.mocked(apiService.saveContractTerminationDraft).mockResolvedValue({
+      id: 'draft-1', version: 'v1', step: 'Conditions', needsReview: false, updatedAtUtc: '2026-12-29T01:00:00Z',
+    });
+    render(<ContractDetailPage contractId={77} onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Расторгнуть' }));
+    const form = within(await screen.findByRole('dialog', { name: /Расторжение договора №/ }));
+    fireEvent.click(await form.findByText('Счета и графики оплаты'));
+    fireEvent.change(await form.findByLabelText('Решение по взносам, счёт TEST-72'), { target: { value: 'KeepActive' } });
+    fireEvent.click(form.getByRole('button', { name: 'Выбрать или загрузить документ' }));
+    const save = form.getByRole<HTMLButtonElement>('button', { name: 'Сохранить черновик' });
+    expect(save.disabled).toBe(true);
+    expect(form.getByText(/Чтобы сохранить черновик, приложите документ или нажмите «Закрыть выбор»/)).toBeTruthy();
+    expect(apiService.saveContractTerminationDraft).not.toHaveBeenCalled();
+    fireEvent.click(await form.findByRole('button', { name: 'Закрыть выбор' }));
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(apiService.saveContractTerminationDraft).toHaveBeenCalledWith(77,
+      expect.objectContaining({ installmentDecisions: [{ paymentId: 72, action: 'KeepActive' }] }), expect.any(AbortSignal)));
+    expect(apiService.terminateContract).not.toHaveBeenCalled();
+  });
+
   it('restores saved installment choices after a conflict on the same draft without resubmitting', async () => {
     rolePermissionsResult.contracts.canEdit = true;
     rolePermissionsResult.accounts.canView = true;

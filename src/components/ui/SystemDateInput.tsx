@@ -19,6 +19,9 @@ export interface SystemDateInputProps extends Omit<InputHTMLAttributes<HTMLInput
   emptyLabel?: string;
   displayClassName?: string;
   showInlineClear?: boolean;
+  /** Keep an explicitly edited date when moving to another field or the form's submit button. */
+  commitOnBlur?: boolean;
+  applyLabel?: string;
 }
 
 type MenuPosition = {
@@ -126,6 +129,8 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
     emptyLabel = 'Выберите дату',
     displayClassName = '',
     showInlineClear = true,
+    commitOnBlur = false,
+    applyLabel = 'Применить',
     'aria-label': ariaLabel,
     ...inputProps
   },
@@ -143,6 +148,8 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
   const today = useMemo(() => new Date(), []);
   const initialDate = validDateParts(initialParts.date);
   const [open, setOpen] = useState(false);
+  const edited = useRef(false);
+  const focusOnOpen = useRef(false);
   const [draftDate, setDraftDate] = useState(initialParts.date);
   const [draftHour, setDraftHour] = useState(initialParts.hour);
   const [draftMinute, setDraftMinute] = useState(initialParts.minute);
@@ -165,6 +172,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
 
   const openPicker = useCallback(() => {
     if (disabled || readOnly) return;
+    edited.current = false;
     const parts = splitValue(currentValue, type);
     const selectedDate = validDateParts(parts.date);
     setDraftDate(parts.date || (type === 'time' ? '' : localDateValue(today)));
@@ -177,6 +185,17 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
     setOpen(true);
   }, [currentValue, disabled, readOnly, today, type]);
 
+  // The portal follows the form in DOM order. Move keyboard focus inside before
+  // the first Tab can reach a form action and commit an unfinished deadline.
+  useLayoutEffect(() => {
+    if (!open || !focusOnOpen.current) return;
+    focusOnOpen.current = false;
+    const panel = panelRef.current;
+    const target = panel?.querySelector<HTMLElement>('button[aria-pressed="true"]:enabled')
+      ?? panel?.querySelector<HTMLElement>('button:enabled, input:enabled');
+    target?.focus({ preventScroll: true });
+  }, [open]);
+
   const emitChange = useCallback((nextValue: string) => {
     if (disabled || readOnly) return;
     if (!controlled) setUncontrolledValue(nextValue);
@@ -188,16 +207,17 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
     nativeInput.dispatchEvent(new Event('input', { bubbles: true }));
   }, [controlled, disabled, readOnly]);
 
-  const apply = useCallback(() => {
+  const apply = useCallback((restoreFocus: boolean) => {
     const nextValue = type === 'time'
       ? `${pad(clampNumber(draftHour, 0, 23))}:${pad(clampNumber(draftMinute, 0, 59))}`
       : type === 'datetime-local'
         ? `${draftDate}T${pad(clampNumber(draftHour, 0, 23))}:${pad(clampNumber(draftMinute, 0, 59))}`
         : draftDate;
     if (!nextValue || !isValueWithinBounds(nextValue, min, max)) return;
+    edited.current = false;
     emitChange(nextValue);
     setOpen(false);
-    requestAnimationFrame(() => buttonRef.current?.focus());
+    if (restoreFocus) requestAnimationFrame(() => buttonRef.current?.focus());
   }, [draftDate, draftHour, draftMinute, emitChange, max, min, type]);
 
   const clear = useCallback(() => {
@@ -241,28 +261,33 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
     if (!open) return;
     const frame = requestAnimationFrame(computePosition);
     const onViewportChange = () => computePosition();
-    const onPointerDown = (event: MouseEvent) => {
+    const onOutside = (event: MouseEvent | FocusEvent) => {
       const target = event.target as Node;
-      if (!panelRef.current?.contains(target) && !buttonRef.current?.contains(target)) setOpen(false);
+      if (target === nativeRef.current || panelRef.current?.contains(target) || buttonRef.current?.contains(target)) return;
+      if (commitOnBlur && edited.current) apply(false);
+      setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        edited.current = false;
         setOpen(false);
         buttonRef.current?.focus();
       }
     };
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('mousedown', onOutside);
+    if (commitOnBlur) document.addEventListener('focusin', onOutside);
     document.addEventListener('keydown', onKeyDown);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('focusin', onOutside);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [computePosition, open]);
+  }, [apply, commitOnBlur, computePosition, open]);
 
   const days = useMemo(() => {
     if (type === 'time') return [];
@@ -389,8 +414,9 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
                     key={day.key}
                     type="button"
                     aria-label={formatDisplayValue(day.key, 'date', day.key)}
+                    aria-pressed={selected}
                     disabled={unavailable}
-                    onClick={() => setDraftDate(day.key)}
+                    onClick={() => { edited.current = true; setDraftDate(day.key); }}
                     className={[
                       'relative h-8 rounded-lg text-xs transition focus:outline-none focus:ring-2 focus:ring-blue-200',
                       selected ? 'bg-blue-600 font-semibold text-white' : day.inMonth ? 'text-slate-700 hover:bg-blue-50' : 'text-slate-300 hover:bg-slate-50',
@@ -433,9 +459,9 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
         <div className={`${type === 'datetime-local' ? 'mt-3 border-t border-slate-100 pt-3' : ''} flex items-center gap-2`}>
           <Clock3 className="h-4 w-4 text-slate-400" />
           <span className="text-xs font-medium text-slate-500">Время</span>
-          <input aria-label="Часы" type="number" inputMode="numeric" min={0} max={23} value={draftHour} onChange={(event) => setDraftHour(event.target.value)} className="ml-auto h-9 w-14 rounded-lg border border-slate-200 text-center text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+          <input aria-label="Часы" type="number" inputMode="numeric" min={0} max={23} value={draftHour} onChange={(event) => { edited.current = true; setDraftHour(event.target.value); }} className="ml-auto h-9 w-14 rounded-lg border border-slate-200 text-center text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
           <span className="font-semibold text-slate-400">:</span>
-          <input aria-label="Минуты" type="number" inputMode="numeric" min={0} max={59} value={draftMinute} onChange={(event) => setDraftMinute(event.target.value)} className="h-9 w-14 rounded-lg border border-slate-200 text-center text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+          <input aria-label="Минуты" type="number" inputMode="numeric" min={0} max={59} value={draftMinute} onChange={(event) => { edited.current = true; setDraftMinute(event.target.value); }} className="h-9 w-14 rounded-lg border border-slate-200 text-center text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
         </div>
       ) : null}
 
@@ -443,10 +469,10 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
         <div className="flex items-center gap-1">
           {!required ? <button type="button" onClick={clear} className="rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100">Очистить</button> : null}
           {type !== 'time' ? (
-            <button type="button" onClick={() => { const next = localDateValue(today); setDraftDate(next); setViewYear(today.getFullYear()); setViewMonth(today.getMonth()); setCalendarView('days'); }} className="rounded-lg px-2 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-50">Сегодня</button>
+            <button type="button" onClick={() => { const next = localDateValue(today); edited.current = true; setDraftDate(next); setViewYear(today.getFullYear()); setViewMonth(today.getMonth()); setCalendarView('days'); }} className="rounded-lg px-2 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-50">Сегодня</button>
           ) : null}
         </div>
-        <button type="button" onClick={apply} disabled={type !== 'time' && (!draftDate || calendarView === 'monthYear')} className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40">Применить</button>
+        <button type="button" onClick={() => apply(true)} disabled={type !== 'time' && (!draftDate || calendarView === 'monthYear')} className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40">{applyLabel}</button>
       </div>
     </div>
   ) : null;
@@ -488,6 +514,7 @@ export const SystemDateInput = forwardRef<HTMLInputElement, SystemDateInputProps
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
+            focusOnOpen.current = commitOnBlur && !open && !disabled && !readOnly;
             openPicker();
           }
         }}
