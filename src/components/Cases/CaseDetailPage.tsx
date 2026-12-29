@@ -2021,6 +2021,7 @@ function CaseDetailScreen({
   const [participantSourceId, setParticipantSourceId] = useState('');
   const [pendingContactId, setPendingContactId] = useState<number | null>(null);
   const [participantSearch, setParticipantSearch] = useState('');
+  const participantSearchInput = useRef<HTMLInputElement>(null);
   const participantRoleInput = useRef<HTMLInputElement>(null);
   const [participantRole, setParticipantRole] = useState(initialViewState.participantRole ?? '');
   const [participantNotes, setParticipantNotes] = useState('');
@@ -5385,6 +5386,7 @@ function CaseDetailScreen({
                     <label className="block">
                       <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-slate-400">Поиск</span>
                       <input
+                        ref={participantSearchInput}
                         aria-label="Поиск участника дела"
                         value={participantSearch}
                         onChange={(event) => {
@@ -5450,9 +5452,11 @@ function CaseDetailScreen({
                         </div>
                       ) : null}
                     {participantDirectoryCurrent && participantDirectory.hasMore && !participantDirectoryError ? (
-                      <button type="button" aria-label="Ещё записи справочника участников" disabled={participantDirectoryLoading || pageBusy} onClick={() => {
+                      <button type="button" aria-label="Ещё записи справочника участников" disabled={participantDirectoryLoading || pageBusy} onClick={event => {
                         if (!captureParticipantDirectory() || participantDirectoryLoading || pageBusy) return;
                         participantDirectoryOwner.invalidate();
+                        // The last page removes this button. Keep keyboard navigation in the picker.
+                        if (event.detail === 0) participantSearchInput.current?.focus();
                         setParticipantDirectoryPage(participantDirectoryPage + 1);
                       }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-700 disabled:opacity-50">Ещё записи</button>
                     ) : null}
