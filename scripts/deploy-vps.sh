@@ -103,6 +103,7 @@ if current_baseline or corrections:
         'b752d13b82250e4b239ed9b6725599c66b047b45':'f39e71d5afcc2f7e4f500ecb13c79c2121a38eb9c7c063d2139c8f22a70c654f',
         '37e99e9e806e6552cd51e7d9e8f6d6b7c7a6ca28':'06a9b1d057b280fd22401373cede1efcc69fd2b07bde3a0f5e241d5d44fbd3dc',
         'b0a59b1017783ef6d1c476d269104786f44c1afd':'7af37922a7ab05f81ce50cf46ddfd2f1d52dfd24f7212fbfefc5006669b16217',
+        '434d1b80e5c791fdbf1fd789387ec670185081d6':'e53e988558a2386aedd36423cdc5bddde49d7208a3999e71c429d83b6ed78621',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -181,6 +182,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='a3918ee72e043669651a323a0b84555102bd557d0cf6fcd7fabbbe508fdeb820','Wrong 1008 rollback archive')
     if old=='b0a59b1017783ef6d1c476d269104786f44c1afd':
         need(check['rollbackSha256']=='aadd4e7ab6c628127f2af2b3ab50abfe44f53a856c2c0138a9aaa4b6bea781ec','Wrong 1009 rollback archive')
+    if old=='434d1b80e5c791fdbf1fd789387ec670185081d6':
+        need(check['rollbackSha256']=='9474d7c3cfe5589e2778e3a74c394df696d71e80ac091af99302f90514e5e370','Wrong 1010 rollback archive')
     if old=='bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c':
         need(check['rollbackSha256']=='4b95ff2fa330387a0aa641eac44cbce82804ea21333354b3769b928f79f9dc2a','Wrong 1001 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
@@ -683,7 +686,8 @@ if [[ "$PHASE" == backup ]]; then
   if [[ "$CORRECTIONS" == 1 || "$OLD" == 2fe009004d292d253496d43e5c26f4a1fcf4e51e || "$OLD" == bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c ||
         "$OLD" == f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3 || "$OLD" == b752d13b82250e4b239ed9b6725599c66b047b45 ||
         "$OLD" == 37e99e9e806e6552cd51e7d9e8f6d6b7c7a6ca28 ||
-        "$OLD" == b0a59b1017783ef6d1c476d269104786f44c1afd ]]; then
+        "$OLD" == b0a59b1017783ef6d1c476d269104786f44c1afd ||
+        "$OLD" == 434d1b80e5c791fdbf1fd789387ec670185081d6 ]]; then
     cp -a "$HERE/deploy-corrections-review.json" "$HERE/deploy-corrections-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
