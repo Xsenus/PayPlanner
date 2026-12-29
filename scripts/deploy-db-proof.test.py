@@ -1316,6 +1316,9 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_contract_review_preserves_all_prior_items_and_admits_only_1009(self):
         self.check_installed_task_release(1008, proof.CONTRACT_REVIEW_INSTALLED_REVISION)
 
+    def test_installed_termination_client_preserves_all_prior_items_and_admits_only_1010(self):
+        self.check_installed_task_release(1009, proof.TERMINATION_CLIENT_INSTALLED_REVISION)
+
     def check_installed_task_release(self, version, revision):
         self.corrections_fixture()
         self.apply_fixture()
@@ -1325,8 +1328,8 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
                 self.add_seed(seed, update_plan=False)
         self.assertEqual(proof.TASK_LINKS_REQUIRED_RELEASES,
                          {s['releaseId']: s['version'] for s in previous['expectedReleaseSeeds']})
-        if version == 1008:
-            journal = proof.read_json(Path(__file__).with_name('deployment-baseline-1.14.1007-installed.json'))
+        for installed in range(1007, version):
+            journal = proof.read_json(Path(__file__).with_name(f'deployment-baseline-1.14.{installed}-installed.json'))
             for seed in journal['expectedReleaseSeeds']:
                 self.add_seed(seed, update_plan=False)
         last_version = version

@@ -715,6 +715,34 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.plan = original
         self.check_corrections_evidence('0', 0)
 
+    def test_installed_1009_admits_only_1010_without_replaying_migrations_or_prior_seeds(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1009-installed.json')
+        original = self.plan
+        previous = json.loads((self.scripts/'deployment-baseline-1.14.1008-installed.json').read_text(encoding='utf-8'))
+        self.assertEqual(original['previousRevision'], 'b0a59b1017783ef6d1c476d269104786f44c1afd')
+        self.assertIsNone(original['expectedMigration'])
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 277)
+        for key in ('expectedBaselineMigrationRows', 'expectedBaselineMigrations', 'expectedBaselineMigrationIdsSha256',
+                    'expectedProtectedTables', 'expectedAddedProtectedTables', 'policy'):
+            self.assertEqual(original[key], previous[key])
+        seeds = original['expectedReleaseSeeds']
+        self.assertEqual([seed['version'] for seed in seeds], ['1.14.1010'])
+        self.assertEqual(seeds[0]['releaseId'], '2026-12-29-payplanner-max-task-alerts')
+        self.assertTrue(seeds[0].get('releasedAt'))
+        for change in (dict(previousRevision=previous['previousRevision']),
+                       dict(expectedReleaseSeeds=[]),
+                       dict(expectedReleaseSeeds=[dict(seeds[0], releasedAt=None)]),
+                       dict(expectedReleaseSeeds=seeds + previous['expectedReleaseSeeds']),
+                       dict(expectedMigration=original['expectedBaselineMigrations'][-1]),
+                       dict(expectedReleaseCatalogSha256=previous['expectedReleaseCatalogSha256']),
+                       dict(expectedPreviousApiSha256='f'*64),
+                       dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1])):
+            with self.subTest(field=next(iter(change))):
+                self.plan = dict(original, **change)
+                self.assertIn('Reassess changed production baseline', self.admission(1).stderr)
+        self.plan = original
+        self.check_corrections_evidence('0', 0)
+
     def test_installed_1002_requires_all_five_releases_without_replaying_migrations(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1002-installed.json')
         original = self.plan
@@ -798,6 +826,11 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.check_manual_transfer_rollback(1008,
             '9454148c40c336de94fd1c995ed0baf92e7fe19b7d85e31bafb3c4d462262a39',
             'a3918ee72e043669651a323a0b84555102bd557d0cf6fcd7fabbbe508fdeb820')
+
+    def test_installed_1009_manual_transfer_requires_its_own_rollback(self):
+        self.check_manual_transfer_rollback(1009,
+            'a3918ee72e043669651a323a0b84555102bd557d0cf6fcd7fabbbe508fdeb820',
+            'aadd4e7ab6c628127f2af2b3ab50abfe44f53a856c2c0138a9aaa4b6bea781ec')
 
     def check_manual_transfer_rollback(self, version, previous, expected):
         self.use_payment_reconciliation_baseline(f'deployment-baseline-1.14.{version}-installed.json')
