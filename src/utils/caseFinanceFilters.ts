@@ -117,6 +117,13 @@ export function sortCasePayments(rows: ClientCaseFinancePayment[], order: string
   }
 }
 
+// A partial payment can be either planned or overdue. Use the adjusted case balances.
+export function isPartialCasePayment(row: ClientCaseFinancePayment) {
+  if (!(row.paidAmount > 0 && row.paidAmount < row.amount && row.outstandingAmount > 0)) return false;
+  const state = getPaymentCalendarState(row);
+  return state === 'planned' || state === 'overdue';
+}
+
 export type CaseFinanceFilters = {
   search: string;
   from: string;
@@ -124,15 +131,16 @@ export type CaseFinanceFilters = {
   kind?: '' | 'Income' | 'Expense';
   paymentState?: PaymentCalendarState;
   paymentDocument?: PaymentDocument;
+  partialOnly?: boolean;
 };
 
 export function filterCaseFinance(
   { contracts, invoices, payments }: Pick<ClientCaseFinanceDetail, 'contracts' | 'invoices' | 'payments'>,
-  { search, from, to, kind, paymentState, paymentDocument }: CaseFinanceFilters,
+  { search, from, to, kind, paymentState, paymentDocument, partialOnly }: CaseFinanceFilters,
 ) {
   const query = normalize(search);
   const invalid = Boolean(from && to && from > to);
-  const active = Boolean(query || from || to || kind || paymentState || paymentDocument);
+  const active = Boolean(query || from || to || kind || paymentState || paymentDocument || partialOnly);
   if (!active) return { contracts, invoices, payments, active, invalid };
   if (invalid) return { contracts: [], invoices: [], payments: [], active, invalid };
 
@@ -150,6 +158,7 @@ export function filterCaseFinance(
       && matches(row.number, row.contractNumber, formatFinanceStatus(row.status))),
     payments: payments.filter(row => (!kind || row.type === kind)
       && (!paymentDocument || paymentDocumentOf(row) === paymentDocument)
+      && (!partialOnly || isPartialCasePayment(row))
       && (!paymentState || getPaymentCalendarState(row) === paymentState)
       && withinPeriod(getPaymentCalendarDate(row))
       && matches(`#${row.id}`, financePaymentDescription(row), row.invoiceNumber, row.paymentOrderNumber, row.paymentSourceName,

@@ -5961,6 +5961,45 @@ describe('CaseDetailPage', () => {
         fireEvent.click(screen.getByRole('option', { name }));
       }
 
+      it('keeps the case partial filter through an overdue selection and blocks export after settlement', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths();
+        const payments = detail.payments.map(row => row.id === 13 || row.id === 1
+          ? { ...row, paidAmount: 30000, outstandingAmount: 5000, status: row.id === 13 ? 'Overdue' : 'Processing' }
+          : row);
+        const current = { ...detail, canExportPayments: true, calendar: null, payments };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const partial = () => panel().getByRole('checkbox', { name: 'Только с частичной оплатой' });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const before = totals.textContent;
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(partial());
+        expect(visiblePaymentIds()).toEqual(['1', '13']);
+        expect(panel().getByText('Найдено: 2 из 13')).toBeTruthy();
+        choosePaymentState('Просрочено');
+        expect(visiblePaymentIds()).toEqual(['13']);
+        const summary = panel().getByRole('region', { name: 'Суммы по платежам' });
+        expect(within(summary).getByText('Просрочено').nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('5000₽');
+        expect(totals.textContent).toBe(before);
+        expect(read).toHaveBeenCalledOnce();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        expect(download.mock.calls[0][1].split('\r\n').slice(1).map(row => row.split(';')[0])).toEqual(['13']);
+        choosePaymentState('Все состояния');
+        read.mockResolvedValueOnce({ ...current, payments: detail.payments });
+        fireEvent.click(button);
+        expect(await panel().findByText(/Список обновился/u)).toBeTruthy();
+        expect(download).toHaveBeenCalledOnce();
+        expect(panel().getByText('Найдено: 0 из 13')).toBeTruthy();
+        expect(button.hasAttribute('disabled')).toBe(true);
+        fireEvent.click(partial());
+        expect(panel().queryByRole('checkbox', { name: 'Только с частичной оплатой' })).toBeNull();
+        expect(document.activeElement).toBe(panel().getByRole('searchbox'));
+        expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
+      });
+
       it('keeps the payment document kind consistent across pages, calendar, summary and authorized export', async () => {
         const download = observeDownload();
         const detail = await financeForMonths();
