@@ -8,6 +8,7 @@ import { calendarPanelKey, useCalendarPanel, type CalendarPanelProps, type Calen
 
 const provider: CalendarPanelProvider<YandexCalendarStatusDto> = {
   name: 'Яндекс.Календарь',
+  refreshUnconfirmedReview: true,
   genitive: 'Яндекс.Календаря',
   popupName: 'pp-yandex-calendar-link',
   getStatus: () => apiService.getYandexCalendarStatus(),
@@ -38,7 +39,7 @@ export function YandexCalendarPanel(props: CalendarPanelProps) {
 
 function YandexCalendarView({ canEdit, canUseEmployeeCalendarMode = false }: CalendarPanelProps) {
   const {
-    current, status, form, setForm, loadError, refreshStatus, busy, loading, connecting, saving, syncing, disconnecting,
+    current, status, form, setForm, loadError, refreshStatus, reviewStale, busy, loading, connecting, saving, syncing, disconnecting,
     handleConnect, handleSave, handleSync, handleDisconnect, handleReview,
   } = useCalendarPanel(provider, canEdit);
   if (!current) return null;
@@ -84,7 +85,7 @@ function YandexCalendarView({ canEdit, canUseEmployeeCalendarMode = false }: Cal
   }
 
   const connection = status?.connection;
-  const readOnly = !canEdit || busy;
+  const readOnly = !canEdit || busy || reviewStale;
   const manualFullSyncAvailableAt = connection?.manualFullSyncAvailableAt ?? null;
   const manualFullSyncBlocked = Boolean(
     manualFullSyncAvailableAt && new Date(manualFullSyncAvailableAt).getTime() > Date.now(),
@@ -183,6 +184,7 @@ function YandexCalendarView({ canEdit, canUseEmployeeCalendarMode = false }: Cal
             <label className="rounded-2xl border border-slate-200 px-4 py-3 text-sm">
               <span className="font-semibold text-slate-700">Синхронизация</span>
               <SystemSelect
+                aria-label="Синхронизация"
                 disabled={readOnly}
                 value={form.syncEnabled ? 'enabled' : 'disabled'}
                 onChange={(event) => setForm((current) => ({ ...current, syncEnabled: event.target.value === 'enabled' }))}
@@ -272,6 +274,11 @@ function YandexCalendarView({ canEdit, canUseEmployeeCalendarMode = false }: Cal
             </div>
           ) : null}
 
+          {reviewStale && (
+            <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              Список мог измениться. Обновите статус перед следующим решением.
+            </p>
+          )}
           {connection.isEnabled && connection.syncEnabled && !!status?.pendingChanges?.length && (
             <CalendarChangeReviews provider="yandex" changes={status.pendingChanges} readOnly={readOnly}
               formatDateTime={formatDateTime} onReview={handleReview} />

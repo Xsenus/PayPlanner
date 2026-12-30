@@ -2377,9 +2377,14 @@ public sealed partial class GoogleCalendarSyncService : IGoogleCalendarSyncServi
         if (!response.IsSuccessStatusCode)
             throw new CalendarProviderHttpException(response.StatusCode, "Google Calendar отклонил обновление события.", IsGoogleRetryableResponse(response));
         using var document = JsonDocument.Parse(response.Payload);
-        return new GoogleEventWriteResult(
-            ReadString(document.RootElement, "id") ?? eventId,
-            ReadString(document.RootElement, "etag"));
+        // An update never establishes a new link. A conflicting reply must not redirect later writes.
+        if (document.RootElement.TryGetProperty("id", out var returnedId)
+            && (returnedId.ValueKind != JsonValueKind.String || !string.Equals(returnedId.GetString(), eventId, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("GoogleCalendarEventIdMismatch");
+        }
+
+        return new GoogleEventWriteResult(eventId, ReadString(document.RootElement, "etag"));
     }
 
     private static bool IsAmbiguousCalendarWrite(Exception ex, CancellationToken cancellationToken) =>

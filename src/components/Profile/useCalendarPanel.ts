@@ -27,12 +27,13 @@ export interface CalendarPanelProps {
 
 type Settings = UpdateGoogleCalendarSettingsRequest | UpdateYandexCalendarSettingsRequest;
 type Status = GoogleCalendarStatusDto | YandexCalendarStatusDto;
-type Activity = 'loading' | 'connecting' | 'saving' | 'syncing' | 'disconnecting' | 'reviewing';
+type Activity = 'loading' | 'refreshing' | 'connecting' | 'saving' | 'syncing' | 'disconnecting' | 'reviewing';
 
 export interface CalendarPanelProvider<S extends Status> {
   name: string;
   genitive: string;
   popupName: string;
+  refreshUnconfirmedReview?: boolean;
   getStatus(): Promise<S>;
   startAuth(): Promise<GoogleCalendarStartAuthResponseDto | YandexCalendarStartAuthResponseDto>;
   pollAuth(state: string): Promise<GoogleCalendarAuthStatusDto | YandexCalendarAuthStatusDto>;
@@ -67,6 +68,7 @@ export function useCalendarPanel<S extends Status>(provider: CalendarPanelProvid
   const toast = useToast();
   const { confirm } = useDialog();
   const [session] = useState(captureAuthSessionIdentity);
+  const [reviewStale, setReviewStale] = useState(false);
   const [status, setStatus] = useState<S | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activity, setActivity] = useState<Activity | null>('loading');
@@ -147,6 +149,32 @@ export function useCalendarPanel<S extends Status>(provider: CalendarPanelProvid
   const refreshStatus = useCallback(() => run('loading', '', readStatus), [readStatus, run]);
   useEffect(() => { void refreshStatus(); }, [refreshStatus]);
 
+  // A lost reply can follow a committed decision. Read once and keep the
+  // settings draft. A rejected session or task must retire the old proposal.
+  const refreshDecisions = async ({ current }: CurrentAction) => {
+    try {
+      const fresh = await provider.getStatus();
+      if (!current()) return;
+      setStatus(fresh);
+      setReviewStale(false);
+      setLoadError(null);
+      return fresh;
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof ApiHttpFailure && [401, 403, 404, 409].includes(error.status)) {
+        setStatus(null);
+        setReviewStale(false);
+        setLoadError(calendarRequestError(error, 'Не удалось проверить доступ к календарю.'));
+        return;
+      }
+      setReviewStale(true);
+      throw error;
+    }
+  };
+  const handleRefresh = () => reviewStale
+    ? run('refreshing', 'Не удалось обновить статус календаря.', refreshDecisions)
+    : refreshStatus();
+
   const handleConnect = () => run('connecting', `Не удалось подключить ${provider.name}.`, async action => {
     const started = await provider.startAuth();
     if (!action.current()) return;
@@ -219,7 +247,7 @@ export function useCalendarPanel<S extends Status>(provider: CalendarPanelProvid
 
   const handleReview = (change: CalendarPendingChangeDto, accept: boolean) =>
     run('reviewing', 'Не удалось сохранить решение по событию.', async ({ current, signal }) => {
-      if (!status?.connection?.isEnabled || !status.connection.syncEnabled
+      if (reviewStale || !status?.connection?.isEnabled || !status.connection.syncEnabled
           || !status.pendingChanges?.some(proposal => proposal === change)) return;
       if (change.deleted && accept && !await confirm({
         signal, title: 'Подтвердить удаление события?',
@@ -227,14 +255,41 @@ export function useCalendarPanel<S extends Status>(provider: CalendarPanelProvid
         confirmLabel: 'Подтвердить', cancelLabel: 'Отмена',
       })) return;
       if (!current()) return;
-      const next = await provider.resolve(change.id, accept, change.crmVersion);
+      let next: S;
+      try {
+        next = await provider.resolve(change.id, accept, change.crmVersion);
+      } catch (error) {
+        if (!current()) return;
+        const http = error instanceof ApiHttpFailure ? error : null;
+        const unavailable = http?.status === 503 && http.code === 'YandexCalendarReviewUnavailable';
+        if (!provider.refreshUnconfirmedReview || (http && http.status !== 408 && http.status < 500)) throw error;
+
+        let fresh: S | undefined;
+        try {
+          fresh = await refreshDecisions({ current, signal });
+          if (!fresh) return;
+        } catch {
+          if (!current()) return;
+        }
+        if (!current()) return;
+        if (unavailable) {
+          toast.error('Проверка изменения временно недоступна. Проверьте список перед повторным решением.');
+        } else if (!fresh) {
+          toast.info('Не удалось подтвердить результат и обновить список. Проверьте задачу в CRM перед повторным решением.');
+        } else {
+          toast.info(fresh.pendingChanges?.some(item => item.id === change.id)
+            ? 'Не удалось подтвердить результат. Изменение ещё в списке. Проверьте его перед повторным решением.'
+            : 'Не удалось подтвердить результат. Список обновлён. Проверьте задачу в CRM.');
+        }
+        return;
+      }
       if (!current()) return;
       setStatus(next);
       toast.success(accept ? 'Решение сохранено.' : 'Сохранена версия CRM.');
     });
 
   return {
-    current: isAuthSessionIdentityCurrent(session), status, form, setForm, loadError, refreshStatus,
+    current: isAuthSessionIdentityCurrent(session), status, form, setForm, loadError, refreshStatus: handleRefresh, reviewStale,
     handleConnect, handleSave, handleSync, handleDisconnect, handleReview,
     busy: activity !== null, loading: activity === 'loading', connecting: activity === 'connecting',
     saving: activity === 'saving', syncing: activity === 'syncing', disconnecting: activity === 'disconnecting',
