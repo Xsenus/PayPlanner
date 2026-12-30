@@ -187,7 +187,7 @@ public partial class CasesV2ControllerTests
         public Task<MessengerDocumentProviderResult> SendAsync(MessengerDocumentProviderRequest request, CancellationToken ct) { Requests.Add(request); return Task.FromResult(new MessengerDocumentProviderResult(true, MessengerDocumentDeliveryStatuses.Sent, "synthetic-result")); }
     }
 
-    public static IEnumerable<object[]> MergeImmutableWorkflowCases() => from kind in new[] { "client", "external+client" } from mode in new[] { "signature-replay", "delivery-replay", "delivery-send", "case-send" } from postgres in new[] { false, true } select new object[] { kind, mode, postgres };
+    public static IEnumerable<object[]> MergeImmutableWorkflowCases() => from kind in new[] { "client", "external+client" } from mode in new[] { "signature-replay", "delivery-replay", "delivery-send", "case-send", "delivery-denied", "case-denied" } from postgres in new[] { false, true } select new object[] { kind, mode, postgres };
 
     [Theory]
     [MemberData(nameof(MergeImmutableWorkflowCases))]
@@ -197,16 +197,25 @@ public partial class CasesV2ControllerTests
         await using var db = postgres ? new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(database!.ConnectionString).Options) : await PassportBoundaryContextAsync();
         var seed = await SeedMergeBoundaryAsync(db, kind);
         using var runtime = new MergeImmutableRuntime(db);
-        var history = await SeedMergeImmutableAsync(db, seed, runtime);
+        // Keep the merge actor and their permissions unchanged. Only the
+        // positive dispatch examples use a separate, authorized test sender.
+        var sender = seed.Actor;
+        if (mode is "delivery-send" or "case-send")
+        {
+            sender = await CreateUserAsync(db, "sender@example.test", "Синтетический отправитель");
+            sender.Role!.Name = "admin";
+            await db.SaveChangesAsync();
+        }
+        var history = await SeedMergeImmutableAsync(db, seed with { Actor = sender }, runtime);
         int? caseId = null;
-        if (mode == "case-send")
+        if (mode is "case-send" or "case-denied")
         {
             var clientCase = new ClientCase { ClientId = seed.Input.DuplicateSourceId, Title = "Синтетическое дело", CaseNumber = "merge-evidence" };
             db.ClientCases.Add(clientCase); await db.SaveChangesAsync(); caseId = clientCase.Id;
             var path = runtime.Cases.BuildRelativePath(clientCase.Id, "original.pdf"); await runtime.Cases.SaveAsync(path, runtime.Pdf, default);
             var document = new ClientCaseDocument { ClientCaseId = clientCase.Id, DocumentKey = Guid.NewGuid().ToString("N"), DocumentType = "court-act", Status = "approved", OriginalFileName = "original.pdf", StoredFileName = "original.pdf", StoragePath = path, ContentType = "application/pdf", SizeBytes = runtime.Pdf.Length, UploadedByUserId = seed.Actor.Id, UploadedByName = seed.Actor.FullName };
             db.ClientCaseDocuments.Add(document); await db.SaveChangesAsync();
-            history = history with { Prepared = await runtime.Messenger.PrepareCaseDocumentAsync(seed.Actor.Id, document.Id, history.Binding.Id, "Синтетический документ", default) };
+            history = history with { Prepared = await runtime.Messenger.PrepareCaseDocumentAsync(sender.Id, document.Id, history.Binding.Id, "Синтетический документ", default) };
         }
         db.ChangeTracker.Clear();
         var files = await MergeImmutableFilesAsync(db, runtime);
@@ -235,6 +244,16 @@ public partial class CasesV2ControllerTests
             await runtime.Messenger.QueueAsync(history.Prepared.Delivery.Id, default);
             var processor = new MessengerDocumentOutboxProcessor(db, runtime.Configuration, [provider], runtime.Protection, NullLogger<MessengerDocumentOutboxProcessor>.Instance);
             Assert.Equal(1, await processor.ProcessBatchAsync(default));
+            if (mode is "delivery-denied" or "case-denied")
+            {
+                Assert.Empty(provider.Requests);
+                var failed = await db.MessengerDocumentDeliveries.AsNoTracking()
+                    .SingleAsync(item => item.Id == history.Prepared.Delivery.Id);
+                Assert.Equal(MessengerDocumentDeliveryStatuses.Failed, failed.Status);
+                Assert.Equal("Создатель отправки больше не может отправлять документы.", failed.LastError);
+                Assert.Equal(files, await MergeImmutableFilesAsync(db, runtime));
+                return;
+            }
             var sent = Assert.Single(provider.Requests);
             Assert.Equal("123456789", sent.RecipientAddress); Assert.Equal(history.Prepared.Delivery.IdempotencyKey, sent.IdempotencyKey);
             Assert.EndsWith("#token=" + Uri.EscapeDataString(history.Prepared.Token!), sent.Link);

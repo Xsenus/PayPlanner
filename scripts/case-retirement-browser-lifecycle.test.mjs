@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'vitest';
-import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, createCaseRetirementProofTrace, createCaseStartupReadTrace, createSessionActivityCheck, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, observeInvoicePrintPdf, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
+import { closeCaseBrowserSession, completeCaseUploadResponse, createCaseReadLifecycle, waitForCourtPanelReads, createCaseRetirementProofTrace, createCaseStartupReadTrace, createInvoiceTableInitializationCheck, createSessionActivityCheck, isCaseBoundaryRead, isNativePdfViewerAsset, observeCaseRetirementOperation, observeInvoicePrintPdf, waitForCaseRestartResolution } from './case-retirement-browser-lifecycle.mjs';
 
 describe('case browser session activity', () => {
   const api = 'http://127.0.0.1:5148';
@@ -882,4 +882,85 @@ test('the exact serialized factory works without module closures or performance'
   observer.onHandshake(next, handshake);
   observer.acknowledgeRestart();
   expect(observer.hasProof()).toBe(true);
+});
+
+describe('invoice table preparation in the financial browser proof', () => {
+  function fixture() {
+    const page = new EventEmitter();
+    const frame = {};
+    page.mainFrame = () => frame;
+    const api = 'http://127.0.0.1:5148';
+    const url = api + '/api/user-settings/accounts_table_settings';
+    const check = runInNewContext(`(${createInvoiceTableInitializationCheck})`)(page, api);
+    const value = JSON.stringify({ columnOrder: ['name'], visibleColumns: ['name'], columnWidths: {}, pageSize: 15 });
+    const read = (status, tab = frame) => page.emit('response', {
+      url: () => url, status: () => status, request: () => ({ method: () => 'GET', frame: () => tab }),
+    });
+    const put = (overrides = {}) => check({ method: () => 'PUT', frame: () => frame,
+      url: () => url + '/initialize', postDataJSON: () => ({ value }), ...overrides });
+    return { put, read, url, value };
+  }
+
+  it('requires a missing setting in this specific tab and allows just one initialization', () => {
+    const { put, read } = fixture();
+    assert.equal(put(), false);
+    read(204, {});
+    assert.equal(put(), false);
+    read(204);
+    assert.equal(put(), true);
+    read(204);
+    assert.equal(put(), false);
+  });
+
+  it.each([200, 401, 403, 404, 500])('a GET with status %i cannot justify a write', status => {
+    const { put, read } = fixture();
+    read(204);
+    read(status);
+    assert.equal(put(), false);
+  });
+
+  it('rejects overwrites, writes from another page, business fields and malformed bodies', () => {
+    const { put, read, url, value } = fixture();
+    read(204);
+    assert.equal(put({ url: () => url }), false);
+    assert.equal(put({ url: () => url + '/initialize?other' }), false);
+    assert.equal(put({ method: () => 'POST' }), false);
+    assert.equal(put({ frame: () => ({}) }), false);
+    assert.equal(put({ postDataJSON: () => ({ value, amount: 1 }) }), false);
+    assert.equal(put({ postDataJSON: () => ({ value: JSON.stringify({ ...JSON.parse(value), amount: 1 }) }) }), false);
+    assert.equal(put({ postDataJSON: () => ({ value: '{' }) }), false);
+    assert.equal(put(), true);
+  });
+});
+
+describe('court source panel read boundaries', () => {
+  const path = '/api/v2/cases/42';
+  const wait = runInNewContext('(' + waitForCourtPanelReads.toString() + ')');
+  for (const [phase, expected] of Object.entries({
+    editor: ['/court-sync/status', '/hearing-tasks'],
+    overview: ['/court-sync/status'],
+    firstSync: ['/court-sync/status', '/hearing-tasks', '/court-sync/logs', '', '/court-instances'],
+    secondSync: ['/court-sync/status', '/hearing-tasks', '/court-sync/logs'],
+  })) {
+    it('requires fresh, complete reads before leaving ' + phase, async () => {
+      const pending = new Map();
+      const finished = wait(url => new Promise(resolve => pending.set(url, resolve)), path, phase);
+      assert.deepEqual([...pending.keys()].sort(), expected.map(suffix => path + suffix).sort());
+      const last = pending.get(path + (phase === 'overview' ? '/court-sync/status' : '/hearing-tasks'));
+      for (const resolve of pending.values()) if (resolve !== last) resolve();
+      let ready = false;
+      const completion = finished.then(() => { ready = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(ready, false);
+      last();
+      await completion;
+      assert.equal(ready, true);
+    });
+  }
+
+  it('keeps a failed hearing task read fatal despite a successful status read', async () => {
+    await assert.rejects(wait(async url => {
+      if (url.endsWith('/hearing-tasks')) throw new Error('failed hearing read');
+    }, path, 'secondSync'), /failed hearing read/);
+  });
 });

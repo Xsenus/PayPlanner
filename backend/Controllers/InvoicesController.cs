@@ -2783,8 +2783,12 @@ public partial class InvoicesController : ControllerBase
             await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.InstallmentCaseModeKey, request.InstallmentCaseMode, now, ct);
         if (request.ClosePaymentAfterSave is bool close)
             await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey, close ? "true" : "false", now, ct);
-        await UpsertSystemSettingAsync(InvoiceMaxClientCasesSettingKey, request.MaxClientCasesPerInvoice.ToString(), now, ct);
-        await UpsertSystemSettingAsync(InvoiceMaxActsSettingKey, request.MaxActsPerInvoice.ToString(), now, ct);
+        if (request.FillEmptyProcessingInstallmentService is bool fillService)
+            await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey, fillService ? "true" : "false", now, ct);
+        if (request.MaxClientCasesPerInvoice is int maxCases)
+            await UpsertSystemSettingAsync(InvoiceMaxClientCasesSettingKey, maxCases.ToString(), now, ct);
+        if (request.MaxActsPerInvoice is int maxActs)
+            await UpsertSystemSettingAsync(InvoiceMaxActsSettingKey, maxActs.ToString(), now, ct);
         await _db.SaveChangesAsync(ct);
 
         return Ok(await GetInvoiceRulesSettingsAsync(ct));
@@ -5753,8 +5757,28 @@ public partial class InvoicesController : ControllerBase
             .ThenBy(payment => payment.Id)
             .ToList();
 
-        var keepPaymentCases = existingInstallmentPayments.Count > 0
-            && InvoiceManagedPaymentRules.AllowsPaymentCase((await GetInvoiceRulesSettingsAsync(ct)).InstallmentCaseMode, invoicePayment);
+        var rules = existingInstallmentPayments.Count > 0 ? await GetInvoiceRulesSettingsAsync(ct) : null;
+        var keepPaymentCases = rules is not null
+            && InvoiceManagedPaymentRules.AllowsPaymentCase(rules.InstallmentCaseMode, invoicePayment);
+
+        // Only matched schedule rows are eligible. PreserveReversedServicesAsync
+        // checks their previous receipts in one batch before the update commits.
+        var eligibleSequences = rules?.FillEmptyProcessingInstallmentService == true && invoicePayment.ServiceId is > 0
+            ? existingInstallmentPayments.GroupBy(item => item.Metadata!.Sequence)
+                .Where(group => group.Key > 0 && group.Count() == 1)
+                .Select(group => group.Key).ToHashSet()
+            : null;
+        void FillProcessingService(Payment row, int sequence)
+        {
+            if (eligibleSequences?.Contains(sequence) == true
+                && invoicePayment.ServiceId is > 0 && row.ServiceId is null
+                && row.DocumentKind == DocumentKind.Payment && row.Status == PaymentStatus.Processing
+                && row.PaidAmount == 0m && !InvoiceManagedPaymentRules.HasSettlementEvidence(row)
+                && row.ContractId == invoicePayment.ContractId
+                && InvoiceManagedPaymentRules.SameCaseOwner(row, invoicePayment))
+                row.ServiceId = invoicePayment.ServiceId;
+        }
+
         // A case inherited from the old invoice follows its edits. Only a distinct selection belongs to the installment.
         var originalCaseId = _db.Entry(invoicePayment).Property(item => item.ClientCaseId).OriginalValue;
         int? SeparateCaseFor(Payment payment)
@@ -5768,6 +5792,7 @@ public partial class InvoicesController : ControllerBase
             {
                 var installment = item.Payment;
                 var ownCase = SeparateCaseFor(installment);
+                FillProcessingService(installment, item.Metadata!.Sequence);
                 if (SyncPaymentBindingsFromInvoice(installment, invoicePayment))
                     SyncInvoiceClientCasesFromInvoice(installment, invoicePayment, ownCase);
                 SyncPaymentResponsibles(installment, responsibleIds);
@@ -5867,6 +5892,7 @@ public partial class InvoicesController : ControllerBase
                     return BadRequest($"Нельзя изменить платеж рассрочки №{item.Sequence}: по нему уже есть движение.");
                 }
 
+                FillProcessingService(existing.Payment, existing.Metadata!.Sequence);
                 ApplyInstallmentPayment(
                     existing.Payment,
                     invoicePayment,
@@ -7287,7 +7313,8 @@ public partial class InvoicesController : ControllerBase
             .AsNoTracking()
             .Where(x => x.Key == InvoiceMaxClientCasesSettingKey || x.Key == InvoiceMaxActsSettingKey
                 || x.Key == CorrectionReviewSettings.Reviewer || x.Key == CorrectionReviewSettings.Manager
-                || x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey || x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey)
+                || x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey || x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey
+                || x.Key == InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey)
             .ToListAsync(ct);
 
         var caseMode = settings.FirstOrDefault(x => x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey)?.Value;
@@ -7297,6 +7324,7 @@ public partial class InvoicesController : ControllerBase
             CorrectionManagerUserId = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == CorrectionReviewSettings.Manager)?.Value, 0),
             InstallmentCaseMode = InvoiceManagedPaymentRules.IsKnownCaseMode(caseMode) ? caseMode! : InvoiceManagedPaymentRules.FromInvoice,
             ClosePaymentAfterSave = settings.Any(x => x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey && x.Value == "true"),
+            FillEmptyProcessingInstallmentService = settings.Any(x => x.Key == InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey && x.Value == "true"),
             MaxClientCasesPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxClientCasesSettingKey)?.Value, 1),
             MaxActsPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxActsSettingKey)?.Value, 1),
         };

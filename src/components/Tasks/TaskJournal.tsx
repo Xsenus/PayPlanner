@@ -263,10 +263,14 @@ type TaskCreationWizardState = {
 } | null;
 
 type TaskForm = TaskJournalUpsertPayload & { dueAt: string; approvalDueAt: string | null };
+type TaskCreationSchedule =
+  | { confirmed: true }
+  | { confirmed: false; confirmConflict: () => Promise<boolean> };
 type TaskCreationMaterials = {
   commentDraft: TaskCommentDraft;
   owner: DocumentDeliveryRead | null;
   files: File[];
+  schedule?: TaskCreationSchedule;
 };
 
 const EXTERNAL_CALENDAR_COMMENT_HELP =
@@ -1050,8 +1054,15 @@ function formatTotalDuration(minutes: number) {
 
 const TASK_DURATION_PRESETS = [15, 30, 45, 60, 90, 120, 180, 240, 360, 480];
 
-function taskDurationOptions(value: number | null | undefined) {
-  return [...new Set([...TASK_DURATION_PRESETS, normalizeTaskDuration(value)])].sort((a, b) => a - b);
+function editorDuration(value: number | null | undefined, original?: TaskJournalItem) {
+  // A change of date or title must not resize an imported event to the editor grid.
+  if (original && value === storedTaskDuration(original.plannedDurationMinutes)) return value;
+  return normalizeTaskDuration(value);
+}
+
+function taskDurationOptions(minutes: number, original?: TaskJournalItem) {
+  const saved = original ? [storedTaskDuration(original.plannedDurationMinutes)] : [];
+  return [...new Set([...TASK_DURATION_PRESETS, ...saved, minutes])].sort((a, b) => a - b);
 }
 
 function formatRecurrenceTime(minutes: number | null | undefined) {
@@ -1127,7 +1138,7 @@ function moveDueAtToDate(currentDueAt: string, targetDate: Date, timeZoneId: str
 function originalSchedule(task: TaskJournalItem) {
   return {
     expectedDueAt: task.dueAt,
-    expectedPlannedDurationMinutes: normalizeTaskDuration(task.plannedDurationMinutes),
+    expectedPlannedDurationMinutes: storedTaskDuration(task.plannedDurationMinutes),
     expectedScheduleVersion: task.updatedAt ?? task.createdAt,
   };
 }
@@ -2254,6 +2265,12 @@ function canSubmitResultForReview(task: TaskJournalItem, userId: number | null, 
     && (required || hasPendingApprovers(task) || Boolean(task.authorUserId && task.authorUserId !== userId));
 }
 
+function isReturnedForResultReview(task: TaskJournalItem) {
+  return task.status === 'revision'
+    || ((task.status === 'inProgress' || task.status === 'waiting')
+      && getTaskParticipants(task, 'approver').some((participant) => participant.approvalStatus === 'revisionRequested'));
+}
+
 function canExecutorResubmitReturnedTask(task: TaskJournalItem, currentUserId: number) {
   return isTaskExecutorForUser(task, currentUserId)
     && (task.status === 'revision' || task.status === 'inProgress' || task.status === 'waiting')
@@ -2596,6 +2613,25 @@ async function findScheduleConflict(
   return nearest?.task ?? null;
 }
 
+async function createTaskWithScheduleCheck(payload: TaskForm, materials?: TaskCreationMaterials) {
+  const schedule = materials?.schedule;
+  const change = payload.calendarChange;
+  if (change?.conflictPolicy !== 'warn' || schedule?.confirmed) {
+    return apiService.createTaskJournalItem(payload);
+  }
+
+  // Только этот отказ гарантирует, что сервер нашёл пересечение до записи задачи.
+  try {
+    return await apiService.createTaskJournalItem({ ...payload, calendarChange: { ...change, conflictPolicy: 'block' } });
+  } catch (error) {
+    if (schedule?.confirmed !== false || !error || typeof error !== 'object'
+      || !('status' in error) || error.status !== 409
+      || !('code' in error) || error.code !== 'calendarConflict') throw error;
+    if (!materials?.owner?.isCurrent() || !await schedule.confirmConflict() || !materials.owner.isCurrent()) return null;
+    return apiService.createTaskJournalItem(payload);
+  }
+}
+
 function getTimelineTaskTone(
   task: TaskJournalItem,
   currentUserId: number | null,
@@ -2784,7 +2820,7 @@ function taskMatchesAssignee(task: TaskJournalItem, assigneeUserId?: number | nu
 }
 
 function formatTimeRange(start: Date, durationMinutes: number) {
-  const end = new Date(start.getTime() + normalizeTaskDuration(durationMinutes) * 60 * 1000);
+  const end = new Date(start.getTime() + storedTaskDuration(durationMinutes) * 60 * 1000);
   return `${formatTimeOnly(start)}-${formatTimeOnly(end)}`;
 }
 
@@ -3105,8 +3141,8 @@ export function TaskJournal({
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateSaving, setQuickCreateSaving] = useState(false);
   const [completionPromptTask, setCompletionPromptTask] = useState<TaskJournalItem | null>(null);
-  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval'>('done');
-  const listPreview = useCompletionPreview(completionTarget === 'onApproval' ? completionPromptTask : null, currentUserId, taskSettings);
+  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval' | 'overdueApproval'>('done');
+  const listPreview = useCompletionPreview(completionTarget !== 'done' ? completionPromptTask : null, currentUserId, taskSettings);
   const [completionPromptResult, setCompletionPromptResult] = useState('');
   const [completionPromptError, setCompletionPromptError] = useState<string | null>(null);
   const [externalUploadStatusRevision, setExternalUploadStatusRevision] = useState(0);
@@ -6033,7 +6069,7 @@ export function TaskJournal({
     }
   };
 
-  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem): Promise<boolean> => {
+  const handleSave = async (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem): Promise<boolean | null> => {
     if (!taskId && !canCreateTasks) {
       toast.error('У роли нет права на создание задач.', 'Журнал задач');
       return false;
@@ -6091,7 +6127,7 @@ export function TaskJournal({
         ? form.expectedDueAt
         : fromLocalInputValue(form.dueAt),
       approvalDueAt: form.approvalDueAt ? fromLocalInputValue(form.approvalDueAt) : null,
-      plannedDurationMinutes: normalizeTaskDuration(form.plannedDurationMinutes),
+      plannedDurationMinutes: editorDuration(form.plannedDurationMinutes, original),
       contractorPaymentEnabled: Boolean(form.contractorPaymentEnabled),
       contractorPaymentAmount: form.contractorPaymentEnabled ? Number(form.contractorPaymentAmount) : null,
       contractorPaymentDueDate: form.contractorPaymentEnabled && form.contractorPaymentDueDate
@@ -6120,7 +6156,8 @@ export function TaskJournal({
     // Обе карточки передают версию, по которой открыли форму, до фоновых обновлений учёта.
     const executors = getTaskAssigneeConflictKeys(normalized);
     const changedSchedule = original
-      ? original.dueAt !== normalized.dueAt || normalizeTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
+      ? !isTaskJournalActive(original.status) || original.dueAt !== normalized.dueAt
+        || storedTaskDuration(original.plannedDurationMinutes) !== normalized.plannedDurationMinutes
         || getTaskAssigneeConflictKeys(original).sort().join('\n') !== executors.sort().join('\n')
       : !taskId && executors.length > 0;
     if (changedSchedule && isTaskJournalActive(normalized.status) && (isAdminUser || permissions.tasks.canView || shouldUseCalendarVisibility)) {
@@ -6163,10 +6200,13 @@ export function TaskJournal({
         if (creationMaterials && !creationMaterials.owner?.isCurrent()) return false;
         const firstComment = creationMaterials?.commentDraft.text.trim()
           ? { ...creationMaterials.commentDraft, clientRequestId: createClientRequestId() } : undefined;
-        const created = await apiService.createTaskJournalItem(normalized);
+        const created = await createTaskWithScheduleCheck(normalized, creationMaterials);
+        if (!created) return null;
         if (creationMaterials && !creationMaterials.owner?.isCurrent()) return true;
         reportSkippedObservers(created);
-        if (created.calendarConflict) toast.info('У исполнителя есть пересечение по времени.', 'Журнал задач');
+        if (created.calendarConflict && normalized.calendarChange?.conflictPolicy !== 'warn') {
+          toast.info('У исполнителя есть пересечение по времени.', 'Журнал задач');
+        }
         const materialOperations: Promise<unknown>[] = [];
         const materialLabels: string[] = [];
         const waitingMaterials: string[] = [];
@@ -6314,7 +6354,7 @@ export function TaskJournal({
     return true;
   };
 
-  const openCompletionPrompt = (task: TaskJournalItem, target: 'done' | 'onApproval') => {
+  const openCompletionPrompt = (task: TaskJournalItem, target: typeof completionTarget) => {
     setCompletionPromptTask(task);
     setCompletionTarget(target);
     setCompletionPromptResult(task.result.trim());
@@ -6339,7 +6379,7 @@ export function TaskJournal({
     && mayCompleteWithoutApproval(completionPromptTask, currentUserId, taskSettings, listPreview));
   const submitCompletionPrompt = async (files: File[], reason?: string) => {
     if (!completionPromptTask || completionPromptSaving) return;
-    const forApproval = completionTarget === 'onApproval' && !reason;
+    const forApproval = completionTarget !== 'done' && !reason;
     if (reason && !listExceptionAllowed) return;
     if (forApproval && shouldWaitForReviewer(listPreview)) return;
     const normalizedResult = completionPromptResult.trim();
@@ -6567,8 +6607,9 @@ export function TaskJournal({
     }
 
     if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval')
-      && ((requireCompletionResult && !task.result.trim()) || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
-      openCompletionPrompt(task, 'onApproval');
+      && (isReturnedForResultReview(task) || (requireCompletionResult && !task.result.trim())
+        || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
+      openCompletionPrompt(task, nextStatus);
       return;
     }
 
@@ -6753,7 +6794,9 @@ export function TaskJournal({
     change: { operation: 'move'; dueAt: string } | { operation: 'resize'; plannedDurationMinutes: number },
   ) => taskToPayload(task, {
     ...originalSchedule(task),
-    ...(change.operation === 'move' ? { dueAt: change.dueAt } : { plannedDurationMinutes: change.plannedDurationMinutes }),
+    ...(change.operation === 'move'
+      ? { dueAt: change.dueAt, plannedDurationMinutes: storedTaskDuration(task.plannedDurationMinutes) }
+      : { plannedDurationMinutes: change.plannedDurationMinutes }),
     // Поля оплаты сохраняются при переносе и изменении длительности, но не попадают в дубликат задачи.
     contractorPaymentEnabled: task.contractorPaymentEnabled,
     contractorPaymentAmount: task.contractorPaymentAmount,
@@ -8400,7 +8443,8 @@ export function TaskJournal({
         <TaskCompletionResultPrompt
           key={completionPromptTask.id}
           task={completionPromptTask}
-          forApproval={completionTarget === 'onApproval'}
+          statusOnly
+          forApproval={completionTarget !== 'done'}
           preview={listPreview}
           canUseException={listExceptionAllowed}
           result={completionPromptResult}
@@ -8423,6 +8467,7 @@ export function TaskJournal({
 
 function TaskCompletionResultPrompt({
   task,
+  statusOnly,
   taskTitle,
   forApproval,
   preview,
@@ -8438,6 +8483,7 @@ function TaskCompletionResultPrompt({
 }: {
   task?: TaskJournalItem;
   taskTitle?: string;
+  statusOnly: boolean;
   forApproval: boolean;
   preview: CompletionPreview;
   canUseException?: boolean;
@@ -8461,7 +8507,12 @@ function TaskCompletionResultPrompt({
   const eyebrow = byException ? 'Завершение без согласования' : forApproval ? 'Отправка на согласование' : 'Завершение задачи';
   const submitLabel = byException ? 'Подтвердить завершение без согласования' : forApproval ? 'Отправить на согласование' : 'Завершить задачу';
   const keepsInBillingQueue = task?.billingStatus === 'unbilled' && (!forApproval || byException);
-  const submitDisabled = saving || (byException ? !canUseException : forApproval && shouldWaitForReviewer(preview));
+  // Status-only saves keep the stored result when the request has no text.
+  const previousResult = task && isReturnedForResultReview(task) ? task.result.trim() : '';
+  const keepsPreviousResult = Boolean(forApproval && (statusOnly || byException) && previousResult);
+  const wouldReuseResult = keepsPreviousResult && !result.trim();
+  const submitDisabled = saving || wouldReuseResult
+    || (byException ? !canUseException : forApproval && shouldWaitForReviewer(preview));
   const submit = async () => {
     if (submitDisabled || submitting.current) return;
     if (byException && !reason.trim()) {
@@ -8582,9 +8633,17 @@ function TaskCompletionResultPrompt({
           autoFocus
           disabled={saving}
         />
-        <p className="mt-2 text-sm text-slate-500">
-          {requireCompletionResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
-        </p>
+        {wouldReuseResult ? (
+          <p role="status" className="mt-2 text-sm text-amber-800">
+            При пустом поле сохранится прежний результат. Введите новый текст или верните прежний и проверьте его.{' '}
+            <button type="button" disabled={saving} onClick={() => onResultChange(previousResult)}
+              className="font-semibold underline underline-offset-2">Вернуть прежний текст</button>
+          </p>
+        ) : (
+          <p className="mt-2 text-sm text-slate-500">
+            {requireCompletionResult || keepsPreviousResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
+          </p>
+        )}
         {task?.id ? (
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             <input
@@ -11963,7 +12022,7 @@ export function TaskDaySchedulePanel({
   currentTaskId: number | null;
 }) {
   const selectedDate = useMemo(() => parseLocalInputDate(selectedDueAt), [selectedDueAt]);
-  const plannedDuration = normalizeTaskDuration(plannedDurationMinutes);
+  const plannedDuration = storedTaskDuration(plannedDurationMinutes);
   const assigneeLabel = assigneeName?.trim() || 'Исполнитель не выбран';
   const hasAssigneeFilter = Boolean(assigneeUserId || assigneeName?.trim());
 
@@ -12099,6 +12158,9 @@ export function TaskDaySchedulePanel({
   );
 }
 
+const CREATION_CONFLICT_MESSAGE = 'У исполнителя уже есть задача на это время.';
+type CreationScheduleResult = { text: string; conflict: boolean };
+
 function parseWeekScheduleInput(value: string, timeZoneId: string) {
   if (!/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
   const instant = parseInstant(fromTimeZoneDateTimeInput(value, timeZoneId));
@@ -12113,24 +12175,24 @@ function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: b
   const { confirm } = useDialog();
   const toast = useToast();
   const [message, setMessage] = useState('');
-  const active = useRef<(() => Promise<string>) | null>(null);
+  const active = useRef<(() => Promise<CreationScheduleResult>) | null>(null);
 
   useEffect(() => {
     setMessage('');
     if (!enabled || !Number.isFinite(start) || keys === '[]') return undefined;
     const controller = new AbortController();
     const next = { id: 0, start, end: start + duration * 60_000 };
-    let pending: Promise<string> | undefined;
+    let pending: Promise<CreationScheduleResult> | undefined;
     // A fast save starts the same lookup immediately, even before the timer fires.
     const check = () => {
       pending ??= findScheduleConflict(next, JSON.parse(keys) as string[], calendarView, controller.signal)
-        .then((conflict) => conflict ? 'У исполнителя уже есть задача на это время.' : '')
-        .catch(() => 'Не удалось проверить занятость.')
-        .then((text) => {
-          if (!controller.signal.aborted) setMessage(text);
+        .then((conflict) => ({ text: conflict ? CREATION_CONFLICT_MESSAGE : '', conflict: Boolean(conflict) }))
+        .catch(() => ({ text: 'Не удалось проверить занятость.', conflict: false }))
+        .then((result) => {
+          if (!controller.signal.aborted) setMessage(result.text);
           // Повторное создание в режиме запрета должно заново проверить тот же интервал.
-          if (text && policy === 'block') pending = undefined;
-          return text;
+          if (result.text && policy === 'block') pending = undefined;
+          return result;
         });
       return pending;
     };
@@ -12146,29 +12208,43 @@ function useNewTaskScheduleCheck(form: TaskForm, assignees: string[], enabled: b
     };
   }, [start, duration, keys, calendarView, enabled, policy]);
 
-  const confirmSchedule = async (isDraftCurrent: () => boolean) => {
+  const confirmSchedule = async (isDraftCurrent: () => boolean): Promise<TaskCreationSchedule | null | undefined> => {
     const check = active.current;
-    if (!check) return true;
+    if (!check) return undefined;
     const canContinue = () => {
       if (active.current !== check) return false;
       if (isDraftCurrent()) return true;
       toast.info('Во время проверки занятости черновик изменился. Проверьте правки и нажмите «Создать задачу» ещё раз.', 'Журнал задач');
       return false;
     };
-    const description = await check();
-    if (!canContinue()) return false;
-    if (!description) return true;
-    if (policy === 'block') {
-      toast.error(description + ' Выберите другое время или повторите проверку.', 'Журнал задач');
-      return false;
+    const confirmWarning = async (description: string) => {
+      const accepted = await confirm({
+        title: 'Создать задачу на выбранное время?',
+        description,
+        confirmLabel: 'Создать всё равно',
+        cancelLabel: 'Вернуться к расписанию',
+      });
+      return accepted && canContinue();
+    };
+    const { text, conflict } = await check();
+    if (!canContinue()) return null;
+    if (text) {
+      if (policy === 'block') {
+        toast.error(text + ' Выберите другое время или повторите проверку.', 'Журнал задач');
+        return null;
+      }
+      if (!await confirmWarning(text)) return null;
+      // Подтверждение ошибки загрузки не означает согласия на пересечение.
+      if (conflict) return { confirmed: true };
     }
-    const accepted = await confirm({
-      title: 'Создать задачу на выбранное время?',
-      description,
-      confirmLabel: 'Создать всё равно',
-      cancelLabel: 'Вернуться к расписанию',
-    });
-    return accepted && canContinue();
+    return {
+      confirmed: false,
+      confirmConflict: async () => {
+        if (!canContinue()) return false;
+        setMessage(CREATION_CONFLICT_MESSAGE);
+        return confirmWarning(CREATION_CONFLICT_MESSAGE);
+      },
+    };
   };
   return { message, confirmSchedule };
 }
@@ -12206,7 +12282,7 @@ function TaskWeekScheduleDialog({
   const handleDialogKeyDown = useModalFocusTrap(dialogRef, open, onClose, readOnly ? undefined : inputRef);
   const [draftInput, setDraftInput] = useState(selectedDueAt);
   const draftDate = useMemo(() => parseWeekScheduleInput(draftInput, timeZoneId), [draftInput, timeZoneId]);
-  const [draftDuration, setDraftDuration] = useState(normalizeTaskDuration(plannedDurationMinutes));
+  const [draftDuration, setDraftDuration] = useState(storedTaskDuration(plannedDurationMinutes));
   const [weekAnchor, setWeekAnchor] = useState(() => getCalendarDateForTaskValue(draftDate ?? new Date()));
   const [scheduleState, setScheduleState] = useState<{
     key: string;
@@ -12219,7 +12295,9 @@ function TaskWeekScheduleDialog({
   const weekFrom = fromTimeZoneDateTimeInput(`${toLocalDateKey(weekStart)}T00:00`, timeZoneId);
   const weekTo = fromTimeZoneDateTimeInput(`${toLocalDateKey(addDays(weekStart, 7))}T00:00`, timeZoneId);
   const assigneeKeysJson = JSON.stringify([...new Set(assigneeConflictKeys)].sort());
-  const requestKey = JSON.stringify([currentTaskId, timeZoneId, weekFrom, weekTo, assigneeKeysJson, calendarView, reloadVersion]);
+  // A retained multi-day duration can reach beyond the editor's normal eight-hour range.
+  const endBuffer = Math.max(MAX_TASK_DURATION_MINUTES, storedTaskDuration(plannedDurationMinutes));
+  const requestKey = JSON.stringify([currentTaskId, timeZoneId, weekFrom, weekTo, endBuffer, assigneeKeysJson, calendarView, reloadVersion]);
   const loadingSchedule = scheduleState.key !== requestKey;
   const scheduleError = !loadingSchedule ? scheduleState.error : null;
   const hasAssignees = assigneeConflictKeys.length > 0;
@@ -12229,7 +12307,7 @@ function TaskWeekScheduleDialog({
     // request a stale week left over from the initial mount or previous visit.
     const nextDate = parseWeekScheduleInput(selectedDueAt, timeZoneId);
     setDraftInput(selectedDueAt);
-    setDraftDuration(normalizeTaskDuration(plannedDurationMinutes));
+    setDraftDuration(storedTaskDuration(plannedDurationMinutes));
     setWeekAnchor(getCalendarDateForTaskValue(nextDate ?? new Date()));
     resizeStateRef.current = null;
   }, [open, currentTaskId, plannedDurationMinutes, selectedDueAt, timeZoneId]);
@@ -12243,7 +12321,7 @@ function TaskWeekScheduleDialog({
     // an existing task can start before Monday, and a draft can end after Sunday.
     void loadTaskWeekSchedule({
       from: new Date(Date.parse(weekFrom) - MAX_TASK_DURATION_MINUTES * 60_000).toISOString(),
-      to: new Date(Date.parse(weekTo) + MAX_TASK_DURATION_MINUTES * 60_000 - 1).toISOString(),
+      to: new Date(Date.parse(weekTo) + endBuffer * 60_000 - 1).toISOString(),
       assigneeKeys: JSON.parse(assigneeKeysJson) as string[],
       calendarView,
       signal: controller.signal,
@@ -12255,7 +12333,7 @@ function TaskWeekScheduleDialog({
       }
     });
     return () => controller.abort();
-  }, [open, weekFrom, weekTo, assigneeKeysJson, calendarView, requestKey]);
+  }, [open, weekFrom, weekTo, endBuffer, assigneeKeysJson, calendarView, requestKey]);
 
   useEffect(() => {
     if (!open || readOnly) return undefined;
@@ -12263,7 +12341,7 @@ function TaskWeekScheduleDialog({
       const resizeState = resizeStateRef.current;
       if (!resizeState) return;
       const minuteDelta = Math.round(((event.clientY - resizeState.startY) / TIMELINE_MINUTE_HEIGHT) / TIMELINE_SNAP_MINUTES) * TIMELINE_SNAP_MINUTES;
-      setDraftDuration(Math.min(8 * 60, Math.max(TIMELINE_SNAP_MINUTES, resizeState.duration + minuteDelta)));
+      setDraftDuration(minuteDelta === 0 ? resizeState.duration : normalizeTaskDuration(resizeState.duration + minuteDelta));
     };
     const handlePointerUp = () => {
       resizeStateRef.current = null;
@@ -12445,8 +12523,8 @@ function TaskWeekScheduleDialog({
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3">
           <div className="flex items-center gap-2">
-            <button type="button" disabled={readOnly || draftDuration <= 15} onClick={() => setDraftDuration((value) => Math.max(15, value - 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">− 15 мин</button>
-            <button type="button" disabled={readOnly || draftDuration >= 480} onClick={() => setDraftDuration((value) => Math.min(480, value + 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">+ 15 мин</button>
+            <button type="button" disabled={readOnly || draftDuration <= 15} onClick={() => setDraftDuration((value) => normalizeTaskDuration(value - 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">− 15 мин</button>
+            <button type="button" disabled={readOnly || draftDuration >= 480} onClick={() => setDraftDuration((value) => normalizeTaskDuration(value + 15))} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold disabled:opacity-40">+ 15 мин</button>
           </div>
           <div className="flex gap-2">
             <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600">Отмена</button>
@@ -12883,7 +12961,7 @@ type TaskModalProps = {
   canSendFilesToYandexDisk: boolean;
   onClose: () => void;
   onEnableEdit: () => void;
-  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem) => Promise<boolean>;
+  onSave: (form: TaskForm, taskId?: number, creationMaterials?: TaskCreationMaterials, original?: TaskJournalItem) => Promise<boolean | null>;
   onTaskUpdated: (task: TaskJournalItem, recoveredApproval?: boolean) => void | Promise<void>;
   onOpenClient?: (clientId: number, caseId?: number | null) => void | Promise<void>;
   onOpenCase?: (caseId: number, clientId?: number | null) => void | Promise<void>;
@@ -13166,7 +13244,7 @@ function TaskModal({
         status: state.task.status,
         isUnderControl: Boolean(state.task.isUnderControl),
         result: state.task.result,
-        plannedDurationMinutes: normalizeTaskDuration(state.task.plannedDurationMinutes),
+        plannedDurationMinutes: storedTaskDuration(state.task.plannedDurationMinutes),
         reminders: state.task.reminders,
         channels: state.task.channels,
         tags: state.task.tags,
@@ -13437,7 +13515,7 @@ function TaskModal({
     }
     if (!otherAuthorDeadline || isTaskJournalActive(next.status) || !state?.task
       || (next.dueAt === toLocalInputValue(state.task.dueAt)
-        && normalizeTaskDuration(next.plannedDurationMinutes) === normalizeTaskDuration(state.task.plannedDurationMinutes))) return false;
+        && editorDuration(next.plannedDurationMinutes, state.task) === storedTaskDuration(state.task.plannedDurationMinutes))) return false;
     toast.error('Сначала сохраните новый срок активной задачи, затем измените статус.', 'Журнал задач');
     return true;
   };
@@ -13506,10 +13584,13 @@ function TaskModal({
     || (state?.task ? getTaskAuthorName(state.task) : currentUserName)
     || 'Текущий пользователь';
 
+  const returnedForReview = Boolean(state?.task && isReturnedForResultReview(state.task));
+  const canEditCompletedResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
+  const canDraftReturnedResult = Boolean(returnedForReview && canUseWorkflowAction && state?.task && form.status === state.task.status
+    && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
+  const canEditResult = canEditCompletedResult || canDraftReturnedResult;
   const update = <K extends keyof TaskForm>(key: K, value: TaskForm[K]) => {
-    if (isReadOnly && key !== 'result') return;
-    if (isReadOnly && key === 'result' && !canSwitchToEdit) return;
-    if (key === 'result' && form.status !== 'done') return;
+    if (key === 'result' ? !canEditResult : isReadOnly) return;
     if (key === 'result' && resultError) {
       setResultError(null);
     }
@@ -13683,28 +13764,32 @@ function TaskModal({
     update('authorUserId', authorUserId);
   };
 
+  const durationMinutes = editorDuration(form.plannedDurationMinutes, originalScheduleTask);
   const scheduleAssignees = getTaskAssigneeConflictKeys(form);
   const schedule = useNewTaskScheduleCheck(form, scheduleAssignees,
     Boolean(state && !taskId && !isReadOnly && !directDeadlineBlocked && !scheduleOpen), calendarView, calendarConflictPolicy);
 
   // Текст, комментарий и файлы могут измениться без смены проверяемого интервала.
-  const latestDraft = useRef({ form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult });
+  const latestDraft = useRef({ form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope });
   useLayoutEffect(() => {
-    latestDraft.current = { form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult };
-  }, [form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult]);
+    latestDraft.current = { form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope };
+  }, [form, changeComment, commentText, commentExternalCalendarVisible, pendingFiles, approvalResultPromptResult, wizardReferenceScope]);
   const confirmCreationSchedule = (submitted: TaskForm) => schedule.confirmSchedule(() => {
     const latest = latestDraft.current;
     // saveWithStatus сам устанавливает отправляемую форму перед проверкой.
     return (latest.form === form || latest.form === submitted)
+      && latest.wizardReferenceScope === wizardReferenceScope
       && latest.changeComment === changeComment && latest.commentText === commentText
       && latest.commentExternalCalendarVisible === commentExternalCalendarVisible
       && latest.pendingFiles === pendingFiles && latest.approvalResultPromptResult === approvalResultPromptResult;
   });
 
-  const getCreationMaterials = (): TaskCreationMaterials | undefined => taskId ? undefined : {
-    commentDraft,
-    owner: captureCommentOwner(),
-    files: pendingFiles,
+  const prepareCreation = async (submitted: TaskForm): Promise<TaskCreationMaterials | null> => {
+    const owner = captureCommentOwner();
+    if (!owner) return null;
+    const checked = isTaskJournalActive(submitted.status) ? await confirmCreationSchedule(submitted) : undefined;
+    if (checked === null || !owner.isCurrent()) return null;
+    return { commentDraft, owner, files: pendingFiles, schedule: checked };
   };
 
   const saveTask = async (nextForm: TaskForm, existingTaskId?: number) => {
@@ -13717,9 +13802,10 @@ function TaskModal({
         if (!reason) return;
         nextForm = { ...nextForm, cancellationReason: reason };
       }
-      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
-      const saved = await onSave(nextForm, existingTaskId, getCreationMaterials(), originalScheduleTask);
-      if (!saved && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
+      const materials = existingTaskId ? undefined : await prepareCreation(nextForm);
+      if (materials === null) return;
+      const saved = await onSave(nextForm, existingTaskId, materials, originalScheduleTask);
+      if (saved === false && isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
     } finally {
       taskSavingRef.current = false;
       setTaskSaving(false);
@@ -13797,7 +13883,7 @@ function TaskModal({
 
   const isApprovalResultPromptRequired = (nextForm: TaskForm) =>
     isTaskAwaitingApproval(nextForm)
-    && ((requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(submissionPreview));
+    && (returnedForReview || (requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(submissionPreview));
 
   const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number, withoutApproval = false) => {
     if (taskSavingRef.current || approvalResultPrompt) return;
@@ -13835,7 +13921,8 @@ function TaskModal({
     let published = false;
     try {
       const existingTaskId = approvalResultPrompt.taskId ?? state?.task?.id;
-      if (!existingTaskId && isTaskJournalActive(nextForm.status) && !await confirmCreationSchedule(nextForm)) return;
+      const materials = existingTaskId ? undefined : await prepareCreation(nextForm);
+      if (materials === null) return;
       if (files.length > 0) {
         if (!existingTaskId) {
           setApprovalResultPromptError('Сначала сохраните задачу, затем прикрепите файл к результату.');
@@ -13851,7 +13938,8 @@ function TaskModal({
       }
       const saved = isReadOnly && state?.task
         ? await onResultSave(state.task, nextForm.status, nextForm.result)
-        : await onSave(nextForm, approvalResultPrompt.taskId, getCreationMaterials(), originalScheduleTask);
+        : await onSave(nextForm, existingTaskId, materials, originalScheduleTask);
+      if (saved === null) return;
       if (!saved) {
         if (isTaskAwaitingApproval(nextForm)) cardPreview?.retry?.();
         setApprovalResultPromptError(completionErrorWithFiles(
@@ -14636,8 +14724,10 @@ function TaskModal({
   const bodyClassName = isPage
     ? isModernChrome ? 'px-5 py-4' : 'px-6 py-5'
     : isModernChrome ? 'min-h-0 overflow-y-auto px-5 py-4' : 'min-h-0 overflow-y-auto px-6 py-5';
-  const canEditResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
-  const resultCorrectionButton = isReadOnly && canEditResult ? (
+  const revisionResultHint = canDraftReturnedResult && shouldSubmitForApproval ? (
+    <p className="mt-1 text-xs text-slate-600">Проверьте результат после доработки. Перед отправкой на согласование вы сможете ещё раз изменить текст.</p>
+  ) : null;
+  const resultCorrectionButton = isReadOnly && canEditCompletedResult ? (
     <button type="button" onClick={() => void saveResultCorrection()}
       disabled={taskSaving || form.result.trim() === state?.task?.result.trim()}
       className="mt-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
@@ -15087,6 +15177,7 @@ function TaskModal({
     <TaskCompletionResultPrompt
       task={state?.task}
       taskTitle={approvalResultPrompt.form.title}
+      statusOnly={isReadOnly}
       forApproval={isTaskAwaitingApproval(approvalResultPrompt.form)}
       preview={submissionPreview}
       canUseException={canUseException}
@@ -15250,7 +15341,7 @@ function TaskModal({
       open={scheduleOpen}
       calendarView={calendarView}
       selectedDueAt={form.dueAt}
-      plannedDurationMinutes={form.plannedDurationMinutes}
+      plannedDurationMinutes={durationMinutes}
       assigneeUserId={form.assigneeUserId}
       assigneeName={selectedAssignee?.name || form.assigneeName}
       assigneeConflictKeys={scheduleAssignees}
@@ -15629,6 +15720,7 @@ function TaskModal({
                   rows={4}
                   placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : 'Результат появится при завершении задачи'}
                 />
+                {revisionResultHint}
                 {resultCorrectionButton}
                 {resultError ? <p className="mt-2 text-xs font-semibold text-rose-600">{resultError}</p> : null}
               </section>
@@ -15807,12 +15899,12 @@ function TaskModal({
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
                         <div className="flex items-center gap-2 text-sm font-semibold text-amber-900"><TimerReset className="h-4 w-4" />Плановая длительность</div>
-                        <div className="mt-2 text-2xl font-bold text-amber-950">{formatDuration(form.plannedDurationMinutes)}</div>
+                        <div className="mt-2 text-2xl font-bold text-amber-950">{formatDuration(durationMinutes)}</div>
                         <p className="mt-1 text-xs leading-5 text-amber-800">Используется календарём и расчётом нагрузки исполнителя.</p>
                       </div>
                       <label className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm font-semibold text-slate-700">
                         Длительность, минут
-                        <input type="number" min={15} max={480} step={15} value={normalizeTaskDuration(form.plannedDurationMinutes)} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly || directDeadlineBlocked} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
+                        <input type="number" min={15} max={Math.max(MAX_TASK_DURATION_MINUTES, durationMinutes)} step={durationMinutes % 15 ? 1 : 15} value={durationMinutes} onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))} disabled={isReadOnly || directDeadlineBlocked} className="mt-2 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 outline-none focus:border-blue-400 disabled:bg-slate-100" />
                       </label>
                     </div>
                     </div>
@@ -15926,12 +16018,13 @@ function TaskModal({
                   </ModernTaskQuickField>
                   <ModernTaskQuickField icon={<Clock3 className="h-4 w-4" />} label="Длительность" embedded>
                     <SystemSelect
-                      value={normalizeTaskDuration(form.plannedDurationMinutes)}
+                      data-testid="task-duration-input"
+                      value={durationMinutes}
                       onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
                       disabled={isReadOnly || directDeadlineBlocked}
                       className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-center text-sm outline-none focus:border-blue-400 focus:bg-white"
                     >
-                      {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
+                      {taskDurationOptions(durationMinutes, originalScheduleTask).map((minutes) => (
                         <option key={minutes} value={minutes}>{formatDuration(minutes)}</option>
                       ))}
                     </SystemSelect>
@@ -16695,12 +16788,13 @@ function TaskModal({
             </Field>
             <Field label="Длительность">
               <SystemSelect
-                value={normalizeTaskDuration(form.plannedDurationMinutes)}
+                data-testid="task-duration-input"
+                value={durationMinutes}
                 onChange={(event) => update('plannedDurationMinutes', Number(event.target.value))}
                 disabled={isReadOnly || directDeadlineBlocked}
                 className="form-input"
               >
-                {taskDurationOptions(form.plannedDurationMinutes).map((minutes) => (
+                {taskDurationOptions(durationMinutes, originalScheduleTask).map((minutes) => (
                   <option key={minutes} value={minutes}>{formatDuration(minutes)}</option>
                 ))}
               </SystemSelect>
@@ -16977,7 +17071,7 @@ function TaskModal({
             <Field label="Результат">
               <textarea value={form.result} onChange={(event) => update('result', event.target.value)} disabled={!canEditResult || taskSaving} data-testid="task-result-field" className="form-textarea min-h-[120px] resize-y" rows={5} placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Результат доступен при завершении задачи'} />
               {resultCorrectionButton}
-              <p className="mt-1 text-xs text-slate-500">{canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Поле станет доступным после выбора завершенного статуса или нажатия кнопки завершения.'}</p>
+              {revisionResultHint ?? (<p className="mt-1 text-xs text-slate-500">{canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Поле станет доступным после выбора завершенного статуса или нажатия кнопки завершения.'}</p>)}
               {resultError ? <p className="mt-1 text-xs font-semibold text-rose-600">{resultError}</p> : null}
             </Field>
           </div>

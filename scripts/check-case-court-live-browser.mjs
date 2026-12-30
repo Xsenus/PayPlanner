@@ -5,7 +5,7 @@ import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createServer as createControlServer } from 'node:http';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { createCaseReadLifecycle, isCaseBoundaryRead, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
+import { createCaseReadLifecycle, waitForCourtPanelReads, isCaseBoundaryRead, createSessionActivityCheck } from './case-retirement-browser-lifecycle.mjs';
 import { redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
@@ -154,6 +154,12 @@ try {
         check((await request.response())?.status() === 200, 'Owned court page read failed: ' + ownedPath);
       } finally { page.off('request', onRequest); }
     };
+    const panelReads = phase => (${waitForCourtPanelReads})(completeRead, casePath, phase);
+    const settleCourt = async () => {
+      const panel = page.getByRole('region', { name: 'Автообновление судебного дела', exact: true });
+      await panel.getByText(/^(Включено для дела|На паузе)$/).waitFor();
+      await caseReads.drain('court-source-check');
+    };
     const checkCourtSource = async (sync, firstCheck = false) => {
       await caseReads.drain('court-source-check');
       // A successful sync increments reloadToken. The journal effect depends on the
@@ -161,11 +167,10 @@ try {
       // Observe the actual concurrent reads without delaying either binding response.
       const refresh = page.waitForResponse(response => response.url() === settings.api + path
         && response.request().method() === 'POST').then(() => {
-        const paths = firstCheck ? [courtLogsPath, casePath, casePath + '/court-instances'] : [courtLogsPath];
-        return Promise.all(paths.map(ownedPath => completeRead(ownedPath)));
+        return panelReads(firstCheck ? 'firstSync' : 'secondSync');
       });
       await Promise.all([refresh, sync.click()]);
-      await caseReads.drain('court-source-check');
+      await settleCourt();
     };
     try {
       await checkpoint('login');
@@ -185,9 +190,12 @@ try {
       const courtTab = page.getByRole('button', { name: 'Суд', exact: true });
       await courtTab.waitFor();
       await caseReads.drain('document-tab');
-      await courtTab.click();
+      await Promise.all([panelReads('editor'), courtTab.click()]);
+      await settleCourt();
       if (settings.flow === 'court-overview') {
-        await page.getByRole('button', { name: 'Вернуться к обзору', exact: true }).click();
+        const overview = page.getByRole('button', { name: 'Вернуться к обзору', exact: true });
+        await Promise.all([panelReads('overview'), overview.click()]);
+        await settleCourt();
         await page.getByRole('heading', { name: 'Сводка по судебному делу', exact: true }).waitFor();
       } else await page.getByText('Режим редактирования судебных данных', { exact: true }).waitFor();
       const sync = page.getByRole('button', { name: 'Проверить источник', exact: true });

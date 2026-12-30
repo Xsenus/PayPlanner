@@ -9,6 +9,7 @@ public static class InvoiceManagedPaymentRules
 {
     internal const string InstallmentCaseModeKey = "invoices.rules.installmentCaseMode";
     internal const string ClosePaymentAfterSaveKey = "invoices.rules.closePaymentAfterSave";
+    internal const string FillEmptyProcessingInstallmentServiceKey = "invoices.rules.fillEmptyProcessingInstallmentService";
     internal const string FromInvoice = "FromInvoice";
     internal const string WhenInvoiceEmpty = "WhenInvoiceEmpty";
     internal const string PerInstallment = "PerInstallment";

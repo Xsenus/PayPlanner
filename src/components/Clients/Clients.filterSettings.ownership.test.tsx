@@ -9,7 +9,9 @@ vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: por
 vi.mock('../../hooks/useRolePermissions', () => ({ useRolePermissions: () => ports.permissions }));
 vi.mock('../../hooks/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../hooks/useUserTimeZone', () => ({ useUserTimeZone: () => 'UTC' }));
-vi.mock('../../hooks/useClientStatuses', () => ({ useClientStatuses: () => ({ statuses: [] }) }));
+vi.mock('../../hooks/useClientStatuses', () => ({ useClientStatuses: () => ({
+  statuses: [{ id: 3, name: 'Тестовый статус', description: '', colorHex: '#000000', isActive: true, createdAt: '' }],
+}) }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('../../hooks/useToast', () => ({ useToast: () => ({ error: vi.fn(), success: vi.fn(), info: vi.fn() }) }));
 vi.mock('./ClientModal', () => ({ ClientModal: () => null }));
@@ -47,6 +49,116 @@ describe('client filter persistence ownership', () => {
     vi.mocked(apiService.upsertUserSetting).mockResolvedValue(setting());
   });
   afterEach(() => { cleanup(); session.restore(); vi.clearAllTimers(); vi.useRealTimers(); });
+
+  const toolbarKey = 'pp.clients_table_filters.7.v1.toolbar';
+  // Locate the same existing selectors in both the old and new component.
+  const statusSelector = () => screen.getAllByRole('combobox').find(button =>
+    ['Все статусы', 'Без статуса', 'Тестовый статус'].includes(button.textContent?.trim() ?? ''),
+  )!;
+  const activitySelector = () => screen.getAllByRole('combobox').find(button =>
+    ['Все', 'Активные', 'Неактивные'].includes(button.textContent?.trim() ?? ''),
+  )!;
+  const chooseToolbar = (label: 'Статус клиентов' | 'Активность клиентов', name: string) => {
+    fireEvent.click(label === 'Статус клиентов' ? statusSelector() : activitySelector());
+    fireEvent.click(screen.getByRole('option', { name }));
+  };
+
+  it('isolates toolbar choices when two users alternate in the same tab', async () => {
+    const view = await mount();
+    chooseToolbar('Статус клиентов', 'Без статуса');
+    chooseToolbar('Активность клиентов', 'Неактивные');
+    await settle();
+    const read = vi.mocked(apiService.getClientsV2);
+    read.mockClear();
+    ports.actor = 8;
+    view.rerender(<Clients />);
+    await settle();
+    expect(statusSelector().textContent).toContain('Все статусы');
+    expect(activitySelector().textContent).toContain('Все');
+    expect(read).toHaveBeenCalled();
+    for (const [query] of read.mock.calls) {
+      expect(query).toBeDefined();
+      expect(query?.clientStatus).toBeUndefined();
+      expect(query?.clientStatusId).toBeUndefined();
+      expect(query?.isActive).toBeUndefined();
+    }
+    chooseToolbar('Активность клиентов', 'Активные');
+    await settle();
+    expect(read.mock.calls.at(-1)?.[0]?.isActive).toBe(true);
+    read.mockClear();
+    ports.actor = 7;
+    view.rerender(<Clients />);
+    await settle();
+    expect(statusSelector().textContent).toContain('Без статуса');
+    expect(activitySelector().textContent).toContain('Неактивные');
+    expect(read.mock.calls[0][0]).toMatchObject({ clientStatus: '__none__', isActive: false });
+  });
+
+  it('UX-01 restores the general status and activity on remount and persists an explicit reset', async () => {
+    const first = await mount();
+    chooseToolbar('Статус клиентов', 'Без статуса');
+    chooseToolbar('Активность клиентов', 'Неактивные');
+    await settle();
+    expect(vi.mocked(apiService.getClientsV2).mock.calls.at(-1)?.[0]).toMatchObject({ clientStatus: '__none__', isActive: false });
+    first.unmount();
+    vi.mocked(apiService.getClientsV2).mockClear();
+
+    const second = await mount();
+    expect(statusSelector().textContent).toContain('Без статуса');
+    expect(activitySelector().textContent).toContain('Неактивные');
+    expect(vi.mocked(apiService.getClientsV2).mock.calls[0][0]).toMatchObject({ clientStatus: '__none__', isActive: false });
+    expect(JSON.parse(sessionStorage.getItem(toolbarKey) ?? '{}')).toEqual({ status: 'none', activity: 'inactive' });
+    chooseToolbar('Статус клиентов', 'Все статусы');
+    chooseToolbar('Активность клиентов', 'Все');
+    await settle();
+    second.unmount();
+    vi.mocked(apiService.getClientsV2).mockClear();
+
+    await mount();
+    expect(statusSelector().textContent).toContain('Все статусы');
+    expect(activitySelector().textContent).toContain('Все');
+    const query = vi.mocked(apiService.getClientsV2).mock.calls[0][0];
+    expect(query?.clientStatus).toBeUndefined();
+    expect(query?.clientStatusId).toBeUndefined();
+    expect(query?.isActive).toBeUndefined();
+    await clock(1000);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it('UX-01 filters the current view by a concrete status but restores only the active selector, not a stale no-status preference', async () => {
+    const first = await mount();
+    chooseToolbar('Статус клиентов', 'Без статуса');
+    chooseToolbar('Активность клиентов', 'Активные');
+    chooseToolbar('Статус клиентов', 'Тестовый статус');
+    await settle();
+    expect(statusSelector().textContent).toContain('Тестовый статус');
+    expect(vi.mocked(apiService.getClientsV2).mock.calls.at(-1)?.[0]).toMatchObject({ clientStatusId: '3', isActive: true });
+    first.unmount();
+    vi.mocked(apiService.getClientsV2).mockClear();
+
+    await mount();
+    expect(statusSelector().textContent).toContain('Все статусы');
+    expect(activitySelector().textContent).toContain('Активные');
+    expect(JSON.parse(sessionStorage.getItem(toolbarKey) ?? '{}')).toEqual({ status: 'all', activity: 'active' });
+    const query = vi.mocked(apiService.getClientsV2).mock.calls[0][0];
+    expect(query?.clientStatus).toBeUndefined();
+    expect(query?.clientStatusId).toBeUndefined();
+    expect(query?.isActive).toBe(true);
+    await clock(1000);
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(['999', 'invalid'])('UX-01 uses defaults for a concrete or invalid saved status %s and unknown activity', async savedStatus => {
+    sessionStorage.setItem(toolbarKey, JSON.stringify({ status: savedStatus, activity: 'unknown' }));
+    await mount();
+    expect(statusSelector().textContent).toContain('Все статусы');
+    expect(activitySelector().textContent).toContain('Все');
+    expect(apiService.getClientsV2).toHaveBeenCalled();
+    expect(vi.mocked(apiService.getClientsV2).mock.calls.every(([query]) =>
+      query?.clientStatus === undefined && query?.clientStatusId === undefined && query?.isActive === undefined)).toBe(true);
+    await clock(1000);
+    expect(writes()).toHaveLength(0);
+  });
 
   it('filter persistence: denied viewer performs no preference reads or writes', async () => {
     ports.permissions.clients.canView = false; await mount(); await clock(1000);

@@ -1,3 +1,4 @@
+import { actTitleError, suggestedActTitle } from '../../utils/actTitle';
 import { discountedUnitPrice, hasStorableLineItemPrecision, lineItemPrecisionError, roundedLineTotal } from '../../utils/lineItemMoney';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
@@ -3090,6 +3091,9 @@ export function InvoiceModal({
       operation.finish();
     }
   };
+  const actTitleRef = useRef<HTMLInputElement>(null);
+  const actTitleErrorId = useId();
+  const inlineTitleError = actTitleError(draftAct.title);
   const restoreInlineActDraft = (command: ActInput) => {
     if ((command.invoiceId ?? null) !== (invoice?.id ?? null)) throw new Error('Откройте создание акта из исходного счёта, чтобы исправить этот черновик.');
     setDraftAct({ number: '', title: command.title ?? '', date: command.date.slice(0, 10), amount: String(command.amount), comment: command.comment ?? '' });
@@ -3098,6 +3102,10 @@ export function InvoiceModal({
   const handleCreateAct = async () => {
     if (openActCreatePage()) return;
     if (inlineActCreation.blocked || inlineActCreation.busy) return;
+    if (inlineTitleError) {
+      actTitleRef.current?.focus();
+      return;
+    }
     const actAmount = parseMoneyInput(draftAct.amount || form.amount);
     if (!Number.isFinite(actAmount) || actAmount < 0) {
       setCreateActError(t('invoiceAmount') ?? 'Введите корректную сумму');
@@ -3452,7 +3460,7 @@ export function InvoiceModal({
     }
     onCreateActPage(
       {
-        title: draftAct.title.trim() || form.description.trim(),
+        title: draftAct.title.trim() || suggestedActTitle(form.description),
         date: draftAct.date || form.date || defaultDate,
         amount: parseMoneyInput(draftAct.amount || form.amount),
         creationMode: linkedInvoiceId ? 'Full' : 'Manual',
@@ -6952,7 +6960,15 @@ export function InvoiceModal({
               </label>
               <label className="text-sm sm:col-span-2">
                 <span className="mb-1 block font-medium text-slate-700">{t('actTitle') ?? 'Название'}</span>
-                <input value={draftAct.title} onChange={(e) => setDraftAct((prev) => ({ ...prev, title: e.target.value }))} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <input
+                  ref={actTitleRef}
+                  aria-invalid={inlineTitleError ? true : undefined}
+                  aria-describedby={inlineTitleError ? actTitleErrorId : undefined}
+                  value={draftAct.title}
+                  onChange={(e) => setDraftAct((prev) => ({ ...prev, title: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                {inlineTitleError && <span id={actTitleErrorId} className="mt-1 block text-xs text-rose-700">{inlineTitleError}</span>}
               </label>
               <label className="text-sm">
                 <span className="mb-1 block font-medium text-slate-700">{t('invoiceAmount') ?? 'Сумма'}</span>

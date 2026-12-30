@@ -112,3 +112,19 @@ export function checkChatBrowserTraffic(phase, outside, errors, sends, resumes, 
     + ' consoleErrors=' + (errors.length - pages - network)
     + ' sends=' + sends + '/' + expectedSends + ' resumes=' + resumes + '/' + expectedResumes);
 }
+
+// A page can display several unrelated statuses while restoring a conversation.
+// Observe the exact GET before triggering the reload and verify the identity
+// before looking at the UI or retrying a multipart send.
+export async function reloadPendingChatSend(page, api, path, key) {
+  const target = api + path + '/sends/' + key;
+  const [response] = await Promise.all([
+    page.waitForResponse(item => item.url() === target && item.request().method() === 'GET'),
+    page.reload({ waitUntil: 'domcontentloaded' }),
+  ]);
+  if (response.status() !== 200) throw new Error('Pending chat status read did not succeed.');
+  const item = await response.json();
+  if (item?.clientRequestId !== key || item.message || item.status === 'published')
+    throw new Error('Pending chat status did not confirm the original attempt.');
+  await page.getByLabel('Незавершённые отправки', { exact: true }).getByRole('status').waitFor();
+}

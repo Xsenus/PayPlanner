@@ -4596,6 +4596,13 @@ describe('InvoiceModal integration', () => {
 
     fireEvent.click(screen.getByRole('button', { name: createActLabel }));
     expect(screen.getByLabelText(actNumberLabel)).toHaveProperty('readOnly', true);
+    const inlineTitle = screen.getByLabelText('Название');
+    fireEvent.change(inlineTitle, { target: { value: 'А'.repeat(201) } });
+    fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
+    expect(createActMock).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(inlineTitle);
+    expect(inlineTitle.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.change(inlineTitle, { target: { value: '' } });
     fireEvent.click(screen.getAllByRole('button', { name: createActLabel }).at(-1)!);
 
       await waitFor(() => {
@@ -4643,7 +4650,7 @@ describe('InvoiceModal integration', () => {
         expect(toastSuccessMock).not.toHaveBeenCalled();
       });
 
-    it('routes act creation to a dedicated page and stores the page draft instead of opening an inline modal', async () => {
+    it.each(['Счет на юридические услуги', 'Я'.repeat(201)])('routes act creation to a dedicated page and stores the page draft %#', async (description) => {
       const onCreateActPage = vi.fn();
 
       const invoice = {
@@ -4657,7 +4664,7 @@ describe('InvoiceModal integration', () => {
         status: 'Pending',
         clientId: 1,
         contractId: 77,
-        description: 'Счет на юридические услуги',
+        description,
         responsibles: [{ id: 9, fullName: 'Ответственный менеджер' }],
         lineItems: [{ name: 'Составление иска', quantity: 1, unit: 'усл.ед.', price: 18000 }],
       } as unknown as Invoice;
@@ -4703,6 +4710,7 @@ describe('InvoiceModal integration', () => {
         invoiceSeed: expect.objectContaining({ id: 618, number: '36' }),
       }));
       expect(onCreateActPage.mock.calls[0][0]).not.toHaveProperty('number');
+      expect(onCreateActPage.mock.calls[0][0].title).toBe(description.length <= 200 ? description : '');
     });
   
   describe('invoice case creation owner', () => {

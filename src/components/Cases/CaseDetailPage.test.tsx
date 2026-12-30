@@ -5956,6 +5956,147 @@ describe('CaseDetailPage', () => {
         expect(read).toHaveBeenCalledTimes(2);
       });
 
+      function choosePaymentState(name: string) {
+        fireEvent.click(panel().getByRole('combobox', { name: /Состояние платежа/u }));
+        fireEvent.click(screen.getByRole('option', { name }));
+      }
+
+      it('keeps the payment document kind consistent across pages, calendar, summary and authorized export', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths();
+        const current = {
+          ...detail, calendar: null, canExportPayments: true,
+          invoices: Array.from({ length: 13 }, (_, i) => ({ ...detail.invoices[0], id: i + 1, number: `С-${i + 1}` })),
+          payments: detail.payments.map(row => row.id === 13 ? { ...row, documentKind: 'Accrual' } : row),
+        };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const picker = () => panel().getByRole('combobox', { name: /Документ платежа/u });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const before = totals.textContent;
+        fireEvent.click(pages('Страницы счетов').getByRole('button', { name: 'Вперёд' }));
+        const calendar = () => within(panel().getByText('Календарь оплат').closest('section')!);
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        expect(calendar().getByText(/сентябрь 2026/u)).toBeTruthy();
+        expect(calendar().queryByText(/январь 2026/u)).toBeNull();
+        fireEvent.click(picker());
+        expect(screen.queryByRole('option', { name: 'Счета' })).toBeNull();
+        fireEvent.click(screen.getByRole('option', { name: 'Начисления' }));
+        choosePaymentState('Оплачено');
+        expect(panel().getByText('Счет №С-13')).toBeTruthy();
+        expect(visiblePaymentIds()).toEqual(['13']);
+        expect(panel().getByText('Найдено: 1 из 13')).toBeTruthy();
+        expect(calendar().getByText('1 платёж')).toBeTruthy();
+        expect(calendar().getByText(/январь 2026/u)).toBeTruthy();
+        expect(calendar().getByText('Взнос №13')).toBeTruthy();
+        expect(calendar().queryByText(/сентябрь 2026/u)).toBeNull();
+        const summary = panel().getByRole('region', { name: 'Суммы по платежам' });
+        expect(within(summary).getByText('Всего по плану').nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('35000₽');
+        expect(totals.textContent).toBe(before);
+        expect(read).toHaveBeenCalledOnce();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        expect(download.mock.calls[0][1].split('\r\n').slice(1).map(row => row.split(';')[0])).toEqual(['13']);
+        read.mockResolvedValueOnce({ ...current, payments: detail.payments });
+        fireEvent.click(button);
+        expect(await panel().findByText(/Список обновился/u)).toBeTruthy();
+        expect(download).toHaveBeenCalledOnce();
+        expect(picker().textContent).toContain('Начисления');
+        expect(panel().getByText('Найдено: 0 из 13')).toBeTruthy();
+        expect(calendar().getByText('Нет дат по выбранным условиям.')).toBeTruthy();
+        for (const label of ['План оплат', 'Оплачено', 'Остаток']) {
+          expect(calendar().getByText(label).nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('0₽');
+        }
+        expect(panel().queryByRole('region', { name: 'Суммы по платежам' })).toBeNull();
+        expect(totals.textContent).toBe(before);
+        expect(button.hasAttribute('disabled')).toBe(true);
+        fireEvent.click(picker());
+        fireEvent.click(screen.getByRole('option', { name: 'Все виды' }));
+        expect(panel().queryByRole('combobox', { name: /Документ платежа/u })).toBeNull();
+        expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
+        expect(document.activeElement).toBe(panel().getByRole('searchbox'));
+      });
+
+      it('keeps distinct partial balances for two document kinds in the same direction across summary, calendar and CSV', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths([2, 1]);
+        const current = {
+          ...detail, calendar: null, canExportPayments: true,
+          payments: detail.payments.map(row => ({
+            ...row, type: 'Income', status: 'Pending', paidDate: null,
+            ...(row.id === 1
+              ? { documentKind: 'Payment', amount: 900, paidAmount: 400, outstandingAmount: 500 }
+              : { documentKind: 'Accrual', amount: 750, paidAmount: 125, outstandingAmount: 625 }),
+          })),
+        };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const exportButton = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const original = totals.textContent;
+        for (const [name, id, plan, paid, rest] of [
+          ['Оплаты', '1', '900', '400', '500'],
+          ['Начисления', '2', '750', '125', '625'],
+        ] as const) {
+          fireEvent.click(panel().getByRole('combobox', { name: /Документ платежа/u }));
+          fireEvent.click(screen.getByRole('option', { name }));
+          expect(visiblePaymentIds()).toEqual([id]);
+          const summary = within(panel().getByRole('region', { name: 'Суммы по платежам' }));
+          const calendar = within(panel().getByText('Календарь оплат').closest('section')!);
+          const value = (scope: typeof calendar, label: string) =>
+            scope.getByText(label).nextElementSibling?.textContent?.replace(/\s/gu, '');
+          const expected = [plan, paid, rest].map(n => n + '₽');
+          expect(['Всего по плану', 'Оплачено', 'Остаток долга'].map(label => value(summary, label))).toEqual(expected);
+          expect(['План оплат', 'Оплачено', 'Остаток'].map(label => value(calendar, label))).toEqual(expected);
+          expect(totals.textContent).toBe(original);
+          download.mockClear();
+          fireEvent.click(exportButton);
+          await waitFor(() => expect(download).toHaveBeenCalledOnce());
+          const csv = download.mock.calls[0][1].split('\r\n').slice(1);
+          expect(csv).toHaveLength(1);
+          expect(csv[0].split(';')[0]).toBe(id);
+          expect(csv[0].split(';').slice(-3)).toEqual([plan, paid, rest].map(n => '"' + n + ',00"'));
+        }
+      });
+
+      it('applies calendar state to all pages, summary, calendar and fresh CSV, preserving case totals', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths();
+        const payments = detail.payments.map(row => row.id === 13
+          ? { ...row, status: 'Overdue', paidAmount: 30000, outstandingAmount: 5000 } : row);
+        const current = { ...detail, canExportPayments: true, calendar: null, payments };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const button = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const before = totals.textContent;
+        fireEvent.click(pages(paymentsNav).getByRole('button', { name: 'Вперёд' }));
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        choosePaymentState('Просрочено');
+        expect(visiblePaymentIds()).toEqual(['13']);
+        expect(panel().getByText('Найдено: 1 из 13')).toBeTruthy();
+        expect(panel().getByText(/январь 2026/u)).toBeTruthy();
+        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        const summary = panel().getByRole('region', { name: 'Суммы по платежам' });
+        expect(within(summary).getByText('Просрочено').nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('5000₽');
+        expect(totals.textContent).toBe(before);
+        expect(read).toHaveBeenCalledOnce();
+        fireEvent.click(button);
+        await waitFor(() => expect(download).toHaveBeenCalledOnce());
+        expect(download.mock.calls[0][1].split('\r\n').slice(1).map(row => row.split(';')[0])).toEqual(['13']);
+        read.mockResolvedValueOnce({ ...current, payments: detail.payments });
+        fireEvent.click(button);
+        expect(await panel().findByText(/Список обновился/u)).toBeTruthy();
+        expect(download).toHaveBeenCalledOnce();
+        expect(panel().queryByRole('region', { name: 'Суммы по платежам' })).toBeNull();
+        expect(button.hasAttribute('disabled')).toBe(true);
+        fireEvent.click(panel().getByRole('button', { name: 'Сбросить фильтры' }));
+        expect(visiblePaymentIds()[0]).toBe('1');
+        expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
+        expect(document.activeElement).toBe(panel().getByRole('searchbox'));
+      });
+
       it('filters both lists and CSV by direction without guessing unknown payment types or including other rows', async () => {
         const download = observeDownload();
         const detail = await financeForMonths([1, 2, 3, 4]);
@@ -6279,9 +6420,11 @@ describe('CaseDetailPage', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Финансы' }).at(-1)!);
 
     expect((await screen.findAllByText('Закрыт сторно')).length).toBeGreaterThan(0);
-    const reversed = await screen.findByText('Списано сторно');
-    expect(reversed.parentElement?.parentElement?.textContent).toContain('Закрытый взнос');
-    expect(screen.getAllByText('Оплачено').length).toBeGreaterThan(0);
+    const calendar = within(screen.getByRole('heading', { name: 'Календарь оплат' }).closest('section')!);
+    const installment = (description: string) => within(calendar.getByText(description).parentElement!.parentElement!);
+    expect(installment('Закрытый взнос').getByText('Списано сторно')).toBeTruthy();
+    expect(installment('Закрытый взнос').queryByText('Оплачено')).toBeNull();
+    expect(installment('Оплата по счету №8').getByText('Оплачено')).toBeTruthy();
   });
 
   it('hides finance tab and skips finance loading without finance permission', async () => {

@@ -83,10 +83,16 @@ public class FinancialNotificationInventoryTests
         var correction = ExtractMethodBody(actsSource, "CreateCorrectionCoreAsync");
         var correctionCommit = correction.IndexOf("await lease.CommitAsync(ct);", StringComparison.Ordinal);
         Assert.True(correctionCommit >= 0 && correction.IndexOf("await NotifyActCreatedAsync(correction, ct);", StringComparison.Ordinal) > correctionCommit);
-        AssertMethodContains(actsSource, "SendToSigning", "NotifyActChangedAsync");
-        AssertMethodContains(actsSource, "MarkSigned", "NotifyActChangedAsync");
-        AssertMethodContains(actsSource, "MarkNotSigned", "NotifyActChangedAsync");
-        AssertMethodContains(actsSource, "UpdateWorkflowStatus", "NotifyActChangedAsync");
+        foreach (var (action, status) in new[] { ("SendToSigning", "OnSigning"), ("MarkSigned", "Signed"), ("MarkNotSigned", "NotSigned") })
+        {
+            Assert.Matches($@"public Task<ActionResult<ActDto>> {action}\(int id, CancellationToken ct\)\s*=>\s*ChangeActStatusAsync\(id, new UpdateNamedStatusRequest \{{ Status = ActWorkflowStatus\.{status} \}}, quickAction: true, ct\);", actsSource);
+        }
+        Assert.Matches(@"public Task<ActionResult<ActDto>> UpdateWorkflowStatus\([^\r\n]+\)\s*=>\s*ChangeActStatusAsync\(id, request, quickAction: false, ct\);", actsSource);
+        var changeStatus = ExtractMethodBody(actsSource, "ChangeActStatusAsync");
+        var saveStatus = changeStatus.IndexOf("await _db.SaveChangesAsync(ct);", StringComparison.Ordinal);
+        var commitStatus = changeStatus.IndexOf("await lease.CommitAsync(ct);", StringComparison.Ordinal);
+        var notifyStatus = changeStatus.IndexOf("await NotifyActChangedAsync(act,", StringComparison.Ordinal);
+        Assert.True(saveStatus >= 0 && commitStatus > saveStatus && notifyStatus > commitStatus);
         AssertMethodContains(actsSource, "Cancel", "NotifyActChangedAsync");
 
         AssertMethodContains(contractsSource, "Create", "NotifyContractCreatedAsync");

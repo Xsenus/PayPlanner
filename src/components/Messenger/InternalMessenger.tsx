@@ -1536,11 +1536,24 @@ function useChatDirectory(initialThreadId?: number, taskId?: number) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const currentRequest = useRef<AbortController | null>(null);
+  const previousRead = useRef<AbortController | null>(null);
   const mounted = useRef(false);
+  const refreshQueued = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async function readDirectory() {
     if (!mounted.current) return;
-    currentRequest.current?.abort();
+    refreshQueued.current = false;
+    // A hub event may arrive during a read after publishing. Check access
+    // immediately, but let one superseded GET pair finish without applying it.
+    // Task panels also open a task chat, so never overlap their requests.
+    if (currentRequest.current) {
+      if (taskId === undefined) {
+        previousRead.current?.abort();
+        previousRead.current = currentRequest.current;
+      } else {
+        currentRequest.current.abort();
+      }
+    }
     const controller = new AbortController();
     currentRequest.current = controller;
     try {
@@ -1559,31 +1572,47 @@ function useChatDirectory(initialThreadId?: number, taskId?: number) {
       setActiveId(current => current === undefined ? nextThreads.find(thread => !thread.isArchived)?.id ?? null
         : nextThreads.some(thread => thread.id === current) ? current : null);
     } catch (reason) {
-      if (currentRequest.current !== controller) return;
       controller.abort();
+      if (currentRequest.current !== controller) return;
+      refreshQueued.current = false;
+      previousRead.current?.abort();
       if (taskId !== undefined || isHistoryAccessDenied(reason)) {
         setThreads([]);
         setPeople([]);
       }
       setError(taskId === undefined && isHistoryAccessDenied(reason) ? 'Чаты недоступны.' : errorMessage(reason));
     } finally {
+      if (previousRead.current === controller) previousRead.current = null;
       if (currentRequest.current === controller) {
         currentRequest.current = null;
         setLoading(false);
+        if (refreshQueued.current) void readDirectory();
       }
     }
   }, [taskId]);
+
+  // Publishing and marking the same message read can both refresh the list.
+  // Finish the current pair of reads and fetch the latest state once. Explicit
+  // reloads and real-time access changes still supersede the current request.
+  const refresh = useCallback(() => {
+    if (!mounted.current) return;
+    if (currentRequest.current) refreshQueued.current = true;
+    else void load();
+  }, [load]);
 
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      refreshQueued.current = false;
+      previousRead.current?.abort();
+      previousRead.current = null;
       currentRequest.current?.abort();
       currentRequest.current = null;
     };
   }, []);
   useEffect(() => { void load(); }, [load]);
-  return { threads, people, activeId, setActiveId, loading, error, load };
+  return { threads, people, activeId, setActiveId, loading, error, load, refresh };
 }
 
 function DirectoryError({ error, retry }: { error: string; retry: () => void }) {
@@ -1607,7 +1636,7 @@ export function InternalMessenger({ onOpenTask, initialThreadId }: MessengerProp
 
 function MessengerSession({ currentUserId, onOpenTask, initialThreadId }: MessengerProps & { currentUserId: number }) {
   const toast = useToast();
-  const { threads, people, activeId, setActiveId, loading, error, load } = useChatDirectory(initialThreadId);
+  const { threads, people, activeId, setActiveId, loading, error, load, refresh } = useChatDirectory(initialThreadId);
   const [listRevision, setListRevision] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const [createKind, setCreateKind] = useState<'channel' | 'direct'>('channel');
@@ -1632,11 +1661,11 @@ function MessengerSession({ currentUserId, onOpenTask, initialThreadId }: Messen
 
   useEffect(() => {
     const refreshUnread = (event: Event) => {
-      if ((event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason === 'chat-register-read') void load();
+      if ((event as CustomEvent<UserNotificationsChangedDetail>).detail?.reason === 'chat-register-read') refresh();
     };
     window.addEventListener(USER_NOTIFICATIONS_EVENT, refreshUnread);
     return () => window.removeEventListener(USER_NOTIFICATIONS_EVENT, refreshUnread);
-  }, [load]);
+  }, [refresh]);
   useEffect(() => {
     const connection = createNotificationsHubConnection();
     connection.on(REALTIME_TASK_JOURNAL_CHANGED_EVENT, () => { void load(); });
@@ -1696,7 +1725,7 @@ function MessengerSession({ currentUserId, onOpenTask, initialThreadId }: Messen
       />
       {active ? <ChatConversation key={active.id} thread={active} people={people} currentUserId={currentUserId}
         onBack={() => setActiveId(null)}
-        onArchive={() => void changePersonalState(active.id, active.isArchived ? 'visible' : 'archived')} onThreadChanged={load} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
+        onArchive={() => void changePersonalState(active.id, active.isArchived ? 'visible' : 'archived')} onThreadChanged={refresh} onOpenTask={onOpenTask} /> : <div className="hidden flex-1 items-center justify-center text-sm text-slate-500 lg:flex"><MessageCircle className="mr-2 h-5 w-5" />Выберите чат или создайте новый</div>}
       {createOpen ? <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/40 p-4"><div role="dialog" aria-modal="true" aria-label="Новый чат" className="max-h-full w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl"><div className="flex items-center justify-between"><h2 className="font-semibold text-slate-900">Новый чат</h2><button type="button" aria-label="Закрыть создание чата" onClick={() => setCreateOpen(false)}><X className="h-5 w-5" /></button></div><div className="mt-4 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setCreateKind('channel'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'channel' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200'}`}><Users className="mx-auto mb-1 h-5 w-5" />Командный канал</button><button type="button" onClick={() => { setCreateKind('direct'); setSelectedPeople([]); }} className={`rounded-xl border p-3 text-sm font-semibold ${createKind === 'direct' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200'}`}><UserRound className="mx-auto mb-1 h-5 w-5" />Личный диалог</button></div>{createKind === 'channel' ? <input value={channelName} onChange={(event) => setChannelName(event.target.value)} placeholder="Название канала" maxLength={200} className="mt-3 h-10 w-full rounded-lg border border-slate-200 px-3 text-sm" /> : null}<div className="mt-3 max-h-64 overflow-y-auto rounded-xl border border-slate-200 p-2">{people.filter((person) => person.id !== currentUserId).map((person) => { const selected = selectedPeople.includes(person.id); return <label key={person.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-slate-50"><input type={createKind === 'direct' ? 'radio' : 'checkbox'} checked={selected} onChange={() => setSelectedPeople((current) => createKind === 'direct' ? [person.id] : selected ? current.filter((id) => id !== person.id) : [...current, person.id])} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-slate-800">{person.name}</span><span className="block truncate text-xs text-slate-500">{person.email}</span></span></label>; })}</div><button type="button" onClick={() => void create()} disabled={creating || selectedPeople.length === 0 || (createKind === 'channel' && !channelName.trim())} className="mt-4 w-full rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white disabled:bg-slate-300">{creating ? 'Создаём...' : 'Открыть чат'}</button></div></div> : null}
     </div>
   );

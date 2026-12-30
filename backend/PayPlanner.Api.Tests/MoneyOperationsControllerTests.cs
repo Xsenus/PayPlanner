@@ -2190,6 +2190,7 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             null,
             null,
             null,
+            null, // matchingBatchIds
         }));
         var sql = query.ToQueryString();
 

@@ -227,6 +227,75 @@ describe('InternalMessenger', () => {
     expect(screen.queryByText('Судебная команда')).toBeNull();
   });
 
+  it('finishes an active directory read before one refresh for a burst of chat updates', async () => {
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    let finish!: (threads: (typeof thread)[]) => void;
+    chatApiMock.getThreads.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    chatApiMock.getPeople.mockClear();
+    const update = () => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { reason: 'chat-register-read' } }));
+    await act(async () => { update(); update(); update(); });
+    expect(chatApiMock.getThreads).toHaveBeenCalledTimes(1);
+    expect(chatApiMock.getPeople).toHaveBeenCalledTimes(1);
+    expect(chatApiMock.getThreads.mock.calls[0][0].aborted).toBe(false);
+    expect(chatApiMock.getPeople.mock.calls[0][0].aborted).toBe(false);
+    chatApiMock.getThreads.mockResolvedValueOnce([]);
+    await act(async () => { finish([thread]); });
+    expect(chatApiMock.getThreads).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getPeople).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText('Чатов здесь пока нет.')).toBeTruthy();
+    expect(screen.queryByText('документ')).toBeNull();
+  });
+
+  it.each(['denied', 'unmount'])('discards the queued directory refresh on %s', async mode => {
+    const view = render(<InternalMessenger />);
+    await screen.findByText('документ');
+    let reject!: (error: Error) => void;
+    chatApiMock.getThreads.mockClear().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    const update = () => window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { reason: 'chat-register-read' } }));
+    await act(async () => { update(); update(); });
+    if (mode === 'unmount') view.unmount();
+    await act(async () => { reject(new ApiHttpFailure(403, 'Чаты недоступны')); });
+    expect(chatApiMock.getThreads).toHaveBeenCalledTimes(1);
+    expect(chatApiMock.getThreads.mock.calls[0][0].aborted).toBe(true);
+    expect(screen.queryByText('документ')).toBeNull();
+    if (mode === 'denied') expect(screen.getByRole('alert').textContent).toContain('Чаты недоступны');
+  });
+
+  it('checks access immediately without cancelling a background directory read or applying its late result', async () => {
+    render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const membership = connectionMock.on.mock.calls.find(([name]) => name === 'taskJournalChanged')![1];
+    let finish!: (threads: (typeof thread)[]) => void;
+    chatApiMock.getThreads.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce([]);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(USER_NOTIFICATIONS_EVENT, { detail: { reason: 'chat-register-read' } }));
+      membership();
+    });
+    expect(chatApiMock.getThreads).toHaveBeenCalledTimes(2);
+    expect(chatApiMock.getThreads.mock.calls[0][0].aborted).toBe(false);
+    expect(await screen.findByText('Чатов здесь пока нет.')).toBeTruthy();
+    await act(async () => { finish([thread]); });
+    expect(screen.queryByText(thread.name)).toBeNull();
+    expect(screen.queryByLabelText('Сообщения чата')).toBeNull();
+  });
+
+  it('bounds overlapping reads and cancels both pending pairs when closing the directory', async () => {
+    const view = render(<InternalMessenger />);
+    await screen.findByText('документ');
+    const membership = connectionMock.on.mock.calls.find(([name]) => name === 'taskJournalChanged')![1];
+    chatApiMock.getThreads.mockClear();
+    chatApiMock.getPeople.mockClear();
+    for (let index = 0; index < 3; index++) chatApiMock.getThreads.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => { membership(); membership(); membership(); });
+    const aborted = () => chatApiMock.getThreads.mock.calls.map(([signal]) => signal.aborted);
+    expect(aborted()).toEqual([true, false, false]);
+    view.unmount();
+    expect(aborted()).toEqual([true, true, true]);
+    expect(chatApiMock.getPeople.mock.calls.every(([signal]) => signal.aborted)).toBe(true);
+  });
+
   it('rejects an older list response after the conversation is removed', async () => {
     let finish!: (value: (typeof thread)[]) => void;
     chatApiMock.getThreads.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

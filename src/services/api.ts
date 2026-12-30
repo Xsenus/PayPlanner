@@ -94,7 +94,14 @@ export interface StorageCasePublicationPageDto {
   nextCursor: string | null;
 }
 export class ApiHttpFailure extends Error {
-  constructor(public readonly status: number, message: string, public readonly details?: unknown) { super(message); }
+  public readonly code?: string;
+  public readonly details?: unknown;
+
+  constructor(public readonly status: number, message: string, info?: string | { code: string; scheduleConfirmationToken?: string }) {
+    super(message);
+    if (typeof info === 'string') this.code = info;
+    else this.details = info;
+  }
 }
 const AUTH_SESSION_EXPIRED_MESSAGE = 'Сессия истекла. Войдите снова.';
 const AUTH_TOKEN_STORAGE_KEYS = ['pp_token', 'auth_token', 'pp.jwt'];
@@ -2457,6 +2464,7 @@ export interface InvoiceRulesSettingsDto {
   correctionReviewerUserId?: number;
   correctionManagerUserId?: number;
   installmentCaseMode?: 'FromInvoice' | 'WhenInvoiceEmpty' | 'PerInstallment';
+  fillEmptyProcessingInstallmentService?: boolean;
   closePaymentAfterSave?: boolean;
   maxClientCasesPerInvoice: number;
   maxActsPerInvoice: number;
@@ -2648,6 +2656,7 @@ export interface TaskJournalListParams {
   todayFrom?: string;
   todayTo?: string;
   calendarView?: boolean;
+  includeOngoing?: boolean;
   includeDeadlineChangeRequests?: boolean;
   page?: number;
   pageSize?: number;
@@ -3432,12 +3441,17 @@ function parseContentDispositionFileName(header: string | null): string | null {
 }
 
 export async function extractResponseErrorMessage(response: Response): Promise<string> {
+  return (await extractResponseError(response)).message;
+}
+
+async function extractResponseError(response: Response): Promise<{ message: string; code?: string }> {
   const contentType = response.headers.get('content-type') || '';
 
   if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
     try {
       const payload = await response.json() as
         | {
+            code?: string;
             detail?: string;
             title?: string;
             message?: string;
@@ -3447,11 +3461,12 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         | string
         | null;
 
-      if (typeof payload === 'string') return payload.trim();
+      if (typeof payload === 'string') return { message: payload.trim() };
 
+      const code = typeof payload?.code === 'string' ? payload.code : undefined;
       const detail = payload?.detail?.trim();
       if (detail) {
-        return detail;
+        return { message: detail, code };
       }
 
       const message = payload?.message?.trim();
@@ -3459,10 +3474,10 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         ? payload.missingFields.map((field) => `${field}`.trim()).filter(Boolean)
         : [];
       if (message && missingFields.length > 0) {
-        return JSON.stringify({ message, missingFields });
+        return { message: JSON.stringify({ message, missingFields }), code };
       }
       if (message) {
-        return message;
+        return { message, code };
       }
 
       const firstError = payload?.errors
@@ -3473,20 +3488,18 @@ export async function extractResponseErrorMessage(response: Response): Promise<s
         : '';
 
       if (firstError) {
-        return firstError;
+        return { message: firstError, code };
       }
 
       const title = payload?.title?.trim();
-      if (title) {
-        return title;
-      }
+      return { message: title ?? '', code };
     } catch {
       // no-op, fall back to text
     }
   }
 
   const text = await response.text().catch(() => '');
-  return text.trim();
+  return { message: text.trim() };
 }
 
 export interface TaskTimerState {
@@ -3643,10 +3656,11 @@ export class ApiService {
           });
         }
       }
-      const text = await extractResponseErrorMessage(response);
+      const { message: text, code } = await extractResponseError(response);
       assertAuthSessionIdentity(session);
       throw new ApiHttpFailure(response.status,
         `HTTP ${response.status} ${response.statusText} at ${url} ${text ? `- ${text}` : ''}`,
+        code,
       );
     }
 
@@ -6373,6 +6387,7 @@ export class ApiService {
       todayFrom: params?.todayFrom,
       todayTo: params?.todayTo,
       calendarView: params?.calendarView,
+      includeOngoing: params?.includeOngoing,
       includeDeadlineChangeRequests: params?.includeDeadlineChangeRequests,
       page: params?.page ?? 1,
       pageSize: params?.pageSize ?? 100,
@@ -6384,7 +6399,7 @@ export class ApiService {
 
   /** Получает счётчики для карточек журнала без передачи полных задач. */
   async getTaskJournalSummary(
-    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeDeadlineChangeRequests' | 'assigneeUserIds'>,
+    params?: Omit<TaskJournalListParams, 'metric' | 'page' | 'pageSize' | 'sortBy' | 'sortDir' | 'calendarView' | 'includeOngoing' | 'includeDeadlineChangeRequests' | 'assigneeUserIds'>,
     options?: Pick<RequestInit, 'signal'>,
   ) {
     const q = buildQuery({
@@ -7359,6 +7374,7 @@ export class ApiService {
       categoryTokens?: string;
       type?: PaymentKind;
       status?: PaymentStatus;
+      partialOnly?: boolean;
       advanceReviewStatus?: PaymentAdvanceReviewStatus;
       minAmount?: number;
       maxAmount?: number;
@@ -10353,6 +10369,10 @@ export class ApiService {
    * Параметр r — cache-buster (передаём reloadToken).
    */
   async getSummaryStats(params?: {
+    contractId?: number;
+    invoiceId?: number;
+    actId?: number;
+    filterScope?: 'calendar' | 'payments';
     clientId?: number;
     caseId?: number;
     from?: string;
@@ -10360,6 +10380,7 @@ export class ApiService {
     period?: PeriodKey;
     type?: 'Income' | 'Expense';
     status?: SummaryStatus;
+    partialOnly?: boolean;
     clientRole?: ClientRole;
     q?: string;
     r?: number;
@@ -10927,6 +10948,10 @@ export class ApiService {
   async getClientSummaryStats(
     clientId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;
@@ -10944,6 +10969,10 @@ export class ApiService {
   async getCaseSummaryStats(
     caseId: number,
     opts?: {
+      contractId?: number;
+      invoiceId?: number;
+      actId?: number;
+      filterScope?: 'calendar' | 'payments';
       from?: string;
       to?: string;
       period?: PeriodKey;

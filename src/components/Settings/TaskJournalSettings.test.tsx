@@ -459,31 +459,61 @@ describe('TaskJournalSettings', () => {
     expect(restored.getByRole('checkbox', { name: /Недоступный сотрудник №99/ })).toHaveProperty('checked', true);
   });
 
-  it('retries the employee list without reloading settings or discarding hidden selections', async () => {
+  it('saves unrelated changes with the existing selection during an employee lookup failure and restores it on retry', async () => {
     apiMock.getTaskJournalSettings.mockResolvedValueOnce({
       ...settings, restrictExecutorDeadlineChanges: true,
-      deadlineChangeRestrictionMode: 'selected', deadlineChangeRestrictedUserIds: [8],
+      deadlineChangeRestrictionMode: 'selected', deadlineChangeRestrictedUserIds: [8, 99],
     });
     apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('offline'));
     render(<TaskJournalSettings />);
     const group = within(await screen.findByRole('group', { name: 'Сотрудники с запретом переноса срока' }));
     expect(group.queryByRole('checkbox')).toBeNull();
+    expect(group.getByText(/сервер проверит ранее выбранных сотрудников/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Разрешить запрос переноса срока/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
-    expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      restrictExecutorDeadlineChanges: true, deadlineChangeRestrictionMode: 'selected',
+      deadlineChangeRestrictedUserIds: [8, 99], allowExecutorDeadlineChangeRequests: false,
+    }));
     fireEvent.click(group.getByRole('button', { name: 'Повторить загрузку сотрудников' }));
     expect(await group.findByRole('checkbox', { name: /Иван Петров/ })).toHaveProperty('checked', true);
+    expect(group.getByRole('checkbox', { name: /Недоступный сотрудник №99/ })).toHaveProperty('checked', true);
     expect(apiMock.getTaskJournalSettings).toHaveBeenCalledOnce();
     expect(apiMock.getTaskJournalAssignees).toHaveBeenCalledTimes(2);
   });
 
-  it('retains the selected restriction when it is not confirmed and accepts the same IDs in server order', async () => {
+  it.each(['empty selection', 'empty directory', 'new restriction'] as const)(
+    'does not bypass deadline validation for %s', async scenario => {
+      apiMock.getTaskJournalSettings.mockResolvedValueOnce({
+        ...settings, restrictExecutorDeadlineChanges: scenario !== 'new restriction',
+        deadlineChangeRestrictionMode: 'selected', deadlineChangeRestrictedUserIds: scenario === 'empty selection' ? [] : [8],
+      });
+      if (scenario === 'empty directory') apiMock.getTaskJournalAssignees.mockResolvedValueOnce([]);
+      else apiMock.getTaskJournalAssignees.mockRejectedValueOnce(new Error('offline'));
+      render(<TaskJournalSettings />);
+      const save = await screen.findByRole('button', { name: 'Сохранить' });
+      await waitFor(() => expect(save).toHaveProperty('disabled', false));
+      if (scenario === 'new restriction') {
+        fireEvent.click(screen.getByRole('checkbox', { name: /Запретить исполнителям менять срок напрямую/ }));
+      }
+      const group = await screen.findByRole('group', { name: 'Сотрудники с запретом переноса срока' });
+      fireEvent.click(save);
+      expect(document.activeElement).toBe(group);
+      expect(apiMock.updateTaskJournalSettings).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])('uses confirmed deadline settings unless the user restores their draft (%s)', async restore => {
     const selected = {
       ...settings, restrictExecutorDeadlineChanges: true,
       deadlineChangeRestrictionMode: 'selected', deadlineChangeRestrictedUserIds: [8],
     };
     apiMock.getTaskJournalSettings.mockResolvedValueOnce(selected);
-    apiMock.updateTaskJournalSettings.mockResolvedValueOnce(selected)
-      .mockResolvedValueOnce({ ...selected, deadlineChangeRestrictedUserIds: [7, 8] });
+    const confirmed = { ...selected, allowExecutorDeadlineChangeRequests: false };
+    const expectedIds = restore ? [7, 8] : [8];
+    apiMock.updateTaskJournalSettings.mockResolvedValueOnce(confirmed)
+      .mockResolvedValueOnce({ ...confirmed, deadlineChangeRestrictedUserIds: expectedIds, allowExecutorDeadlineChangeRequests: !restore });
     render(<TaskJournalSettings />);
     const group = within(await screen.findByRole('group', { name: 'Сотрудники с запретом переноса срока' }));
     const employee = group.getByRole('checkbox', { name: /Наталья Кузьминова/ });
@@ -492,9 +522,24 @@ describe('TaskJournalSettings', () => {
     fireEvent.click(save);
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('не подтвердил настройки запрета'), 'Журнал задач'));
     expect(toastMock.success).not.toHaveBeenCalled();
-    expect(employee).toHaveProperty('checked', true);
+    expect(employee).toHaveProperty('checked', false);
+    const allow = screen.getByRole('checkbox', { name: /Разрешить запрос переноса срока/ });
+    expect(allow).toHaveProperty('checked', false);
+    const retry = screen.getByRole('button', { name: 'Вернуть мой выбор сотрудников и режим' });
+    if (restore) {
+      fireEvent.click(retry);
+      expect(employee).toHaveProperty('checked', true);
+      expect(allow).toHaveProperty('checked', false);
+    } else {
+      fireEvent.click(allow);
+    }
     fireEvent.click(save);
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledOnce());
+    expect(apiMock.updateTaskJournalSettings).toHaveBeenLastCalledWith(expect.objectContaining({
+      deadlineChangeRestrictedUserIds: restore ? [8, 7] : [8],
+      allowExecutorDeadlineChangeRequests: !restore,
+    }));
+    expect(screen.queryByRole('button', { name: 'Вернуть мой выбор сотрудников и режим' })).toBeNull();
   });
 
   it('saves the completion approval requirement and fallback reviewer', async () => {

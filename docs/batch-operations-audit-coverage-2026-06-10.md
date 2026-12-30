@@ -1,10 +1,14 @@
+## 1.14.1011 — перенос срока и доставка запроса согласующему
+
+- При удалении файла блокируется строка задачи в `backend/Controllers/TasksController.cs:4039`. При изменении учёта удерживаются задача и настройка договора в `backend/Controllers/TasksController.cs:6274` и `backend/Controllers/TasksController.cs:6588`.
+- Перед групповым и одиночным удалением блокировки в `backend/Controllers/TasksController.cs:6763` и `backend/Controllers/TasksController.cs:7081` сохраняют прежние значения полей.
+- При смене согласующего ожидающего запроса `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:61` обновляет получателя и сбрасывает резервирование и счётчик попыток. Отправитель резервирует доставку в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:107` и подтверждает её для того же резервирования в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:134`. Эти записи управляют доставкой и не меняют срок задачи.
 ## Актуальные строки после объединения 29 декабря 2026 года
 
 Сверены 254 операции. К 250 исходным вызовам добавились три операции от 27 декабря в очереди календаря, отметках просмотра выписки и переносе заявок, а также постановка документа в очередь мессенджера. В `backend/Services/MessengerDocumentDeliveryService.cs:396` переход из подготовленного состояния требует актуальной версии, действующей ссылки и подтверждённого получателя. Повторное подтверждение сохраняет график уже поставленной в очередь отправки. Остальные ссылки ниже указывают на сместившиеся строки проверок и блокировок.
 
 - `backend/Controllers/InternalChatController.cs:594`, `backend/Controllers/InternalChatController.cs:792`.
 - `backend/Controllers/MessengerDocumentDeliveriesController.cs:471`, `backend/Controllers/MessengerDocumentDeliveriesController.cs:482`, `backend/Controllers/MessengerDocumentDeliveriesController.cs:499`.
-- `backend/Controllers/TasksController.cs:4023`, `backend/Controllers/TasksController.cs:6256`, `backend/Controllers/TasksController.cs:6570`, `backend/Controllers/TasksController.cs:6745`, `backend/Controllers/TasksController.cs:7063`.
 - `backend/Controllers/V2/CasesV2Controller.cs:5902`, `backend/Controllers/V2/CasesV2Controller.cs:6142`, `backend/Controllers/V2/CasesV2Controller.cs:6311`.
 - `backend/Data/PaymentContext.cs:5475`, `backend/Data/PaymentContext.cs:5478`, `backend/Data/PaymentContext.cs:5486`.
 - `backend/Services/ElectronicSignatureService.cs:559`, `backend/Services/ElectronicSignatureService.cs:777`.

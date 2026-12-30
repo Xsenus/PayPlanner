@@ -1,3 +1,4 @@
+import { suggestedActTitle } from '../../utils/actTitle';
 import { PaymentCreateAdoptedError } from '../../services/paymentCreateAttempts';
 import { acknowledgeCreatedAct, actCreateSuccessMessage, type ActCreateOptions } from '../../services/actCreateAttempts';
 import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
@@ -2533,7 +2534,7 @@ export function Accounts({
       invoiceId: row.invoice?.id ?? null,
       invoiceNumber: row.accountNumber,
       amount: row.totalAmount,
-      title: row.invoice?.description ?? row.invoice?.actTitle ?? '',
+      title: suggestedActTitle(row.invoice?.description, row.invoice?.actTitle),
       date: normalizedDate,
       clientId: row.invoice?.clientId ?? null,
       responsibleId: row.invoice?.responsibleId ?? null,

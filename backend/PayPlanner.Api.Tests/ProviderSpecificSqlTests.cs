@@ -166,7 +166,7 @@ public partial class ProviderSpecificSqlTests
         AssertRepositoryForUpdateSql(root);
         var relativePath = mutation switch
         {
-            "contractor-wrong-payment" or "contractor-no-refresh" => "backend/Controllers/TasksController.cs",
+            "contractor-wrong-payment" or "contractor-no-refresh" => "backend/Services/TaskContractorPaymentLinks.cs",
             "chat-case-wrong-provider" or "chat-case-wrong-transaction" or "chat-case-wrong-parameter" or "chat-case-without-lock"
                 => "backend/Services/InternalChatThreadLock.cs",
             "approval-wrong-provider" or "approval-without-transaction" or "approval-wrong-order"
@@ -218,7 +218,7 @@ public partial class ProviderSpecificSqlTests
             ? "" : File.ReadAllText(Path.Combine(root, relativePath));
         var changed = mutation switch
         {
-            "contractor-wrong-payment" => original.Replace("{paymentId.Value} FOR UPDATE", "{entity.Id} FOR UPDATE", StringComparison.Ordinal),
+            "contractor-wrong-payment" => original.Replace("ANY({paymentIds})", "ANY({taskIds})", StringComparison.Ordinal),
             "contractor-no-refresh" => original.Replace("await entry.ReloadAsync(ct);", "", StringComparison.Ordinal),
             "chat-case-wrong-provider" => original.Replace("if (db.Database.IsNpgsql())", "if (true)", StringComparison.Ordinal),
             "chat-case-wrong-transaction" => original.Replace("db.Database.CurrentTransaction is null", "false", StringComparison.Ordinal),
@@ -369,13 +369,22 @@ public partial class ProviderSpecificSqlTests
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {invoiceId} FOR UPDATE")""",
              """await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = ANY({ids}) ORDER BY \"Id\" FOR UPDATE")"""]);
 
-        var updateStart = taskSource.IndexOf("public async Task<ActionResult<TaskJournalItemDto>> UpdateTask(", StringComparison.Ordinal);
+        var updateEntry = Method(taskSource, "public Task<ActionResult<TaskJournalItemDto>> UpdateTask(",
+            "[HttpPost(\"{id:int}/schedule-preview\")]");
+        Assert.Contains("=> UpdateTaskCoreAsync(id, request, previewOnly: false, ct);", updateEntry, StringComparison.Ordinal);
+        var previewEntry = Method(taskSource, "public async Task<ActionResult<TaskSchedulePreviewDto>> PreviewTaskSchedule(",
+            "private async Task<ActionResult<TaskJournalItemDto>> UpdateTaskCoreAsync(");
+        Assert.Contains("await UpdateTaskCoreAsync(id, request, previewOnly: true, ct)", previewEntry, StringComparison.Ordinal);
+        var updateStart = taskSource.IndexOf("private async Task<ActionResult<TaskJournalItemDto>> UpdateTaskCoreAsync(", StringComparison.Ordinal);
+        Assert.True(updateStart >= 0, "UpdateTaskCoreAsync was not found.");
         var updateEnd = taskSource.IndexOf("[HttpPatch(\"{id:int}/status\")]", updateStart, StringComparison.Ordinal);
-        Assert.True(updateStart >= 0 && updateEnd > updateStart);
+        Assert.True(updateEnd > updateStart);
         var updateMethod = taskSource[updateStart..updateEnd];
-        Assert.Contains("if (_db.Database.IsNpgsql())", updateMethod, StringComparison.Ordinal);
+        AssertOrdered(updateMethod, "var access = await GetTaskAccessAsync(ct)", "BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)",
+            "if (!previewOnly && _db.Database.IsNpgsql())", "{id} FOR UPDATE", "access = await GetTaskAccessAsync(ct)",
+            "if (access is null) return Forbid()", "var entity = await BuildVisibleTasksQuery(access)");
         Assert.Equal(1, updateMethod.Split("FOR UPDATE", StringSplitOptions.None).Length - 1);
-        Approve("backend/Controllers/TasksController.cs", taskSource, "UpdateTask", updateStart, updateEnd,
+        Approve("backend/Controllers/TasksController.cs", taskSource, "UpdateTaskCoreAsync", updateStart, updateEnd,
             ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"TaskJournalItems\" WHERE \"Id\" = {id} FOR UPDATE")"""]);
 
         var createStart = invoiceSource.IndexOf("private async Task<ActionResult<InvoiceDto>> CreateInvoiceAsync(", StringComparison.Ordinal);
@@ -436,8 +445,17 @@ public partial class ProviderSpecificSqlTests
             "if (!db.Database.IsSqlite())", "throw new InvalidOperationException(\"Unsupported financial source lease provider.\")",
             "connection.DefaultTimeout = 1", "connection.BeginTransaction(IsolationLevel.Serializable, deferred: false)",
             "db.Database.UseTransactionAsync(native, ct)", "finally { connection.DefaultTimeout = timeout; }");
-        var run = Method(leaseSource, "public static async Task<ActionResult<T>> RunAsync<T>", "private static async Task<FinancialSourceLease> BeginAsync");
-        AssertOrdered(run, "lease = await BeginAsync(db, ct)", "return await action(lease)");
+        var regular = Method(leaseSource, "public static Task<ActionResult<T>> RunAsync<T>",
+            "public static Task<ActionResult<T>> RunActCorrectionAsync<T>");
+        Assert.Contains("=> RunCoreAsync(db, action, ct, allowExisting: false);", regular, StringComparison.Ordinal);
+        var correction = Method(leaseSource, "public static Task<ActionResult<T>> RunActCorrectionAsync<T>",
+            "private static async Task<ActionResult<T>> RunCoreAsync<T>");
+        Assert.Contains("=> RunCoreAsync(db, action, ct, allowExisting: true);", correction, StringComparison.Ordinal);
+        var run = Method(leaseSource, "private static async Task<ActionResult<T>> RunCoreAsync<T>",
+            "private static async Task<FinancialSourceLease> BeginAsync");
+        AssertOrdered(run, "RequireCleanTracker(db)", "lease = allowExisting && db.Database.CurrentTransaction is not null",
+            "? new FinancialSourceLease(db, null)", ": await BeginAsync(db, ct)", "return await action(lease)",
+            "if (lease is not null) await lease.DisposeAsync()");
         Assert.Contains("private const int MaximumRoots = 5000;", leaseSource, StringComparison.Ordinal);
         foreach (var (start, end) in new[]
         {
@@ -1037,8 +1055,11 @@ public partial class ProviderSpecificSqlTests
         var reviewEnd = yandexSource.IndexOf("private async Task<bool> IsYandexReviewCurrentAsync", reviewStart, StringComparison.Ordinal);
         Assert.True(reviewStart >= 0 && reviewEnd > reviewStart);
         AssertOrdered(yandexSource[reviewStart..reviewEnd], "item.UserId == userId", "BeginYandexImportTransactionAsync(connection.Id, ct)",
-            "ResolveYandexTaskAccessAsync(userId, ct)", "log.ConnectionId == connection.Id",
+            "ResolveConnectionCalendarVisibilityAsync(userId, ct) is null", "ResolveYandexTaskAccessAsync(userId, ct) is null",
+            "throw new KeyNotFoundException()", "log.ConnectionId == connection.Id", "log.Operation == YandexReviewOperation",
             "var taskId = proposal.TaskJournalItemId.Value", "if (_db.Database.IsNpgsql())", "{taskId} FOR UPDATE",
+            "ResolveConnectionCalendarVisibilityAsync(userId, ct)", "ResolveYandexTaskAccessAsync(userId, ct)",
+            "if (calendarAccess is null || taskAccess is null) throw new KeyNotFoundException()",
             "_db.TaskJournalItems.ApplyTaskVisibility(taskAccess.Visibility, _db)", "CanSyncTaskForConnection(connection, task, calendarAccess)");
         Approve(yandexPath, yandexSource, "ResolvePendingChangeAsync", reviewStart, reviewEnd,
             ["""$"SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE", ct);"""]);
@@ -1088,14 +1109,25 @@ public partial class ProviderSpecificSqlTests
         Assert.Equal(127, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(261, approved.Count);
 
-        var contractorStart = taskSource.IndexOf("private async Task<(Payment? Payment, bool Ambiguous)> ResolveContractorPaymentAsync(", StringComparison.Ordinal);
-        var contractorEnd = taskSource.IndexOf("private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(", contractorStart, StringComparison.Ordinal);
-        Assert.True(contractorStart >= 0 && contractorEnd > contractorStart);
-        AssertOrdered(taskSource[contractorStart..contractorEnd],
-            "if (_db.Database.IsNpgsql())", "if (_db.Database.CurrentTransaction is null)", "throw new InvalidOperationException(",
-            "{paymentId.Value} FOR UPDATE", "await entry.ReloadAsync(ct);", "return (payment, false);");
-        Approve("backend/Controllers/TasksController.cs", taskSource, "ResolveContractorPaymentAsync", contractorStart, contractorEnd,
-            ["""await _db.Database.SqlQuery<int>($"SELECT 1 FROM \"Payments\" WHERE \"Id\" = {paymentId.Value} FOR UPDATE")"""]);
+        var sync = Method(taskSource, "private async Task SyncContractorPaymentAsync(",
+            "private async Task<bool> ShouldCreateOrKeepContractorPaymentAsync(");
+        AssertOrdered(sync, "await TaskContractorPaymentLinks.ResolveAsync(_db, [entity], ct)",
+            "if (!links.TryGetValue(entity.Id, out var link)) return;", "if (!link.Editable) return;");
+        const string contractorPath = "backend/Services/TaskContractorPaymentLinks.cs";
+        var contractor = ReadSource(contractorPath);
+        var contractorStart = contractor.IndexOf("internal static async Task<Dictionary<int, Link>> ResolveAsync(", StringComparison.Ordinal);
+        Assert.True(contractorStart >= 0, "TaskContractorPaymentLinks.ResolveAsync was not found.");
+        var contractorEnd = contractor.IndexOf("return results;", contractorStart, StringComparison.Ordinal);
+        Assert.True(contractorEnd > contractorStart);
+        AssertOrdered(contractor[contractorStart..contractorEnd],
+            "var paymentIds = ids.Values.OfType<int>().Distinct().ToArray()",
+            "if (paymentIds.Length > 0 && db.Database.IsNpgsql())", "if (db.Database.CurrentTransaction is null)",
+            "throw new InvalidOperationException(", "ANY({paymentIds})", "FOR UPDATE", "foreach (var paymentId in paymentIds)",
+            "db.Payments.Local.FindEntry(paymentId)", "if (entry.State != EntityState.Unchanged) stale.Add(paymentId)",
+            "else await entry.ReloadAsync(ct);", "await WithoutPostedHistory(db)", "stale.Contains(paymentId.Value)",
+            "editable.Contains(payment.Id) && CanChange(payment)");
+        Approve(contractorPath, contractor, "ResolveAsync", contractorStart, contractorEnd,
+            ["""await db.Database.SqlQuery<int>($"SELECT \"Id\" FROM \"Payments\" WHERE \"Id\" = ANY({paymentIds}) ORDER BY \"Id\" FOR UPDATE")"""]);
 
         Assert.Equal(128, approved.Count(statement => statement.Contains("FOR UPDATE", StringComparison.Ordinal)));
         Assert.Equal(133, approved.Count(statement => statement.Contains("FOR SHARE", StringComparison.Ordinal)));

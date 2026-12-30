@@ -82,6 +82,15 @@ public partial class MoneyOperationsControllerTests
             var returned = Assert.IsType<MoneyOperation>(response.Value);
             Assert.Equal(readable ? setup.Header.InvoiceId : null, returned.LinkedInvoiceId);
             Assert.Equal(!readable, returned.IsInvoiceLinkProtected);
+            Assert.Equal(model.Purpose, returned.Purpose);
+            if (attempt == 0)
+            {
+                // The previous editor snapshot must not be usable for a second write.
+                Assert.NotEqual(model.UpdatedAt, returned.UpdatedAt);
+                Assert.IsType<ConflictObjectResult>(await CreateController(db, seed.Actor.Id)
+                    .Update(setup.Operation.Id, model));
+                model = returned;
+            }
             await using var verify = fixture.Open();
             Assert.Equal(financialBefore, await CaptureHistoricalInvoiceMoneyAsync(verify));
             Assert.Equal(model.Purpose, await verify.MoneyOperations.AsNoTracking()

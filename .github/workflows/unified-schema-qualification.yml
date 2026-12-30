@@ -71,5 +71,7 @@ jobs:
             ${{ runner.temp }}/payplanner-schema/qualification.json
             ${{ runner.temp }}/payplanner-schema/corrections-delta.json
             ${{ runner.temp }}/payplanner-schema/corrections-qualification.json
+            ${{ runner.temp }}/payplanner-schema/invoice-receipts-delta.json
+            ${{ runner.temp }}/payplanner-schema/invoice-receipts-qualification.json
           if-no-files-found: error
           retention-days: 7

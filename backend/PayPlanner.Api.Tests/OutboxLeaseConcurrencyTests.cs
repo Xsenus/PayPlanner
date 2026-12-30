@@ -97,8 +97,22 @@ public sealed class OutboxLeaseConcurrencyTests
             LinkTokenExpiresAt = now.AddDays(1),
             VerifiedAt = now,
         };
+        // The document worker rechecks the sender and the active recipient
+        // against the delivery before it can call the recording provider.
+        var client = new Client { Name = "Synthetic outbox client", IsActive = true };
+        var sender = new User
+        {
+            Email = "document-sender@example.test",
+            FullName = "Document sender",
+            PasswordHash = "unused",
+            Role = await db.Roles.SingleOrDefaultAsync(row => row.Name == "admin")
+                ?? new Role { Name = "admin", Description = "Synthetic document sender" },
+            IsActive = true,
+            IsApproved = true,
+        };
         var documentBinding = new MessengerRecipientBinding
         {
+            Client = client,
             Channel = MessengerDocumentChannels.Telegram,
             Provider = "telegram-bot",
             DisplayName = "Тестовый получатель",
@@ -109,7 +123,7 @@ public sealed class OutboxLeaseConcurrencyTests
             VerifiedAt = now,
             IsActive = true,
         };
-        db.AddRange(role, user, maxLink, documentBinding);
+        db.AddRange(role, user, maxLink, documentBinding, sender);
         await db.SaveChangesAsync();
 
         db.MaxOutboxMessages.Add(new MaxOutboxMessage
@@ -128,6 +142,7 @@ public sealed class OutboxLeaseConcurrencyTests
         });
         db.MessengerDocumentDeliveries.Add(new MessengerDocumentDelivery
         {
+            ClientId = client.Id,
             RecipientBindingId = documentBinding.Id,
             DocumentType = "invoice",
             DocumentId = 1,
@@ -143,7 +158,7 @@ public sealed class OutboxLeaseConcurrencyTests
             ProtectedLinkToken = documentProtector.Protect("one-time-token"),
             LinkExpiresAt = now.AddHours(1),
             NextAttemptAt = now.AddMinutes(-1),
-            CreatedByUserId = user.Id,
+            CreatedByUserId = sender.Id,
             CreatedAt = now,
             QueuedAt = now,
             UpdatedAt = now,
@@ -292,6 +307,7 @@ public sealed class OutboxLeaseConcurrencyTests
 
         public Task<MessengerDocumentProviderResult> SendAsync(MessengerDocumentProviderRequest request, CancellationToken ct)
         {
+            Assert.Equal("7001", request.RecipientAddress);
             Interlocked.Increment(ref _sendCount);
             return Task.FromResult(new MessengerDocumentProviderResult(
                 true,

@@ -1240,11 +1240,15 @@ public sealed partial class GoogleCalendarSyncService : IGoogleCalendarSyncServi
                         (isAuthor || isExecutor ? actor.Permission?.CanEdit == true : actor.Permission?.CanEditOthers == true)));
                     // The event feed identifies the connection, but contains no verified editor for this change.
                     var requiresRequest = policy.RestrictsDirectMove(freshTask, connection.UserId, hasAdminException: false);
+                    // Removing the deadline restriction does not grant permission to edit another author's task.
+                    // Keep the executor's request path available without importing the rest of the event.
+                    var executorCannotEdit = !requiresRequest && isExecutor && !isAuthor && !isDelegated && !canApplyOtherFields
+                        && !CalendarSyncProviderRegistry.IsClosedTaskStatus(freshTask.Status);
                     canApplyDeadline = canApplyOtherFields && !requiresRequest;
-                    if (requiresRequest || isDelegated)
+                    if (requiresRequest || executorCannotEdit || isDelegated)
                     {
                         holdDeadline = !isDelegated && await policy.QueueCalendarRequestAsync(_db, freshTask, connection.UserId,
-                            importedStartAt.Value, "Google Calendar", cancellationToken);
+                            importedStartAt.Value, "Google Calendar", cancellationToken, executorCannotEdit: executorCannotEdit);
                         if (holdDeadline)
                         {
                             task.UpdatedAt = freshTask.UpdatedAt;

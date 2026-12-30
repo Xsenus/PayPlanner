@@ -18,6 +18,54 @@ const records = {
 const select = (search = '', from = '', to = '') => filterCaseFinance(records, { search, from, to });
 
 describe('case finance filters', () => {
+  it('uses the payment document kind, never the invoice number, description or a guessed legacy kind', () => {
+    const rows = ['Accrual', 'Invoice', 'Payment', '', 'Legacy'].map((documentKind, i) => ({
+      ...payment, id: i + 1, documentKind, description: 'Оплата по счёту', invoiceNumber: 'Д-4',
+    }));
+    const detail = { ...records, payments: rows };
+    const empty = { search: '', from: '', to: '' };
+    const expected = { Accrual: [1], Invoice: [2], Payment: [3], other: [4, 5] };
+    for (const paymentDocument of Object.keys(expected) as (keyof typeof expected)[]) {
+      const selected = filterCaseFinance(detail, { ...empty, paymentDocument });
+      expect(selected.active).toBe(true);
+      expect(selected.payments.map(row => row.id)).toEqual(expected[paymentDocument]);
+      expect(selected.contracts).toEqual(records.contracts);
+      expect(selected.invoices).toEqual(records.invoices);
+    }
+    const combined = { search: 'оплата', from: '2026-04-01', to: '2026-04-01',
+      kind: 'Expense', paymentDocument: 'Accrual', paymentState: 'reversed' } as const;
+    expect(filterCaseFinance(detail, combined).payments).toEqual([rows[0]]);
+    expect(filterCaseFinance(detail, { ...combined, kind: 'Income' }).payments).toEqual([]);
+    expect(filterCaseFinance(detail, { ...combined, paymentState: 'paid' }).payments).toEqual([]);
+    expect(filterCaseFinance(detail, { ...combined, to: '2026-03-31' }).payments).toEqual([]);
+    expect(filterCaseFinance(detail, empty).payments).toBe(rows);
+  });
+
+  it('filters by calendar state without changing the related documents or treating a partial payment as paid', () => {
+    const rows = [
+      payment,
+      { ...payment, id: 22, status: 'Cancelled' },
+      { ...payment, id: 23, status: 'Processing', outstandingAmount: 10.5 },
+      { ...payment, id: 24, status: 'Overdue', outstandingAmount: 10.5 },
+      { ...payment, id: 25, status: 'Completed' },
+      { ...payment, id: 26, status: 'Overdue', type: 'Income', outstandingAmount: 10.5 },
+    ];
+    const detail = { ...records, payments: rows };
+    const empty = { search: '', from: '', to: '' };
+    const expected = { planned: [23], paid: [25], overdue: [24, 26], cancelled: [22], reversed: [21] };
+    for (const paymentState of Object.keys(expected) as (keyof typeof expected)[]) {
+      const result = filterCaseFinance(detail, { ...empty, paymentState });
+      expect(result.active).toBe(true);
+      expect(result.payments.map(row => row.id)).toEqual(expected[paymentState]);
+      expect(result.contracts).toEqual(records.contracts);
+      expect(result.invoices).toEqual(records.invoices);
+    }
+    const combined = { search: 'Возврат', from: '2026-04-01', to: '2026-04-01', paymentState: 'overdue', kind: 'Expense' } as const;
+    expect(filterCaseFinance(detail, combined).payments).toEqual([rows[3]]);
+    expect(filterCaseFinance(detail, { ...combined, search: 'другое' }).payments).toEqual([]);
+    expect(filterCaseFinance(detail, empty).payments).toBe(rows);
+  });
+
   it('orders all payments stably, keeps missing dates last and applies direction only to payments', () => {
     const rows = [payment, records.payments[1], { ...payment, id: 23, type: 'Income', amount: 10,
       plannedDate: '0001-01-01T00:00:00', outstandingAmount: 7 }, { ...payment, id: 24, type: 'Unknown', amount: 40 }];

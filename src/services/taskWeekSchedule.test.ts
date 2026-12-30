@@ -27,7 +27,7 @@ describe('loadTaskWeekSchedule', () => {
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(2);
     expect(apiMock.getTaskJournalItems).toHaveBeenNthCalledWith(1, {
       from: params.from, to: params.to, status: 'active', assigneeUserIds: [7, 8],
-      calendarView: true, page: 1, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
+      calendarView: true, includeOngoing: true, page: 1, pageSize: 200, sortBy: 'dueAt', sortDir: 'asc',
     }, { signal: params.signal });
     expect(apiMock.getTaskJournalItems.mock.calls[1][0]).toEqual({ ...apiMock.getTaskJournalItems.mock.calls[0][0], page: 2 });
   });
@@ -43,6 +43,7 @@ describe('loadTaskWeekSchedule', () => {
     const params = { ...request(), assigneeKeys: [...keys(301), ...keys(301)] };
     expect(await loadTaskWeekSchedule(params)).toEqual([task(1), task(2), task(3), task(4)]);
     const calls = apiMock.getTaskJournalItems.mock.calls.map(([filter]) => filter);
+    expect(calls.every((filter) => filter.includeOngoing === true)).toBe(true);
     expect(calls.map(({ page }) => page)).toEqual([1, 1, 2, 1]);
     expect(calls[0].assigneeUserIds).toEqual(Array.from({ length: 150 }, (_, i) => i + 1));
     expect(calls[1].assigneeUserIds).toEqual(Array.from({ length: 150 }, (_, i) => i + 151));
@@ -86,6 +87,7 @@ describe('loadTaskWeekSchedule', () => {
     await loadTaskWeekSchedule({ ...request(), assigneeKeys: ['user:7', 'name:исполнитель'] });
     expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
     const filter = apiMock.getTaskJournalItems.mock.calls[0][0];
+    expect(filter.includeOngoing).toBe(true);
     expect(filter.assigneeUserId).toBeUndefined();
     expect(filter.assigneeUserIds).toBeUndefined();
     expect(filter).toMatchObject({ calendarView: false, status: 'active', from: request().from, to: request().to });

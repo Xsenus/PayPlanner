@@ -177,14 +177,16 @@ public sealed partial class ManagedTaskFileUploadServiceTests
                 await Assert.ThrowsAsync<WebSocketException>(() => unauthenticated.ConnectAsync(endpoint, timeout.Token));
             ownerSocket.Options.SetRequestHeader("X-Fixture-User", f.UserId.ToString());
             otherSocket.Options.SetRequestHeader("X-Fixture-User", outsider.Id.ToString());
-            await ownerSocket.ConnectAsync(endpoint, timeout.Token);
-            await otherSocket.ConnectAsync(endpoint, timeout.Token);
             var handshake = Encoding.UTF8.GetBytes("{\"protocol\":\"json\",\"version\":1}\u001e");
+            // Both hub scopes use the same in-memory SQLite connection. The handshake
+            // response precedes OnConnectedAsync, which reads group membership.
+            await ownerSocket.ConnectAsync(endpoint, timeout.Token);
             await ownerSocket.SendAsync(handshake.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
-            await otherSocket.SendAsync(handshake.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
             Assert.Equal("{}", await ReadLiveFrame(ownerSocket, timeout.Token));
-            Assert.Equal("{}", await ReadLiveFrame(otherSocket, timeout.Token));
             await readiness.WaitAsync(f.UserId, timeout.Token);
+            await otherSocket.ConnectAsync(endpoint, timeout.Token);
+            await otherSocket.SendAsync(handshake.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+            Assert.Equal("{}", await ReadLiveFrame(otherSocket, timeout.Token));
             await readiness.WaitAsync(outsider.Id, timeout.Token);
             f.Options.WorkerEnabled = true;
             int? notificationId = null;

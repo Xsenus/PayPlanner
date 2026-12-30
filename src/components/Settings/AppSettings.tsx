@@ -209,6 +209,16 @@ const CONTRACT_RULES = [
   },
 ] as const;
 
+const installmentServiceLabel = 'Заполнять пустую услугу взноса «В обработке» из счёта';
+
+function readInvoiceRules(value: InvoiceRulesSettingsDto) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || (value.fillEmptyProcessingInstallmentService !== undefined && typeof value.fillEmptyProcessingInstallmentService !== 'boolean')) {
+    throw new Error('Не удалось проверить правила счетов и платежей. Повторите загрузку.');
+  }
+  return value;
+}
+
 function readContractRules(value: ContractRulesSettingsDto): Required<ContractRulesSettingsDto> {
   if (typeof value?.autoGenerateWhenEmpty !== 'boolean' || typeof value.allowManualNumberEdit !== 'boolean'
     || (value.requireSignedServiceActsOnTermination !== undefined && typeof value.requireSignedServiceActsOnTermination !== 'boolean')) {
@@ -255,7 +265,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   const [reviewers, setReviewers] = useState<{ id: number; fullName: string }[] | null>(null);
   const [reviewerLoad, setReviewerLoad] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [reviewerChanges, setReviewerChanges] = useState<Pick<InvoiceRulesSettingsDto, 'correctionReviewerUserId' | 'correctionManagerUserId'>>({});
-  const [invoiceRulesLoading, setInvoiceRulesLoading] = useState(false);
+  const [invoiceRulesReading, setInvoiceRulesReading] = useState(false);
   const [invoiceRulesReady, setInvoiceRulesReady] = useState(false);
   const [invoiceRulesMessage, setInvoiceRulesMessage] = useState<string | null>(null);
   const [contractNumbering, setContractNumbering] = useState<ContractNumberingSettingsDto>({
@@ -686,53 +696,73 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
     }
   };
 
-  const loadInvoiceRules = async () => {
+  const canEditInvoiceRules = isAdminRole && activeSection === 'general';
+  const { capture: captureInvoiceRules, begin: beginInvoiceRulesSave, busy: invoiceRulesSaving } =
+    useDocumentDeliveryOwner(canEditInvoiceRules ? 'invoice-rules' : 'invoice-rules:hidden');
+  const invoiceRulesLoading = invoiceRulesReading || invoiceRulesSaving;
+
+  const loadInvoiceRules = useCallback(async () => {
+    if (!canEditInvoiceRules) return;
+    const owner = captureInvoiceRules();
+    if (!owner) return;
     setInvoiceRulesReady(false);
-    setInvoiceRulesLoading(true);
+    setInvoiceRulesReading(true);
     setInvoiceRulesMessage(null);
     try {
-      const response = await apiService.getInvoiceRulesSettings();
+      const response = readInvoiceRules(await apiService.getInvoiceRulesSettings());
+      if (!owner.isCurrent()) return;
       setInvoiceRules(response);
       setReviewerChanges({});
       setInvoiceRulesReady(true);
     } catch (e) {
-      setInvoiceRulesMessage(e instanceof Error ? e.message : 'Не удалось загрузить ограничения счёта');
+      if (owner.isCurrent()) setInvoiceRulesMessage(e instanceof Error ? e.message : 'Не удалось загрузить ограничения счёта');
     } finally {
-      setInvoiceRulesLoading(false);
+      if (owner.isCurrent()) setInvoiceRulesReading(false);
     }
-  };
+  }, [canEditInvoiceRules, captureInvoiceRules]);
+
+  useEffect(() => { void loadInvoiceRules(); }, [loadInvoiceRules]);
 
   const saveInvoiceRules = async () => {
-    if (!isAdminRole || !invoiceRulesReady || invoiceRulesLoading) return;
-    const approved = await confirm({
-      title: 'Подтверждение действия',
-      description: 'Сохранить ограничения счёта и правила платежей для всех сотрудников?',
-      confirmLabel: 'Сохранить',
-      cancelLabel: 'Отмена',
-    });
-    if (!approved) return;
-
-    setInvoiceRulesLoading(true);
-    setInvoiceRulesMessage(null);
+    if (!canEditInvoiceRules || !invoiceRulesReady || invoiceRulesLoading) return;
+    const operation = beginInvoiceRulesSave('save');
+    if (!operation) return;
     try {
-      const response = await apiService.updateInvoiceRulesSettings({
+      const approved = await confirm({
+        title: 'Подтверждение действия',
+        description: 'Сохранить ограничения счёта и правила платежей для всех сотрудников?',
+        confirmLabel: 'Сохранить',
+        cancelLabel: 'Отмена',
+      });
+      if (!approved || !operation.isCurrent()) return;
+      setInvoiceRulesMessage(null);
+      // An older server may omit the rule. An explicit reset still needs confirmation.
+      const { fillEmptyProcessingInstallmentService } = invoiceRules;
+      const response = readInvoiceRules(await apiService.updateInvoiceRulesSettings({
         maxClientCasesPerInvoice: Math.max(1, Number(invoiceRules.maxClientCasesPerInvoice) || 1),
         maxActsPerInvoice: Math.max(1, Number(invoiceRules.maxActsPerInvoice) || 1),
         installmentCaseMode: invoiceRules.installmentCaseMode ?? 'FromInvoice',
+        ...(fillEmptyProcessingInstallmentService === undefined ? {} : { fillEmptyProcessingInstallmentService }),
         closePaymentAfterSave: invoiceRules.closePaymentAfterSave ?? false,
         ...reviewerChanges,
-      });
+      }));
+      if (!operation.isCurrent()) return;
       setInvoiceRules(response);
       setReviewerChanges({});
+      if (fillEmptyProcessingInstallmentService !== undefined
+        && response.fillEmptyProcessingInstallmentService !== fillEmptyProcessingInstallmentService) {
+        throw new Error('Сервер не подтвердил настройку заполнения услуги взноса. Проверьте правила счетов и платежей.');
+      }
       const message = 'Правила счетов и платежей сохранены';
       setInvoiceRulesMessage(message);
       toast.success(message, 'Настройки');
     } catch (e) {
+      if (!operation.isCurrent()) return;
       const message = getErrorMessage(e, 'Не удалось сохранить ограничения счёта');
       setInvoiceRulesMessage(message);
       toast.error(message, 'Настройки');
     } finally {
-      setInvoiceRulesLoading(false);
+      operation.finish();
     }
   };
 
@@ -899,7 +929,6 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
   useEffect(() => {
     if (activeSection === 'general') {
       void loadInvoiceNumbering();
-      void loadInvoiceRules();
       void loadContractNumbering();
     }
   }, [activeSection]);
@@ -1219,13 +1248,13 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                 </div>
 
                 {activeFinancialRulesSubsection === 'invoices' && (
-                  <div className="rounded-3xl border border-gray-200 bg-white p-6 shadow-sm">
+                  <div className="rounded-3xl border border-gray-200 bg-white p-3 sm:p-6 shadow-sm">
                     <div className="mb-6">
                       <h4 className="text-xl font-semibold text-gray-900">Счета</h4>
                     </div>
 
-                    <div className="grid gap-6 xl:grid-cols-2">
-                      <div className="flex h-full flex-col rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+                    <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+                      <div className="flex h-full min-w-0 flex-col rounded-2xl border border-gray-200 bg-white p-3 sm:p-6 shadow-sm">
                         <div className="space-y-4">
                           <div>
                             <h5 className="text-base font-semibold text-gray-900">Нумерация счетов</h5>
@@ -1258,7 +1287,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                           </label>
                         </div>
 
-                        <div className="mt-auto flex min-h-10 items-end justify-between gap-3 pt-6">
+                        <div className="mt-auto flex min-h-10 flex-wrap items-end justify-between gap-3 pt-6">
                           {invoiceNumberingMessage ? (
                             <span className="text-sm text-gray-600">{invoiceNumberingMessage}</span>
                           ) : (
@@ -1276,7 +1305,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                         </div>
                       </div>
 
-                      <div className="flex h-full flex-col rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+                      <div className="flex h-full min-w-0 flex-col rounded-2xl border border-gray-200 bg-white p-3 sm:p-6 shadow-sm">
                         <div className="space-y-4">
                           <div>
                             <h5 className="text-base font-semibold text-gray-900">Счета и платежи</h5>
@@ -1285,7 +1314,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                             </p>
                           </div>
 
-                          <div className="grid gap-4 md:grid-cols-2">
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <label className="block">
                               <span className="text-sm font-medium text-gray-700">Максимум дел в счёте</span>
                               <input
@@ -1309,7 +1338,7 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                             </label>
                           </div>
                           {isAdminRole && invoiceRulesReady && (
-                            <fieldset disabled={invoiceRulesLoading} className="space-y-3">
+                            <fieldset disabled={invoiceRulesLoading} className="min-w-0 space-y-3">
                               <label className="block">
                                 <span className="text-sm font-medium text-gray-700">Дело в платеже рассрочки</span>
                                 <SystemSelect
@@ -1324,6 +1353,28 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                                   <option value="PerInstallment">Разрешить отдельное дело для каждого взноса</option>
                                 </SystemSelect>
                                 <span className="mt-1 block text-xs text-gray-600">Выбор ограничен доступными делами того же клиента или юрлица. Привязка самого счёта не меняется.</span>
+                              </label>
+                              <label className="flex items-start gap-3 text-sm text-gray-700">
+                                <SystemCheckbox
+                                  type="checkbox"
+                                  aria-label={installmentServiceLabel}
+                                  aria-describedby="processing-installment-service-hint"
+                                  checked={invoiceRules.fillEmptyProcessingInstallmentService === true}
+                                  disabled={invoiceRulesLoading}
+                                  onChange={event => {
+                                    const checked = event.target.checked;
+                                    setInvoiceRules(prev => ({ ...prev, fillEmptyProcessingInstallmentService: checked }));
+                                    setInvoiceRulesMessage(null);
+                                  }}
+                                  className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                                />
+                                <span className="min-w-0 break-words">
+                                  <span className="block font-medium">{installmentServiceLabel}</span>
+                                  <span id="processing-installment-service-hint" className="mt-1 block text-xs text-gray-600">
+                                    При сохранении счёта CRM заполнит услугу только для неоплаченного взноса, по которому ещё не было оплат.
+                                    Уже выбранная услуга, проведённые и сторнированные платежи останутся без изменений.
+                                  </span>
+                                </span>
                               </label>
                               <label className="block">
                                 <span className="text-sm font-medium text-gray-700">После подтверждённой полной оплаты</span>
@@ -1368,9 +1419,9 @@ export function AppSettings({ initialSection, onOpenCase }: AppSettingsProps = {
                           )}
                         </div>
 
-                        <div className="mt-auto flex min-h-10 items-end justify-between gap-3 pt-6">
+                        <div className="mt-auto flex min-h-10 flex-wrap items-end justify-between gap-3 pt-6">
                           {invoiceRulesMessage ? (
-                            <span className="text-sm text-gray-600">{invoiceRulesMessage}</span>
+                            <span role="status" className="text-sm text-gray-600">{invoiceRulesMessage}</span>
                           ) : (
                             <span />
                           )}

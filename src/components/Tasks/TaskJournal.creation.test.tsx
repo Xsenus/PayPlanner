@@ -427,12 +427,186 @@ describe('TaskJournal', () => {
     expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
     expect(screen.getByDisplayValue('Обсудить сроки')).toBeTruthy();
     dialogMock.confirm.mockResolvedValueOnce(true);
+    apiMock.createTaskJournalItem.mockResolvedValueOnce(createTask({ calendarConflict: true }));
     submit();
     await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.createTaskJournalItem.mock.calls[0][0].calendarChange).toEqual({
       conflictPolicy: 'warn', calendarView: false, expectedUpdatedAt: null,
     });
     expect(schedule).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+    expect(toastMock.info).not.toHaveBeenCalledWith(expect.stringContaining('пересечение по времени'), 'Журнал задач');
+  });
+
+  const serverConflict = () => Object.assign(new Error('Занято'), { status: 409, code: 'calendarConflict' });
+  const openScheduledDraft = async (taskCardWindowMode: 'legacy' | 'modern') => {
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode, requireCompletionResult: true } });
+    await openNewTaskFormAsGlobalInternal();
+    const card = within(screen.getByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Проверка срока' } });
+    return {
+      card,
+      submit: () => fireEvent.click(card.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!),
+    };
+  };
+
+  it.each(['legacy', 'modern'] as const)('shows an HTTP 409 calendar conflict without re-posting the %s draft on refusal', async mode => {
+    const { apiService } = await vi.importActual<typeof import('../../services/api')>('../../services/api');
+    const { documentCopyTestSession } = await import('../../test/documentCopySession');
+    const session = documentCopyTestSession();
+    const send = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+      code: 'calendarConflict', message: 'Исполнитель уже занят в это время. Обновите календарь и выберите другое время.',
+    }, { status: 409 }));
+    vi.stubGlobal('fetch', send);
+    try {
+      const { card, submit } = await openScheduledDraft(mode);
+      apiMock.createTaskJournalItem.mockImplementationOnce(apiService.createTaskJournalItem.bind(apiService));
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      submit();
+      const message = 'У исполнителя уже есть задача на это время.';
+      expect(await screen.findByText(message)).toBeTruthy();
+      await waitFor(() => expect(card.getAllByRole('button', { name: 'Создать задачу' }).at(-1)).toHaveProperty('disabled', false));
+      expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: message }));
+      expect(send).toHaveBeenCalledTimes(1);
+      const [url, options] = send.mock.calls[0];
+      expect(String(url)).toMatch(/\/tasks$/);
+      expect(options?.method).toBe('POST');
+      expect(JSON.parse(String(options?.body)).calendarChange.conflictPolicy).toBe('block');
+      expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+      expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
+      expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+      expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      session.restore();
+    }
+  });
+
+  it.each(['legacy', 'modern'] as const)('asks once about a server-only conflict and sends materials once in the %s card', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Уточнить время' } });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockResolvedValueOnce(createTask({ calendarConflict: true }));
+    let accept!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    submit();
+    await waitFor(() => expect(accept).toBeDefined());
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      calendarChange: { conflictPolicy: 'block', calendarView: false, expectedUpdatedAt: null },
+    }));
+    expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      description: 'У исполнителя уже есть задача на это время.', confirmLabel: 'Создать всё равно',
+    }));
+    accept(true);
+    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(1));
+    const [[first], [retry]] = apiMock.createTaskJournalItem.mock.calls;
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(2);
+    expect(retry).toEqual({ ...first, calendarChange: { ...first.calendarChange, conflictPolicy: 'warn' } });
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(toastMock.info).not.toHaveBeenCalledWith(expect.stringContaining('пересечение по времени'), 'Журнал задач');
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps the %s draft when the user accepts a failed lookup but declines the server conflict', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByPlaceholderText(mode === 'modern' ? 'Напишите комментарий...' : 'Введите первый комментарий'), { target: { value: 'Оставить в черновике' } });
+    const file = new File(['draft'], 'черновик.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId(`task-${mode}-card-window`).querySelector('input[type="file"][multiple]')!, {
+      target: { files: [file] },
+    });
+    apiMock.getTaskJournalItems.mockRejectedValueOnce(new Error('Ошибка загрузки'));
+    fireEvent.change(card.getByTestId('task-due-at-input'), { target: { value: '2030-05-10T13:45' } });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    submit();
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(2));
+    expect(dialogMock.confirm).toHaveBeenNthCalledWith(1, expect.objectContaining({ description: 'Не удалось проверить занятость.' }));
+    expect(dialogMock.confirm).toHaveBeenNthCalledWith(2, expect.objectContaining({ description: 'У исполнителя уже есть задача на это время.' }));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      calendarChange: expect.objectContaining({ conflictPolicy: 'block' }),
+    }));
+    expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Оставить в черновике')).toBeTruthy();
+    expect(card.getByTestId('task-pending-files').textContent).toContain(file.name);
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps the approval result on refusal and confirms a new attempt in the %s card', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    fireEvent.change(card.getByTestId('task-editor-status-select'), { target: { value: 'onApproval' } });
+    submit();
+    const prompt = within(await screen.findByRole('dialog', { name: 'Отправка на согласование' }));
+    fireEvent.change(prompt.getByLabelText('Результат'), { target: { value: 'Срок проверен' } });
+    const send = prompt.getByRole('button', { name: 'Отправить на согласование' });
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    fireEvent.click(send);
+    await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(prompt.getByDisplayValue('Срок проверен')).toBeTruthy();
+    expect(prompt.queryByText(/Не удалось подтвердить сохранение/)).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(3));
+    expect(apiMock.createTaskJournalItem.mock.calls.map(([draft]) => draft.calendarChange.conflictPolicy)).toEqual(['block', 'block', 'warn']);
+    expect(apiMock.createTaskJournalItem.mock.calls[2][0]).toMatchObject({ status: 'onApproval', result: 'Срок проверен' });
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['legacy', 'modern'] as const)('does not retry with obsolete data after editing the %s draft during confirmation', async mode => {
+    const { card, submit } = await openScheduledDraft(mode);
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict());
+    let accept!: (value: boolean) => void;
+    dialogMock.confirm.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    submit();
+    await waitFor(() => expect(accept).toBeDefined());
+    fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Новая редакция' } });
+    accept(true);
+    await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(card.getByDisplayValue('Новая редакция')).toBeTruthy();
+  });
+
+  it('ignores a late server conflict when the draft was edited during the first POST', async () => {
+    const { card, submit } = await openScheduledDraft('modern');
+    let rejectPost!: (error: Error) => void;
+    apiMock.createTaskJournalItem.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPost = reject; }));
+    submit();
+    await waitFor(() => expect(rejectPost).toBeDefined());
+    fireEvent.change(card.getByPlaceholderText('Напишите комментарий...'), { target: { value: 'Дополнение' } });
+    rejectPost(serverConflict());
+    await waitFor(() => expect(toastMock.info).toHaveBeenCalledWith(expect.stringContaining('черновик изменился'), 'Журнал задач'));
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Дополнение')).toBeTruthy();
+  });
+
+  it('never retries a second failure after the conflict was accepted', async () => {
+    const { card, submit } = await openScheduledDraft('legacy');
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(serverConflict()).mockRejectedValueOnce(serverConflict());
+    dialogMock.confirm.mockResolvedValueOnce(true);
+    submit();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(apiMock.createTaskJournalItem.mock.calls.map(([draft]) => draft.calendarChange.conflictPolicy)).toEqual(['block', 'warn']);
+    expect(dialogMock.confirm).toHaveBeenCalledTimes(1);
+    expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
+  });
+
+  it.each([
+    { reason: 'network', error: new Error('HTTP 409 calendarConflict'), block: false },
+    { reason: 'other conflict', error: Object.assign(new Error('calendarConflict'), { status: 409, code: 'staleTask' }), block: false },
+    { reason: 'forbidden', error: Object.assign(new Error('Доступ запрещён'), { status: 403, code: 'calendarConflict' }), block: false },
+    { reason: 'block mode', error: serverConflict(), block: true },
+  ])('does not offer a retry on $reason', async ({ error, block }) => {
+    if (block) window.localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({
+      quickFilter: 'all', viewMode: 'list', calendarConflictPolicy: 'block',
+    }));
+    const { card, submit } = await openScheduledDraft('legacy');
+    apiMock.createTaskJournalItem.mockRejectedValueOnce(error);
+    submit();
+    await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+    expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+    expect(dialogMock.confirm).not.toHaveBeenCalled();
+    expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
   });
 
   it.each([

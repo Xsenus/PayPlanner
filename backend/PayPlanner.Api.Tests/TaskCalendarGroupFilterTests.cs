@@ -7,6 +7,38 @@ namespace PayPlanner.Api.Tests;
 
 public partial class TasksControllerTests
 {
+    [Theory]
+    [InlineData(false, 1499, false)]
+    [InlineData(true, 1499, true)]
+    [InlineData(true, 1500, false)]
+    public async Task GetTasks_CalendarGroup_AccountsForOngoingSecondaryAssigneeBeforePaging(
+        bool includeOngoing, int elapsed, bool overlaps)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "calendar@example.test", "Owner");
+        var worker = await CreateTaskUserAsync(db, "second@example.test", "Second", canEdit: false);
+        var from = new DateTime(2026, 10, 19, 0, 0, 0, DateTimeKind.Utc);
+        var to = from.AddDays(7);
+        var imported = await CreateTaskAsync(db, actor.Id, null, actor.Id, dueAt: from.AddMinutes(-elapsed));
+        imported.PlannedDurationMinutes = 1500;
+        imported.Participants.Add(new TaskJournalParticipant { Role = "assignee", UserId = worker.Id, DisplayName = worker.FullName });
+        var last = await CreateTaskAsync(db, actor.Id, null, worker.Id, dueAt: to);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), actor);
+
+        async Task<PagedResponse<TaskJournalItemDto>> Read(int page) => CalendarGroupPage(
+            await controller.GetTasks(null, "active", null, null, from, to, calendarView: true, includeOngoing: includeOngoing,
+                page: page, pageSize: 1, sortBy: "dueAt", sortDir: "asc", assigneeUserIds: [worker.Id, worker.Id]));
+
+        var head = await Read(1);
+        var tail = await Read(2);
+        Assert.Equal(overlaps ? 2 : 1, head.Total);
+        Assert.Equal(head.Total, tail.Total);
+        Assert.Equal(overlaps ? imported.Id : last.Id, Assert.Single(head.Items).Id);
+        if (overlaps) Assert.Equal(last.Id, Assert.Single(tail.Items).Id);
+        else Assert.Empty(tail.Items);
+    }
+
     [Fact]
     public async Task GetTasks_CalendarGroup_FiltersBeforeCountingAndPaging_IncludingAdditionalAssigneesOnce()
     {

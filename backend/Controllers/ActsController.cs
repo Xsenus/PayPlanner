@@ -765,10 +765,10 @@ public partial class ActsController : ControllerBase
         var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Acts, ct, requireApprovedUser: true);
         if (access?.Permission is not { CanView: true, CanCreate: true }) return Forbid();
 
-        // The lease protects the issuing document. Re-read the contents under the
-        // lock, without taking line items or seller data from previously tracked rows.
+        // Re-read the original under the lease without using the tracked seller.
+        // Copy the current lines only once, after the owner, invoice and every
+        // linked contract have been checked below.
         var original = await _db.Acts.AsNoTracking().ApplyActVisibility(access.Visibility)
-            .Include(act => act.LineItems)
             .SingleOrDefaultAsync(act => act.Id == id, ct);
         if (original == null) return NotFound();
         if (original.Status == ActStatus.Terminated) return Conflict(new { message = CorrectionLocked });

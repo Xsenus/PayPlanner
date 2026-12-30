@@ -34,6 +34,47 @@ public partial class TasksControllerTests
         };
 
     [Theory]
+    [InlineData(1499, true)]
+    [InlineData(1500, false)]
+    public async Task CalendarChangeScheduleIncludesOngoingImportWithoutChangingOrdinaryJournal(int offset, bool overlaps)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var busy = await CreateTaskAsync(db, actor.Id, client.Id, actor.Id);
+        busy.DueAt = new DateTime(2026, 12, 27, 9, 0, 0, DateTimeKind.Utc);
+        busy.PlannedDurationMinutes = 1500;
+        await db.SaveChangesAsync();
+        var start = busy.DueAt.AddMinutes(offset);
+        var controller = CreateController(db, new RecordingNotificationService(), actor);
+        foreach (var includeOngoing in new[] { false, true })
+        {
+            var result = await controller.GetTasks(null, "active", null, actor.Id, start, start.AddMinutes(30),
+                includeOngoing: includeOngoing, pageSize: 1, ct: CancellationToken.None);
+            var page = Assert.IsType<PagedResponse<TaskJournalItemDto>>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(includeOngoing && overlaps ? 1 : 0, page.Total);
+            if (includeOngoing && overlaps) Assert.Equal(busy.Id, Assert.Single(page.Items).Id);
+            else Assert.Empty(page.Items);
+        }
+
+        var create = await controller.CreateTask(new UpsertTaskJournalItemRequest
+        {
+            ClientId = client.Id,
+            Title = "Новая задача",
+            DueAt = start,
+            AssigneeUserId = actor.Id,
+            CalendarChange = new() { ConflictPolicy = "block", CalendarView = false, ExpectedUpdatedAt = null },
+        }, CancellationToken.None);
+        if (overlaps)
+        {
+            var failure = Assert.IsType<ConflictObjectResult>(create.Result);
+            Assert.Equal("calendarConflict", JsonSerializer.SerializeToElement(failure.Value).GetProperty("code").GetString());
+            Assert.Single(await db.TaskJournalItems.AsNoTracking().ToArrayAsync());
+        }
+        else Assert.IsType<CreatedResult>(create.Result);
+    }
+
+    [Theory]
     [InlineData("warn")]
     [InlineData("block")]
     public async Task CalendarChangeChecksCreationBeforeSaving(string policy)
@@ -157,9 +198,11 @@ public partial class TasksControllerTests
         var imported = moveImported ? item : busy;
         imported.PlannedDurationMinutes = importedMinutes;
         await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        // A calendar client starts from the stored version, not the pre-write change tracker.
+        item = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == item.Id);
         var request = CalendarMove(item, start);
         request.PlannedDurationMinutes = 60;
-        db.ChangeTracker.Clear();
 
         var result = await CreateController(db, new RecordingNotificationService(), actor)
             .UpdateTask(item.Id, request, default);
@@ -170,6 +213,153 @@ public partial class TasksControllerTests
         var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == item.Id);
         Assert.Equal(blocked ? item.DueAt : start, saved.DueAt);
         Assert.Equal(moveImported ? importedMinutes : 60, saved.PlannedDurationMinutes);
+    }
+
+    [Fact]
+    public async Task CalendarMoveResponseSupportsNextGestureOnPostgres()
+    {
+        await using var template = new PostgreSqlModelTemplate();
+        await using var lease = await template.CreateDatabaseAsync();
+        await using var db = new PostgreSqlPaymentContext(new DbContextOptionsBuilder<PostgreSqlPaymentContext>()
+            .UseNpgsql(lease.ConnectionString).Options);
+        await AssertCalendarMoveRoundTripAsync(db);
+    }
+
+    [Fact]
+    public async Task CalendarMoveResponseSupportsNextGestureOnSqlite()
+    {
+        await using var db = await CreateContextAsync();
+        await AssertCalendarMoveRoundTripAsync(db);
+    }
+
+    private async Task AssertCalendarMoveRoundTripAsync(PaymentContext db)
+    {
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var start = DateTime.UtcNow.Date.AddDays(4).AddTicks(1234567);
+        await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start.AddDays(-1));
+        db.ChangeTracker.Clear();
+        var item = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        var controller = CreateController(db, new RecordingNotificationService(), actor);
+        var first = await controller.UpdateTask(item.Id, CalendarMove(item, start), default);
+        var returned = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(first.Result).Value);
+        db.ChangeTracker.Clear();
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(DateTime.SpecifyKind(saved.DueAt, DateTimeKind.Utc).ToString("O"), returned.DueAt);
+        Assert.NotNull(saved.UpdatedAt);
+        Assert.Equal(DateTime.SpecifyKind(saved.UpdatedAt.Value, DateTimeKind.Utc).ToString("O"), returned.UpdatedAt);
+
+        var next = CalendarMove(item, start.AddHours(1));
+        next.ExpectedDueAt = JsonSerializer.SerializeToElement(returned.DueAt).GetDateTime();
+        next.CalendarChange = new() { Operation = "move", CalendarView = true, ConflictPolicy = "block", ExpectedUpdatedAt = returned.UpdatedAt };
+        var second = await controller.UpdateTask(item.Id, next, default);
+        Assert.IsType<OkObjectResult>(second.Result);
+        db.ChangeTracker.Clear();
+        var replay = await controller.UpdateTask(item.Id, next, default);
+        var conflict = Assert.IsType<ConflictObjectResult>(replay.Result);
+        Assert.Equal("staleCalendarTask", JsonSerializer.SerializeToElement(conflict.Value).GetProperty("code").GetString());
+    }
+
+    [Theory]
+    [InlineData("done")]
+    [InlineData("cancelled")]
+    public async Task CalendarCardReactivationChecksExistingSlotBeforeReopening(string previous)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var start = DateTime.UtcNow.Date.AddDays(3);
+        var item = await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start, status: previous);
+        item.PlannedDurationMinutes = 65;
+        await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start.AddMinutes(64));
+        var request = CalendarMove(item, start, calendarView: false, operation: null);
+        request.Status = "inProgress";
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, new RecordingNotificationService(), actor)
+            .UpdateTask(item.Id, request, default);
+        Assert.Contains("calendarConflict", JsonSerializer.Serialize(Assert.IsType<ConflictObjectResult>(result.Result).Value));
+        var original = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == item.Id);
+        Assert.Equal(previous, original.Status);
+        Assert.Equal(start, original.DueAt);
+        Assert.Equal(65, original.PlannedDurationMinutes);
+        Assert.False(await db.TaskJournalComments.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(53, 53, 53)]
+    [InlineData(65, 65, 65)]
+    [InlineData(1500, 1500, 1500)]
+    [InlineData(53, 60, 60)]
+    [InlineData(53, 65, 60)]
+    [InlineData(65, 1500, 480)]
+    public async Task FullCardSaveOnlyNormalizesChangedMinutes(int original, int requested, int expected)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var item = await CreateTaskAsync(db, actor.Id, client.Id, actor.Id);
+        item.PlannedDurationMinutes = original;
+        await db.SaveChangesAsync();
+        var request = CalendarMove(item, item.DueAt, operation: null);
+        request.CalendarChange = null;
+        request.Title = "Новый заголовок";
+        request.PlannedDurationMinutes = requested;
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, new RecordingNotificationService(), actor)
+            .UpdateTask(item.Id, request, default);
+        var saved = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        Assert.Equal(request.Title, saved.Title);
+        Assert.Equal(expected, saved.PlannedDurationMinutes);
+        Assert.Equal(expected, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).PlannedDurationMinutes);
+        var history = (await db.TaskJournalComments.AsNoTracking().SingleAsync()).Text;
+        Assert.Contains("Наименование", history);
+        if (original == expected)
+            Assert.DoesNotContain("Длительность", history);
+        else
+            Assert.Contains($"Длительность: {original} мин. -> {expected} мин.", history);
+    }
+
+    [Theory]
+    [InlineData(53, 52, true)]
+    [InlineData(53, 53, false)]
+    [InlineData(53, 55, false)]
+    [InlineData(65, 60, true)]
+    [InlineData(65, 65, false)]
+    [InlineData(1500, 1499, true)]
+    [InlineData(1500, 1500, false)]
+    public async Task CalendarCardDeadlineEditUsesImportedMinutes(int minutes, int busyOffset, bool blocked)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Автор");
+        var client = await CreateClientAsync(db, "Клиент");
+        var start = DateTime.UtcNow.Date.AddDays(5).AddMinutes(-10);
+        var item = await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start.AddDays(-3));
+        item.PlannedDurationMinutes = minutes;
+        await CreateTaskAsync(db, actor.Id, client.Id, actor.Id, dueAt: start.AddMinutes(busyOffset));
+        var request = CalendarMove(item, start, operation: null);
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, new RecordingNotificationService(), actor)
+            .UpdateTask(item.Id, request, default);
+        if (blocked)
+        {
+            Assert.Contains("calendarConflict", JsonSerializer.Serialize(Assert.IsType<ConflictObjectResult>(result.Result).Value));
+            Assert.False(await db.TaskJournalComments.AnyAsync());
+        }
+        else
+        {
+            var saved = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.False(saved.CalendarConflict);
+            Assert.Equal(minutes, saved.PlannedDurationMinutes);
+            var history = (await db.TaskJournalComments.AsNoTracking().SingleAsync()).Text;
+            Assert.Contains("Срок:", history);
+            Assert.DoesNotContain("Длительность", history);
+        }
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == item.Id);
+        Assert.Equal(blocked ? item.DueAt : start, stored.DueAt);
+        Assert.Equal(minutes, stored.PlannedDurationMinutes);
     }
 
     [Theory]
@@ -197,6 +387,7 @@ public partial class TasksControllerTests
         {
             Assert.Contains("calendarConflict", JsonSerializer.Serialize(Assert.IsType<ConflictObjectResult>(result.Result).Value));
             Assert.Empty(outbox.TaskIds);
+            Assert.False(await db.TaskJournalComments.AnyAsync());
         }
         else
         {
@@ -263,6 +454,38 @@ public partial class TasksControllerTests
         Assert.True(await Check(null, " ТЁЗКА "));
         Assert.Empty(await TaskCalendarAvailability.FindConflictsAsync(db, db.TaskJournalItems.Where(t => t.Id != item.Id),
             0, item.DueAt, 60, TaskCalendarAvailability.Executors(null, "Тёзка", []), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(" ВНЕШНИЙ ", false, true)]
+    [InlineData("Внешний", true, false)]
+    [InlineData("Другой", false, false)]
+    public async Task CalendarMoveChecksUnlinkedPrimaryAlongsideRegisteredCoExecutors(
+        string busyName, bool linkedPrimary, bool blocked)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateAdminUserAsync(db, "actor@example.test", "Внешний");
+        var first = await CreateAdminUserAsync(db, "first@example.test", "Напарник");
+        var second = await CreateAdminUserAsync(db, "second@example.test", "Напарник");
+        var client = await CreateClientAsync(db, "Клиент");
+        var item = await CreateTaskAsync(db, actor.Id, client.Id);
+        item.AssigneeName = "Внешний";
+        item.Participants.Add(new() { UserId = first.Id, DisplayName = first.FullName, Role = "assignee" });
+        var busy = await CreateTaskAsync(db, actor.Id, client.Id, linkedPrimary ? actor.Id : null, dueAt: item.DueAt.AddDays(1));
+        busy.AssigneeName = busyName;
+        busy.Participants.Add(new() { UserId = second.Id, DisplayName = second.FullName, Role = "assignee" });
+        busy.Participants.Add(new() { UserId = first.Id, DisplayName = first.FullName, Role = "observer" });
+        await db.SaveChangesAsync();
+        var request = CalendarMove(item, busy.DueAt);
+        db.ChangeTracker.Clear();
+
+        var result = await CreateController(db, new RecordingNotificationService(), actor).UpdateTask(item.Id, request, default);
+        if (blocked)
+            Assert.Contains("calendarConflict", JsonSerializer.Serialize(Assert.IsType<ConflictObjectResult>(result.Result).Value));
+        else
+            Assert.False(Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(result.Result).Value).CalendarConflict);
+        Assert.Equal(blocked ? item.DueAt : busy.DueAt,
+            await db.TaskJournalItems.AsNoTracking().Where(task => task.Id == item.Id).Select(task => task.DueAt).SingleAsync());
     }
 
     [Theory]

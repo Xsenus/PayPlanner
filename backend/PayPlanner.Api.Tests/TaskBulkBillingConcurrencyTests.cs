@@ -106,6 +106,9 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
         Assert.IsType<OkObjectResult>(edit);
         Assert.IsType<ConflictObjectResult>(link);
         await using var db = fixture.Open();
+        var edited = await db.TaskJournalItems.AsNoTracking().SingleAsync(task => task.Id == fixture.TaskIds[0]);
+        Assert.Equal("Edited synthetic task", edited.Title);
+        Assert.Equal(fixture.ScheduledAt, edited.DueAt);
         Assert.All(await db.TaskJournalItems.AsNoTracking().ToArrayAsync(), task => Assert.Null(task.BillingInvoiceId));
         Assert.DoesNotContain(await db.TaskJournalComments.AsNoTracking().ToArrayAsync(),
             item => item.Text.Contains("привязана к ранее выставленному", StringComparison.Ordinal));
@@ -378,7 +381,7 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
                 ClientCase = clientCase,
                 Title = "Synthetic task",
                 ObjectName = client.Name,
-                DueAt = DateTime.UtcNow.AddDays(1),
+                DueAt = fixture.ScheduledAt,
                 Status = "new",
                 Result = "Preserved result",
                 ClientBillingClassification = classification,
@@ -412,6 +415,9 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
         public int InvoiceId { get; set; }
         public DateTime? InvoiceVersion { get; set; }
         public int PermissionId { get; set; }
+        // Reconciliation races an edit, not a deadline change. Round-trip an
+        // exact instant so the editor does not start a separate calendar flow.
+        public DateTime ScheduledAt { get; } = DateTime.UtcNow.Date.AddDays(1).AddHours(9);
         public int[] TaskIds { get; set; } = [];
         public Dictionary<int, DateTime?> Versions { get; set; } = [];
         public PostgreSqlPaymentContext Open(IInterceptor? interceptor = null)
@@ -509,7 +515,7 @@ public sealed class TaskBulkBillingConcurrencyTests(PostgreSqlMigratedTemplate t
                     AssigneeUserId = UserId,
                     Title = "Edited synthetic task",
                     ObjectName = "Synthetic client",
-                    DueAt = DateTime.UtcNow.AddDays(1),
+                    DueAt = ScheduledAt,
                     Status = "new",
                     Result = "Preserved result",
                 }, CancellationToken.None)).Result!,

@@ -8,4 +8,5 @@ public class InvoiceRulesSettingsDto
     public int MaxActsPerInvoice { get; set; } = 1;
     public string InstallmentCaseMode { get; set; } = Services.InvoiceManagedPaymentRules.FromInvoice;
     public bool ClosePaymentAfterSave { get; set; }
+    public bool FillEmptyProcessingInstallmentService { get; set; }
 }

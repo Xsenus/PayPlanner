@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
+using PayPlanner.Api.Models.Responses;
 using Xunit;
 
 namespace PayPlanner.Api.Tests;
@@ -207,6 +208,37 @@ public partial class TasksControllerTests
             Assert.Equal(reason, JsonSerializer.SerializeToElement(result.Value, ScheduleJsonOptions).GetProperty("code").GetString());
         }
         await AssertScheduleUnchangedAsync(db, task.Id, originalDueAt, notifications);
+    }
+
+    [Theory]
+    [InlineData(65, 64, true)]
+    [InlineData(65, 65, false)]
+    [InlineData(53, 53, false)]
+    [InlineData(1500, 1499, true)]
+    [InlineData(1500, 1500, false)]
+    public async Task ScheduleGuard_UsesStoredMinutesOnBothSides(int minutes, int distance, bool overlaps)
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, task, busy, request) = await SeedScheduleConflictAsync(db);
+        task.PlannedDurationMinutes = busy.PlannedDurationMinutes = minutes;
+        request.ExpectedPlannedDurationMinutes = minutes;
+        request.PlannedDurationMinutes = null;
+        var notifications = new RecordingNotificationService();
+        foreach (var offset in new[] { -distance, distance })
+        {
+            busy.DueAt = request.DueAt.AddMinutes(offset);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var result = await CreateController(db, notifications, actor).PreviewTaskSchedule(task.Id, request, default);
+            var preview = Assert.IsType<TaskSchedulePreviewDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+            Assert.Equal(overlaps, !string.IsNullOrWhiteSpace(preview.ScheduleConfirmationToken));
+            var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.Id == task.Id);
+            Assert.Equal(minutes, saved.PlannedDurationMinutes);
+            Assert.Equal(task.DueAt, saved.DueAt);
+            busy = await db.TaskJournalItems.SingleAsync(row => row.Id == busy.Id);
+        }
+        Assert.Empty(notifications.ScheduleConflictTasks);
+        Assert.Empty(notifications.ChangedTasks);
     }
 
     [Fact]

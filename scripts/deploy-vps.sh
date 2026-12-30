@@ -103,7 +103,10 @@ if current_baseline or corrections:
         'b752d13b82250e4b239ed9b6725599c66b047b45':'f39e71d5afcc2f7e4f500ecb13c79c2121a38eb9c7c063d2139c8f22a70c654f',
         '37e99e9e806e6552cd51e7d9e8f6d6b7c7a6ca28':'06a9b1d057b280fd22401373cede1efcc69fd2b07bde3a0f5e241d5d44fbd3dc',
         'b0a59b1017783ef6d1c476d269104786f44c1afd':'7af37922a7ab05f81ce50cf46ddfd2f1d52dfd24f7212fbfefc5006669b16217',
-        '434d1b80e5c791fdbf1fd789387ec670185081d6':'e53e988558a2386aedd36423cdc5bddde49d7208a3999e71c429d83b6ed78621',
+        '434d1b80e5c791fdbf1fd789387ec670185081d6':'546e476d3a1ae832a381aa288750df2eeda2223b6b8c7764b9bb5b71d624cbf0',
+        '983558e1268d6ef7f2847816ef6f9b9c419f8f7a':'60792d67e988261278cde8fbb7c6fa1fe7b61dda297aee8558ccb23007827655',
+        '031ef6ea338655068d6154f867de41a10c3f0025':'ace2ab24bf49af6766b9ba3bfeb93854ece0d681a975abf6e11f50cc04c97a72',
+        '2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282':'100e640896f0d695a8503c3ba1bb62d32e5f1b54938a36beda8eb974251b853d',
         'dd15272c5011c3febeccaefe231ec457a24df665':'7f5b3c29e322924b52af40f964b7f40481117ad1f57584a601cbdcf5a87efaae'}
     if isinstance(c['expectedMigration'],str) and c['expectedMigration'].startswith('20261130180407_AddContractTerminationProcessesPostgreSql+'):
         baseline_hash='df5a49296dcd7c017a2993d1b55f9d6e502ba68e7c7bc3781291328005858b85' if c['expectedMigration'].endswith('+20261203153001_AddTaskObserverSubscriptionsPostgres') else '61f67ba93a32e57debe9dd873c0ca78ccb744f09c2e3687642981f060db14951'
@@ -184,6 +187,12 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='aadd4e7ab6c628127f2af2b3ab50abfe44f53a856c2c0138a9aaa4b6bea781ec','Wrong 1009 rollback archive')
     if old=='434d1b80e5c791fdbf1fd789387ec670185081d6':
         need(check['rollbackSha256']=='9474d7c3cfe5589e2778e3a74c394df696d71e80ac091af99302f90514e5e370','Wrong 1010 rollback archive')
+    if old=='983558e1268d6ef7f2847816ef6f9b9c419f8f7a':
+        need(check['rollbackSha256']=='ae7a3d3688a36a98f20a9df9caf541e062eaf75655a11a2fc552198bbcc726ec','Wrong 1011 rollback archive')
+    if old=='2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282':
+        need(check['rollbackSha256']=='84c8d1c2c5e351f2b7614e8f13dfa424adbd825389d87e4af75c252320617a84','Wrong 1013 rollback archive')
+    if old=='031ef6ea338655068d6154f867de41a10c3f0025':
+        need(check['rollbackSha256']=='3a146d89c5b0c75b51b4280311cc4e35b22f4db0ee1d5a8d48f4b850c423a2d9','Wrong 1012 rollback archive')
     if old=='bc3cd01c42f7faad04bc706b9f3bdae9d46ef48c':
         need(check['rollbackSha256']=='4b95ff2fa330387a0aa641eac44cbce82804ea21333354b3769b928f79f9dc2a','Wrong 1001 rollback archive')
     rules['validate_transfer'](base64.b64decode(transfer['originalManifestBase64'],validate=True),hm['entries'])
@@ -687,7 +696,10 @@ if [[ "$PHASE" == backup ]]; then
         "$OLD" == f16aa96a8678ccfd26d3eb32d73b892d08f4aaa3 || "$OLD" == b752d13b82250e4b239ed9b6725599c66b047b45 ||
         "$OLD" == 37e99e9e806e6552cd51e7d9e8f6d6b7c7a6ca28 ||
         "$OLD" == b0a59b1017783ef6d1c476d269104786f44c1afd ||
-        "$OLD" == 434d1b80e5c791fdbf1fd789387ec670185081d6 ]]; then
+        "$OLD" == 434d1b80e5c791fdbf1fd789387ec670185081d6 ||
+        "$OLD" == 983558e1268d6ef7f2847816ef6f9b9c419f8f7a ||
+        "$OLD" == 031ef6ea338655068d6154f867de41a10c3f0025 ||
+        "$OLD" == 2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282 ]]; then
     cp -a "$HERE/deploy-corrections-review.json" "$HERE/deploy-corrections-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs

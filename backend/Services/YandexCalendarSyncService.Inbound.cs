@@ -348,6 +348,11 @@ public sealed partial class YandexCalendarSyncService
 
         await using var transaction = await BeginYandexImportTransactionAsync(connection.Id, ct);
         if (!await IsYandexConnectionActiveAsync(connection.Id, ct)) throw new KeyNotFoundException();
+        // Reject a revoked connection owner before looking up or locking the proposed task.
+        if (await ResolveConnectionCalendarVisibilityAsync(userId, ct) is null
+            || await ResolveYandexTaskAccessAsync(userId, ct) is null)
+            throw new KeyNotFoundException();
+
         var proposal = await _db.YandexCalendarSyncLogs.SingleOrDefaultAsync(log => log.Id == proposalId &&
             log.ConnectionId == connection.Id && log.Operation == YandexReviewOperation, ct)
             ?? throw new KeyNotFoundException();

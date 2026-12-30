@@ -14,28 +14,10 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
     private readonly ITimeLimitedDataProtector _confirmations = (protectionProvider ?? Fallback)
         .CreateProtector("PayPlanner.TaskSchedule.Confirmation.v1").ToTimeLimitedDataProtector();
 
-    internal const int MaxMinutes = 480;
-
-    internal static int Duration(int? value)
-    {
-        var minutes = Math.Clamp(value ?? 60, 15, MaxMinutes);
-        return (int)Math.Round(minutes / 15m, MidpointRounding.AwayFromZero) * 15;
-    }
-
-    private static string[] Assignees(TaskJournalItem task)
-    {
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        if (task.AssigneeUserId is > 0) keys.Add($"user:{task.AssigneeUserId}");
-        foreach (var participant in task.Participants.Where(item => item.Role == "assignee"))
-        {
-            if (participant.UserId is > 0) keys.Add($"user:{participant.UserId}");
-            else if (!string.IsNullOrWhiteSpace(participant.DisplayName))
-                keys.Add("name:" + participant.DisplayName.Trim().ToLowerInvariant());
-        }
-        if (keys.Count == 0 && !string.IsNullOrWhiteSpace(task.AssigneeName))
-            keys.Add("name:" + task.AssigneeName.Trim().ToLowerInvariant());
-        return keys.Order(StringComparer.Ordinal).ToArray();
-    }
+    private static string[] Assignees(TaskJournalItem task) =>
+        TaskCalendarAvailability.Executors(task)
+            .Select(person => person.UserId is int id ? FormattableString.Invariant($"user:{id}") : $"name:{person.Name}")
+            .Order(StringComparer.Ordinal).ToArray();
 
     // The task row lock alone cannot serialize two different tasks moved onto the same employee.
     // Fail fast inside the existing write transaction. Read occupancy in a subsequent statement.
@@ -55,19 +37,16 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
     {
         var keys = Assignees(proposed);
         if (keys.Length == 0) return [];
-        var ids = proposed.Participants.Where(item => item.Role == "assignee").Select(item => item.UserId)
+        var ids = proposed.Participants.Where(item => string.Equals(item.Role, "assignee", StringComparison.OrdinalIgnoreCase)).Select(item => item.UserId)
             .Append(proposed.AssigneeUserId).Where(id => id is > 0).Select(id => id!.Value).Distinct().ToArray();
         var hasName = keys.Any(key => key.StartsWith("name:", StringComparison.Ordinal));
         var start = proposed.DueAt;
         var end = new DateTime(Math.Min(DateTime.MaxValue.Ticks,
-            start.Ticks + TimeSpan.FromMinutes(Duration(proposed.PlannedDurationMinutes)).Ticks), start.Kind);
-        var earliest = new DateTime(Math.Max(0, start.Ticks - TimeSpan.FromMinutes(MaxMinutes).Ticks), start.Kind);
-        // Adjacent intervals do not overlap. Bound the query by time and known assignee ids.
-        var candidates = db.TaskJournalItems.AsNoTracking().AsSingleQuery()
+            start.Ticks + TimeSpan.FromMinutes(TaskCalendarAvailability.StoredDuration(proposed.PlannedDurationMinutes)).Ticks), start.Kind);
+        var candidates = TaskCalendarAvailability.OverlapCandidates(db.TaskJournalItems.AsNoTracking().AsSingleQuery(), start, end)
             .Where(item => item.Id != proposed.Id && activeStatuses.Contains(item.Status)
-                && item.DueAt >= earliest && item.DueAt < end
                 && (hasName || (item.AssigneeUserId.HasValue && ids.Contains(item.AssigneeUserId.Value))
-                    || item.Participants.Any(person => person.Role == "assignee" && person.UserId.HasValue
+                    || item.Participants.Any(person => person.Role.ToLower() == "assignee" && person.UserId.HasValue
                         && ids.Contains(person.UserId.Value))))
             .OrderBy(item => item.DueAt).ThenBy(item => item.Id)
             .Select(item => new TaskJournalItem
@@ -75,16 +54,16 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
                 Id = item.Id, Title = item.Title, DueAt = item.DueAt, PlannedDurationMinutes = item.PlannedDurationMinutes,
                 AssigneeUserId = item.AssigneeUserId, AssigneeName = item.AssigneeName, UpdatedAt = item.UpdatedAt,
                 CreatedAt = item.CreatedAt, Status = item.Status, SalesRequestId = item.SalesRequestId,
-                Participants = item.Participants.Where(person => person.Role == "assignee")
+                Participants = item.Participants.Where(person => person.Role.ToLower() == "assignee")
                     .Select(person => new TaskJournalParticipant
                     {
-                        UserId = person.UserId, Role = person.Role, DisplayName = person.DisplayName
+                        UserId = person.UserId, Role = person.Role, DisplayName = person.DisplayName, Email = person.Email
                     }).ToList()
             });
         var matches = new List<TaskJournalItem>();
         await foreach (var item in candidates.AsAsyncEnumerable().WithCancellation(ct))
         {
-            if (start - item.DueAt < TimeSpan.FromMinutes(Duration(item.PlannedDurationMinutes))
+            if (start - item.DueAt < TimeSpan.FromMinutes(TaskCalendarAvailability.StoredDuration(item.PlannedDurationMinutes))
                 && Assignees(item).Intersect(keys, StringComparer.Ordinal).Any())
                 matches.Add(item);
         }
@@ -97,7 +76,7 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
     {
         static object Snapshot(TaskJournalItem item) => new
         {
-            item.Id, Start = item.DueAt.Ticks, Duration = Duration(item.PlannedDurationMinutes),
+            item.Id, Start = item.DueAt.Ticks, Duration = TaskCalendarAvailability.StoredDuration(item.PlannedDurationMinutes),
             Version = (item.UpdatedAt ?? item.CreatedAt).Ticks, item.Status, People = Assignees(item)
         };
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new

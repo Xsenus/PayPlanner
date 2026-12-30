@@ -77,6 +77,9 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const hasMore = nextCursor !== null;
   const [refresh, setRefresh] = useState(0);
+  const [confirmedDiscovery, setConfirmedDiscovery] = useState<{ caseId: number; revision: number; after: string | undefined; refresh: number } | null>(null);
+  const currentPageConfirmed = confirmedDiscovery?.caseId === caseId && confirmedDiscovery.revision === revision
+    && confirmedDiscovery.after === after && confirmedDiscovery.refresh === refresh;
   const published = useRef(new Set<string>());
   const needsDocumentRefresh = useRef(false);
   const publicationCaseId = useRef(caseId);
@@ -94,6 +97,7 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
     let documentFailures = 0;
     let firstRead = true;
     let inFlight = false;
+    setConfirmedDiscovery(null);
     setStates([]);
     setError(null);
     setDocumentRefreshFailed(false);
@@ -149,7 +153,10 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
             ...current.filter((item) => !previousKeys.has(item.uploadKey))];
           setStates(known);
           setError(null);
-          if (discovery) knownNextCursor = discovery.nextCursor;
+          if (discovery) {
+            knownNextCursor = discovery.nextCursor;
+            setConfirmedDiscovery({ caseId, revision, after, refresh });
+          }
           setNextCursor(knownNextCursor);
           firstRead = false;
         }
@@ -306,6 +313,11 @@ function OwnedUploadStatusPanel({ caseId, revision, onPublished, owner }: Props 
         </div>
       ) : null}
       {visibleNotice ? <p role="status" className="mt-2 text-blue-800">{visibleNotice}</p> : null}
+      {page > 1 && !error && (!currentPageConfirmed || states.length === 0) ? (
+        <p role="status" className="mt-2 text-slate-600">
+          {currentPageConfirmed ? 'На этой странице нет загрузок.' : 'Загружаем состояние загрузок…'}
+        </p>
+      ) : null}
       <ul className="mt-2 space-y-2" aria-live="polite">
         {states.map((item) => (
           <li key={item.uploadKey} className="rounded-md border border-blue-100 bg-white p-2">
