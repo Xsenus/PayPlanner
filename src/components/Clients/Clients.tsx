@@ -41,6 +41,7 @@ import { useTableSelection } from '../../hooks/useTableSelection';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { readSessionViewState, writeSessionViewState } from '../../utils/sessionViewState';
 import { ClientStatusBadge } from './ClientStatusBadge';
 import { formatClientDate as formatDate } from './clientFormatters';
 import { FormPromptModal } from '../ui/FormPromptModal';
@@ -382,6 +383,18 @@ export function Clients(props: ClientsProps = {}) {
   return <ClientsScreen key={scope} {...props} context={{ user, permissions, scope }} />;
 }
 
+type ClientToolbarFilters = { status: string; activity: 'all' | 'active' | 'inactive' };
+
+// Keep only the stable general selectors. A concrete dictionary status is not a
+// saved preference until its lifetime and restoration are handled separately.
+function normalizeClientToolbarFilters(raw: unknown): ClientToolbarFilters {
+  const value = raw && typeof raw === 'object' ? raw as Partial<ClientToolbarFilters> : {};
+  return {
+    status: value.status === 'none' ? 'none' : 'all',
+    activity: value.activity === 'active' || value.activity === 'inactive' ? value.activity : 'all',
+  };
+}
+
 function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOpenPayment, onOpenTask }: ClientsProps & { context: ClientScreenContext }) {
   const { user, permissions, scope: authorityScope } = context;
   const { t } = useTranslation();
@@ -389,6 +402,7 @@ function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOp
   const { confirm } = useDialog();
   const tableLayoutStorageKey = `${TABLE_SETTINGS_STORAGE_PREFIX}.${user?.id ?? 'guest'}.v1`;
   const filterSettingsStorageKey = `${FILTER_SETTINGS_STORAGE_PREFIX}.${user?.id ?? 'guest'}.v1`;
+  const toolbarFiltersStorageKey = `${filterSettingsStorageKey}.toolbar`;
   const toast = useToast();
   const clientPermissions = permissions.clients;
   const canViewClients = clientPermissions.canView;
@@ -462,8 +476,18 @@ function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOp
       return 'cards';
     }
   });
-  const [statusFilter, setStatusFilter] = useState<string>('all');
-  const [activityFilter, setActivityFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [toolbarFilters, setToolbarFilters] = useState(() =>
+    normalizeClientToolbarFilters(readSessionViewState<unknown>(toolbarFiltersStorageKey, null)),
+  );
+  const { status: statusFilter, activity: activityFilter } = toolbarFilters;
+
+  const changeToolbarFilters = (patch: Partial<ClientToolbarFilters>) => {
+    const next = { ...toolbarFilters, ...patch };
+    setToolbarFilters(next);
+    // Selecting a concrete status still filters this view, but replaces any
+    // saved "none" with the default rather than restoring a stale filter.
+    writeSessionViewState(toolbarFiltersStorageKey, normalizeClientToolbarFilters(next));
+  };
   const {
     columnOrder,
     orderedVisibleColumns,
@@ -1506,7 +1530,7 @@ function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOp
               <div className="w-full lg:w-56">
                 <SystemSelect
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => changeToolbarFilters({ status: e.target.value })}
                   className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="all">Все статусы</option>
@@ -1521,7 +1545,7 @@ function ClientsScreen({ context, onOpenContract, onOpenInvoice, onOpenAct, onOp
               <div className="w-full lg:w-40">
                 <SystemSelect
                   value={activityFilter}
-                  onChange={(e) => setActivityFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                  onChange={(e) => changeToolbarFilters({ activity: e.target.value as ClientToolbarFilters['activity'] })}
                   className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="all">Все</option>

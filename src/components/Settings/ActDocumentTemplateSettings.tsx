@@ -46,6 +46,20 @@ function renderPreview(html: string, includeSignatureAndSeal: boolean) {
   });
 }
 
+function validateCatalogue(response: InvoiceDocumentTemplateSettingsDto, errorMessage: string) {
+  if (!response || !Array.isArray(response.templates) || !Array.isArray(response.tokens)
+    || typeof response.activeTemplateKey !== 'string'
+    || typeof response.printWithSignatureAndSealByDefault !== 'boolean'
+    || typeof response.defaultTemplateHtml !== 'string'
+    || !response.templates.every(template => template && typeof template.key === 'string' && template.key.trim()
+      && typeof template.name === 'string' && typeof template.html === 'string'
+      && (template.description == null || typeof template.description === 'string'))
+    || !response.tokens.every(token => token && typeof token.key === 'string' && token.key.trim()
+      && typeof token.category === 'string' && typeof token.description === 'string')) {
+    throw new Error(errorMessage);
+  }
+}
+
 function validateTemplate(template: InvoiceDocumentTemplateDto | null) {
   if (!template?.html.trim()) return 'HTML шаблона не заполнен.';
   const open = (template.html.match(/\{\{#lineItems\}\}/g) ?? []).length;
@@ -61,6 +75,8 @@ export function ActDocumentTemplateSettings() {
   const [settings, setSettings] = useState<InvoiceDocumentTemplateSettingsDto | null>(null);
   const [selectedKey, setSelectedKey] = useState('');
   const [loading, setLoading] = useState(true);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readRevision, setReadRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
@@ -79,13 +95,20 @@ export function ActDocumentTemplateSettings() {
     void apiService.getActDocumentTemplateSettings()
       .then((response) => {
         if (!active) return;
+        validateCatalogue(response, 'Не удалось подтвердить список шаблонов акта.');
         setSettings(response);
         setSelectedKey(response.activeTemplateKey || response.templates[0]?.key || '');
       })
-      .catch((err) => active && setError(extractDisplayErrorMessage(err, 'Не удалось загрузить шаблон акта')))
+      .catch((err) => active && setReadError(extractDisplayErrorMessage(err, 'Не удалось загрузить шаблон акта')))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
-  }, []);
+  }, [readRevision]);
+
+  const retryLoad = () => {
+    setReadError(null);
+    setLoading(true);
+    setReadRevision((revision) => revision + 1);
+  };
 
   const updateTemplate = (patch: Partial<InvoiceDocumentTemplateDto>) => {
     if (!activeTemplate) return;
@@ -119,6 +142,7 @@ export function ActDocumentTemplateSettings() {
         includeWorkOrderReference: settings.includeWorkOrderReference ?? false,
         templates: settings.templates,
       });
+      validateCatalogue(response, 'Не удалось подтвердить сохранение шаблона акта. Проверьте историю версий перед повтором.');
       setSettings(response);
       setSelectedKey(response.activeTemplateKey || response.templates[0]?.key || '');
       setHistoryRefreshKey((value) => value + 1);
@@ -146,6 +170,12 @@ export function ActDocumentTemplateSettings() {
         </button>
       </div>
 
+      {readError ? (
+        <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <p>{readError}</p>
+          <button type="button" onClick={retryLoad} className="mt-2 font-semibold underline">Повторить загрузку шаблонов акта</button>
+        </div>
+      ) : null}
       {error ? <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div> : null}
 
       {settings && activeTemplate ? (
@@ -174,9 +204,14 @@ export function ActDocumentTemplateSettings() {
 
           <details className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-3"><summary className="cursor-pointer text-sm font-semibold text-gray-900">Доступные переменные: {settings.tokens.length}</summary><div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-3">{settings.tokens.map((token) => <div key={token.key} className="rounded-lg border border-gray-200 bg-white p-2"><code className="text-xs font-semibold text-blue-700">{token.isRepeating && token.key === 'lineItems' ? '{{#lineItems}}...{{/lineItems}}' : `{{${token.key}}}`}</code><div className="mt-1 text-xs text-gray-600">{token.description}</div></div>)}</div></details>
 
-          <DocumentTemplateHistoryPanel kind="act" refreshKey={historyRefreshKey} onRestored={(response) => { setSettings(response); setSelectedKey(response.activeTemplateKey || response.templates[0]?.key || ''); setHistoryRefreshKey((value) => value + 1); }} />
+          <DocumentTemplateHistoryPanel kind="act" refreshKey={historyRefreshKey} onRestored={(response) => {
+            validateCatalogue(response, 'Не удалось подтвердить восстановление шаблона акта. Проверьте историю версий.');
+            setSettings(response);
+            setSelectedKey(response.activeTemplateKey || response.templates[0]?.key || '');
+            setHistoryRefreshKey((value) => value + 1);
+          }} />
         </>
-      ) : <div className="mt-3 text-sm text-gray-500">Шаблоны акта не найдены.</div>}
+      ) : settings && !readError ? <div className="mt-3 text-sm text-gray-500">Шаблоны акта не найдены.</div> : null}
     </div>
   );
 }

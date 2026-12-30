@@ -1,4 +1,4 @@
-import type { ClientCaseFinanceDetail, ClientCaseFinancePayment } from '../types';
+import type { ClientCaseFinanceDetail, ClientCaseFinancePayment, DocumentKind } from '../types';
 import { getPaymentCalendarState, type PaymentCalendarState } from './casePaymentCalendar';
 import { toDateInputValue } from './dateUtils';
 
@@ -16,11 +16,37 @@ const PAYMENT_TYPE_LABELS: Record<string, string> = {
   Expense: 'Расход',
 };
 
-const DOCUMENT_KIND_LABELS: Record<string, string> = {
+const DOCUMENT_KIND_LABELS: Record<DocumentKind, string> = {
   Invoice: 'Счет',
   Accrual: 'Начисление',
   Payment: 'Оплата',
 };
+
+type PaymentDocument = DocumentKind | 'other';
+
+const paymentDocuments: readonly { value: PaymentDocument; label: string }[] = [
+  { value: 'Payment', label: 'Оплаты' },
+  { value: 'Accrual', label: 'Начисления' },
+  { value: 'Invoice', label: 'Счета' },
+  { value: 'other', label: 'Прочие и без вида' },
+];
+
+function isDocumentKind(value: string): value is DocumentKind {
+  return Object.hasOwn(DOCUMENT_KIND_LABELS, value);
+}
+
+function paymentDocumentOf(row: ClientCaseFinancePayment): PaymentDocument {
+  return isDocumentKind(row.documentKind) ? row.documentKind : 'other';
+}
+
+export function paymentDocumentOptions(rows: readonly ClientCaseFinancePayment[], selected?: PaymentDocument) {
+  const available = new Set<PaymentDocument>();
+  for (const row of rows) available.add(paymentDocumentOf(row));
+  // Keep the selection visible if rechecking the export removed its last row.
+  if (selected) available.add(selected);
+  if (!selected && available.size < 2) return [];
+  return paymentDocuments.filter(option => available.has(option.value));
+}
 
 export function formatFinanceStatus(value?: string | null) {
   if (!value) return '—';
@@ -34,7 +60,7 @@ export function formatFinanceType(value?: string | null) {
 
 export function formatDocumentKind(value?: string | null) {
   if (!value) return 'Документ';
-  return DOCUMENT_KIND_LABELS[value] ?? value;
+  return isDocumentKind(value) ? DOCUMENT_KIND_LABELS[value] : value;
 }
 
 function financeDate(value?: string | null) {
@@ -97,15 +123,16 @@ export type CaseFinanceFilters = {
   to: string;
   kind?: '' | 'Income' | 'Expense';
   paymentState?: PaymentCalendarState;
+  paymentDocument?: PaymentDocument;
 };
 
 export function filterCaseFinance(
   { contracts, invoices, payments }: Pick<ClientCaseFinanceDetail, 'contracts' | 'invoices' | 'payments'>,
-  { search, from, to, kind, paymentState }: CaseFinanceFilters,
+  { search, from, to, kind, paymentState, paymentDocument }: CaseFinanceFilters,
 ) {
   const query = normalize(search);
   const invalid = Boolean(from && to && from > to);
-  const active = Boolean(query || from || to || kind || paymentState);
+  const active = Boolean(query || from || to || kind || paymentState || paymentDocument);
   if (!active) return { contracts, invoices, payments, active, invalid };
   if (invalid) return { contracts: [], invoices: [], payments: [], active, invalid };
 
@@ -122,6 +149,7 @@ export function filterCaseFinance(
     invoices: invoices.filter(row => withinPeriod(financeDate(row.date))
       && matches(row.number, row.contractNumber, formatFinanceStatus(row.status))),
     payments: payments.filter(row => (!kind || row.type === kind)
+      && (!paymentDocument || paymentDocumentOf(row) === paymentDocument)
       && (!paymentState || getPaymentCalendarState(row) === paymentState)
       && withinPeriod(getPaymentCalendarDate(row))
       && matches(`#${row.id}`, financePaymentDescription(row), row.invoiceNumber, row.paymentOrderNumber, row.paymentSourceName,
