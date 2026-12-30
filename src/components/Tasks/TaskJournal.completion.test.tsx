@@ -1218,6 +1218,23 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 
+  it.each(['onApproval', 'overdueApproval'] as const)('preserves the selected %s status while confirming a returned result in the journal', async status => {
+    await renderJournal([createTask({
+      status: 'revision', result: 'Прежний ответ', authorUserId: 7, assigneeUserId: 8,
+      participants: [{ userId: 9, role: 'approver', displayName: 'Согласующий', approvalStatus: 'revisionRequested' }],
+    })], { settings: { completionApprovalMode: 'off', requireCompletionResult: false } });
+    const selector = document.querySelector<HTMLSelectElement>('[data-task-column="status"] select')!;
+    expect(selector.querySelector(`option[value="${status}"]`)).toBeTruthy();
+    fireEvent.change(selector, { target: { value: status } });
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    const prompt = document.getElementById('task-completion-result')!;
+    expect(prompt).toHaveProperty('value', 'Прежний ответ');
+    fireEvent.change(prompt, { target: { value: '  Новый ответ  ' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, status, 'Новый ответ'));
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('keeps returned result read-only for an observer in %s', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Наблюдатель', email: 'observer@example.com' };

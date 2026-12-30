@@ -3107,8 +3107,8 @@ export function TaskJournal({
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateSaving, setQuickCreateSaving] = useState(false);
   const [completionPromptTask, setCompletionPromptTask] = useState<TaskJournalItem | null>(null);
-  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval'>('done');
-  const listPreview = useCompletionPreview(completionTarget === 'onApproval' ? completionPromptTask : null, currentUserId, taskSettings);
+  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval' | 'overdueApproval'>('done');
+  const listPreview = useCompletionPreview(completionTarget !== 'done' ? completionPromptTask : null, currentUserId, taskSettings);
   const [completionPromptResult, setCompletionPromptResult] = useState('');
   const [completionPromptError, setCompletionPromptError] = useState<string | null>(null);
   const [externalUploadStatusRevision, setExternalUploadStatusRevision] = useState(0);
@@ -6285,7 +6285,7 @@ export function TaskJournal({
     return true;
   };
 
-  const openCompletionPrompt = (task: TaskJournalItem, target: 'done' | 'onApproval') => {
+  const openCompletionPrompt = (task: TaskJournalItem, target: typeof completionTarget) => {
     setCompletionPromptTask(task);
     setCompletionTarget(target);
     setCompletionPromptResult(task.result.trim());
@@ -6310,7 +6310,7 @@ export function TaskJournal({
     && mayCompleteWithoutApproval(completionPromptTask, currentUserId, taskSettings, listPreview));
   const submitCompletionPrompt = async (files: File[], reason?: string) => {
     if (!completionPromptTask || completionPromptSaving) return;
-    const forApproval = completionTarget === 'onApproval' && !reason;
+    const forApproval = completionTarget !== 'done' && !reason;
     if (reason && !listExceptionAllowed) return;
     if (forApproval && shouldWaitForReviewer(listPreview)) return;
     const normalizedResult = completionPromptResult.trim();
@@ -6540,7 +6540,7 @@ export function TaskJournal({
     if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval')
       && (isReturnedForResultReview(task) || (requireCompletionResult && !task.result.trim())
         || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
-      openCompletionPrompt(task, 'onApproval');
+      openCompletionPrompt(task, nextStatus);
       return;
     }
 
@@ -8320,7 +8320,7 @@ export function TaskJournal({
           key={completionPromptTask.id}
           task={completionPromptTask}
           statusOnly
-          forApproval={completionTarget === 'onApproval'}
+          forApproval={completionTarget !== 'done'}
           preview={listPreview}
           canUseException={listExceptionAllowed}
           result={completionPromptResult}
