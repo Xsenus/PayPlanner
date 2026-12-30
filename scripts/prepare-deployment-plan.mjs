@@ -56,6 +56,7 @@ export const release1008InstalledRevision = '37e99e9e806e6552cd51e7d9e8f6d6b7c7a
 export const release1009InstalledRevision = 'b0a59b1017783ef6d1c476d269104786f44c1afd';
 export const release1010InstalledRevision = '434d1b80e5c791fdbf1fd789387ec670185081d6';
 export const release1011InstalledRevision = '983558e1268d6ef7f2847816ef6f9b9c419f8f7a';
+export const release1012InstalledRevision = '031ef6ea338655068d6154f867de41a10c3f0025';
 const releasesAfterCorrections = new Map([
   [release1000InstalledRevision, ['1.14.1001']],
   [release1001InstalledRevision, ['1.14.1002']],
@@ -65,6 +66,7 @@ const releasesAfterCorrections = new Map([
   [release1009InstalledRevision, ['1.14.1010']],
   [release1010InstalledRevision, ['1.14.1011']],
   [release1011InstalledRevision, ['1.14.1012']],
+  [release1012InstalledRevision, ['1.14.1013']],
 ]);
 export const correctionMigrations = [
   '20261226111501_AddPaymentContractCorrectionsPostgreSql',
@@ -121,6 +123,7 @@ const andreyInstalledBaselines = new Map([
   [release1009InstalledRevision, { file: 'deployment-baseline-1.14.1009-installed.json', sha256: 'd84c52e871faf7b3a3b71b283a07d4f9b44debe0a8058b7990fbe8a504920167' }],
   [release1010InstalledRevision, { file: 'deployment-baseline-1.14.1010-installed.json', sha256: 'eb174ff1a7a7deda173e074f4ca904c91af2109703d1eec0ee6d78cd44004d9f' }],
   [release1011InstalledRevision, { file: 'deployment-baseline-1.14.1011-installed.json', sha256: '19e3d7f1063dbf6f6732fd600ccc468c1cb20c9b1c4e133a36d967930ffa8b73' }],
+  [release1012InstalledRevision, { file: 'deployment-baseline-1.14.1012-installed.json', sha256: 'abf04724adf491e8b304c9826f0ffd2b70a4e2d54358715544c14b46899ff4d4' }],
   [release972InstalledRevision, { file: 'deployment-baseline-1.14.972-installed.json', sha256: '7d7010addc082ccaae70d964f02a8741cacefbff7f373da794c0231933de1362' }],
 ]);
 
@@ -391,6 +394,10 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   if (baselineRevision === release1011InstalledRevision) {
     assert.equal(stopped.sha256, 'ae7a3d3688a36a98f20a9df9caf541e062eaf75655a11a2fc552198bbcc726ec',
       'Wrong 1.14.1011 rollback archive');
+  }
+  if (baselineRevision === release1012InstalledRevision) {
+    assert.equal(stopped.sha256, '3a146d89c5b0c75b51b4280311cc4e35b22f4db0ee1d5a8d48f4b850c423a2d9',
+      'Wrong 1.14.1012 rollback archive');
   }
   if (baselineRevision === release1000InstalledRevision) {
     assert.equal(stopped.sha256, 'aff9d44afa3eb7ed53d41f5e43efdaddf07ca8bcc6dc182c95a5b077fd53a4df',
