@@ -1280,7 +1280,7 @@ public sealed partial class GoogleCalendarSyncService : IGoogleCalendarSyncServi
         }
         if (canApplyOtherFields && importedStartAt.HasValue && importedEndAt.HasValue)
         {
-            var minutes = Math.Max(15, (int)Math.Round((importedEndAt.Value - importedStartAt.Value).TotalMinutes));
+            var minutes = ImportedGoogleDurationMinutes(importedStartAt.Value, importedEndAt.Value);
             if (task.PlannedDurationMinutes != minutes)
             {
                 changes.Add($"Длительность: {FormatDuration(task.PlannedDurationMinutes)} → {FormatDuration(minutes)}");
@@ -3320,6 +3320,11 @@ public sealed partial class GoogleCalendarSyncService : IGoogleCalendarSyncServi
     private static string StatusLabel(string? status) => ExternalCalendarCommentBlockService.StatusLabel(status);
 
     private static string FormatTaskStatus(string? status) => StatusLabel(status);
+
+    // A linked event may span multiple days. Manual review and direct import
+    // must keep the same duration even if the user only renamed the event.
+    private static int ImportedGoogleDurationMinutes(DateTime start, DateTime end)
+        => Math.Max(15, (int)Math.Round((end - start).TotalMinutes));
 
     private static string FormatDuration(int? minutes)
         => minutes.HasValue ? $"{minutes.Value} мин." : "не указана";

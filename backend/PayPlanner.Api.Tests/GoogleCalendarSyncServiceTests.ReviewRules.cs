@@ -108,10 +108,12 @@ public partial class GoogleCalendarSyncServiceTests
     }
 
     [Theory]
+    [InlineData(5, 15)]
     [InlineData(479, 479)]
     [InlineData(480, 480)]
-    [InlineData(481, 480)]
-    public async Task GoogleReview_Rules_EightHourLimitMatchesPreviewAndSavedDuration(int minutes, int expected)
+    [InlineData(481, 481)]
+    [InlineData(1500, 1500)]
+    public async Task GoogleReview_Rules_ImportedDurationMatchesPreviewAndSavedDuration(int minutes, int expected)
     {
         await using var db = await CreateContextAsync();
         var sample = await CreateGoogleReviewAsync(db);
@@ -124,6 +126,31 @@ public partial class GoogleCalendarSyncServiceTests
         var task = await db.TaskJournalItems.AsNoTracking().SingleAsync();
         Assert.Equal(expected, task.PlannedDurationMinutes);
         Assert.Equal(sample.DueAt, task.DueAt);
+        Assert.Empty((await sample.StatusAsync()).PendingChanges);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GoogleReview_Rules_RenamingLongEventPreservesDuration(bool accept)
+    {
+        await using var db = await CreateContextAsync();
+        var sample = await CreateGoogleReviewAsync(db);
+        var original = await db.TaskJournalItems.SingleAsync();
+        original.PlannedDurationMinutes = 1500;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        sample.Remote.Current = sample.Edit("Новое название", "\"renamed\"", sample.DueAt, 1500, "[Новая]");
+
+        var proposal = await sample.ImportAsync();
+        Assert.Equal(1500, proposal.CrmDurationMinutes);
+        Assert.Equal(1500, proposal.DurationMinutes);
+        Assert.True(await sample.DecideAsync(proposal, accept));
+
+        var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(accept ? "Новое название" : "Задача CRM", saved.Title);
+        Assert.Equal(sample.DueAt, saved.DueAt);
+        Assert.Equal(1500, saved.PlannedDurationMinutes);
         Assert.Empty((await sample.StatusAsync()).PendingChanges);
     }
 }

@@ -53,7 +53,7 @@ public sealed partial class GoogleCalendarSyncService
         var start = !deleted && item.StartAt.HasValue
             ? CalendarTimeZoneHelper.NormalizeUtcInstant(item.StartAt.Value) : (DateTime?)null;
         int? duration = start.HasValue && item.EndAt > start
-            ? (int)Math.Clamp(Math.Round((CalendarTimeZoneHelper.NormalizeUtcInstant(item.EndAt.Value) - start.Value).TotalMinutes), 15, 480)
+            ? ImportedGoogleDurationMinutes(start.Value, CalendarTimeZoneHelper.NormalizeUtcInstant(item.EndAt.Value))
             : null;
         return new(item.Id, calendarId, connection.GoogleUserId, item.Etag, BuildGoogleHash(item), deleted,
             string.IsNullOrWhiteSpace(title) ? null : Trim(title, 500), start, duration,
