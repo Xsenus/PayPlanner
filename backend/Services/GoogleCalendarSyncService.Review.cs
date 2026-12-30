@@ -287,6 +287,7 @@ public sealed partial class GoogleCalendarSyncService
     public async Task<bool> ResolvePendingChangeAsync(int userId, int proposalId, bool accept, DateTime crmVersion, CancellationToken ct)
     {
         var syncLock = ConnectionSyncLocks.GetOrAdd(userId, static _ => new SemaphoreSlim(1, 1));
+        int? changedTaskId = null;
         await syncLock.WaitAsync(ct);
         try
         {
@@ -343,12 +344,18 @@ public sealed partial class GoogleCalendarSyncService
                 : link.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus ? "Перенос срока передан на согласование."
                 : "Подтверждены изменения Google Calendar.";
             await CommitGoogleDeadlineAsync(lease, ct);
-            return true;
+            if (accept && !remote.Deleted) changedTaskId = current.Task.Id;
         }
         finally
         {
             syncLock.Release();
         }
+
+        // The other provider can re-enter calendar sync. Release both locks first.
+        if (changedTaskId is int taskId && _externalCalendarSyncCoordinator is not null)
+            await _externalCalendarSyncCoordinator.SyncTaskForConnectedUsersAsync(
+                taskId, ExternalCalendarSyncCoordinator.GoogleProvider, ct);
+        return true;
     }
 
     private async Task<bool> ApplyReviewedGoogleTaskAsync(GoogleDecision current, int userId, CancellationToken ct)

@@ -342,7 +342,8 @@ public partial class GoogleCalendarSyncServiceTests
 
     private const string ReviewCalendarId = "calendar-review";
 
-    private static async Task<GoogleReviewSample> CreateGoogleReviewAsync(PaymentContext db, string mode = "manualConfirmation")
+    private static async Task<GoogleReviewSample> CreateGoogleReviewAsync(PaymentContext db, string mode = "manualConfirmation",
+        IExternalCalendarSyncCoordinator? coordinator = null)
     {
         await EnableGoogleSettingsAsync(db);
         var user = await CreateUserAsync(db, "google-review@example.test", "google-review-owner");
@@ -370,10 +371,59 @@ public partial class GoogleCalendarSyncServiceTests
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
         var remote = new GoogleReviewHandler();
-        var service = CreateService(db, new FakeHttpClientFactory(remote));
+        var service = CreateService(db, new FakeHttpClientFactory(remote), coordinator);
         var sample = new GoogleReviewSample(db, service, remote, user, task.Id, connection.Id, dueAt);
         remote.Current = sample.Edit("Новое название", "\"changed\"");
         return sample;
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task GoogleReview_PropagatesOnlyCommittedEditsOnce(bool accept, bool deleted)
+    {
+        await using var db = await CreateContextAsync();
+        var coordinator = new ReviewCoordinator(db);
+        var sample = await CreateGoogleReviewAsync(db, coordinator: coordinator);
+        if (deleted)
+            sample.Remote.Current = new { id = "event-1", status = "cancelled", etag = "\"removed\"" };
+
+        var proposal = await sample.ImportAsync();
+        Assert.Empty(coordinator.Calls);
+        Assert.True(await sample.DecideAsync(proposal, accept));
+        Assert.True(await sample.DecideAsync(proposal, accept));
+
+        if (accept && !deleted)
+        {
+            var call = Assert.Single(coordinator.Calls);
+            Assert.Equal(sample.TaskId, call.TaskId);
+            Assert.Equal(ExternalCalendarSyncCoordinator.GoogleProvider, call.Source);
+            Assert.Equal("Новое название", call.Title);
+        }
+        else Assert.Empty(coordinator.Calls);
+    }
+
+    private sealed class ReviewCoordinator(PaymentContext db) : IExternalCalendarSyncCoordinator
+    {
+        public List<(int TaskId, string Source, string Title)> Calls { get; } = [];
+
+        public async Task SyncTaskForConnectedUsersAsync(int taskId, string sourceProvider, CancellationToken cancellationToken)
+        {
+            Assert.Null(db.Database.CurrentTransaction);
+            var saved = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == taskId, cancellationToken);
+            Calls.Add((taskId, sourceProvider, saved.Title));
+        }
+
+        public Task DeleteTaskForConnectedUsersAsync(int taskId, string sourceProvider, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public Task CleanupDeletedUserAsync(int userId, int actorUserId, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
+
+        public Task HandleUserAccessRevokedAsync(int userId, int actorUserId, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 
     private sealed record GoogleReviewSample(PaymentContext Db, GoogleCalendarSyncService Service, GoogleReviewHandler Remote,

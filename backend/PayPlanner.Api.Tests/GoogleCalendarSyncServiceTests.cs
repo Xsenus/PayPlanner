@@ -1757,13 +1757,15 @@ public partial class GoogleCalendarSyncServiceTests
             .Where(item => item.Id == unrelated.Id).Select(item => item.Title).SingleAsync());
     }
 
-    private static GoogleCalendarSyncService CreateService(PaymentContext db, IHttpClientFactory httpClientFactory)
+    private static GoogleCalendarSyncService CreateService(PaymentContext db, IHttpClientFactory httpClientFactory,
+        IExternalCalendarSyncCoordinator? coordinator = null)
     {
         return new GoogleCalendarSyncService(
             db,
             new ConfigurationBuilder().Build(),
             httpClientFactory,
             TestDataProtectionProvider,
+            coordinator,
             NullLogger<GoogleCalendarSyncService>.Instance);
     }
 
