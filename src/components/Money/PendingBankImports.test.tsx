@@ -124,13 +124,15 @@ describe('BANK-05 PendingBankImports', () => {
     expect(claim).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['dialog', 'invoice', 'deferred', 'hidden'])('waits for %s before claiming a package', async (mode) => {
+  it.each(['dialog', 'invoice', 'case editor', 'deferred', 'hidden'])('waits for %s before claiming a package', async (mode) => {
     const blocker = render(mode === 'dialog' ? <div role="dialog" aria-modal="true" aria-label="Форма" />
-      : mode === 'invoice' ? <form id="invoice-edit-form"><input defaultValue="Черновик" /></form> : null);
+      : mode === 'invoice' ? <form id="invoice-edit-form"><input defaultValue="Черновик" /></form>
+      : mode === 'case editor' ? <div id="case-edit-form"><textarea defaultValue="Черновик" /></div> : null);
     tabHidden = mode === 'hidden';
     const view = render(<PendingBankImports scope={scope} deferred={mode === 'deferred'} />);
     await advance(1500);
     await advance(3000);
+    expect(pending).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog', { name: 'bank-1.csv' })).toBeNull();
     expect(claim).not.toHaveBeenCalled();
     expect(seen).not.toHaveBeenCalled();

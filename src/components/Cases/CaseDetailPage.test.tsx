@@ -1291,6 +1291,7 @@ describe('CaseDetailPage', () => {
 
   it.each(['documents', 'edit'] as const)('publication bridge current: %s accepts current documents and preserves unsaved fields', async form => {
     const { publish } = await capturePublicationBridge(form);
+    expect(Boolean(document.getElementById('case-edit-form'))).toBe(form === 'edit');
     if (form === 'edit') fireEvent.change(screen.getByLabelText('Стратегия и план действий'), { target: { value: 'Current unsaved strategy' } });
     vi.mocked(apiService.getCaseDocuments).mockResolvedValue([createCaseDocument({ originalFileName: 'Current published.pdf' })]);
     await act(async () => { await publish(new AbortController().signal); });
@@ -1299,6 +1300,7 @@ describe('CaseDetailPage', () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Отмена' })[0]);
       fireEvent.click(screen.getByRole('button', { name: 'Документы' }));
     }
+    expect(document.getElementById('case-edit-form')).toBeNull();
     expect(await screen.findByText('Current published.pdf')).toBeTruthy();
     expect(apiService.updateCaseV2).not.toHaveBeenCalled();
     expect(apiService.createCaseWorkOrderInvoice).not.toHaveBeenCalled();

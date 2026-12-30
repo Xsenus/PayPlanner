@@ -6664,7 +6664,7 @@ function CaseEditPage({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
+    <div id="case-edit-form" className="min-h-screen bg-slate-50 px-4 py-6 sm:px-6 lg:px-8">
       <div className="w-full max-w-none space-y-5">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">

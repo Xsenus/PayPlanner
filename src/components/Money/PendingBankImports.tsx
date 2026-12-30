@@ -21,7 +21,7 @@ function occupied() {
   if (document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')) return true;
   // Older editors still use a backdrop or full-page form without a dialog role.
   const selector = '[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"], '
-    + '.fixed.inset-0, #invoice-edit-form, #act-edit-form, #payment-edit-form';
+    + '.fixed.inset-0, #invoice-edit-form, #act-edit-form, #payment-edit-form, #case-edit-form';
   return Array.from(document.querySelectorAll(selector)).some(element => {
     if (element.closest('[hidden], [aria-hidden="true"], .hidden, .pointer-events-none')) return false;
     const style = window.getComputedStyle(element);
