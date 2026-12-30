@@ -510,17 +510,17 @@
     },
     {
       "Path": "backend/Services/ClientCaseDeadlineTaskSyncService.Hearings.cs",
-      "SourceSha256": "ea5caf78bd07e9e55716eefee37f39b9655972c9ac0f201dc53a7d1cace9097d",
+      "SourceSha256": "7e2023ec3c3a10475298e4d0200dcd133d9e3b44287ad4f67d56b4214c73dce8",
       "HasDirectProviderGuard": true,
       "Statements": [
         {
           "Method": "ReviewHearingsAsync",
-          "Line": 496,
+          "Line": 503,
           "Text": "SELECT \"Id\" FROM \"TaskJournalItems\" WHERE \"Id\" = {taskId} FOR UPDATE NOWAIT;"
         },
         {
           "Method": "ReviewHearingsAsync",
-          "Line": 497,
+          "Line": 504,
           "Text": "SELECT \"Id\" FROM \"TaskJournalParticipants\" WHERE \"TaskJournalItemId\" = {taskId} ORDER BY \"Id\" FOR SHARE NOWAIT;"
         }
       ]
