@@ -1,5 +1,6 @@
 import { Clock3, History, Shield, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { createPortal } from 'react-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
@@ -46,6 +47,9 @@ export function ObjectAuditModal({
   title,
   subtitle,
 }: ObjectAuditModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onKeyDown = useModalFocusTrap(dialogRef, open, onClose, closeRef);
   useEffect(() => {
     if (!open || typeof document === 'undefined') {
       return undefined;
@@ -86,7 +90,17 @@ export function ObjectAuditModal({
         }
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-[1120px] flex-col overflow-hidden rounded-[32px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(15,23,42,0.28)]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={resolvedTitle}
+        onKeyDown={event => {
+          // The audit portal may be nested in an editor with its own Escape and Tab handlers.
+          if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
+          onKeyDown(event);
+        }}
+        className="flex max-h-[92vh] w-full max-w-[1120px] flex-col overflow-hidden rounded-[32px] border border-slate-200 bg-white shadow-[0_30px_80px_rgba(15,23,42,0.28)]">
         <div className="border-b border-slate-200 bg-white px-5 py-5 sm:px-7">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
@@ -102,6 +116,7 @@ export function ObjectAuditModal({
               type="button"
               onClick={onClose}
               className="rounded-2xl border border-slate-200 p-3 text-slate-500 transition hover:bg-slate-50 hover:text-slate-700"
+              ref={closeRef}
               aria-label="Закрыть аудит"
             >
               <X className="h-5 w-5" />

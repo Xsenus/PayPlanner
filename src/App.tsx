@@ -1805,6 +1805,11 @@ function AppContent() {
               [...new Set(user.companyIds ?? user.companies?.map(company => company.id))].sort((a, b) => a - b),
             ])}
             caseRefreshKey={taskAccessRevision}
+            canLookupContacts={permissionsLoaded && permissions.cases.canView && permissions.cases.canEdit
+              && (isAdminRole || permissions.clients.canView)}
+            canCreateContact={permissionsLoaded && (isAdminRole || permissions.clients.canCreate)}
+            canViewContactLegalEntities={permissionsLoaded && (isAdminRole || permissions.legalEntities.canView)}
+            canManageContactResponsible={permissionsLoaded && isAdminRole}
             onOpenTask={permissions.tasks.canView ? (taskId, position) => openTaskDetail(taskId, {
               returnTo: 'caseDetail', caseConversation: position,
             }) : undefined}
