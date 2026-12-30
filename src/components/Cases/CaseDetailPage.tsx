@@ -3,7 +3,7 @@ import { buildCaseFinanceCsv } from '../../utils/caseFinanceCsv';
 import {
   type CaseFinanceFilters, filterCaseFinance, financePaymentDescription, formatDocumentKind, formatFinanceStatus,
   formatFinanceType, getPaymentCalendarDate, paymentOrders, sortCasePayments,
-  paymentDocumentOptions,
+  isPartialCasePayment, paymentDocumentOptions,
 } from '../../utils/caseFinanceFilters';
 import { downloadCsv } from '../../utils/csv';
 import { sumLineAmounts } from '../../utils/lineItemMoney';
@@ -7632,6 +7632,7 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
   const selection = useMemo(() => filterCaseFinance(detail, filters), [detail, filters]);
   const documentOptions = useMemo(() => paymentDocumentOptions(detail.payments, filters.paymentDocument),
     [detail.payments, filters.paymentDocument]);
+  const hasPartial = useMemo(() => detail.payments.some(isPartialCasePayment), [detail.payments]);
   const { active, invalid, contracts, invoices } = selection;
   const payments = useMemo(() => sortCasePayments(selection.payments, order), [selection.payments, order]);
   const pending = useRef<AbortController | null>(null);
@@ -7725,7 +7726,7 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
               onChange={event => changeFilters({ ...filters, to: event.target.value })} />
           </label>
         </div>
-        {detail.payments.length > 0 && <div className={`grid gap-2 sm:gap-3 lg:flex lg:flex-wrap lg:items-end ${documentOptions.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+        {(detail.payments.length > 0 || filters.partialOnly) && <div className={`grid gap-2 sm:gap-3 lg:flex lg:flex-wrap lg:items-end ${documentOptions.length ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
           <div role="group" aria-label="Тип платежа" className="col-span-full inline-flex max-w-full flex-wrap justify-self-start gap-1 rounded-lg bg-slate-100 p-1">
             {(['', 'Income', 'Expense'] as const).map(kind => (
               <button type="button" key={kind} aria-pressed={(filters.kind ?? '') === kind}
@@ -7768,10 +7769,20 @@ function FinanceDetails({ detail, canExportPayments, capture, onRecheck }: Finan
               {Object.entries(paymentOrders).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </SystemSelect>
           </label>
+          {(hasPartial || filters.partialOnly) && (
+            <label className="col-span-full inline-flex min-h-10 cursor-pointer items-center gap-2 justify-self-start rounded-lg px-1 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-within:ring-2 focus-within:ring-blue-600">
+              <SystemCheckbox checked={filters.partialOnly ?? false}
+                onChange={event => {
+                  changeFilters({ ...filters, partialOnly: event.target.checked });
+                  if (!hasPartial) searchInput.current?.focus();
+                }} />
+              Только с частичной оплатой
+            </label>
+          )}
         </div>}
         <p className="text-xs text-slate-500">
           Период включает обе даты. Для договоров и счетов учитывается дата документа, для платежей и календаря — плановая дата или дата документа, если плановой нет.
-          Тип, документ и состояние платежа влияют на список платежей, сводку, календарь и CSV. Итоги по всему делу не меняются.
+          Фильтры платежей действуют на список, сводку, календарь и CSV. Итоги по всему делу не меняются.
         </p>
         <div className="flex flex-wrap items-center justify-between gap-2">
           {invalid ? (
