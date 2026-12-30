@@ -1109,6 +1109,152 @@ describe('TaskJournal', () => {
     expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps the corrected calendar result after an error and refreshes the same task after a retry (restricted: %s)', async (restricted) => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+    const tasks = [createTask({
+      status: 'revision', title: 'Исправить дату', authorUserId: 9, assigneeUserId: 7,
+      dueAt: todayAt(11), result: 'Предыдущий результат',
+      participants: [
+        { userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' },
+        { userId: 8, role: 'approver', displayName: 'Согласующий', approvalStatus: 'revisionRequested' },
+      ],
+    })];
+    await renderJournal(tasks, { initialView: 'calendar', waitForTitle: null, settings: { restrictExecutorEditing: restricted, taskCardWindowMode: 'modern' } });
+    await screen.findByTestId('task-calendar-task-101');
+    apiMock.updateTaskJournalStatus.mockRejectedValueOnce(new Error('HTTP 409 - Не удалось сохранить результат.'));
+    if (restricted) {
+      expect(screen.queryByTitle('Отправить на согласование')).toBeNull();
+      fireEvent.click(screen.getByTestId('task-calendar-task-101'));
+      const card = within(await screen.findByTestId('task-modern-card-window'));
+      fireEvent.click(card.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    } else {
+      fireEvent.click(screen.getByTitle('Отправить на согласование'));
+    }
+    const prompt = document.getElementById('task-completion-result')!;
+    expect(prompt).toHaveProperty('value', 'Предыдущий результат');
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    fireEvent.change(prompt, { target: { value: 'После доработки' } });
+    const send = () => fireEvent.click(screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    send();
+    await screen.findByText(/Не удалось .*сохран.*результат/);
+    expect(prompt).toHaveProperty('value', 'После доработки');
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'После доработки');
+    apiMock.updateTaskJournalStatus.mockImplementationOnce(async () => {
+      tasks[0] = { ...tasks[0], title: 'Дата исправлена', status: 'onApproval', result: 'Дата проверена' };
+      return tasks[0];
+    });
+    fireEvent.change(prompt, { target: { value: 'Дата проверена' } });
+    send();
+    await waitFor(() => expect(screen.getByTestId('task-calendar-task-101').textContent).toContain('Дата исправлена'));
+    expect(document.getElementById('task-completion-result')).toBeNull();
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledTimes(2);
+    expect(apiMock.updateTaskJournalStatus).toHaveBeenLastCalledWith(101, 'onApproval', 'Дата проверена');
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['legacy', 9], ['modern', 9],
+    ['legacy', 7], ['modern', 7],
+  ] as const)('edits a returned result without granting general task access in %s (author %i)', async (taskCardWindowMode, authorUserId) => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskCanCompleteOthers = false;
+    authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+    await renderJournal([createTask({
+      status: 'revision', authorUserId, assigneeUserId: 7, result: 'Прежний ответ',
+      participants: [
+        { userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' },
+        { userId: 8, role: 'approver', displayName: 'Согласующий', approvalStatus: 'revisionRequested' },
+      ],
+    })], { settings: { taskCardWindowMode, executorCompletionAllowedUserIds: [] } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    const input = card.getByTestId('task-result-field');
+    expect(input).toHaveProperty('value', 'Прежний ответ');
+    expect(input).toHaveProperty('disabled', false);
+    expect(card.queryByRole('button', { name: 'Сохранить результат' })).toBeNull();
+    fireEvent.change(input, { target: { value: ' Новый результат ' } });
+    fireEvent.click(card.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(document.getElementById('task-completion-result')).toHaveProperty('value', 'Новый результат');
+    fireEvent.change(document.getElementById('task-completion-result')!, { target: { value: 'Проверенный результат' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'Проверенный результат'));
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern', 'list'] as const)('never sends the previous review text without confirmation in %s', async (surface) => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };
+    await renderJournal([createTask({
+      status: 'inProgress', authorUserId: 9, assigneeUserId: 7, result: 'На доработке',
+      participants: [
+        { userId: 7, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' },
+        { userId: 8, role: 'approver', displayName: 'Согласующий', approvalStatus: 'revisionRequested' },
+      ],
+    })], { settings: { taskCardWindowMode: surface === 'list' ? 'modern' : surface, requireCompletionResult: false } });
+    if (surface === 'list') {
+      fireEvent.click(screen.getByTitle('Отправить на согласование'));
+    } else {
+      fireEvent.click(screen.getByTitle('Просмотр'));
+      const card = within(await screen.findByTestId(`task-${surface}-card-window`));
+      fireEvent.click(card.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    }
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    expect(document.getElementById('task-completion-result')).toHaveProperty('value', 'На доработке');
+    const prompt = document.getElementById('task-completion-result')!;
+    fireEvent.change(prompt, { target: { value: '  ' } });
+    const send = screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!;
+    expect(send).toHaveProperty('disabled', true);
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Вернуть прежний текст' }));
+    expect(prompt).toHaveProperty('value', 'На доработке');
+    fireEvent.change(prompt, { target: { value: ' Новый ответ ' } });
+    expect(send).toHaveProperty('disabled', false);
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, 'onApproval', 'Новый ответ'));
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each(['onApproval', 'overdueApproval'] as const)('preserves the selected %s status while confirming a returned result in the journal', async status => {
+    await renderJournal([createTask({
+      status: 'revision', result: 'Прежний ответ', authorUserId: 7, assigneeUserId: 8,
+      participants: [{ userId: 9, role: 'approver', displayName: 'Согласующий', approvalStatus: 'revisionRequested' }],
+    })], { settings: { completionApprovalMode: 'off', requireCompletionResult: false } });
+    const selector = document.querySelector<HTMLSelectElement>('[data-task-column="status"] select')!;
+    expect(selector.querySelector(`option[value="${status}"]`)).toBeTruthy();
+    fireEvent.change(selector, { target: { value: status } });
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+    const prompt = document.getElementById('task-completion-result')!;
+    expect(prompt).toHaveProperty('value', 'Прежний ответ');
+    fireEvent.change(prompt, { target: { value: '  Новый ответ  ' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Отправить на согласование' }).at(-1)!);
+    await waitFor(() => expect(apiMock.updateTaskJournalStatus).toHaveBeenCalledExactlyOnceWith(101, status, 'Новый ответ'));
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('keeps returned result read-only for an observer in %s', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    authState.user = { id: 7, fullName: 'Наблюдатель', email: 'observer@example.com' };
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    permissionsState.taskCanCompleteOthers = false;
+    await renderJournal([createTask({
+      status: 'revision', authorUserId: 9, assigneeUserId: 8, result: 'Исходный результат',
+      participants: [
+        { userId: 8, role: 'assignee', displayName: 'Исполнитель', approvalStatus: 'pending' },
+        { userId: 7, role: 'observer', displayName: 'Наблюдатель', approvalStatus: 'pending' },
+      ],
+    })], { settings: { taskCardWindowMode } });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    expect(card.getByTestId('task-result-field')).toHaveProperty('disabled', true);
+    expect(card.queryByRole('button', { name: 'Сохранить результат' })).toBeNull();
+    expect(apiMock.updateTaskJournalStatus).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('allows executor to resubmit a returned task in the %s card without general completion access', async (taskCardWindowMode) => {
     authState.isAdmin = false;
     authState.user = { id: 7, fullName: 'Исполнитель', email: 'assignee@example.com' };

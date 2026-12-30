@@ -2243,6 +2243,12 @@ function canSubmitResultForReview(task: TaskJournalItem, userId: number | null, 
     && (required || hasPendingApprovers(task) || Boolean(task.authorUserId && task.authorUserId !== userId));
 }
 
+function isReturnedForResultReview(task: TaskJournalItem) {
+  return task.status === 'revision'
+    || ((task.status === 'inProgress' || task.status === 'waiting')
+      && getTaskParticipants(task, 'approver').some((participant) => participant.approvalStatus === 'revisionRequested'));
+}
+
 function canExecutorResubmitReturnedTask(task: TaskJournalItem, currentUserId: number) {
   return isTaskExecutorForUser(task, currentUserId)
     && (task.status === 'revision' || task.status === 'inProgress' || task.status === 'waiting')
@@ -3101,8 +3107,8 @@ export function TaskJournal({
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickCreateSaving, setQuickCreateSaving] = useState(false);
   const [completionPromptTask, setCompletionPromptTask] = useState<TaskJournalItem | null>(null);
-  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval'>('done');
-  const listPreview = useCompletionPreview(completionTarget === 'onApproval' ? completionPromptTask : null, currentUserId, taskSettings);
+  const [completionTarget, setCompletionTarget] = useState<'done' | 'onApproval' | 'overdueApproval'>('done');
+  const listPreview = useCompletionPreview(completionTarget !== 'done' ? completionPromptTask : null, currentUserId, taskSettings);
   const [completionPromptResult, setCompletionPromptResult] = useState('');
   const [completionPromptError, setCompletionPromptError] = useState<string | null>(null);
   const [externalUploadStatusRevision, setExternalUploadStatusRevision] = useState(0);
@@ -6279,7 +6285,7 @@ export function TaskJournal({
     return true;
   };
 
-  const openCompletionPrompt = (task: TaskJournalItem, target: 'done' | 'onApproval') => {
+  const openCompletionPrompt = (task: TaskJournalItem, target: typeof completionTarget) => {
     setCompletionPromptTask(task);
     setCompletionTarget(target);
     setCompletionPromptResult(task.result.trim());
@@ -6304,7 +6310,7 @@ export function TaskJournal({
     && mayCompleteWithoutApproval(completionPromptTask, currentUserId, taskSettings, listPreview));
   const submitCompletionPrompt = async (files: File[], reason?: string) => {
     if (!completionPromptTask || completionPromptSaving) return;
-    const forApproval = completionTarget === 'onApproval' && !reason;
+    const forApproval = completionTarget !== 'done' && !reason;
     if (reason && !listExceptionAllowed) return;
     if (forApproval && shouldWaitForReviewer(listPreview)) return;
     const normalizedResult = completionPromptResult.trim();
@@ -6532,8 +6538,9 @@ export function TaskJournal({
     }
 
     if ((nextStatus === 'onApproval' || nextStatus === 'overdueApproval')
-      && ((requireCompletionResult && !task.result.trim()) || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
-      openCompletionPrompt(task, 'onApproval');
+      && (isReturnedForResultReview(task) || (requireCompletionResult && !task.result.trim())
+        || (!isTaskAwaitingApproval(task) && shouldRouteTaskCompletion(task, taskSettings, currentUserId)))) {
+      openCompletionPrompt(task, nextStatus);
       return;
     }
 
@@ -8312,7 +8319,8 @@ export function TaskJournal({
         <TaskCompletionResultPrompt
           key={completionPromptTask.id}
           task={completionPromptTask}
-          forApproval={completionTarget === 'onApproval'}
+          statusOnly
+          forApproval={completionTarget !== 'done'}
           preview={listPreview}
           canUseException={listExceptionAllowed}
           result={completionPromptResult}
@@ -8335,6 +8343,7 @@ export function TaskJournal({
 
 function TaskCompletionResultPrompt({
   task,
+  statusOnly,
   taskTitle,
   forApproval,
   preview,
@@ -8350,6 +8359,7 @@ function TaskCompletionResultPrompt({
 }: {
   task?: TaskJournalItem;
   taskTitle?: string;
+  statusOnly: boolean;
   forApproval: boolean;
   preview: CompletionPreview;
   canUseException?: boolean;
@@ -8373,7 +8383,12 @@ function TaskCompletionResultPrompt({
   const eyebrow = byException ? 'Завершение без согласования' : forApproval ? 'Отправка на согласование' : 'Завершение задачи';
   const submitLabel = byException ? 'Подтвердить завершение без согласования' : forApproval ? 'Отправить на согласование' : 'Завершить задачу';
   const keepsInBillingQueue = task?.billingStatus === 'unbilled' && (!forApproval || byException);
-  const submitDisabled = saving || (byException ? !canUseException : forApproval && shouldWaitForReviewer(preview));
+  // Status-only saves keep the stored result when the request has no text.
+  const previousResult = task && isReturnedForResultReview(task) ? task.result.trim() : '';
+  const keepsPreviousResult = Boolean(forApproval && (statusOnly || byException) && previousResult);
+  const wouldReuseResult = keepsPreviousResult && !result.trim();
+  const submitDisabled = saving || wouldReuseResult
+    || (byException ? !canUseException : forApproval && shouldWaitForReviewer(preview));
   const submit = async () => {
     if (submitDisabled || submitting.current) return;
     if (byException && !reason.trim()) {
@@ -8494,9 +8509,17 @@ function TaskCompletionResultPrompt({
           autoFocus
           disabled={saving}
         />
-        <p className="mt-2 text-sm text-slate-500">
-          {requireCompletionResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
-        </p>
+        {wouldReuseResult ? (
+          <p role="status" className="mt-2 text-sm text-amber-800">
+            При пустом поле сохранится прежний результат. Введите новый текст или верните прежний и проверьте его.{' '}
+            <button type="button" disabled={saving} onClick={() => onResultChange(previousResult)}
+              className="font-semibold underline underline-offset-2">Вернуть прежний текст</button>
+          </p>
+        ) : (
+          <p className="mt-2 text-sm text-slate-500">
+            {requireCompletionResult || keepsPreviousResult ? TASK_COMPLETION_RESULT_HINT : 'Можно оставить пустым, если результат не требуется.'}
+          </p>
+        )}
         {task?.id ? (
           <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             <input
@@ -13247,10 +13270,13 @@ function TaskModal({
     || (state?.task ? getTaskAuthorName(state.task) : currentUserName)
     || 'Текущий пользователь';
 
+  const returnedForReview = Boolean(state?.task && isReturnedForResultReview(state.task));
+  const canEditCompletedResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
+  const canDraftReturnedResult = Boolean(returnedForReview && canUseWorkflowAction && state?.task && form.status === state.task.status
+    && currentUserId && isTaskExecutorForUser(state.task, currentUserId));
+  const canEditResult = canEditCompletedResult || canDraftReturnedResult;
   const update = <K extends keyof TaskForm>(key: K, value: TaskForm[K]) => {
-    if (isReadOnly && key !== 'result') return;
-    if (isReadOnly && key === 'result' && !canSwitchToEdit) return;
-    if (key === 'result' && form.status !== 'done') return;
+    if (key === 'result' ? !canEditResult : isReadOnly) return;
     if (key === 'result' && resultError) {
       setResultError(null);
     }
@@ -13540,7 +13566,7 @@ function TaskModal({
 
   const isApprovalResultPromptRequired = (nextForm: TaskForm) =>
     isTaskAwaitingApproval(nextForm)
-    && ((requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(submissionPreview));
+    && (returnedForReview || (requireCompletionResult && !nextForm.result.trim()) || shouldWaitForReviewer(submissionPreview));
 
   const openApprovalResultPrompt = (nextForm: TaskForm, taskId?: number, withoutApproval = false) => {
     if (taskSavingRef.current || approvalResultPrompt) return;
@@ -14424,8 +14450,10 @@ function TaskModal({
   const bodyClassName = isPage
     ? isModernChrome ? 'px-5 py-4' : 'px-6 py-5'
     : isModernChrome ? 'min-h-0 overflow-y-auto px-5 py-4' : 'min-h-0 overflow-y-auto px-6 py-5';
-  const canEditResult = form.status === 'done' && (!isReadOnly || canSwitchToEdit);
-  const resultCorrectionButton = isReadOnly && canEditResult ? (
+  const revisionResultHint = canDraftReturnedResult && shouldSubmitForApproval ? (
+    <p className="mt-1 text-xs text-slate-600">Проверьте результат после доработки. Перед отправкой на согласование вы сможете ещё раз изменить текст.</p>
+  ) : null;
+  const resultCorrectionButton = isReadOnly && canEditCompletedResult ? (
     <button type="button" onClick={() => void saveResultCorrection()}
       disabled={taskSaving || form.result.trim() === state?.task?.result.trim()}
       className="mt-2 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
@@ -14863,6 +14891,7 @@ function TaskModal({
     <TaskCompletionResultPrompt
       task={state?.task}
       taskTitle={approvalResultPrompt.form.title}
+      statusOnly={isReadOnly}
       forApproval={isTaskAwaitingApproval(approvalResultPrompt.form)}
       preview={submissionPreview}
       canUseException={canUseException}
@@ -15363,6 +15392,7 @@ function TaskModal({
                   rows={4}
                   placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : 'Результат появится при завершении задачи'}
                 />
+                {revisionResultHint}
                 {resultCorrectionButton}
                 {resultError ? <p className="mt-2 text-xs font-semibold text-rose-600">{resultError}</p> : null}
               </section>
@@ -16693,7 +16723,7 @@ function TaskModal({
             <Field label="Результат">
               <textarea value={form.result} onChange={(event) => update('result', event.target.value)} disabled={!canEditResult || taskSaving} data-testid="task-result-field" className="form-textarea min-h-[120px] resize-y" rows={5} placeholder={canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Результат доступен при завершении задачи'} />
               {resultCorrectionButton}
-              <p className="mt-1 text-xs text-slate-500">{canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Поле станет доступным после выбора завершенного статуса или нажатия кнопки завершения.'}</p>
+              {revisionResultHint ?? (<p className="mt-1 text-xs text-slate-500">{canEditResult ? TASK_COMPLETION_RESULT_HINT : form.status === 'done' ? 'Нет прав на изменение' : 'Поле станет доступным после выбора завершенного статуса или нажатия кнопки завершения.'}</p>)}
               {resultError ? <p className="mt-1 text-xs font-semibold text-rose-600">{resultError}</p> : null}
             </Field>
           </div>

@@ -879,6 +879,105 @@ describe('ActModal integration', () => {
     expect(onSubmit.mock.calls[0][0].amount).toBe(0.3);
   });
 
+  it.each(['create', 'edit'] as const)('keeps a long invoice description out of the act title on %s', async (mode) => {
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const description = 'Услуги по договору. '.repeat(30);
+    const comment = 'Пояснение к акту. '.repeat(26);
+    const row = { id: 33, sourceKey: 'db:33', name: 'Услуга', quantity: 1, unit: 'шт', price: 900, sortOrder: 0 };
+    getInvoiceMock.mockResolvedValue({ id: 951, number: '200', date: '2026-04-22', amount: 900, type: 'Income',
+      clientId: 7, clientName: 'Тестовый клиент', description, lineItems: [row], acts: [] });
+    const stored = { id: 80, number: 'A-80', date: '2026-04-23', title: '', amount: 900, creationMode: 'Full',
+      invoiceId: 951, invoiceNumber: '200', clientId: 7, status: 'Created', workflowStatus: 'Draft',
+      lineItems: [{ ...row, invoiceLineItemId: 33, sourceSortOrder: 0 }] } as unknown as Act;
+    getActMock.mockResolvedValue(stored);
+    render(<ActModal open mode={mode} act={mode === 'edit' ? stored : null}
+      initialValues={mode === 'create' ? { invoiceId: 951, creationMode: 'Full' } : undefined}
+      onClose={vi.fn()} onSubmit={submit} submitting={false} clients={[createClient(7, 'Тестовый клиент')]}
+      responsibles={[]} lookupsLoading={false} presentation="page" />);
+    await screen.findByRole('button', { name: 'Удалить позицию' });
+    fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: comment } });
+    fireEvent.click(screen.getByRole('button', { name: mode === 'edit' ? 'Сохранить' : 'Создать' }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0]).toMatchObject({ title: undefined, comment: comment.trim(), invoiceId: 951, amount: 900 });
+  });
+
+  it.each([true, false])('respects the act title while loading the invoice (cleared manually: %s)', async (cleared) => {
+    let resolveInvoice!: (invoice: object) => void;
+    const deferred = new Promise<object>((resolve) => { resolveInvoice = resolve; });
+    getInvoiceMock.mockReturnValue(deferred);
+    const submit = vi.fn().mockResolvedValue(undefined);
+    render(<ActModal open mode="create" act={null}
+      initialValues={{ invoiceId: 951, creationMode: 'Full', title: cleared ? 'Исходное название' : '' }}
+      onClose={vi.fn()} onSubmit={submit} submitting={false} clients={[createClient(7, 'Тестовый клиент')]}
+      responsibles={[]} lookupsLoading={false} presentation="page" />);
+    await waitFor(() => expect(getInvoiceMock).toHaveBeenCalledWith(951));
+    const title = screen.getByPlaceholderText('Например: услуги за отчетный период');
+    if (cleared) {
+      expect(title).toHaveProperty('value', 'Исходное название');
+      fireEvent.change(title, { target: { value: '' } });
+    }
+    expect(title).toHaveProperty('value', '');
+    await act(async () => resolveInvoice({ id: 951, number: '200', date: '2026-04-22', amount: 900, type: 'Income',
+      clientId: 7, clientName: 'Тестовый клиент', description: 'Автоподстановка',
+      lineItems: [{ id: 33, sourceKey: 'db:33', name: 'Услуга', quantity: 1, unit: 'шт', price: 900, sortOrder: 0 }], acts: [] }));
+    await screen.findByRole('button', { name: 'Удалить позицию' });
+    const expected = cleared ? undefined : 'Автоподстановка';
+    expect(title).toHaveProperty('value', expected ?? '');
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0][0]).toMatchObject({ title: expected, invoiceId: 951, amount: 900 });
+  });
+
+  it('preserves an empty title on edit and keeps the full multiline comment after reopening the act', async () => {
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const original = 'Начало 🧾\n' + 'Пояснение по услугам. '.repeat(35) + '\nСередина\n' + 'Ещё одна строка\n'.repeat(40) + 'Конец';
+    const row = { id: 33, sourceKey: 'db:33', name: 'Услуга', quantity: 1, unit: 'шт', price: 900, sortOrder: 0 };
+    getInvoiceMock.mockResolvedValue({ id: 951, number: '200', date: '2026-04-22', amount: 900, type: 'Income',
+      clientId: 7, clientName: 'Тестовый клиент', description: 'Короткое описание счёта', lineItems: [row], acts: [] });
+    const stored = { id: 80, number: 'A-80', date: '2026-04-23', title: '', amount: 900, creationMode: 'Full',
+      invoiceId: 951, invoiceNumber: '200', clientId: 7, status: 'Created', workflowStatus: 'Draft', comment: original,
+      lineItems: [{ ...row, invoiceLineItemId: 33, sourceSortOrder: 0 }] } as unknown as Act;
+    const load = async (saved: Act) => {
+      getActMock.mockResolvedValue(saved);
+      const view = render(<ActModal open mode="edit" act={saved} onClose={vi.fn()} onSubmit={submit}
+        submitting={false} clients={[createClient(7, 'Тестовый клиент')]} responsibles={[]} lookupsLoading={false} presentation="page" />);
+      await screen.findByRole('button', { name: 'Удалить позицию' });
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Сохранить' })).toHaveProperty('disabled', false));
+      expect(screen.getByPlaceholderText('Например: услуги за отчетный период')).toHaveProperty('value', '');
+      expect(screen.getByLabelText('Комментарий')).toHaveProperty('value', saved.comment);
+      return view;
+    };
+    const opened = await load(stored);
+    const updated = original + '\nИсправленный хвост';
+    fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: '  ' + updated + '  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    const payload = submit.mock.calls[0][0];
+    expect(payload).toMatchObject({ title: undefined, comment: updated, invoiceId: 951, amount: 900 });
+    opened.unmount();
+    await load({ ...stored, title: payload.title ?? '', comment: payload.comment });
+  });
+
+  it('keeps the complete typed title and focuses it before sending an oversized act', async () => {
+    const submit = vi.fn().mockResolvedValue(undefined);
+    render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
+      clients={[createClient(1, 'Тестовый клиент')]} defaultClientId={1} responsibles={[]} lookupsLoading={false}
+      initialValues={{ amount: 500 }} presentation="page" />);
+    const title = screen.getByPlaceholderText(/услуги за отчетный период/);
+    const exact = 'А'.repeat(198) + '📄';
+    fireEvent.change(title, { target: { value: exact + 'Я' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    expect(submit).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(title);
+    expect(title).toHaveProperty('value', exact + 'Я');
+    expect(title.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(title.getAttribute('aria-describedby')!)?.textContent).toContain('201');
+    fireEvent.change(title, { target: { value: ' ' + exact + ' ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Создать' }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0].title).toBe(exact);
+  });
+
   it('does not submit stale invoice positions when linked act is switched to manual mode', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const invoice = {
