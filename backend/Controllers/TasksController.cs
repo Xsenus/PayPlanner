@@ -12253,6 +12253,69 @@ public partial class TasksController : ControllerBase
         public static TaskBillingDecision Invalid(string error)
             => new(TaskClientBillingClassification.Legacy, null, null, null, error);
     }
+
+    [HttpPost("{id:int}/approval-reassignment")]
+    public async Task<ActionResult<TaskJournalItemDto>> ReassignApproval(
+        int id, [FromBody] ReassignTaskApprovalRequest request, CancellationToken ct)
+    {
+        var access = await GetTaskAccessAsync(ct);
+        if (access is null) return Unauthorized();
+        if (!access.IsAdmin) return Forbid();
+        var reason = NormalizeOptional(request.Reason);
+        if (reason is null || reason.Length > 1000)
+            return BadRequest(new { message = "Укажите причину смены согласующего от 1 до 1000 символов." });
+
+        await using var lease = await TaskDeadlineRequestLease.TryAcquireAsync(_db, access.UserId, id, ct);
+        if (lease is null) return StatusCode(423, new { message = "Задача или доступ сейчас изменяются. Повторите действие." });
+        access = await GetTaskAccessAsync(ct);
+        if (access?.IsAdmin != true || !await _db.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == access.UserId && user.IsApproved && user.IsActive, ct)) return Forbid();
+
+        var task = await BuildVisibleTasksQuery(access).FirstOrDefaultAsync(item => item.Id == id, ct);
+        if (task is null) return NotFound();
+        var current = GetPendingTaskApprover(task);
+        if (!IsApprovalActiveStatus(task.Status) || current is null || current.Id != request.ExpectedParticipantId
+            || current.UserId != request.ExpectedReviewerId || current.ApprovalStatus != "pending" || current.RespondedAt.HasValue
+            || !TryReadTaskVersion(request.ExpectedUpdatedAt, out var expected) || task.UpdatedAt?.Ticks != expected?.Ticks)
+            return Conflict(new { message = "Этап согласования изменился. Обновите задачу перед заменой." });
+
+        var nextId = request.NewReviewerId;
+        if (nextId <= 0 || IsTaskExecutor(task, nextId) || task.Participants.Any(p => p.Role == "approver" && p.UserId == nextId))
+            return BadRequest(new { message = "Выберите другого сотрудника вне списка исполнителей и текущей очереди согласования." });
+        var reviewer = await FindCompletionReviewerAsync(nextId, ct);
+        if (reviewer is null) return BadRequest(new { message = "Сотруднику недоступен журнал задач." });
+
+        var formerId = current.UserId;
+        var formerName = current.DisplayName;
+        var now = DateTime.UtcNow;
+        var updated = new DateTime(now.Ticks - now.Ticks % 10, DateTimeKind.Utc);
+        current.UserId = nextId;
+        current.DisplayName = reviewer.DisplayName;
+        current.Email = reviewer.Email;
+        current.UpdatedAt = updated;
+        task.UpdatedAt = updated;
+        // The stage ID survives the replacement. Invalidate undelivered requests to the old reviewer.
+        task.StatusTransitionToken = Guid.NewGuid().ToString("N");
+        var notification = new TaskStatusNotificationOutbox
+        {
+            TaskJournalItemId = task.Id,
+            EventKey = $"task:{task.Id}:reassign:{Guid.NewGuid():N}",
+            EventType = "approval",
+            ApprovalParticipant = current,
+            StatusTransitionToken = task.StatusTransitionToken,
+            ActorUserId = access.UserId,
+            ActorName = access.DisplayName,
+            CreatedAt = updated,
+        };
+        _db.TaskStatusNotificationOutboxes.Add(notification);
+        AddTaskHistory(task, access, $"Согласующий изменён с «{formerName}» на «{reviewer.DisplayName}». Причина: {reason}",
+            new { kind = "approvalReassignment", actorUserId = access.UserId, participantId = current.Id, formerId, nextId, reason });
+        var required = (await GetCompletionApprovalPolicyAsync(ct)).Requires(CompletionAssigneeIds(task));
+        await _db.SaveChangesAsync(ct);
+        await lease.CommitAsync(ct);
+        await _realtimePublisher.PublishTaskJournalChangedAsync(ct);
+        return Ok(Map(task, completionApprovalRequired: required));
+    }
 }
 
 public class TaskJournalNotificationDto

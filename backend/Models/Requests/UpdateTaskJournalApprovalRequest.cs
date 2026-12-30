@@ -16,3 +16,12 @@ public class UpdateTaskJournalApprovalRequest
     public string? Resolution { get; set; }
     public DateTime? RevisionDueAt { get; set; }
 }
+
+public sealed class ReassignTaskApprovalRequest
+{
+    public required int ExpectedParticipantId { get; init; }
+    public required int? ExpectedReviewerId { get; init; }
+    public required string? ExpectedUpdatedAt { get; init; }
+    public required int NewReviewerId { get; init; }
+    public required string Reason { get; init; }
+}

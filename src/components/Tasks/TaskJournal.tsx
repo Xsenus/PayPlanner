@@ -7270,7 +7270,7 @@ export function TaskJournal({
         <div className="min-h-screen bg-slate-50">
         {routeTaskState ? (
           <TaskCardComponent
-            key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}-${Boolean(routeTaskState.recoveredApproval)}`}
+            key={`page-${routeTaskState.task!.id}-${routeTaskState.mode}-${currentUserId}-${routeTaskState.recoveredApproval ? routeTaskState.task?.updatedAt ?? 'reloaded' : 'initial'}`}
             presentation="page"
             state={routeTaskState}
             openChatInitially={openRouteTaskChat}
@@ -8067,7 +8067,7 @@ export function TaskJournal({
 
         {viewMode === 'list' && !isApprovalsMode && selectedTasksForBulk.length > 0 && !hasInvoiceOnlySelection ? (
           <TaskBulkActionsPanel
-            key={JSON.stringify([bulkDraftScope, selectedTasksForBulk.map(task => [task.id, task.updatedAt])])}
+            key={bulkDraftScope}
             currentUserId={currentUserId}
             taskSettings={taskSettings}
             deadlinePolicyReady={taskSettingsReady}
@@ -8358,7 +8358,7 @@ export function TaskJournal({
       {bulkBilling.dialog}
       {modal && taskSettingsReady ? (
         <TaskCardComponent
-          key={`${modal.task ? `edit-${modal.task.id}` : 'create'}-${currentUserId}-${Boolean(modal.recoveredApproval)}`}
+          key={`${modal.task ? `edit-${modal.task.id}` : 'create'}-${currentUserId}-${modal.recoveredApproval ? modal.task?.updatedAt ?? 'reloaded' : 'initial'}`}
           presentation="modal"
           state={modal}
           calendarView={shouldUseCalendarVisibility}
@@ -9595,27 +9595,7 @@ type TaskBulkDraft = {
   dueAt: string;
 };
 
-function TaskBulkActionsPanel({
-  selectedTasks,
-  currentUserId,
-  taskSettings,
-  deadlinePolicyReady,
-  onRetryDeadlinePolicy,
-  canChangeAuthor,
-  authorsReady,
-  canViewCases,
-  canChooseClient,
-  counterpartyOptions,
-  assignees,
-  saving,
-  deleting,
-  canDelete,
-  requiresCompletionApproval,
-  onApply,
-  onDelete,
-  onClear,
-  onBilling,
-}: {
+type TaskBulkActionsProps = {
   selectedTasks: TaskJournalItem[];
   currentUserId: number | null;
   taskSettings: TaskJournalSettingsDto;
@@ -9635,11 +9615,64 @@ function TaskBulkActionsPanel({
   onDelete: () => void;
   onClear: () => void;
   onBilling: () => void;
+};
+
+const emptyBulkDraft: TaskBulkDraft = { assigneeUserId: '', priority: '', status: '', dueAt: '' };
+
+function TaskBulkActionsPanel(props: TaskBulkActionsProps) {
+  const rows = props.selectedTasks;
+  const key = JSON.stringify(rows.map(row => [row.id, row.updatedAt]));
+  const [session, setSession] = useState({ key, rows, draft: emptyBulkDraft });
+
+  // Keep ordinary edits only when removing rows. Links and confirmations always
+  // belong to the exact selection, including each task's version.
+  if (session.key !== key) {
+    const previous = new Map(session.rows.map(row => [row.id, row.updatedAt]));
+    const narrowed = rows.length < session.rows.length
+      && rows.every(row => previous.has(row.id) && previous.get(row.id) === row.updatedAt);
+    setSession({ key, rows, draft: narrowed ? session.draft : emptyBulkDraft });
+    return null;
+  }
+
+  return (
+    <TaskBulkSelection
+      key={key}
+      {...props}
+      draft={session.draft}
+      changeDraft={fields => setSession(current => current.key === key
+        ? { ...current, draft: { ...current.draft, ...fields } }
+        : current)}
+    />
+  );
+}
+
+function TaskBulkSelection({
+  draft,
+  changeDraft,
+  selectedTasks,
+  currentUserId,
+  taskSettings,
+  deadlinePolicyReady,
+  onRetryDeadlinePolicy,
+  canChangeAuthor,
+  authorsReady,
+  canViewCases,
+  canChooseClient,
+  counterpartyOptions,
+  assignees,
+  saving,
+  deleting,
+  canDelete,
+  requiresCompletionApproval,
+  onApply,
+  onDelete,
+  onClear,
+  onBilling,
+}: TaskBulkActionsProps & {
+  draft: TaskBulkDraft;
+  changeDraft: (fields: Partial<TaskBulkDraft>) => void;
 }) {
-  const [assigneeUserId, setAssigneeUserId] = useState('');
-  const [priority, setPriority] = useState<TaskBulkDraft['priority']>('');
-  const [status, setStatus] = useState<TaskBulkDraft['status']>('');
-  const [dueAt, setDueAt] = useState('');
+  const { assigneeUserId, priority, status, dueAt } = draft;
   const busy = saving || deleting;
 
   const [authorId, setAuthorId] = useState('');
@@ -9685,7 +9718,6 @@ function TaskBulkActionsPanel({
 
   function applyChanges() {
     if (busy || incomplete) return;
-    const draft = { assigneeUserId, priority, status, dueAt };
     if (!author && !client) return onApply(draft);
     const captured = owner.capture();
     if (!captured) return;
@@ -9800,7 +9832,7 @@ function TaskBulkActionsPanel({
           ) : 'Загружаем правила переноса срока…'}
           {dueAt && (
             <button type="button" className="ml-2 font-semibold underline" disabled={busy}
-              onClick={() => setDueAt('')}>Оставить прежние сроки</button>
+              onClick={() => changeDraft({ dueAt: '' })}>Оставить прежние сроки</button>
           )}
         </div>
       )}
@@ -9809,7 +9841,7 @@ function TaskBulkActionsPanel({
           Срок нельзя изменить напрямую у задач: {blockedMoves}. Проверьте исполнителя и постановщика.
           {author || client ? ' Без разрешения на перенос вся операция будет отклонена.' : ' Эти задачи будут пропущены.'}
           {' '}<button type="button" className="font-semibold underline" disabled={busy}
-            onClick={() => setDueAt('')}>Оставить прежние сроки</button>
+            onClick={() => changeDraft({ dueAt: '' })}>Оставить прежние сроки</button>
         </div>
       )}
       {assigneeUserId && (
@@ -9828,7 +9860,7 @@ function TaskBulkActionsPanel({
             <SystemSelect
               value={assigneeUserId}
               disabled={busy}
-              onChange={(event) => setAssigneeUserId(event.target.value)}
+              onChange={(event) => changeDraft({ assigneeUserId: event.target.value })}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово назначить исполнителя"
             >
@@ -9843,7 +9875,7 @@ function TaskBulkActionsPanel({
             <SystemSelect
               value={priority}
               disabled={busy}
-              onChange={(event) => setPriority(event.target.value as TaskBulkDraft['priority'])}
+              onChange={(event) => changeDraft({ priority: event.target.value as TaskBulkDraft['priority'] })}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить приоритет"
             >
@@ -9858,7 +9890,7 @@ function TaskBulkActionsPanel({
             <SystemSelect
               value={status}
               disabled={busy}
-              onChange={(event) => setStatus(event.target.value as TaskBulkDraft['status'])}
+              onChange={(event) => changeDraft({ status: event.target.value as TaskBulkDraft['status'] })}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить статус"
             >
@@ -9876,7 +9908,7 @@ function TaskBulkActionsPanel({
               disabled={busy || !deadlinePolicyReady}
               commitOnBlur
               applyLabel="Выбрать срок"
-              onChange={(event) => { if (deadlinePolicyReady) setDueAt(event.target.value); }}
+              onChange={(event) => { if (deadlinePolicyReady) changeDraft({ dueAt: event.target.value }); }}
               className="mt-1 h-10 w-full rounded-xl border border-blue-100 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
               aria-label="Массово изменить срок"
             />
@@ -14273,6 +14305,60 @@ function TaskModal({
       setTaskSaving(false);
     }
   };
+  const replaceOwner = useDocumentDeliveryOwner(JSON.stringify([
+    currentUserId, isAdminUser, taskId, shownApprovalTask?.updatedAt, currentApprovalParticipant?.id,
+    currentApprovalParticipant?.userId, activeRoute?.reviewerUserId, activeRoute?.blockedParticipantId,
+  ]));
+  const [replacement, setReplacement] = useState<{
+    scope: string; reason: string; reviewer: string; error?: string;
+  } | null>(null);
+  const canReplace = Boolean(isAdminUser && isAwaitingApproval && !approvalConflict && !approvalStatusChanged
+    && activeRoute && currentApprovalParticipant?.id && currentApprovalParticipant.approvalStatus === 'pending'
+    && (routeBlocked ? activeRoute.blockedParticipantId === currentApprovalParticipant.id
+      : activeRoute.reviewerUserId === currentApprovalParticipant.userId));
+  const replacing = canReplace && replacement?.scope === replaceOwner.scope ? replacement : null;
+  const eligibleReviewers = replacing && shownApprovalTask ? assignees.filter(person =>
+    !isTaskExecutorForUser(shownApprovalTask, person.id)
+    && !getTaskParticipants(shownApprovalTask, 'approver').some(step => step.userId === person.id)) : [];
+  const initialReviewerForm = useRef(form);
+  const pendingReviewerDraft = Boolean(replacing && (commentSaving || commentText.trim() || changeComment.trim() || pendingFiles.length
+    || (!isReadOnly && form !== initialReviewerForm.current && JSON.stringify(form) !== JSON.stringify(initialReviewerForm.current))));
+  const assignReviewer = async () => {
+    const step = currentApprovalParticipant;
+    if (!replacing || pendingReviewerDraft || !shownApprovalTask || !step?.id || taskSavingRef.current || !assigneesAllowed
+      || assigneesLoading || assigneesError || !captureAssignees()) return;
+    const reason = replacing.reason.trim();
+    const newReviewerId = Number(replacing.reviewer);
+    if (!eligibleReviewers.some(person => person.id === newReviewerId) || !reason || reason.length > 1000) {
+      setReplacement({ ...replacing, error: 'Выберите другого согласующего и укажите причину от 1 до 1000 символов.' });
+      return;
+    }
+    const op = replaceOwner.begin('replace');
+    if (!op) return;
+    taskSavingRef.current = true;
+    setTaskSaving(true);
+    try {
+      const updated = await apiService.reassignTaskApproval(shownApprovalTask.id, {
+        expectedParticipantId: step.id, expectedReviewerId: step.userId ?? null,
+        expectedUpdatedAt: shownApprovalTask.updatedAt ?? null, newReviewerId, reason,
+      });
+      if (!op.isCurrent()) return;
+      const actual = updated.id === shownApprovalTask.id && isTaskAwaitingApproval(updated)
+        ? getCurrentPendingApprover(updated) : null;
+      if (actual?.id !== step.id || actual?.userId !== newReviewerId) {
+        setReplacement({ ...replacing, error: 'Не удалось подтвердить замену. Откройте задачу заново для проверки.' });
+        return;
+      }
+      await onTaskUpdated(updated, true);
+    } catch (error) {
+      if (op.isCurrent()) setReplacement({ ...replacing,
+        error: extractDisplayErrorMessage(error, 'Не удалось сменить согласующего. Проверьте текущий этап.') });
+    } finally {
+      op.finish();
+      taskSavingRef.current = false;
+      setTaskSaving(false);
+    }
+  };
   const reviewerName = activeRoute?.reviewerName || (currentApprovalParticipant && getParticipantDisplayName(currentApprovalParticipant));
   const routeNotice = isAwaitingApproval ? (
     <section data-testid="task-current-approval-step" className={`space-y-2 rounded-xl border p-3 text-sm break-words ${
@@ -14296,7 +14382,47 @@ function TaskModal({
       {cardPreview?.state === 'failed' || cardPreview?.state === 'denied' ? (
         <p className="text-xs">Не удалось проверить доступ согласующего. Показаны данные карточки.</p>
       ) : null}
-      {canReturnForCorrection ? correction?.scope === correctionOwner.scope ? (
+      {canReplace && correction?.scope !== correctionOwner.scope ? replacing ? (
+        <div className="space-y-2">
+          <p className="text-xs">Изменится только текущий этап. Результат, срок и предыдущие решения сохранятся.</p>
+          {pendingReviewerDraft ? (
+            <p role="status" className="text-xs font-semibold">Перед заменой сохраните изменения в карточке или отправьте комментарий. После замены карточка откроется заново.</p>
+          ) : null}
+          <label className="block font-medium">
+            Новый согласующий
+            <SystemSelect aria-label="Новый согласующий" value={replacing.reviewer}
+              disabled={taskSaving || !assigneesAllowed || assigneesLoading || Boolean(assigneesError)}
+              onChange={event => setReplacement({ ...replacing, reviewer: event.target.value, error: undefined })}
+              className="mt-1 w-full rounded-lg border border-violet-200 bg-white p-2 text-slate-800">
+              <option value="">Выберите сотрудника</option>
+              {eligibleReviewers.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+            </SystemSelect>
+          </label>
+          {assigneesError ? <button type="button" onClick={() => void onRetryAssignees()} className="underline">Повторить загрузку сотрудников</button>
+            : !assigneesLoading && eligibleReviewers.length === 0 ? <p role="status">Нет доступных сотрудников вне очереди и исполнителей.</p> : null}
+          <label className="block font-medium">Причина смены согласующего
+            <textarea required maxLength={1000} rows={2} disabled={taskSaving} value={replacing.reason}
+              onChange={event => setReplacement({ ...replacing, reason: event.target.value, error: undefined })}
+              className="form-textarea mt-1 w-full text-sm" />
+          </label>
+          {replacing.error ? <p role="alert" className="text-rose-700">{replacing.error}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={taskSaving || pendingReviewerDraft || !assigneesAllowed || assigneesLoading || Boolean(assigneesError)
+              || !eligibleReviewers.some(person => person.id === Number(replacing.reviewer))
+              || !replacing.reason.trim() || replacing.reason.trim().length > 1000}
+              onClick={() => void assignReviewer()} className="rounded-lg bg-violet-700 px-3 py-2 font-semibold text-white disabled:opacity-50">Подтвердить замену</button>
+            <button type="button" disabled={taskSaving} onClick={() => setReplacement(null)}
+              className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-violet-900">Отменить замену</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" disabled={taskSaving}
+          onClick={() => setReplacement({ scope: replaceOwner.scope, reviewer: '', reason: '' })}
+          className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-sm font-semibold text-violet-900">
+          Сменить согласующего
+        </button>
+      ) : null}
+      {canReturnForCorrection && !replacing ? correction?.scope === correctionOwner.scope ? (
         <div className="space-y-2">
           <p className="text-xs">Задача вернётся в работу. Результат, история и файлы сохранятся. После исправления маршрута отправьте результат повторно.</p>
           {!isReadOnly || commentText.trim() ? (

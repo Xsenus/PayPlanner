@@ -403,6 +403,18 @@ describe('TaskJournal', () => {
       expect(apiMock.bulkUpdateTaskJournalItems.mock.calls).toEqual([[payload], [payload]]);
     });
 
+    it('TSK-10 never applies an earlier draft to a newly selected task', async () => {
+      await renderGroup();
+      fireEvent.click(all());
+      fillChanges();
+      fireEvent.click(row(102));
+      expect(screen.getByLabelText('Массово изменить приоритет')).toHaveProperty('value', 'urgent');
+      fireEvent.click(row(102));
+      expect(screen.getByLabelText('Массово изменить приоритет')).toHaveProperty('value', '');
+      fireEvent.click(action('Применить'));
+      expect(apiMock.bulkUpdateTaskJournalItems).not.toHaveBeenCalled();
+    });
+
     it.each(['update', 'delete'])('TSK-10 ignores the late %s result for a previous selection', async kind => {
       await renderGroup();
       let finish!: (value: { requested: number; updated: number; skipped: number }) => void;

@@ -120,7 +120,7 @@ if current_baseline or corrections:
     if old=='4a61a7964925af997a764ebe4e2bb1d1b8afe981' or c['expectedMigration']=='20261227130010_AddInvoiceCreateReceiptsPostgreSql':
         need(old=='4a61a7964925af997a764ebe4e2bb1d1b8afe981' and c['expectedMigration']=='20261227130010_AddInvoiceCreateReceiptsPostgreSql',
              'Invoice receipt migration requires installed 1.14.1014')
-        accepted_baselines={'4a61a7964925af997a764ebe4e2bb1d1b8afe981':'57654d29d46b7e0400a483f4cb40d72d85bea0dae89076aa15e55754ab127bd1'}
+        accepted_baselines={'4a61a7964925af997a764ebe4e2bb1d1b8afe981':'0c5cecbf400298a30c25402ce5bae237acf667c62ffa241968ac3105e8b9b68d'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')

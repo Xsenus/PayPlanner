@@ -6875,6 +6875,16 @@ export class ApiService {
     return this.request<TaskCompletionRoute>(`/tasks/${id}/completion-route`, { signal, cache: 'no-store' });
   }
 
+  async reassignTaskApproval(id: number, request: {
+    expectedParticipantId: number; expectedReviewerId: number | null; expectedUpdatedAt: string | null;
+    newReviewerId: number; reason: string;
+  }) {
+    return this.request<TaskJournalItem>(`/tasks/${id}/approval-reassignment`, {
+      method: 'POST',
+      body: JSON.stringify(request),
+    });
+  }
+
   async returnTaskForApprovalCorrection(
     id: number, reason: string, expectedUpdatedAt: string | null, expectedParticipantId: number | null,
   ) {

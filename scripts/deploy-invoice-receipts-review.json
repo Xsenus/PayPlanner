@@ -5,8 +5,8 @@
   ],
   "schemaDeltaSha256": "3bfc552c6af89cb41f43044554e8f99714fdb65defa49cc728cf9d27cfbf9289",
   "schemaDeltaFileSha256": "7729055e2d6b2f6d30feec759f520b65198352b0a6640483db7a6d62427a730b",
-  "baselineCanonicalSha256": "57654d29d46b7e0400a483f4cb40d72d85bea0dae89076aa15e55754ab127bd1",
-  "baselineUtf8CanonicalSha256": "ff7c7e9e8b2a50fc4989c3d550442787fe5b451edfeabfb92a62ee07bf4c0436",
+  "baselineCanonicalSha256": "0c5cecbf400298a30c25402ce5bae237acf667c62ffa241968ac3105e8b9b68d",
+  "baselineUtf8CanonicalSha256": "e28037e084914f7ed29f948181fb2976ec5a427da5dad97bc677e557aebc161f",
   "migrationSourceFiles": {
     "backend/Data/PaymentContext.cs": "9dcf790aa0f5a927d8fd47e2d0a47d439f098a6e01cabcfae19650b4ad82f504",
     "backend/Models/InvoiceCreateReceipt.cs": "b9cbdffbf1375a15542b26dbf01872943a34c535d0ce186909b8fcd10110e491",
@@ -19,5 +19,5 @@
   "qualificationRevision": "d4795c8a1e1030e0e6e4e77f53a73a266501ad6a",
   "postgresVersion": "180006",
   "releaseSeedsCount": 94,
-  "releaseSeedsSha256": "a48f7b03b2bf0edb29a3a1f5358b32b38caf96777f06b07c3576f31581eada41"
+  "releaseSeedsSha256": "1272729d940035dea86ce83c03d81ee470616f4e59dedc90c022d0c7dffcdf38"
 }

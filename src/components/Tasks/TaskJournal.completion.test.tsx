@@ -445,6 +445,83 @@ describe('TaskJournal', () => {
     participants: [{ id: 77, userId: 9, role: 'approver', displayName: 'Ранее назначенный', approvalStatus: 'pending' }],
   });
 
+  it.each(['legacy', 'modern'] as const)('replaces a blocked reviewer once without sending the task back in %s', async taskCardWindowMode => {
+    const task = stalledTask();
+    const changed = { ...task, updatedAt: '2026-12-01T10:03:00.1234560Z',
+      participants: task.participants!.map(step => ({ ...step, userId: 10, displayName: 'Новый сотрудник' })),
+    };
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce(blockedStep).mockResolvedValue({
+      active: true, required: false, reviewerUserId: 10, reviewerName: 'Новый сотрудник',
+      canReturnForCorrection: false, canCompleteWithoutApproval: false, source: 'manual', message: null,
+    });
+    apiMock.reassignTaskApproval.mockResolvedValueOnce(changed);
+    await renderJournal([task], { settings: { taskCardWindowMode }, assignees: [
+      { id: 10, name: 'Новый сотрудник', email: 'review@example.test' },
+    ] });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.click(await card.findByRole('button', { name: 'Сменить согласующего' }));
+    const select = card.getByLabelText('Новый согласующий');
+    await within(select).findByText('Новый сотрудник');
+    fireEvent.change(select, { target: { value: '10' } });
+    fireEvent.change(card.getByLabelText('Причина смены согласующего'), { target: { value: '  Отпуск  ' } });
+    const send = card.getByRole('button', { name: 'Подтвердить замену' });
+    const draft = card.getByPlaceholderText(/Напишите комментарий|Введите комментарий/);
+    fireEvent.change(draft, { target: { value: 'Черновик' } });
+    expect(send).toHaveProperty('disabled', true);
+    expect(card.getByText(/Перед заменой сохраните изменения/)).toBeTruthy();
+    expect(apiMock.reassignTaskApproval).not.toHaveBeenCalled();
+    fireEvent.change(draft, { target: { value: '' } });
+    fireEvent.click(send);
+    fireEvent.click(send);
+    await waitFor(() => expect(screen.getByTestId('task-current-approval-step').textContent).toContain('Новый сотрудник'));
+    expect(apiMock.reassignTaskApproval).toHaveBeenCalledExactlyOnceWith(task.id, {
+      expectedParticipantId: 77, expectedReviewerId: 9, expectedUpdatedAt: task.updatedAt,
+      newReviewerId: 10, reason: 'Отпуск',
+    });
+    expect(screen.getByTestId('task-result-field')).toHaveProperty('value', task.result);
+    expect(screen.queryByText(/Задача возвращена в работу/)).toBeNull();
+    expect(apiMock.updateTaskJournalApproval).not.toHaveBeenCalled();
+    expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
+  it.each(['legacy', 'modern'] as const)('lets an administrator replace an available reviewer with a reason in %s', async taskCardWindowMode => {
+    const task = { ...stalledTask(), authorUserId: 9, assigneeUserId: 7 };
+    apiMock.getTaskCompletionRoute.mockResolvedValueOnce({
+      active: true, required: false, reviewerUserId: 9, reviewerName: 'Ранее назначенный',
+      canReturnForCorrection: false, canCompleteWithoutApproval: false, source: 'manual', message: null,
+    });
+    apiMock.reassignTaskApproval.mockRejectedValueOnce(new Error('HTTP 409 - Этап изменился.'));
+    await renderJournal([task], { settings: { taskCardWindowMode }, assignees: [
+      { id: 7, name: 'Исполнитель', email: 'executor@example.test' },
+      { id: 9, name: 'Постановщик', email: 'author@example.test' },
+      { id: 10, name: 'Замена', email: 'review@example.test' },
+    ] });
+    fireEvent.click(screen.getByTitle('Просмотр'));
+    const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+    fireEvent.click(await card.findByRole('button', { name: 'Сменить согласующего' }));
+    const select = card.getByLabelText('Новый согласующий');
+    expect(within(select).queryByText('Исполнитель')).toBeNull();
+    expect(within(select).queryByText('Постановщик')).toBeNull();
+    await within(select).findByText('Замена');
+    fireEvent.change(select, { target: { value: '10' } });
+    const reason = card.getByLabelText('Причина смены согласующего');
+    const send = card.getByRole('button', { name: 'Подтвердить замену' });
+    fireEvent.change(reason, { target: { value: '   ' } });
+    expect(send).toHaveProperty('disabled', true);
+    fireEvent.change(reason, { target: { value: 'Нет возможности согласовать' } });
+    fireEvent.click(send);
+    await waitFor(() => expect(apiMock.reassignTaskApproval).toHaveBeenCalledExactlyOnceWith(task.id, {
+      expectedParticipantId: 77, expectedReviewerId: 9, expectedUpdatedAt: task.updatedAt,
+      newReviewerId: 10, reason: 'Нет возможности согласовать',
+    }));
+    await card.findByText(/Этап изменился/);
+    expect(reason).toHaveProperty('value', 'Нет возможности согласовать');
+    expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+  });
+
   it.each(['legacy', 'modern'] as const)('discards a manual route preview after editing its approvers in %s', async (taskCardWindowMode) => {
     apiMock.getTaskCompletionRoute.mockResolvedValueOnce({
       ...unavailable, source: 'manual', reviewerName: 'Ранее назначенный', message: null,
@@ -522,6 +599,8 @@ describe('TaskJournal', () => {
     const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
     await card.findByText(blockedStep.message);
     expect(card.queryByRole('button', { name: 'Вернуть для исправления маршрута' })).toBeNull();
+    expect(card.queryByRole('button', { name: 'Сменить согласующего' })).toBeNull();
+    expect(apiMock.reassignTaskApproval).not.toHaveBeenCalled();
     expect(apiMock.returnTaskForApprovalCorrection).not.toHaveBeenCalled();
   });
 
