@@ -108,6 +108,52 @@ public partial class GoogleCalendarSyncServiceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GoogleReview_Rules_RestrictedResizeLeavesWholeProposalPending(bool move)
+    {
+        await using var db = await CreateContextAsync();
+        var sample = await CreateGoogleReviewAsync(db);
+        sample.Remote.Current = sample.Edit("Переименовано", "\"resize\"", move ? sample.Proposed : sample.DueAt, 90, "[Новая]");
+        var proposal = await sample.ImportAsync();
+
+        // The permission may change between fetching the proposal and deciding it.
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
+            new SystemSetting { Key = "tasks.deadlineChangeRestrictionMode", Value = "selected" },
+            new SystemSetting { Key = "tasks.deadlineChangeRestrictedUserIds", Value = $"[{sample.User.Id}]" });
+        await db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<CalendarDeadlineRequestException>(() => sample.DecideAsync(proposal, true));
+        db.ChangeTracker.Clear();
+        await sample.AssertHeldAsync();
+        Assert.Equal(proposal.Id, Assert.Single((await sample.StatusAsync()).PendingChanges).Id);
+        Assert.True(await sample.DecideAsync(proposal, false));
+        await sample.AssertOriginalAsync();
+    }
+
+    [Fact]
+    public async Task GoogleReview_Rules_RestrictedStartOnlyStillCreatesOneRequest()
+    {
+        await using var db = await CreateContextAsync();
+        var sample = await CreateGoogleReviewAsync(db);
+        var reviewer = await CreateUserAsync(db, "google-review-deadline@example.test", "admin");
+        db.SystemSettings.AddRange(
+            new SystemSetting { Key = "tasks.restrictExecutorDeadlineChanges", Value = "true" },
+            new SystemSetting { Key = "tasks.deadlineChangeReviewerUserId", Value = reviewer.Id.ToString() });
+        await db.SaveChangesAsync();
+        sample.Remote.Current = sample.Edit("Задача CRM", "\"move\"", sample.Proposed, 60, "[Новая]");
+
+        var proposal = await sample.ImportAsync();
+        Assert.True(await sample.DecideAsync(proposal, true));
+        var request = await db.TaskJournalDeadlineChangeRequests.AsNoTracking().SingleAsync();
+        Assert.Equal(sample.Proposed, request.RequestedDueAt);
+        Assert.Equal(sample.User.Id, request.RequestedByUserId);
+        Assert.Equal(reviewer.Id, request.ReviewerUserId);
+        await sample.AssertOriginalAsync();
+    }
+
+    [Theory]
     [InlineData(5, 15)]
     [InlineData(479, 479)]
     [InlineData(480, 480)]

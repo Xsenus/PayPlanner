@@ -371,23 +371,32 @@ public sealed partial class GoogleCalendarSyncService
                 throw new CalendarDeadlineRequestException("Измените статус задачи в CRM с учётом порядка согласования.");
         }
         var held = false;
-        if (review.StartAt is DateTime date && date != task.DueAt)
+        var date = review.StartAt ?? task.DueAt;
+        var resize = review.DurationMinutes is int minutes && minutes != task.PlannedDurationMinutes;
+        if (date != task.DueAt || resize)
         {
             var policy = await TaskDeadlinePolicy.ReadAsync(_db, ct);
             if (policy.Restrict && TaskDeadlinePolicy.IsDelegatedCalendar(userId, current.Log.CalendarSyncCalendar!.OwnerUserId))
                 throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.DelegatedCalendarMessage);
             if (policy.RestrictsDirectMove(task, userId, await policy.HasAdminExceptionAsync(_db, userId, ct)))
             {
+                // A deadline request carries only a start date. Keep the entire proposal
+                // pending when a restricted duration change cannot be requested.
+                if (resize)
+                    throw new CalendarDeadlineRequestException("Исполнителю нельзя изменить длительность этой задачи. Обратитесь к постановщику.");
                 if (newStatus is "done" or "cancelled" ||
                     !await policy.QueueCalendarRequestAsync(_db, task, userId, date, "Google Calendar", ct))
                     throw new CalendarDeadlineRequestException(TaskDeadlinePolicy.CalendarRequestUnavailable);
                 held = true;
             }
-            else task.DueAt = date;
+            else
+            {
+                task.DueAt = date;
+                task.PlannedDurationMinutes = review.DurationMinutes ?? task.PlannedDurationMinutes;
+            }
         }
         if (changeStatus) task.Status = newStatus!;
         task.Title = review.Title ?? task.Title;
-        task.PlannedDurationMinutes = review.DurationMinutes ?? task.PlannedDurationMinutes;
         task.UpdatedAt = DateTime.UtcNow;
         return held;
     }
