@@ -17,12 +17,18 @@ public partial class GoogleCalendarSyncServiceTests
         calendar.LastError = connection.LastError = "private-provider-response";
         db.GoogleCalendarSyncLogs.AddRange(new GoogleCalendarSyncLog
         {
-            TaskJournalItemId = task.Id, ConnectionId = connection.Id, Operation = "update-event",
-            Message = "private-provider-response", Status = "error",
+            TaskJournalItemId = task.Id,
+            ConnectionId = connection.Id,
+            Operation = "update-event",
+            Message = "private-provider-response",
+            Status = "error",
         }, new GoogleCalendarSyncLog
         {
-            TaskJournalItemId = task.Id, ConnectionId = connection.Id, Operation = "skip",
-            Message = "restricted-task", Status = "success",
+            TaskJournalItemId = task.Id,
+            ConnectionId = connection.Id,
+            Operation = "skip",
+            Message = "restricted-task",
+            Status = "success",
         });
         await db.SaveChangesAsync();
 
@@ -66,12 +72,18 @@ public partial class YandexCalendarSyncServiceTests
         calendar.LastError = connection.LastError = "private-provider-response";
         db.YandexCalendarSyncLogs.AddRange(new YandexCalendarSyncLog
         {
-            TaskJournalItemId = task.Id, ConnectionId = connection.Id, Operation = "update-event",
-            Message = "private-provider-response", Status = "error",
+            TaskJournalItemId = task.Id,
+            ConnectionId = connection.Id,
+            Operation = "update-event",
+            Message = "private-provider-response",
+            Status = "error",
         }, new YandexCalendarSyncLog
         {
-            TaskJournalItemId = task.Id, ConnectionId = connection.Id, Operation = "skip",
-            Message = "restricted-task", Status = "success",
+            TaskJournalItemId = task.Id,
+            ConnectionId = connection.Id,
+            Operation = "skip",
+            Message = "restricted-task",
+            Status = "success",
         });
         await db.SaveChangesAsync();
 

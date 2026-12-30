@@ -383,9 +383,13 @@ public class WebPushNotificationServiceTests
         var service = new SuccessfulWebPushNotificationService(db, notification.EventKey);
         var original = new NotificationDelivery
         {
-            EventKey = notification.EventKey, Channel = NotificationChannels.WebPush,
-            RecipientUserId = user.Id, RecipientAddress = (await db.UserPushSubscriptions.SingleAsync()).Endpoint,
-            Subject = notification.Title, BodyPreview = notification.BodyPreview, Status = NotificationDeliveryStatus.Failed
+            EventKey = notification.EventKey,
+            Channel = NotificationChannels.WebPush,
+            RecipientUserId = user.Id,
+            RecipientAddress = (await db.UserPushSubscriptions.SingleAsync()).Endpoint,
+            Subject = notification.Title,
+            BodyPreview = notification.BodyPreview,
+            Status = NotificationDeliveryStatus.Failed
         };
         if (retry)
         {

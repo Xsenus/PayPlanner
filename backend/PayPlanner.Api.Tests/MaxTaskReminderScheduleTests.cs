@@ -152,7 +152,8 @@ public sealed partial class MaxOutboxServiceTests
         if (state is "observer" or "additional-assignee")
             task.Participants.Add(new TaskJournalParticipant
             {
-                UserId = fixture.UserId, DisplayName = "Сотрудник",
+                UserId = fixture.UserId,
+                DisplayName = "Сотрудник",
                 Role = state == "observer" ? "observer" : "Assignee",
             });
         await fixture.Db.SaveChangesAsync();
@@ -213,7 +214,9 @@ public sealed partial class MaxOutboxServiceTests
         fixture.MoveTimeTo(new DateTimeOffset(2026, 7, 31, 16, 0, 0, TimeSpan.Zero));
         fixture.Db.UserSettings.Add(new UserSetting
         {
-            UserId = fixture.UserId, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Asia/Kamchatka",
+            UserId = fixture.UserId,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Kamchatka",
         });
         var dueAt = state switch
         {
@@ -237,8 +240,12 @@ public sealed partial class MaxOutboxServiceTests
             var snapshot = state == "sqlite-date" ? DateTime.SpecifyKind(dueAt, DateTimeKind.Unspecified) : dueAt;
             fixture.Db.UserNotifications.Add(new UserNotification
             {
-                RecipientUserId = fixture.UserId, EventKey = key, Type = UserNotificationTypes.TaskReminder,
-                ObjectType = "task", ObjectId = sourceTask.Id, TaskJournalItemId = sourceTask.Id,
+                RecipientUserId = fixture.UserId,
+                EventKey = key,
+                Type = UserNotificationTypes.TaskReminder,
+                ObjectType = "task",
+                ObjectId = sourceTask.Id,
+                TaskJournalItemId = sourceTask.Id,
                 MetadataJson = state switch
                 {
                     "invalid-json" => "{",

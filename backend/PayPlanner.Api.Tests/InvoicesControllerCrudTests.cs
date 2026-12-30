@@ -87,7 +87,10 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         var body = JsonSerializer.Serialize(new
         {
             clientRequestId = Guid.NewGuid(),
-            number = "RETRY-1", clientId = client, date = "2026-11-04", amount = 123.45m,
+            number = "RETRY-1",
+            clientId = client,
+            date = "2026-11-04",
+            amount = 123.45m,
             allowDuplicateNumberOnImport = import,
         });
         async Task<InvoiceDto> Submit()
@@ -117,10 +120,17 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         var caseId = await CreateClientCaseAsync(db, client, "Case");
         var task = new TaskJournalItem
         {
-            ClientId = client, ClientCaseId = caseId, ObjectName = "Case", Title = "Billable work",
-            AssigneeName = "Author", AuthorUserId = actor, AuthorName = "Author", DueAt = DateTime.UtcNow,
+            ClientId = client,
+            ClientCaseId = caseId,
+            ObjectName = "Case",
+            Title = "Billable work",
+            AssigneeName = "Author",
+            AuthorUserId = actor,
+            AuthorName = "Author",
+            DueAt = DateTime.UtcNow,
             ClientBillingClassification = TaskClientBillingClassification.Billable,
-            BillingModeSnapshot = ContractBillingMode.Actual, BillingDecisionAt = DateTime.UtcNow,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+            BillingDecisionAt = DateTime.UtcNow,
         };
         db.TaskJournalItems.Add(task);
         await db.SaveChangesAsync();
@@ -184,7 +194,10 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         var role = await db.Users.Where(user => user.Id == actor).Select(user => user.RoleId).SingleAsync();
         db.RolePermissions.Add(new RolePermission
         {
-            RoleId = role, Section = RolePermissionCatalog.Accounts, CanView = true, CanCreate = true,
+            RoleId = role,
+            Section = RolePermissionCatalog.Accounts,
+            CanView = true,
+            CanCreate = true,
             ViewScope = DataVisibilityScope.All,
         });
         await db.SaveChangesAsync();
@@ -602,10 +615,18 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         var caseId = await CreateClientCaseAsync(db, client, "Case");
         TaskJournalItem Work(string title, string status) => new()
         {
-            ClientId = client, ClientCaseId = caseId, ObjectName = "Case", Title = title,
-            AssigneeName = "Author", AuthorUserId = actor, AuthorName = "Author", DueAt = DateTime.UtcNow,
-            Status = status, ClientBillingClassification = TaskClientBillingClassification.Billable,
-            BillingModeSnapshot = ContractBillingMode.Actual, BillingDecisionAt = DateTime.UtcNow,
+            ClientId = client,
+            ClientCaseId = caseId,
+            ObjectName = "Case",
+            Title = title,
+            AssigneeName = "Author",
+            AuthorUserId = actor,
+            AuthorName = "Author",
+            DueAt = DateTime.UtcNow,
+            Status = status,
+            ClientBillingClassification = TaskClientBillingClassification.Billable,
+            BillingModeSnapshot = ContractBillingMode.Actual,
+            BillingDecisionAt = DateTime.UtcNow,
         };
         var completed = Work("Report", "done");
         var cancelled = Work("Review", "new");
@@ -4047,12 +4068,17 @@ public class InvoicesControllerCrudTests(PostgreSqlModelTemplate databases) : IC
         var company = sameId ? client : 72;
         db.Clients.Add(new Client
         {
-            Id = client, Name = "Individual", IsActive = true,
+            Id = client,
+            Name = "Individual",
+            IsActive = true,
             ResponsibleUserId = expenseIsCompany ? supplierResponsible : expenseResponsible,
         });
         db.LegalEntities.Add(new LegalEntity
         {
-            Id = company, ShortName = "Company", FullName = "Company", CreatedAt = DateTime.UtcNow,
+            Id = company,
+            ShortName = "Company",
+            FullName = "Company",
+            CreatedAt = DateTime.UtcNow,
             ResponsibleUserId = expenseIsCompany ? expenseResponsible : supplierResponsible,
         });
         var clientCase = await CreateClientCaseAsync(db, client, "Individual case");

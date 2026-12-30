@@ -44,8 +44,11 @@ public partial class GoogleCalendarSyncServiceTests
         var reviewer = await CreateUserAsync(db, "calendar-reviewer@example.test", "reviewer", "Согласующий");
         db.TaskJournalParticipants.Add(new TaskJournalParticipant
         {
-            TaskJournalItemId = sample.TaskId, Role = "approver", UserId = reviewer.Id,
-            DisplayName = reviewer.FullName, ApprovalStatus = "pending",
+            TaskJournalItemId = sample.TaskId,
+            Role = "approver",
+            UserId = reviewer.Id,
+            DisplayName = reviewer.FullName,
+            ApprovalStatus = "pending",
         });
         await db.SaveChangesAsync();
 

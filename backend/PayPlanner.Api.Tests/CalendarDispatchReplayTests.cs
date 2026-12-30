@@ -233,9 +233,13 @@ public partial class YandexCalendarSyncServiceTests
         var task = await CreateTaskAsync(db, next.Id, "Reassigned personal event");
         db.YandexCalendarTaskLinks.Add(new YandexCalendarTaskLink
         {
-            ConnectionId = connection.Id, CalendarSyncCalendarId = calendar.Id, TaskJournalItemId = task.Id,
-            YandexCalendarId = calendar.YandexCalendarId, YandexEventId = "native-uid",
-            YandexEventUrl = calendar.CalendarUrl + "native-uid.ics", LastCrmHash = "native:synthetic",
+            ConnectionId = connection.Id,
+            CalendarSyncCalendarId = calendar.Id,
+            TaskJournalItemId = task.Id,
+            YandexCalendarId = calendar.YandexCalendarId,
+            YandexEventId = "native-uid",
+            YandexEventUrl = calendar.CalendarUrl + "native-uid.ics",
+            LastCrmHash = "native:synthetic",
         });
         await db.SaveChangesAsync();
 
@@ -395,8 +399,10 @@ internal static class CalendarReplayAssert
         {
             db.RolePermissions.Add(new RolePermission
             {
-                RoleId = owner.RoleId, Section = RolePermissionCatalog.Calendar,
-                CanView = change == "all", ViewScope = change == "all" ? DataVisibilityScope.All : DataVisibilityScope.Own,
+                RoleId = owner.RoleId,
+                Section = RolePermissionCatalog.Calendar,
+                CanView = change == "all",
+                ViewScope = change == "all" ? DataVisibilityScope.All : DataVisibilityScope.Own,
             });
         }
         if (change == "unapproved")
@@ -408,7 +414,10 @@ internal static class CalendarReplayAssert
         {
             db.Set<TaskJournalParticipant>().Add(new TaskJournalParticipant
             {
-                TaskJournalItemId = task.Id, UserId = owner.Id, DisplayName = "Previous owner", Role = "observer",
+                TaskJournalItemId = task.Id,
+                UserId = owner.Id,
+                DisplayName = "Previous owner",
+                Role = "observer",
                 IsObserverSubscription = change == "subscriber",
             });
         }

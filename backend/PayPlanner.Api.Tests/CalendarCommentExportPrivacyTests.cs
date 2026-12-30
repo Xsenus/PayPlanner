@@ -26,8 +26,11 @@ public partial class GoogleCalendarSyncServiceTests
         {
             db.TaskJournalComments.Add(new TaskJournalComment
             {
-                TaskJournalItemId = task.Id, AuthorUserId = owner.Id, AuthorName = "Test",
-                Text = "Visible " + task.Id, IsExternalCalendarVisible = true,
+                TaskJournalItemId = task.Id,
+                AuthorUserId = owner.Id,
+                AuthorName = "Test",
+                Text = "Visible " + task.Id,
+                IsExternalCalendarVisible = true,
             });
         }
         await db.SaveChangesAsync();
@@ -71,8 +74,11 @@ public partial class YandexCalendarSyncServiceTests
         {
             db.TaskJournalComments.Add(new TaskJournalComment
             {
-                TaskJournalItemId = task.Id, AuthorUserId = owner.Id, AuthorName = "Test",
-                Text = "Visible " + task.Id, IsExternalCalendarVisible = true,
+                TaskJournalItemId = task.Id,
+                AuthorUserId = owner.Id,
+                AuthorName = "Test",
+                Text = "Visible " + task.Id,
+                IsExternalCalendarVisible = true,
             });
         }
         await db.SaveChangesAsync();

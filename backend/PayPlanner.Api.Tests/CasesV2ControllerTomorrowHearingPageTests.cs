@@ -42,7 +42,9 @@ public partial class CasesV2ControllerTests
         var user = await CreateUserAsync(db, "hearings@example.test", "Юрист", scope);
         db.UserSettings.Add(new UserSetting
         {
-            UserId = user.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Asia/Novosibirsk",
+            UserId = user.Id,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
         });
         await db.SaveChangesAsync();
         return user;
@@ -51,7 +53,10 @@ public partial class CasesV2ControllerTests
     private static ClientCase TomorrowCase(User actor, string title, DateTime? next = null) => new()
     {
         Client = new Client { Name = "Учебный клиент", IsActive = true, ResponsibleUserId = actor.Id },
-        Title = title, Status = ClientCaseStatus.Open, ResponsibleUserId = actor.Id, NextHearingAt = next,
+        Title = title,
+        Status = ClientCaseStatus.Open,
+        ResponsibleUserId = actor.Id,
+        NextHearingAt = next,
     };
 
     private static async Task<CourtTomorrowHearingsPageDto> TomorrowPageAsync(
@@ -87,8 +92,12 @@ public partial class CasesV2ControllerTests
             TomorrowCase(actor, "Послезавтра", TomorrowStartUtc.AddDays(1)));
         db.TaskJournalItems.Add(new TaskJournalItem
         {
-            ClientCaseId = tied.Id, Title = "Подготовиться", ObjectName = tied.Title, Type = "courtHearing",
-            Status = "done", DueAt = TomorrowStartUtc.AddDays(-3),
+            ClientCaseId = tied.Id,
+            Title = "Подготовиться",
+            ObjectName = tied.Title,
+            Type = "courtHearing",
+            Status = "done",
+            DueAt = TomorrowStartUtc.AddDays(-3),
             TagsJson = $"[\"case-deadline\",\"case-deadline:court-event-{events[3].Id}\"]",
         });
         await db.SaveChangesAsync();
@@ -175,7 +184,9 @@ public partial class CasesV2ControllerTests
         var other = await CreateUserAsync(db, "different@example.test", "Другой юрист");
         db.UserSettings.Add(new UserSetting
         {
-            UserId = other.Id, Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey, Value = "Asia/Novosibirsk",
+            UserId = other.Id,
+            Key = CalendarTimeZoneHelper.UserTimeZoneSettingKey,
+            Value = "Asia/Novosibirsk",
         });
         db.ClientCases.AddRange(Enumerable.Range(0, 6).Select(i => TomorrowCase(actor, $"Дело {i}", TomorrowStartUtc)));
         await db.SaveChangesAsync();

@@ -34,9 +34,14 @@ public sealed class ContactsMergeHistoryTests
 
         db.BalanceApplicationReceipts.Add(new BalanceApplicationReceipt
         {
-            ActorUserId = Actor, RequestId = Guid.NewGuid(), PaymentId = PaymentId,
-            ClientId = legal ? null : Duplicate, LegalEntityId = legal ? Duplicate : null,
-            State = BalanceApplicationState.Committed, AppliedAmount = 50m, CommandSha256 = Digest,
+            ActorUserId = Actor,
+            RequestId = Guid.NewGuid(),
+            PaymentId = PaymentId,
+            ClientId = legal ? null : Duplicate,
+            LegalEntityId = legal ? Duplicate : null,
+            State = BalanceApplicationState.Committed,
+            AppliedAmount = 50m,
+            CommandSha256 = Digest,
         });
         await db.SaveChangesAsync();
 
@@ -64,8 +69,11 @@ public sealed class ContactsMergeHistoryTests
             "close" => new TaxRegisterYearClose { LegalEntityId = Duplicate, Year = Stamp.Year, ClosedByUserId = Actor, DataHash = Digest },
             "ledger" => new ClientBalanceTransaction
             {
-                SellerCompanyId = Duplicate, ClientId = Primary, Amount = 100m,
-                Type = ClientBalanceTransactionType.LateReceiptCredit, Direction = ClientBalanceDirection.Credit,
+                SellerCompanyId = Duplicate,
+                ClientId = Primary,
+                Amount = 100m,
+                Type = ClientBalanceTransactionType.LateReceiptCredit,
+                Direction = ClientBalanceDirection.Credit,
             },
             "contract" => new Contract { SellerCompanyId = Duplicate, Number = "SYN-C", Date = Stamp },
             "invoice" => new Payment { SellerCompanyId = Duplicate, Date = Stamp, Amount = 100m, DocumentKind = DocumentKind.Invoice },
@@ -86,23 +94,36 @@ public sealed class ContactsMergeHistoryTests
         var (controller, request) = await SeedAsync(db, legal: false);
         var receipt = new MoneyOperation
         {
-            Source = MoneyOperationSource.Bank, Direction = MoneyOperationDirection.Income,
-            Amount = 100m, Date = Stamp, LateInvoiceReceipt = new BankLateInvoiceReceipt(),
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Income,
+            Amount = 100m,
+            Date = Stamp,
+            LateInvoiceReceipt = new BankLateInvoiceReceipt(),
         };
         var refund = new MoneyOperation
         {
-            Source = MoneyOperationSource.Bank, Direction = MoneyOperationDirection.Expense,
-            Amount = 100m, Date = Stamp.AddDays(1),
+            Source = MoneyOperationSource.Bank,
+            Direction = MoneyOperationDirection.Expense,
+            Amount = 100m,
+            Date = Stamp.AddDays(1),
         };
         var contract = new Contract { Number = "SYN-R", Date = Stamp };
         db.AddRange(receipt, refund, contract);
         await db.SaveChangesAsync();
         db.ClientReconciliationVersions.Add(new ClientReconciliationVersion
         {
-            Id = Guid.NewGuid(), ClientId = Duplicate, CompanyId = Primary, ContractId = contract.Id,
-            ReceiptId = receipt.Id, RefundId = refund.Id, PreparedByUserId = Actor, PreparedAtUtc = Stamp.AddDays(2),
-            PeriodFrom = DateOnly.FromDateTime(Stamp), PeriodTo = DateOnly.FromDateTime(Stamp.AddDays(1)),
-            ContentSha256 = Digest, Pdf = [1],
+            Id = Guid.NewGuid(),
+            ClientId = Duplicate,
+            CompanyId = Primary,
+            ContractId = contract.Id,
+            ReceiptId = receipt.Id,
+            RefundId = refund.Id,
+            PreparedByUserId = Actor,
+            PreparedAtUtc = Stamp.AddDays(2),
+            PeriodFrom = DateOnly.FromDateTime(Stamp),
+            PeriodTo = DateOnly.FromDateTime(Stamp.AddDays(1)),
+            ContentSha256 = Digest,
+            Pdf = [1],
         });
         await db.SaveChangesAsync();
 
@@ -131,26 +152,45 @@ public sealed class ContactsMergeHistoryTests
             var proof = new ClientCaseDocument
             {
                 ClientCase = new ClientCase { Title = "Синтетическое дело", ClientId = clientId, LegalEntityId = legalId },
-                DocumentKey = "manual:synthetic", DocumentType = "Акт", Status = "Получен",
-                OriginalFileName = "synthetic.pdf", StoredFileName = "synthetic.pdf", StoragePath = "synthetic/proof.pdf",
+                DocumentKey = "manual:synthetic",
+                DocumentType = "Акт",
+                Status = "Получен",
+                OriginalFileName = "synthetic.pdf",
+                StoredFileName = "synthetic.pdf",
+                StoragePath = "synthetic/proof.pdf",
             };
             db.Add(proof);
             await db.SaveChangesAsync();
             db.ContractTerminationFinalActSignatures.Add(new ContractTerminationFinalActSignature
             {
-                ProcessId = process.Id, ClientId = clientId, LegalEntityId = legalId, CompanyId = Primary,
-                CaseId = proof.ClientCaseId, SignedDocumentId = proof.Id, SignedDocumentVersion = proof.Version,
-                ContentSha256 = Digest, RecordedAtUtc = Stamp, RecordedByUserId = Actor,
+                ProcessId = process.Id,
+                ClientId = clientId,
+                LegalEntityId = legalId,
+                CompanyId = Primary,
+                CaseId = proof.ClientCaseId,
+                SignedDocumentId = proof.Id,
+                SignedDocumentVersion = proof.Version,
+                ContentSha256 = Digest,
+                RecordedAtUtc = Stamp,
+                RecordedByUserId = Actor,
             });
         }
         else
         {
             db.ContractTerminationReconciliationVersions.Add(new ContractTerminationReconciliationVersion
             {
-                Id = Guid.NewGuid(), ProcessId = process.Id, ClientId = clientId, LegalEntityId = legalId,
-                CompanyId = Primary, ContentSha256 = Digest, Pdf = [1], SnapshotJson = "{}",
-                PeriodFrom = DateOnly.FromDateTime(Stamp), PeriodTo = DateOnly.FromDateTime(Stamp),
-                PreparedAtUtc = Stamp, PreparedByUserId = Actor,
+                Id = Guid.NewGuid(),
+                ProcessId = process.Id,
+                ClientId = clientId,
+                LegalEntityId = legalId,
+                CompanyId = Primary,
+                ContentSha256 = Digest,
+                Pdf = [1],
+                SnapshotJson = "{}",
+                PeriodFrom = DateOnly.FromDateTime(Stamp),
+                PeriodTo = DateOnly.FromDateTime(Stamp),
+                PreparedAtUtc = Stamp,
+                PreparedByUserId = Actor,
             });
         }
         await db.SaveChangesAsync();
@@ -166,7 +206,10 @@ public sealed class ContactsMergeHistoryTests
         var seller = await db.LegalEntities.SingleAsync(x => x.Id == Duplicate);
         var image = new CompanyBrandImageVersion
         {
-            LegalEntityId = Duplicate, Kind = CompanyBrandImageKinds.Logo, Sha256 = Digest, DataUrl = "data:image/png;base64,AA==",
+            LegalEntityId = Duplicate,
+            Kind = CompanyBrandImageKinds.Logo,
+            Sha256 = Digest,
+            DataUrl = "data:image/png;base64,AA==",
         };
         db.CompanyBrandImageVersions.Add(image);
         await db.SaveChangesAsync();
@@ -176,8 +219,11 @@ public sealed class ContactsMergeHistoryTests
             new ClientBalanceTransaction { LegalEntityId = Duplicate, Amount = 100m },
             new BalanceApplicationReceipt
             {
-                RequestId = Guid.NewGuid(), ActorUserId = Actor, PaymentId = PaymentId,
-                LegalEntityId = Duplicate, State = BalanceApplicationState.Cancelled,
+                RequestId = Guid.NewGuid(),
+                ActorUserId = Actor,
+                PaymentId = PaymentId,
+                LegalEntityId = Duplicate,
+                State = BalanceApplicationState.Cancelled,
             },
             new TaxRegisterEntry { LegalEntityId = Primary, Amount = 50m, OperationDate = Stamp, CreatedByUserId = Actor });
         await db.SaveChangesAsync();
@@ -211,13 +257,22 @@ public sealed class ContactsMergeHistoryTests
         var permissions = new[] { RolePermissionCatalog.Clients, RolePermissionCatalog.LegalEntities }
             .Select(section => new RolePermission
             {
-                Section = section, CanView = true, CanCreate = true, CanEdit = true, CanDelete = true,
+                Section = section,
+                CanView = true,
+                CanCreate = true,
+                CanEdit = true,
+                CanDelete = true,
                 ViewScope = DataVisibilityScope.Own,
             }).ToList();
         db.Users.Add(new User
         {
-            Id = Actor, Email = "history@example.test", FullName = "Сотрудник", PasswordHash = "test",
-            Role = new Role { Name = "contacts-only", Permissions = permissions }, IsActive = true, IsApproved = true,
+            Id = Actor,
+            Email = "history@example.test",
+            FullName = "Сотрудник",
+            PasswordHash = "test",
+            Role = new Role { Name = "contacts-only", Permissions = permissions },
+            IsActive = true,
+            IsApproved = true,
         });
         // Equal IDs in different tables must never imply a relationship.
         foreach (var id in new[] { Primary, Duplicate })
@@ -227,12 +282,19 @@ public sealed class ContactsMergeHistoryTests
         }
         if (quick) db.ExternalContacts.Add(new ExternalContact
         {
-            Id = Primary, ContactType = legal ? "Organization" : "Person", FullName = "Контакт",
-            ResponsibleUserId = Actor, IsActive = true,
+            Id = Primary,
+            ContactType = legal ? "Organization" : "Person",
+            FullName = "Контакт",
+            ResponsibleUserId = Actor,
+            IsActive = true,
         });
         db.Payments.Add(new Payment
         {
-            Id = PaymentId, Date = Stamp, Amount = 100m, ClientId = legal ? null : Duplicate, LegalEntityId = legal ? Duplicate : null,
+            Id = PaymentId,
+            Date = Stamp,
+            Amount = 100m,
+            ClientId = legal ? null : Duplicate,
+            LegalEntityId = legal ? Duplicate : null,
         });
         await db.SaveChangesAsync();
         var controller = new ContactsController(db, new FormRequirementsService(db), new ConfigurationBuilder().Build())
@@ -248,8 +310,10 @@ public sealed class ContactsMergeHistoryTests
         var kind = legal ? "legal" : "client";
         return (controller, new ContactMergeRequest
         {
-            PrimarySourceType = quick ? "external" : kind, PrimarySourceId = Primary,
-            DuplicateSourceType = kind, DuplicateSourceId = Duplicate,
+            PrimarySourceType = quick ? "external" : kind,
+            PrimarySourceId = Primary,
+            DuplicateSourceType = kind,
+            DuplicateSourceId = Duplicate,
         });
     }
 

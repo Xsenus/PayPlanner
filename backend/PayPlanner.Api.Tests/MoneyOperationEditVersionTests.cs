@@ -43,8 +43,11 @@ public sealed class MoneyOperationEditVersionTests
         {
             var account = new MoneyAccount
             {
-                CompanyId = f.CompanyId, Name = "Second synthetic bank account",
-                Source = MoneyOperationSource.Bank, Currency = "RUB", IsActive = true,
+                CompanyId = f.CompanyId,
+                Name = "Second synthetic bank account",
+                Source = MoneyOperationSource.Bank,
+                Currency = "RUB",
+                IsActive = true,
             };
             other.MoneyAccounts.Add(account);
             await other.SaveChangesAsync();

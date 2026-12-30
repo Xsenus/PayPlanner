@@ -21,8 +21,11 @@ public sealed partial class InternalChatControllerTests
         var due = DateTime.UtcNow.AddMinutes(-5);
         var messages = Enumerable.Range(0, 101).Select(index => new InternalChatMessage
         {
-            ThreadId = threadId, AuthorUserId = reader.Id, Text = $"Обсуждение {index}",
-            Kind = InternalChatMessageKinds.User, NextNoReplyReminderAt = due.AddSeconds(index)
+            ThreadId = threadId,
+            AuthorUserId = reader.Id,
+            Text = $"Обсуждение {index}",
+            Kind = InternalChatMessageKinds.User,
+            NextNoReplyReminderAt = due.AddSeconds(index)
         }).ToArray();
         fixture.Db.InternalChatMessages.AddRange(messages);
         await fixture.Db.SaveChangesAsync();
@@ -52,7 +55,8 @@ public sealed partial class InternalChatControllerTests
         {
             var result = await fixture.Controller(colleague).CreateChannel(new CreateInternalChatChannelRequest
             {
-                Name = name, MemberUserIds = [reader.Id]
+                Name = name,
+                MemberUserIds = [reader.Id]
             }, default);
             return Assert.IsType<InternalChatThreadDto>(Assert.IsType<CreatedAtActionResult>(result.Result).Value).Id;
         }

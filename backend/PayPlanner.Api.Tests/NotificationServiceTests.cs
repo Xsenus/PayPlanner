@@ -6778,17 +6778,28 @@ public partial class NotificationServiceTests
             role.Permissions.Add(new RolePermission { Section = RolePermissionCatalog.Requests, CanView = true, ViewScope = requestScope });
         return new User
         {
-            Email = $"{name}@example.test", FullName = name, PasswordHash = "hash", Role = role,
-            IsActive = true, IsApproved = true, Department = department,
+            Email = $"{name}@example.test",
+            FullName = name,
+            PasswordHash = "hash",
+            Role = role,
+            IsActive = true,
+            IsApproved = true,
+            Department = department,
         };
     }
 
     private static TaskJournalItem ScheduleEntry(string title, User assignee, int minute, int? requestId = null)
         => new()
         {
-            ObjectName = "Дело", Title = title, Status = "new", PlannedDurationMinutes = 60,
-            AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName, SalesRequestId = requestId,
-            DueAt = new DateTime(2026, 10, 1, 9, minute, 0, DateTimeKind.Utc), ChannelsJson = "[\"inApp\"]",
+            ObjectName = "Дело",
+            Title = title,
+            Status = "new",
+            PlannedDurationMinutes = 60,
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            SalesRequestId = requestId,
+            DueAt = new DateTime(2026, 10, 1, 9, minute, 0, DateTimeKind.Utc),
+            ChannelsJson = "[\"inApp\"]",
         };
 
     [Fact]
@@ -6813,7 +6824,10 @@ public partial class NotificationServiceTests
         var departmentTask = ScheduleEntry("Встреча группы", executor, 20);
         departmentTask.Participants.Add(new TaskJournalParticipant
         {
-            UserId = owner.Id, Role = "observer", DisplayName = owner.FullName, IsObserverSubscription = true,
+            UserId = owner.Id,
+            Role = "observer",
+            DisplayName = owner.FullName,
+            IsObserverSubscription = true,
         });
         var shared = ScheduleEntry("Доступный звонок", executor, 30);
         shared.Participants.Add(new TaskJournalParticipant { UserId = owner.Id, Role = "observer", DisplayName = owner.FullName });

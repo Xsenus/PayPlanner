@@ -82,8 +82,10 @@ public partial class LegalEntitiesControllerTests
         await using var db = await SqliteTestContextFactory.CreateAsync(interceptor: capture);
         var company = new LegalEntity
         {
-            ShortName = "Live profile", LogoDataUrl = CompanyImageTestData.TransparentPng,
-            SealDataUrl = CompanyImageTestData.TransparentPng, DirectorSignatureDataUrl = CompanyImageTestData.TransparentPng
+            ShortName = "Live profile",
+            LogoDataUrl = CompanyImageTestData.TransparentPng,
+            SealDataUrl = CompanyImageTestData.TransparentPng,
+            DirectorSignatureDataUrl = CompanyImageTestData.TransparentPng
         };
         db.LegalEntities.Add(company);
         await db.SaveChangesAsync();

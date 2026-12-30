@@ -83,11 +83,18 @@ public partial class ContactsControllerTests
 
     private static SalesRequest LinkedRequest(Client client, User author, User responsible) => new()
     {
-        ClientId = client.Id, ClientName = "Прежнее имя", ClientPhone = "79990000003",
-        CreatedByUserId = author.Id, ResponsibleUserId = responsible.Id,
-        Summary = "Согласовать условия", Comment = "Сохранить при объединении",
-        StatusId = 17, Type = SalesRequestTypes.Fixed, Source = SalesRequestSources.Call,
-        Version = 6, UpdatedAt = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+        ClientId = client.Id,
+        ClientName = "Прежнее имя",
+        ClientPhone = "79990000003",
+        CreatedByUserId = author.Id,
+        ResponsibleUserId = responsible.Id,
+        Summary = "Согласовать условия",
+        Comment = "Сохранить при объединении",
+        StatusId = 17,
+        Type = SalesRequestTypes.Fixed,
+        Source = SalesRequestSources.Call,
+        Version = 6,
+        UpdatedAt = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc),
     };
 
     private static ContactsController.ContactMergePreview MergeDetails(ActionResult<ContactsController.ContactMergePreview> result)

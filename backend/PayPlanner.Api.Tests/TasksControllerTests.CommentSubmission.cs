@@ -115,7 +115,10 @@ public partial class TasksControllerTests
         var task = await CreateTaskAsync(db, author.Id, null, author.Id);
         task.Participants.Add(new TaskJournalParticipant
         {
-            UserId = writer.Id, Role = "assignee", DisplayName = writer.FullName, Email = writer.Email,
+            UserId = writer.Id,
+            Role = "assignee",
+            DisplayName = writer.FullName,
+            Email = writer.Email,
         });
         await db.SaveChangesAsync();
         var notifications = new RecordingNotificationService();
@@ -146,8 +149,10 @@ public partial class TasksControllerTests
     {
         var connection = new SqliteConnectionStringBuilder
         {
-            DataSource = $"comments_{Guid.NewGuid():N}", Mode = SqliteOpenMode.Memory,
-            Cache = SqliteCacheMode.Shared, Pooling = false,
+            DataSource = $"comments_{Guid.NewGuid():N}",
+            Mode = SqliteOpenMode.Memory,
+            Cache = SqliteCacheMode.Shared,
+            Pooling = false,
         }.ConnectionString;
         await using var keeper = new SqliteConnection(connection);
         await keeper.OpenAsync();
@@ -174,8 +179,12 @@ public partial class TasksControllerTests
 
         first.TaskJournalComments.AddRange(Enumerable.Range(1, 201).Select(i => new TaskJournalComment
         {
-            TaskJournalItemId = task.Id, AuthorUserId = author.Id, AuthorName = author.FullName,
-            Text = $"Событие {i}", Kind = "system", CreatedAt = DateTime.UtcNow.AddSeconds(i),
+            TaskJournalItemId = task.Id,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            Text = $"Событие {i}",
+            Kind = "system",
+            CreatedAt = DateTime.UtcNow.AddSeconds(i),
         }));
         await first.SaveChangesAsync();
         var retry = Assert.IsType<OkObjectResult>((await controller.CreateComment(task.Id, body, default)).Result);

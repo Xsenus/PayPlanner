@@ -199,16 +199,29 @@ public class ProfileControllerTests
         var due = new DateTime(2026, 6, 12);
         var payment = new Payment
         {
-            Type = PaymentType.Expense, Status = PaymentStatus.Processing, Amount = 500m, PaidAmount = 200m,
-            Date = due, PlannedDate = due, Account = "Другая выплата",
+            Type = PaymentType.Expense,
+            Status = PaymentStatus.Processing,
+            Amount = 500m,
+            PaidAmount = 200m,
+            Date = due,
+            PlannedDate = due,
+            Account = "Другая выплата",
             SystemNotes = reason == "wrongMarker" ? "[PayPlanner:TaskContractorPayment]:123" : string.Empty,
             DocumentKind = reason == "invoice" ? DocumentKind.Invoice : DocumentKind.Payment,
         };
         TaskJournalItem Row(int id, User assignee, Payment? linked) => new()
         {
-            Id = id, Title = "Задача " + id, AuthorUserId = author.Id, AuthorName = author.FullName,
-            AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName, DueAt = due, Status = "done",
-            ContractorPaymentEnabled = true, ContractorPayment = linked, ContractorPaymentAmount = 500m,
+            Id = id,
+            Title = "Задача " + id,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            DueAt = due,
+            Status = "done",
+            ContractorPaymentEnabled = true,
+            ContractorPayment = linked,
+            ContractorPaymentAmount = 500m,
             ContractorPaymentDueDate = id == 123 ? due.AddDays(-10) : due,
         };
         db.TaskJournalItems.AddRange(Row(12, contractor, payment), Row(13, contractor, null));

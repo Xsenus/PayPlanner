@@ -692,7 +692,9 @@ public sealed partial class MessengerDocumentDeliveryServiceTests
         await using var fixture = await Fixture.CreateAsync(enabled: true);
         var portal = new ClientPortalAccount
         {
-            Email = "recipient@example.test", ClientId = fixture.ClientId, IsActive = true,
+            Email = "recipient@example.test",
+            ClientId = fixture.ClientId,
+            IsActive = true,
         };
         var other = new Client { Name = "Второй клиент", IsActive = true };
         fixture.Db.AddRange(portal, other);
@@ -871,7 +873,8 @@ public sealed partial class MessengerDocumentDeliveryServiceTests
         };
         var action = await controller.PrepareCaseDocument(fixture.DocumentId, new PrepareCaseDocumentMessengerDeliveryRequest
         {
-            RecipientBindingId = binding.Id, ConfirmRecipientAndDocument = true,
+            RecipientBindingId = binding.Id,
+            ConfirmRecipientAndDocument = true,
         }, CancellationToken.None);
         var result = Assert.IsType<OkObjectResult>(action);
         var receipt = System.Text.Json.JsonSerializer.SerializeToElement(result.Value, System.Text.Json.JsonSerializerOptions.Web);

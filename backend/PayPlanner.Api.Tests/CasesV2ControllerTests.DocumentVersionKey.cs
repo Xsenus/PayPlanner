@@ -62,8 +62,17 @@ public partial class CasesV2ControllerTests
         var documents = db.ClientCaseDocuments.AsNoTracking().OrderBy(row => row.Id)
             .Select(row => new
             {
-                row.Id, row.ClientCaseId, row.DocumentKey, row.Version, row.DocumentType, row.Status,
-                row.OriginalFileName, row.StoredFileName, row.StoragePath, row.SizeBytes, row.UploadedAt,
+                row.Id,
+                row.ClientCaseId,
+                row.DocumentKey,
+                row.Version,
+                row.DocumentType,
+                row.Status,
+                row.OriginalFileName,
+                row.StoredFileName,
+                row.StoragePath,
+                row.SizeBytes,
+                row.UploadedAt,
             });
         var before = await documents.ToArrayAsync();
         var audits = await db.ObjectAuditEvents.CountAsync();

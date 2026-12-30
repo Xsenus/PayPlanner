@@ -105,8 +105,12 @@ public partial class TasksControllerTests
         if (reason is "shared" or "otherOwner")
             db.TaskJournalItems.Add(new TaskJournalItem
             {
-                Id = 123, Title = "Другая задача", ObjectName = "Дело", ContractorPayment = expense,
-                ContractorPaymentEnabled = false, DueAt = task.DueAt,
+                Id = 123,
+                Title = "Другая задача",
+                ObjectName = "Дело",
+                ContractorPayment = expense,
+                ContractorPaymentEnabled = false,
+                DueAt = task.DueAt,
             });
         await db.SaveChangesAsync();
         if (reason == "deleted")
@@ -153,14 +157,22 @@ public partial class TasksControllerTests
         if (kind == "cash")
             db.CashOrders.Add(new CashOrder
             {
-                Number = "CASE-12", Payment = expense, Type = CashOrderType.Outgoing, Status = CashOrderStatus.Posted,
-                Amount = 20m, Date = expense.Date,
+                Number = "CASE-12",
+                Payment = expense,
+                Type = CashOrderType.Outgoing,
+                Status = CashOrderStatus.Posted,
+                Amount = 20m,
+                Date = expense.Date,
             });
         if (kind == "balance")
             db.ClientBalanceTransactions.Add(new ClientBalanceTransaction
             {
-                Payment = expense, Amount = 20m, ClientId = task.ClientId, Direction = ClientBalanceDirection.Debit,
-                Type = ClientBalanceTransactionType.Refund, Description = "История выплаты",
+                Payment = expense,
+                Amount = 20m,
+                ClientId = task.ClientId,
+                Direction = ClientBalanceDirection.Debit,
+                Type = ClientBalanceTransactionType.Refund,
+                Description = "История выплаты",
             });
         db.Payments.Add(expense);
         await db.SaveChangesAsync();
@@ -226,8 +238,12 @@ public partial class TasksControllerTests
         if (reason == "posted")
             db.CashOrders.Add(new CashOrder
             {
-                Number = "R-12", Payment = expense, Type = CashOrderType.Outgoing, Status = CashOrderStatus.Posted,
-                Amount = 30m, Date = expense.Date,
+                Number = "R-12",
+                Payment = expense,
+                Type = CashOrderType.Outgoing,
+                Status = CashOrderStatus.Posted,
+                Amount = 30m,
+                Date = expense.Date,
             });
         var regular = LinkExpense("Старая запись");
         regular.CounterpartyName = "";
@@ -251,7 +267,9 @@ public partial class TasksControllerTests
         {
             var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
             {
-                DataSource = Path.Combine(directory.FullName, "startup.db"), Pooling = false, DefaultTimeout = 10,
+                DataSource = Path.Combine(directory.FullName, "startup.db"),
+                Pooling = false,
+                DefaultTimeout = 10,
             };
             var options = new DbContextOptionsBuilder<PaymentContext>().UseSqlite(connection.ToString()).Options;
             await using var setup = new PaymentContext(options);
@@ -310,11 +328,20 @@ public partial class TasksControllerTests
         var client = await CreateClientAsync(db, "Заказчик");
         var task = new TaskJournalItem
         {
-            Id = 12, Title = "Результат", ObjectName = client.Name, ClientId = client.Id,
-            AuthorUserId = author.Id, AuthorName = author.FullName, AssigneeUserId = executor.Id,
-            AssigneeName = executor.FullName, Status = "inProgress", DueAt = DateTime.UtcNow.AddHours(2),
-            ContractorPaymentEnabled = true, ContractorPaymentOnResult = true,
-            ContractorPaymentAmount = 700m, ContractorPaymentResultDelayDays = 5,
+            Id = 12,
+            Title = "Результат",
+            ObjectName = client.Name,
+            ClientId = client.Id,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            AssigneeUserId = executor.Id,
+            AssigneeName = executor.FullName,
+            Status = "inProgress",
+            DueAt = DateTime.UtcNow.AddHours(2),
+            ContractorPaymentEnabled = true,
+            ContractorPaymentOnResult = true,
+            ContractorPaymentAmount = 700m,
+            ContractorPaymentResultDelayDays = 5,
         };
         db.TaskJournalItems.Add(task);
         return (task, author);
@@ -326,7 +353,8 @@ public partial class TasksControllerTests
         var controller = CreateController(db, new RecordingNotificationService(), author);
         var action = await controller.UpdateStatus(12, new UpdateTaskJournalStatusRequest
         {
-            Status = "done", Result = repeat ? null : "Принято",
+            Status = "done",
+            Result = repeat ? null : "Принято",
         }, CancellationToken.None);
         Assert.IsType<OkObjectResult>(action.Result);
         db.ChangeTracker.Clear();

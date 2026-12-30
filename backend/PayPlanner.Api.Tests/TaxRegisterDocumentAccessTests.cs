@@ -26,8 +26,13 @@ public sealed class TaxRegisterDocumentAccessTests
 
         public TaxRegisterEntryRequest Request(int? documentId) => new()
         {
-            LegalEntityId = Company.Id, Type = TaxRegisterTypes.Income, OperationDate = OperationDay,
-            Amount = 125.50m, DocumentId = documentId, DocumentRef = "Документ № 42", Description = "Поступление",
+            LegalEntityId = Company.Id,
+            Type = TaxRegisterTypes.Income,
+            OperationDate = OperationDay,
+            Amount = 125.50m,
+            DocumentId = documentId,
+            DocumentRef = "Документ № 42",
+            Description = "Поступление",
         };
 
         public TaxRegisterController Controller(string identity = "current")
@@ -51,9 +56,19 @@ public sealed class TaxRegisterDocumentAccessTests
             var document = new Payment
             {
                 // The register points to the payment row. Its ID must not accidentally equal Invoice.Id.
-                Id = 401, DocumentKind = kind, Invoice = invoice, Account = invoice?.Number, AccountDate = invoice?.Date,
-                Type = PaymentType.Income, Status = PaymentStatus.Completed, Date = OperationDay, PlannedDate = OperationDay,
-                Amount = 125.50m, PaidAmount = 125.50m, IsPaid = true, PaidDate = OperationDay,
+                Id = 401,
+                DocumentKind = kind,
+                Invoice = invoice,
+                Account = invoice?.Number,
+                AccountDate = invoice?.Date,
+                Type = PaymentType.Income,
+                Status = PaymentStatus.Completed,
+                Date = OperationDay,
+                PlannedDate = OperationDay,
+                Amount = 125.50m,
+                PaidAmount = 125.50m,
+                IsPaid = true,
+                PaidDate = OperationDay,
                 LegalEntityId = seller == "foreign" ? Company.Id : Other.Id,
                 SellerCompanyId = seller switch
                 {
@@ -86,8 +101,12 @@ public sealed class TaxRegisterDocumentAccessTests
         var other = new LegalEntity { ShortName = "Другая компания" };
         var admin = new User
         {
-            FullName = "Администратор", Email = "tax-admin@example.test", PasswordHash = "test",
-            IsActive = true, IsApproved = true, Role = new Role { Name = "admin" },
+            FullName = "Администратор",
+            Email = "tax-admin@example.test",
+            PasswordHash = "test",
+            IsActive = true,
+            IsApproved = true,
+            Role = new Role { Name = "admin" },
         };
         db.LegalEntities.AddRange(company, other);
         db.Users.Add(admin);

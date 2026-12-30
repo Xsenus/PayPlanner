@@ -130,7 +130,9 @@ public class BankConnectionsControllerTests
         }
         var result = await controller.SyncAllStatements(connection.Id, new BankStatementPeriodRequest
         {
-            RequestId = Guid.NewGuid(), From = new DateTime(2026, 10, 1), To = new DateTime(2026, 10, 9),
+            RequestId = Guid.NewGuid(),
+            From = new DateTime(2026, 10, 1),
+            To = new DateTime(2026, 10, 9),
         }, default);
         var run = Assert.IsType<BankStatementRunDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         var read = scenario == "empty-statement";

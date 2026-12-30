@@ -418,13 +418,21 @@ public partial class CasesV2ControllerTests
         }
         var partial = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", command with
         {
-            OperationId = Guid.NewGuid(), EntryId = opened.EntryId, ExpectedVersion = 1,
-            Status = "partial", Action = "Частичное исполнение", Balance = 950.70m,
+            OperationId = Guid.NewGuid(),
+            EntryId = opened.EntryId,
+            ExpectedVersion = 1,
+            Status = "partial",
+            Action = "Частичное исполнение",
+            Balance = 950.70m,
         }));
         var closed = SavedRevision(await controller.SaveCaseJournal(id, "enforcement", command with
         {
-            OperationId = Guid.NewGuid(), EntryId = opened.EntryId, ExpectedVersion = 2,
-            Status = "terminated", Action = "Прекращение", Balance = 125.40m,
+            OperationId = Guid.NewGuid(),
+            EntryId = opened.EntryId,
+            ExpectedVersion = 2,
+            Status = "terminated",
+            Action = "Прекращение",
+            Balance = 125.40m,
         }));
 
         Assert.Equal(closed, Assert.Single(ReadJournal(await controller.GetCaseJournal(id, "enforcement", search: number)).Items));

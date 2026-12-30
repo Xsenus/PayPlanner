@@ -34,18 +34,18 @@ public partial class MoneyOperationsControllerTests
 
     private static Payment BankImportPageHeader(int position, string number, decimal amount,
         string payer, PaymentType type = PaymentType.Income) => new()
-    {
-        // Gaps distinguish a payment ID cursor from a running count of headers.
-        Id = 1000 + position * 3,
-        Invoice = new Invoice { Number = number, Date = new DateTime(2026, 4, 29) },
-        Account = number,
-        Date = new DateTime(2026, 4, 29),
-        DocumentKind = DocumentKind.Invoice,
-        Type = type,
-        Status = PaymentStatus.Pending,
-        Amount = amount,
-        CounterpartyName = payer,
-    };
+        {
+            // Gaps distinguish a payment ID cursor from a running count of headers.
+            Id = 1000 + position * 3,
+            Invoice = new Invoice { Number = number, Date = new DateTime(2026, 4, 29) },
+            Account = number,
+            Date = new DateTime(2026, 4, 29),
+            DocumentKind = DocumentKind.Invoice,
+            Type = type,
+            Status = PaymentStatus.Pending,
+            Amount = amount,
+            CounterpartyName = payer,
+        };
 
     private static async Task<Payment> AddBankImportPageHeadersAsync(PaymentContext db,
         string firstNumber, PaymentType type = PaymentType.Income)
@@ -140,18 +140,30 @@ public partial class MoneyOperationsControllerTests
         var document = await TerminationEvidenceTestData.AddDocumentAsync(db, contract.Id);
         var process = new ContractTerminationProcess
         {
-            Id = Guid.NewGuid(), Version = Guid.NewGuid(), ContractId = contract.Id,
-            TerminationDate = tail.Date, ConfirmationCaseId = document.ClientCaseId,
-            ConfirmationDocumentId = document.Id, ConfirmationDocumentVersion = document.Version,
-            CreatedAtUtc = DateTime.UtcNow, UpdatedAtUtc = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            Version = Guid.NewGuid(),
+            ContractId = contract.Id,
+            TerminationDate = tail.Date,
+            ConfirmationCaseId = document.ClientCaseId,
+            ConfirmationDocumentId = document.Id,
+            ConfirmationDocumentVersion = document.Version,
+            CreatedAtUtc = DateTime.UtcNow,
+            UpdatedAtUtc = DateTime.UtcNow,
         };
         db.Add(process);
         await db.SaveChangesAsync();
         db.Add(new InvoiceAccrualReversal
         {
-            Id = Guid.NewGuid(), InvoiceId = tail.InvoiceId!.Value, InvoicePaymentId = tail.Id,
-            TerminationProcessId = process.Id, BasisDocumentId = document.Id, BasisDocumentVersion = document.Version,
-            EffectiveDate = tail.Date, Reason = "Расторжение", ActorUserId = 1, PostedAtUtc = DateTime.UtcNow,
+            Id = Guid.NewGuid(),
+            InvoiceId = tail.InvoiceId!.Value,
+            InvoicePaymentId = tail.Id,
+            TerminationProcessId = process.Id,
+            BasisDocumentId = document.Id,
+            BasisDocumentVersion = document.Version,
+            EffectiveDate = tail.Date,
+            Reason = "Расторжение",
+            ActorUserId = 1,
+            PostedAtUtc = DateTime.UtcNow,
             Lines = [new InvoiceAccrualReversalLine
             {
                 SourcePaymentId = tail.Id, OriginalAccrualMinor = 800_000, AdjustmentMinor = -800_000,
@@ -187,7 +199,10 @@ public partial class MoneyOperationsControllerTests
         db.Payments.Add(BankImportPageHeader(1, "7504", 8_000m, "Синтетический плательщик"));
         db.MoneyAccounts.Add(new MoneyAccount
         {
-            Name = "Синтетический счёт", Source = MoneyOperationSource.Bank, Currency = currency, IsActive = true,
+            Name = "Синтетический счёт",
+            Source = MoneyOperationSource.Bank,
+            Currency = currency,
+            IsActive = true,
         });
         await db.SaveChangesAsync();
         var controller = await CreateBankImportControllerAsync(db);

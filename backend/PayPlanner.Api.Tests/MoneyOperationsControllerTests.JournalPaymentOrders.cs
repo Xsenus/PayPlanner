@@ -12,15 +12,28 @@ public partial class MoneyOperationsControllerTests
 {
     private static MoneyOperation JournalOrderMovement(int id, DateTime date, decimal amount, string? order) => new()
     {
-        Id = id, Source = MoneyOperationSource.Bank, AccountingType = MoneyOperationAccountingType.Fact,
-        Direction = MoneyOperationDirection.Income, Date = date, Currency = "RUB", Amount = amount,
-        CounterpartyName = "Контрагент", PaymentOrderNumber = order,
+        Id = id,
+        Source = MoneyOperationSource.Bank,
+        AccountingType = MoneyOperationAccountingType.Fact,
+        Direction = MoneyOperationDirection.Income,
+        Date = date,
+        Currency = "RUB",
+        Amount = amount,
+        CounterpartyName = "Контрагент",
+        PaymentOrderNumber = order,
     };
 
     private static Payment JournalOrderPayment(int id, DateTime date, decimal amount, string? order) => new()
     {
-        Id = id, Type = PaymentType.Expense, Status = PaymentStatus.Completed, DocumentKind = DocumentKind.Payment,
-        Date = date, Amount = amount, PaidAmount = amount, CounterpartyName = "Контрагент", PaymentOrderNumber = order,
+        Id = id,
+        Type = PaymentType.Expense,
+        Status = PaymentStatus.Completed,
+        DocumentKind = DocumentKind.Payment,
+        Date = date,
+        Amount = amount,
+        PaidAmount = amount,
+        CounterpartyName = "Контрагент",
+        PaymentOrderNumber = order,
     };
 
     [Fact]

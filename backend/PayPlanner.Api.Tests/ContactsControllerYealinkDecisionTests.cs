@@ -40,8 +40,10 @@ public partial class ContactsControllerTests
 
     private static object YealinkUpdate(YealinkContactImportDetailDto detail) => new
     {
-        rowId = detail.RowId, action = "updateExisting",
-        expectedSourceType = detail.MatchedSourceType, expectedSourceId = detail.MatchedSourceId
+        rowId = detail.RowId,
+        action = "updateExisting",
+        expectedSourceType = detail.MatchedSourceType,
+        expectedSourceId = detail.MatchedSourceId
     };
 
     private static async Task<string> YealinkDirectoryAsync(PaymentContext db)

@@ -2659,9 +2659,15 @@ public partial class MoneyOperationsControllerTests : IClassFixture<PostgreSqlMo
             : first;
         static MoneyOperation Operation(MoneyAccount account, MoneyOperationDirection direction) => new()
         {
-            MoneyAccountId = account.Id, AccountName = account.Name,
-            Source = MoneyOperationSource.Cash, Direction = direction, AccountingType = MoneyOperationAccountingType.Fact,
-            Currency = "RUB", Amount = 200m, Date = new DateTime(2026, 4, 30), Purpose = "Новое назначение",
+            MoneyAccountId = account.Id,
+            AccountName = account.Name,
+            Source = MoneyOperationSource.Cash,
+            Direction = direction,
+            AccountingType = MoneyOperationAccountingType.Fact,
+            Currency = "RUB",
+            Amount = 200m,
+            Date = new DateTime(2026, 4, 30),
+            Purpose = "Новое назначение",
         };
         var result = Assert.IsType<CreatedResult>(await controller.Create(Operation(first, MoneyOperationDirection.Income)));
         var operation = Assert.IsType<MoneyOperation>(result.Value);

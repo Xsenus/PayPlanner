@@ -70,10 +70,17 @@ public class ActRegistryExportTests
         var controller = Controller(db, actor);
         ActRegistryExportRequest Request(string scope, int page, string? ids = null) => new()
         {
-            Scope = scope, PageIds = ids, Page = page, PageSize = 50,
-            SortBy = sort, SortDir = direction,
-            From = Start, To = Start.AddDays(2),
-            Search = "REGISTRY", Status = ActStatus.Created, WorkflowStatus = ActWorkflowStatus.Approved,
+            Scope = scope,
+            PageIds = ids,
+            Page = page,
+            PageSize = 50,
+            SortBy = sort,
+            SortDir = direction,
+            From = Start,
+            To = Start.AddDays(2),
+            Search = "REGISTRY",
+            Status = ActStatus.Created,
+            WorkflowStatus = ActWorkflowStatus.Approved,
             ClientIds = $"{first.Id},{second.Id}",
         };
         var ordered = (sort == "date"
@@ -115,23 +122,48 @@ public class ActRegistryExportTests
         var root = new Invoice { Number = "INV-1", Date = Start };
         var invoice = new Payment
         {
-            Account = root.Number, Invoice = root, Date = Start, AccountDate = Start, PlannedDate = Start,
-            DocumentKind = DocumentKind.Invoice, Type = PaymentType.Income, Amount = 123m,
-            Client = client, Contract = contract, ClientCase = clientCase, CounterpartyName = client.Name,
+            Account = root.Number,
+            Invoice = root,
+            Date = Start,
+            AccountDate = Start,
+            PlannedDate = Start,
+            DocumentKind = DocumentKind.Invoice,
+            Type = PaymentType.Income,
+            Amount = 123m,
+            Client = client,
+            Contract = contract,
+            ClientCase = clientCase,
+            CounterpartyName = client.Name,
         };
         var paid = new Payment
         {
-            Invoice = root, Date = Start, PlannedDate = Start, DocumentKind = DocumentKind.Payment,
-            Type = PaymentType.Income, Amount = 123m, Client = client, CounterpartyName = client.Name,
+            Invoice = root,
+            Date = Start,
+            PlannedDate = Start,
+            DocumentKind = DocumentKind.Payment,
+            Type = PaymentType.Income,
+            Amount = 123m,
+            Client = client,
+            CounterpartyName = client.Name,
         };
         var linked = new Act
         {
-            Number = "АКТ; \"А\"", Date = Start, Amount = 123m, Status = ActStatus.Signed,
-            WorkflowStatus = ActWorkflowStatus.Signed, Invoice = invoice, Client = client, ResponsibleId = actor.Id,
+            Number = "АКТ; \"А\"",
+            Date = Start,
+            Amount = 123m,
+            Status = ActStatus.Signed,
+            WorkflowStatus = ActWorkflowStatus.Signed,
+            Invoice = invoice,
+            Client = client,
+            ResponsibleId = actor.Id,
         };
         var byNumber = new Act
         {
-            Number = "Ранее созданный", Date = Start, InvoiceNumber = root.Number, Client = client, Amount = 3m,
+            Number = "Ранее созданный",
+            Date = Start,
+            InvoiceNumber = root.Number,
+            Client = client,
+            Amount = 3m,
         };
         var supplier = new Act { Number = "Поставщик", Date = Start, LegalEntity = legal, Amount = 7m };
         db.Acts.AddRange(linked, byNumber, supplier);
@@ -160,7 +192,9 @@ public class ActRegistryExportTests
         await CheckAsync(new() { Scope = "filtered", ClientId = client.Id, SortBy = "number", SortDir = "asc" }, linked, byNumber);
         Assert.IsType<NoContentResult>(await controller.ExportCsv(new ActRegistryExportRequest
         {
-            Scope = "filtered", ClientId = client.Id, Type = PaymentType.Expense,
+            Scope = "filtered",
+            ClientId = client.Id,
+            Type = PaymentType.Expense,
         }, CancellationToken.None));
     }
 
@@ -171,8 +205,13 @@ public class ActRegistryExportTests
         var actor = await CreateUserAsync(db);
         db.Acts.Add(new Act
         {
-            Number = "=1+2", Date = Start, ResponsibleId = actor.Id, Title = "  +1; \"текст\"\r\nстрока",
-            Amount = 123.45m, Comment = "Описание только в карточке", Status = ActStatus.Signed,
+            Number = "=1+2",
+            Date = Start,
+            ResponsibleId = actor.Id,
+            Title = "  +1; \"текст\"\r\nстрока",
+            Amount = 123.45m,
+            Comment = "Описание только в карточке",
+            Status = ActStatus.Signed,
             WorkflowStatus = ActWorkflowStatus.Signed,
         });
         await db.SaveChangesAsync();
@@ -201,7 +240,10 @@ public class ActRegistryExportTests
         var actor = await CreateUserAsync(db);
         var result = await Controller(db, actor).ExportCsv(new ActRegistryExportRequest
         {
-            Scope = scope, PageIds = pageIds, Page = 1, PageSize = 50,
+            Scope = scope,
+            PageIds = pageIds,
+            Page = 1,
+            PageSize = 50,
         }, CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(result);
     }
@@ -270,7 +312,11 @@ public class ActRegistryExportTests
 
         var page = new ActRegistryExportRequest
         {
-            Scope = "page", Page = 1, PageSize = 50, SortBy = "number", SortDir = "asc",
+            Scope = "page",
+            Page = 1,
+            PageSize = 50,
+            SortBy = "number",
+            SortDir = "asc",
             PageIds = string.Join(",", rows.Take(50).Select(item => item.Id)),
         };
         Assert.Equal(rows[..50], ReadRows(await controller.ExportCsv(page, CancellationToken.None)));
@@ -335,7 +381,11 @@ public class ActRegistryExportTests
     {
         var user = new User
         {
-            Email = $"{name}@example.test", FullName = name, IsActive = true, IsApproved = true, PasswordHash = "fixture",
+            Email = $"{name}@example.test",
+            FullName = name,
+            IsActive = true,
+            IsApproved = true,
+            PasswordHash = "fixture",
             Role = new Role
             {
                 Name = $"acts-{name}",

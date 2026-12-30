@@ -15547,9 +15547,12 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
             ClientCase = new ClientCase
             {
                 Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
-                Title = "Дело", Status = ClientCaseStatus.Open, ResponsibleUserId = owner.Id,
+                Title = "Дело",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
             },
-            Title = "Заказ-наряд", TotalAmount = 1000,
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
             Items = [new ClientCaseWorkOrderItem { ServiceName = "Услуга", Quantity = 1, UnitPrice = 1000, TotalAmount = 1000 }],
         };
         db.ClientCaseWorkOrders.Add(order);

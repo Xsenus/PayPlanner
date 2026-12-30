@@ -121,8 +121,12 @@ public class TaxRegisterServiceTests
         var date = new DateTime(2025, 5, 2, 16, 45, 0, DateTimeKind.Utc);
         var operation = new BankStatementOperation
         {
-            BankConnectionAccount = account, ExternalOperationId = "approval-source",
-            OperationDate = date, Amount = 250.25m, IsIncome = false, IsBooked = true,
+            BankConnectionAccount = account,
+            ExternalOperationId = "approval-source",
+            OperationDate = date,
+            Amount = 250.25m,
+            IsIncome = false,
+            IsBooked = true,
         };
         db.LegalEntities.Add(other);
         db.BankConnectionAccounts.Add(second);
@@ -151,8 +155,12 @@ public class TaxRegisterServiceTests
         }
         var source = rows.AsNoTracking().Select(item => new
         {
-            item.BankConnectionAccountId, item.BankConnectionAccount.BankConnection.LegalEntityId,
-            item.OperationDate, item.Amount, item.IsIncome, item.IsBooked,
+            item.BankConnectionAccountId,
+            item.BankConnectionAccount.BankConnection.LegalEntityId,
+            item.OperationDate,
+            item.Amount,
+            item.IsIncome,
+            item.IsBooked,
         });
         var beforeApproval = await source.SingleAsync();
 

@@ -27,12 +27,19 @@ public sealed class ClientBirthdayTaskSchedulerConcurrencyTests
         await db.Database.EnsureCreatedAsync();
         var owner = new User
         {
-            Email = "birthday-owner@example.test", FullName = "Ответственный", PasswordHash = "test",
-            IsActive = true, IsApproved = true, Role = new Role { Name = "employee", Description = "Сотрудник" },
+            Email = "birthday-owner@example.test",
+            FullName = "Ответственный",
+            PasswordHash = "test",
+            IsActive = true,
+            IsApproved = true,
+            Role = new Role { Name = "employee", Description = "Сотрудник" },
         };
         var client = new Client
         {
-            Name = "Клиент", BirthDate = new DateTime(1990, 9, 28), ResponsibleUser = owner, IsActive = true,
+            Name = "Клиент",
+            BirthDate = new DateTime(1990, 9, 28),
+            ResponsibleUser = owner,
+            IsActive = true,
         };
         db.Clients.Add(client);
         db.SystemSettings.AddRange(

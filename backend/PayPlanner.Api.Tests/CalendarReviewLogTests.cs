@@ -21,12 +21,14 @@ public partial class AppFeatureFlagsTests
         var google = new GoogleCalendarSyncCalendar
         {
             Connection = new GoogleCalendarConnection { User = user },
-            GoogleCalendarId = "test-google", Name = "Google test",
+            GoogleCalendarId = "test-google",
+            Name = "Google test",
         };
         var yandex = new YandexCalendarSyncCalendar
         {
             Connection = new YandexCalendarConnection { User = user },
-            YandexCalendarId = "test-yandex", Name = "Yandex test",
+            YandexCalendarId = "test-yandex",
+            Name = "Yandex test",
         };
         var task = new TaskJournalItem { Title = "private-task-title", ObjectName = "Test", DueAt = DateTime.UtcNow };
         db.AddRange(google, yandex, task);
@@ -43,16 +45,22 @@ public partial class AppFeatureFlagsTests
                 ConnectionId = state == "no-connection" ? null : google.ConnectionId,
                 CalendarSyncCalendarId = state == "no-calendar" ? null : google.Id,
                 TaskJournalItemId = state == "no-task" ? null : task.Id,
-                CreatedAt = expired, Operation = review, Status = status,
-                Message = $"review-{state}", DetailsJson = details,
+                CreatedAt = expired,
+                Operation = review,
+                Status = status,
+                Message = $"review-{state}",
+                DetailsJson = details,
             });
             db.YandexCalendarSyncLogs.Add(new YandexCalendarSyncLog
             {
                 ConnectionId = state == "no-connection" ? null : yandex.ConnectionId,
                 CalendarSyncCalendarId = state == "no-calendar" ? null : yandex.Id,
                 TaskJournalItemId = state == "no-task" ? null : task.Id,
-                CreatedAt = expired, Operation = review, Status = status,
-                Message = $"review-{state}", DetailsJson = details,
+                CreatedAt = expired,
+                Operation = review,
+                Status = status,
+                Message = $"review-{state}",
+                DetailsJson = details,
             });
         }
 
@@ -61,13 +69,23 @@ public partial class AppFeatureFlagsTests
         db.AddRange(
             new GoogleCalendarSyncLog
             {
-                ConnectionId = google.ConnectionId, CalendarSyncCalendarId = google.Id, TaskJournalItem = visible,
-                Operation = "upsert", Status = "pending", CreatedAt = expired, Message = "visible-pending",
+                ConnectionId = google.ConnectionId,
+                CalendarSyncCalendarId = google.Id,
+                TaskJournalItem = visible,
+                Operation = "upsert",
+                Status = "pending",
+                CreatedAt = expired,
+                Message = "visible-pending",
             },
             new YandexCalendarSyncLog
             {
-                ConnectionId = yandex.ConnectionId, CalendarSyncCalendarId = yandex.Id, TaskJournalItem = visible,
-                Operation = "upsert", Status = "pending", CreatedAt = expired, Message = "visible-pending",
+                ConnectionId = yandex.ConnectionId,
+                CalendarSyncCalendarId = yandex.Id,
+                TaskJournalItem = visible,
+                Operation = "upsert",
+                Status = "pending",
+                CreatedAt = expired,
+                Message = "visible-pending",
             },
             new GoogleCalendarSyncLog { Operation = "upsert", Message = "visible-recent" },
             new YandexCalendarSyncLog { Operation = "upsert", Message = "visible-recent" });

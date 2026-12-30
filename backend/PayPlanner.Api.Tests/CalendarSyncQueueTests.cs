@@ -105,8 +105,10 @@ public partial class AppFeatureFlagsTests
                     SourceProvider = condition == "newer" ? YandexProvider : GoogleProvider,
                     Status = condition switch
                     {
-                        "in-flight" => Dispatching, "quarantine" => UnknownOutcome,
-                        "pending" => Queued, _ => Failed
+                        "in-flight" => Dispatching,
+                        "quarantine" => UnknownOutcome,
+                        "pending" => Queued,
+                        _ => Failed
                     },
                 });
                 break;
@@ -146,7 +148,9 @@ public partial class AppFeatureFlagsTests
         scope.Db.ExternalCalendarTaskSyncRequests.AddRange(Enumerable.Range(1, 20).Select(offset =>
             new ExternalCalendarTaskSyncRequest
             {
-                Id = 9007199254740992L + offset, Status = UnknownOutcome, LastError = "synthetic-private-value",
+                Id = 9007199254740992L + offset,
+                Status = UnknownOutcome,
+                LastError = "synthetic-private-value",
                 TaskJournalItemId = request.TaskJournalItemId,
             }));
         await scope.Db.SaveChangesAsync();
@@ -179,8 +183,12 @@ public partial class AppFeatureFlagsTests
         await db.SaveChangesAsync();
         var request = new ExternalCalendarTaskSyncRequest
         {
-            TaskJournalItemId = task.Id, Status = Failed, SourceProvider = YandexProvider, AttemptCount = 5,
-            UpdatedAt = DateTime.UtcNow.AddMinutes(-10), NextAttemptAt = DateTime.UtcNow.AddMinutes(-5),
+            TaskJournalItemId = task.Id,
+            Status = Failed,
+            SourceProvider = YandexProvider,
+            AttemptCount = 5,
+            UpdatedAt = DateTime.UtcNow.AddMinutes(-10),
+            NextAttemptAt = DateTime.UtcNow.AddMinutes(-5),
             LastError = GoogleProvider + ": Permanent",
         };
         db.ExternalCalendarTaskSyncRequests.Add(request);

@@ -122,7 +122,8 @@ public partial class TasksControllerTests
         var controller = CreateController(db, new RecordingNotificationService(), author);
         var result = await controller.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
         {
-            Status = "done", Result = "Готово"
+            Status = "done",
+            Result = "Готово"
         }, default);
         Assert.IsType<OkObjectResult>(result.Result);
         var copy = await db.TaskJournalItems.AsNoTracking().SingleAsync(row => row.RecurrencePreviousTaskId == task.Id);

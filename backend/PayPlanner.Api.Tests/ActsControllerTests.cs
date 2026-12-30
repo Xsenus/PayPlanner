@@ -1377,12 +1377,18 @@ public class ActsControllerTests
         var controller = new ActsController(db, new NoopFormRequirementsService());
         var previous = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(new UpsertActRequest
         {
-            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Partial,
+            Date = invoice.Date,
+            ClientId = client.Id,
+            InvoiceId = invoice.Id,
+            CreationMode = ActCreationMode.Partial,
             LineItems = [new ActLineItemRequest { SourceKey = key, Quantity = used }],
         }, default)).Result).Value);
         var request = new UpsertActRequest
         {
-            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+            Date = invoice.Date,
+            ClientId = client.Id,
+            InvoiceId = invoice.Id,
+            CreationMode = ActCreationMode.Full,
             LineItems = [new ActLineItemRequest { SourceKey = key, Quantity = cancel ? 3m - used : 3m }],
         };
         if (cancel)
@@ -1419,7 +1425,10 @@ public class ActsControllerTests
         var controller = new ActsController(db, new NoopFormRequirementsService());
         var result = await controller.Create(new UpsertActRequest
         {
-            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+            Date = invoice.Date,
+            ClientId = client.Id,
+            InvoiceId = invoice.Id,
+            CreationMode = ActCreationMode.Full,
             LineItems = [new ActLineItemRequest { SourceKey = $"db:{source.Id}", Name = "Услуга", Quantity = 1m, Unit = "шт", Price = 500m }],
         }, default);
 
@@ -1440,7 +1449,10 @@ public class ActsControllerTests
         var controller = new ActsController(db, new NoopFormRequirementsService());
         var request = new UpsertActRequest
         {
-            Date = invoice.Date, ClientId = client.Id, InvoiceId = invoice.Id, CreationMode = ActCreationMode.Full,
+            Date = invoice.Date,
+            ClientId = client.Id,
+            InvoiceId = invoice.Id,
+            CreationMode = ActCreationMode.Full,
         };
         var original = Assert.IsType<ActDto>(Assert.IsType<CreatedResult>((await controller.Create(request, default)).Result).Value);
         var keys = original.LineItems.OrderBy(item => item.SourceSortOrder).Select(item => item.SourceKey).ToArray();
@@ -1877,17 +1889,27 @@ public class ActsControllerTests
         };
         original.LineItems.Add(new ActLineItem
         {
-            SourceKey = key, Name = source.Name, Price = source.Price, Quantity = scenario == "split-key" ? 1m : 2m,
+            SourceKey = key,
+            Name = source.Name,
+            Price = source.Price,
+            Quantity = scenario == "split-key" ? 1m : 2m,
         });
         if (scenario == "split-key")
             original.LineItems.Add(new ActLineItem
             {
-                SortOrder = 1, SourceKey = $"DB:{source.Id}", Name = source.Name, Price = source.Price, Quantity = 1m,
+                SortOrder = 1,
+                SourceKey = $"DB:{source.Id}",
+                Name = source.Name,
+                Price = source.Price,
+                Quantity = 1m,
             });
         var other = await CreateManualActAsync(db, client.Id, "ACT-622-2", 5_000m, ActStatus.Created, invoice.Id);
         other.LineItems.Add(new ActLineItem
         {
-            SourceKey = $"DB:{source.Id}", Name = source.Name, Price = source.Price, Quantity = 1m,
+            SourceKey = $"DB:{source.Id}",
+            Name = source.Name,
+            Price = source.Price,
+            Quantity = 1m,
         });
         await db.SaveChangesAsync();
 

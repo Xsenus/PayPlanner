@@ -714,7 +714,11 @@ public class PaymentsControllerTests
         var role = new Role { Name = "contractors" };
         User Contractor(string email) => new()
         {
-            Email = email, FullName = "Одинаковое имя", IsApproved = true, IsExternalContractor = true, Role = role,
+            Email = email,
+            FullName = "Одинаковое имя",
+            IsApproved = true,
+            IsExternalContractor = true,
+            Role = role,
         };
         var first = Contractor("first@example.test");
         var second = Contractor("second@example.test");
@@ -727,9 +731,14 @@ public class PaymentsControllerTests
 
         TaskJournalItem Link(int? userId, string displayName) => new()
         {
-            Title = "Задача", ObjectName = "Дело", DueAt = payment.Date,
-            AssigneeUserId = userId, AssigneeName = displayName, ContractorPaymentEnabled = true,
-            ContractorPaymentId = payment.Id, ContractorPaymentAmount = payment.Amount,
+            Title = "Задача",
+            ObjectName = "Дело",
+            DueAt = payment.Date,
+            AssigneeUserId = userId,
+            AssigneeName = displayName,
+            ContractorPaymentEnabled = true,
+            ContractorPaymentId = payment.Id,
+            ContractorPaymentAmount = payment.Amount,
         };
         int? assigned = scenario == "unassigned" ? null : first.Id;
         var name = scenario is "unassigned" or "blankName" ? " " : "  Одинаковое имя  ";
@@ -2320,7 +2329,8 @@ public class PaymentsControllerTests
         {
             var result = await controller.TransferPartialRemainder(payment.Id, new TransferPaymentRemainderRequest
             {
-                Payment = payment, RemainderDate = payment.Date.AddDays(10),
+                Payment = payment,
+                RemainderDate = payment.Date.AddDays(10),
             }, CancellationToken.None);
             var response = Assert.IsType<TransferPaymentRemainderResponse>(Assert.IsType<OkObjectResult>(result).Value);
             Assert.Null(response.RemainderPayment.ServiceId);

@@ -27,7 +27,9 @@ public partial class TasksControllerTests
         var source = await SeedBirthdaySourceAsync(db, employee);
         db.TaskJournalItems.Add(new TaskJournalItem
         {
-            Title = "Старая запись", DueAt = source.Now, CreatedAt = source.Now,
+            Title = "Старая запись",
+            DueAt = source.Now,
+            CreatedAt = source.Now,
             TagsJson = JsonSerializer.Serialize(new[] { "auto-birthday-черновик", source.Marker }),
         });
         await db.SaveChangesAsync();
@@ -181,7 +183,9 @@ public partial class TasksControllerTests
         var editable = new[] { "auto-birthday-черновик", "birthday:семья", "employee-birthday:архив", "Праздник" };
         var request = new UpsertTaskJournalItemRequest
         {
-            IsInternal = true, Title = "Копия", DueAt = source.Now.AddDays(1),
+            IsInternal = true,
+            Title = "Копия",
+            DueAt = source.Now.AddDays(1),
             Tags = ["auto-birthday", source.Marker, .. editable, " праздник "],
         };
 

@@ -20,18 +20,30 @@ public partial class MoneyOperationsControllerTests
         operation.Currency = currency;
         var batch = new BankStatementImportBatch
         {
-            CompanyId = seed.Company.Id, MoneyAccountId = seed.Own.Id, Source = BankStatementImportSources.File,
-            FileName = "synthetic.csv", FileHash = "synthetic-" + origin, RowsRead = 1, CreatedRows = 1,
+            CompanyId = seed.Company.Id,
+            MoneyAccountId = seed.Own.Id,
+            Source = BankStatementImportSources.File,
+            FileName = "synthetic.csv",
+            FileHash = "synthetic-" + origin,
+            RowsRead = 1,
+            CreatedRows = 1,
         };
         switch (origin)
         {
             case "row":
                 db.BankStatementImportRows.Add(new BankStatementImportRow
                 {
-                    Batch = batch, MoneyOperation = operation, RowNumber = 1, ImportKey = "synthetic-row",
-                    Status = BankStatementImportRowStatus.Created, Date = operation.Date,
-                    Amount = operation.Amount, Currency = currency, Direction = operation.Direction,
-                    PaymentOrderNumber = order, Purpose = operation.Purpose,
+                    Batch = batch,
+                    MoneyOperation = operation,
+                    RowNumber = 1,
+                    ImportKey = "synthetic-row",
+                    Status = BankStatementImportRowStatus.Created,
+                    Date = operation.Date,
+                    Amount = operation.Amount,
+                    Currency = currency,
+                    Direction = operation.Direction,
+                    PaymentOrderNumber = order,
+                    Purpose = operation.Purpose,
                 });
                 break;
             case "batch": operation.BankStatementImportBatch = batch; break;
@@ -51,8 +63,16 @@ public partial class MoneyOperationsControllerTests
         Rows = await db.BankStatementImportRows.AsNoTracking().OrderBy(row => row.Id)
             .Select(row => new
             {
-                row.Id, row.BatchId, row.MoneyOperationId, row.Status, row.Amount, row.Currency,
-                row.Direction, row.Date, row.PaymentOrderNumber, row.Purpose,
+                row.Id,
+                row.BatchId,
+                row.MoneyOperationId,
+                row.Status,
+                row.Amount,
+                row.Currency,
+                row.Direction,
+                row.Date,
+                row.PaymentOrderNumber,
+                row.Purpose,
             }).ToArrayAsync(),
     });
 

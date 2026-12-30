@@ -57,9 +57,13 @@ public sealed class ActCorrectionSourceTests
         f.Permission(RolePermissionCatalog.Accounts).ViewScope = DataVisibilityScope.All;
         var sibling = new Payment
         {
-            InvoiceId = f.Invoice.InvoiceId, DocumentKind = DocumentKind.Invoice, Account = "SYN-SIBLING",
+            InvoiceId = f.Invoice.InvoiceId,
+            DocumentKind = DocumentKind.Invoice,
+            Account = "SYN-SIBLING",
             ClientId = ambiguous ? f.OwnClient.Id : f.ForeignClient.Id,
-            Amount = 1m, Type = PaymentType.Income, Date = f.Invoice.Date
+            Amount = 1m,
+            Type = PaymentType.Income,
+            Date = f.Invoice.Date
         };
         f.Db.Payments.Add(sibling);
         await f.Db.SaveChangesAsync();
@@ -186,7 +190,11 @@ public sealed class ActCorrectionSourceTests
 
     private static ActLineItem AddLine(Fixture f) => f.Db.Set<ActLineItem>().Add(new ActLineItem
     {
-        ActId = f.Existing.Id, SourceKey = "manual-1", Name = "Original line", Quantity = 1m, Price = f.Existing.Amount
+        ActId = f.Existing.Id,
+        SourceKey = "manual-1",
+        Name = "Original line",
+        Quantity = 1m,
+        Price = f.Existing.Amount
     }).Entity;
 
     private static async Task<Contract> LinkContractsAsync(Fixture f)

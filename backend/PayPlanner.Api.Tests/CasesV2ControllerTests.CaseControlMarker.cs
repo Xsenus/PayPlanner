@@ -18,25 +18,44 @@ public partial class CasesV2ControllerTests
         var client = new Client { Name = "Синтетический клиент", IsActive = true, ResponsibleUserId = owner.Id };
         ClientCase NewCase(string title) => new()
         {
-            Client = client, Title = title, Status = ClientCaseStatus.Open, ResponsibleUserId = owner.Id,
-            CreatedAt = now.AddDays(-21), InactivityRemindersEnabled = true,
+            Client = client,
+            Title = title,
+            Status = ClientCaseStatus.Open,
+            ResponsibleUserId = owner.Id,
+            CreatedAt = now.AddDays(-21),
+            InactivityRemindersEnabled = true,
         };
         var controlled = NewCase("Контрольное дело");
         var regular = NewCase("Дело с обычной задачей");
         var control = new TaskJournalItem
         {
-            ClientCase = controlled, ObjectName = "Дело", Title = "Контроль", Status = "new", Type = "control",
-            CreatedAt = now.AddDays(-1), DueAt = now.AddDays(3), InactivityControlCycleNumber = 1,
-            InactivityControlNextCheckAt = now.AddDays(1), TagsJson = JsonSerializer.Serialize(new[] { "автоконтроль" }),
+            ClientCase = controlled,
+            ObjectName = "Дело",
+            Title = "Контроль",
+            Status = "new",
+            Type = "control",
+            CreatedAt = now.AddDays(-1),
+            DueAt = now.AddDays(3),
+            InactivityControlCycleNumber = 1,
+            InactivityControlNextCheckAt = now.AddDays(1),
+            TagsJson = JsonSerializer.Serialize(new[] { "автоконтроль" }),
         };
         control.Comments.Add(new TaskJournalComment
         {
-            AuthorName = "Система", Kind = "system", Text = "Автоматическое создание", CreatedAt = now,
+            AuthorName = "Система",
+            Kind = "system",
+            Text = "Автоматическое создание",
+            CreatedAt = now,
         });
         db.TaskJournalItems.AddRange(control, new TaskJournalItem
         {
-            ClientCase = regular, ObjectName = "Дело", Title = "Ручная задача", Status = "new",
-            CreatedAt = now.AddDays(-1), DueAt = now.AddDays(3), TagsJson = "[\"не-автоконтроль\"]",
+            ClientCase = regular,
+            ObjectName = "Дело",
+            Title = "Ручная задача",
+            Status = "new",
+            CreatedAt = now.AddDays(-1),
+            DueAt = now.AddDays(3),
+            TagsJson = "[\"не-автоконтроль\"]",
         });
         await db.SaveChangesAsync();
 

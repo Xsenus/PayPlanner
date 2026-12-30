@@ -158,7 +158,9 @@ public partial class TasksControllerTests
         else
             busy.Participants.Add(new TaskJournalParticipant
             {
-                UserId = task.AssigneeUserId, DisplayName = task.AssigneeName, Role = "assignee"
+                UserId = task.AssigneeUserId,
+                DisplayName = task.AssigneeName,
+                Role = "assignee"
             });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();

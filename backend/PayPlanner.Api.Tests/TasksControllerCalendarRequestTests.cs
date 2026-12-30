@@ -80,7 +80,10 @@ public partial class TasksControllerTests
                 var other = await CreateTaskUserAsync(db, "calendar-second@example.test", "Второй исполнитель", canEdit: false);
                 db.TaskJournalParticipants.Add(new TaskJournalParticipant
                 {
-                    TaskJournalItemId = sample.TaskId, Role = "assignee", UserId = other.Id, DisplayName = other.FullName,
+                    TaskJournalItemId = sample.TaskId,
+                    Role = "assignee",
+                    UserId = other.Id,
+                    DisplayName = other.FullName,
                 });
                 await db.SaveChangesAsync();
                 sample = sample with { Executor = other };
@@ -116,7 +119,10 @@ public partial class TasksControllerTests
         {
             db.TaskJournalParticipants.Add(new TaskJournalParticipant
             {
-                TaskJournalItemId = sample.TaskId, Role = "assignee", UserId = user.Id, DisplayName = user.FullName,
+                TaskJournalItemId = sample.TaskId,
+                Role = "assignee",
+                UserId = user.Id,
+                DisplayName = user.FullName,
             });
             await db.SaveChangesAsync();
         }

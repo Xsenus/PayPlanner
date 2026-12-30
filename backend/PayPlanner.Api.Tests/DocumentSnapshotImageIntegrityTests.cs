@@ -119,11 +119,11 @@ public partial class ActContractImagePrintTests
         using var client = server.CreateClient();
         client.DefaultRequestHeaders.Add("X-Print-User", fixture.User.Id.ToString());
         foreach (var (section, id) in DefaultsDocuments(fixture))
-        foreach (var toDisk in new[] { false, true })
-        {
-            using var response = await DeliverAsync(client, section, id, toDisk);
-            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        }
+            foreach (var toDisk in new[] { false, true })
+            {
+                using var response = await DeliverAsync(client, section, id, toDisk);
+                Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            }
         Assert.Empty(mail.Files);
         Assert.Empty(disk.Files);
         Assert.Equal(0, pdf.Calls);

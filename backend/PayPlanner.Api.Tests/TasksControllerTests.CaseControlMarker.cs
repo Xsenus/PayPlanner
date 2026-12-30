@@ -115,7 +115,10 @@ public partial class TasksControllerTests
         }
         task.Comments.Add(new TaskJournalComment
         {
-            AuthorName = "Система", Kind = "system", Text = "Сохранение задачи", CreatedAt = now,
+            AuthorName = "Система",
+            Kind = "system",
+            Text = "Сохранение задачи",
+            CreatedAt = now,
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -146,7 +149,10 @@ public partial class TasksControllerTests
         var controller = CreateController(db, new RecordingNotificationService(), author);
         var request = new UpsertTaskJournalItemRequest
         {
-            ClientId = client.Id, ClientCaseId = first.Id, Title = "Проверка", Type = "control",
+            ClientId = client.Id,
+            ClientCaseId = first.Id,
+            Title = "Проверка",
+            Type = "control",
             DueAt = DateTime.UtcNow.Date.AddDays(5).AddHours(10),
             Tags = ["не-автоконтроль", " автоконтроль ", "АВТОКОНТРОЛЬ"],
         };

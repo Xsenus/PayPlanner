@@ -389,7 +389,8 @@ public sealed partial class MaxOutboxServiceTests
         var notification = await RequestChatDeliveryScenario.CreateAsync(fixture.Db, fixture.UserId);
         var queued = await fixture.Outbox.QueueAsync(fixture.Request() with
         {
-            EventKey = notification.EventKey, NotificationType = notification.Type
+            EventKey = notification.EventKey,
+            NotificationType = notification.Type
         }, default);
         if (scenario == "revoked") await RequestChatDeliveryScenario.RevokeAsync(fixture.Db, fixture.UserId);
         if (scenario == "missing-source")

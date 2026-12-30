@@ -37,7 +37,8 @@ public sealed partial class InternalChatControllerTests
         var other = await fixture.AddUserAsync("dispatch-other@example.test", "Коллега");
         var channel = await fixture.Controller(author).CreateChannel(new CreateInternalChatChannelRequest
         {
-            Name = "Проверка доставки", MemberUserIds = [reader.Id, other.Id]
+            Name = "Проверка доставки",
+            MemberUserIds = [reader.Id, other.Id]
         }, default);
         var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<CreatedAtActionResult>(channel.Result).Value);
         var earlier = await QueueHistoryNotificationAsync(fixture, author, thread.Id, new() { Text = "До границы" });
@@ -92,7 +93,8 @@ public sealed partial class InternalChatControllerTests
         var reader = await fixture.AddUserAsync("dispatch-reply-reader@example.test", "Читатель");
         var channel = await fixture.Controller(author).CreateChannel(new CreateInternalChatChannelRequest
         {
-            Name = "Ответ", MemberUserIds = [reader.Id]
+            Name = "Ответ",
+            MemberUserIds = [reader.Id]
         }, default);
         var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<CreatedAtActionResult>(channel.Result).Value);
         var sent = await fixture.Controller(reader).SendMessage(thread.Id, new SendInternalChatMessageRequest { Text = "Вопрос" }, default);

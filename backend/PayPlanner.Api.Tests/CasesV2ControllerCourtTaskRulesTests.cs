@@ -574,8 +574,11 @@ public partial class CasesV2ControllerTests
         {
             var other = new ClientCase
             {
-                ClientId = fixture.Case.ClientId, ResponsibleUserId = fixture.User.Id,
-                Title = fixture.Case.Title, Status = ClientCaseStatus.Open, NextHearingAt = fixture.HearingAt,
+                ClientId = fixture.Case.ClientId,
+                ResponsibleUserId = fixture.User.Id,
+                Title = fixture.Case.Title,
+                Status = ClientCaseStatus.Open,
+                NextHearingAt = fixture.HearingAt,
             };
             db.ClientCases.Add(other);
             target = fixture with { Case = other };

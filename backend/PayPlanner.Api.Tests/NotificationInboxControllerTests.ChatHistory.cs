@@ -32,8 +32,10 @@ public partial class NotificationInboxControllerTests
         {
             db.RolePermissions.Add(new RolePermission
             {
-                RoleId = user.RoleId, Section = RolePermissionCatalog.Tasks,
-                CanView = true, ViewScope = DataVisibilityScope.Own,
+                RoleId = user.RoleId,
+                Section = RolePermissionCatalog.Tasks,
+                CanView = true,
+                ViewScope = DataVisibilityScope.Own,
             });
         }
         var thread = new InternalChatThread

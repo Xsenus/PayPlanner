@@ -66,9 +66,12 @@ public partial class MoneyOperationsControllerTests
         {
             batch.ParentBatch = new BankStatementImportBatch
             {
-                CompanyId = seed.Other.Id, MoneyAccountId = seed.Foreign.Id,
-                ResponsibleUserId = seed.Actor.Id, Source = BankStatementImportSources.File,
-                FileHash = "foreign-parent", FileName = "parent.csv",
+                CompanyId = seed.Other.Id,
+                MoneyAccountId = seed.Foreign.Id,
+                ResponsibleUserId = seed.Actor.Id,
+                Source = BankStatementImportSources.File,
+                FileHash = "foreign-parent",
+                FileName = "parent.csv",
             };
         }
         var archived = AddBankProtectionOperation(db, seed, "manual");

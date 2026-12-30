@@ -502,10 +502,15 @@ public class SalesRequestTests
 
         TaskJournalItem Row(string title, User assignee, User author) => new()
         {
-            SalesRequestId = request.Id, Title = title, ObjectName = "Заявка",
-            AssigneeUserId = assignee.Id, AssigneeName = assignee.FullName,
-            AuthorUserId = author.Id, AuthorName = author.FullName,
-            DueAt = DateTime.UtcNow.AddDays(1), CreatedAt = DateTime.UtcNow,
+            SalesRequestId = request.Id,
+            Title = title,
+            ObjectName = "Заявка",
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            DueAt = DateTime.UtcNow.AddDays(1),
+            CreatedAt = DateTime.UtcNow,
         };
         var assigned = Row("Исполнитель", f.Manager, f.Admin);
         assigned.Status = "done";
@@ -516,7 +521,9 @@ public class SalesRequestTests
         {
             task.Participants.Add(new TaskJournalParticipant
             {
-                UserId = f.Manager.Id, DisplayName = f.Manager.FullName, Role = "observer",
+                UserId = f.Manager.Id,
+                DisplayName = f.Manager.FullName,
+                Role = "observer",
                 IsObserverSubscription = task == subscribed,
             });
         }
@@ -531,8 +538,11 @@ public class SalesRequestTests
         var detail = Assert.IsType<SalesRequestDetailDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
         var expected = new Dictionary<int, bool>
         {
-            [stage.Id] = canOpenColleagueTask, [assigned.Id] = true, [authored.Id] = true,
-            [participant.Id] = true, [subscribed.Id] = canOpenColleagueTask,
+            [stage.Id] = canOpenColleagueTask,
+            [assigned.Id] = true,
+            [authored.Id] = true,
+            [participant.Id] = true,
+            [subscribed.Id] = canOpenColleagueTask,
         };
         Assert.Equal(expected.Count, detail.Tasks.Count);
         foreach (var (id, canOpen) in expected)
@@ -677,7 +687,10 @@ public class SalesRequestTests
         var controller = ControllerFor(db, f.Manager);
         var attempt = new SalesRequestCreateRequest
         {
-            Source = "Call", Summary = "Уточнить условия", NewClientName = "Другой вариант имени", NewClientPhone = phone,
+            Source = "Call",
+            Summary = "Уточнить условия",
+            NewClientName = "Другой вариант имени",
+            NewClientPhone = phone,
         };
 
         var rejected = await controller.Create(attempt, default);
@@ -691,7 +704,9 @@ public class SalesRequestTests
 
         var confirmed = await controller.Create(new SalesRequestCreateRequest
         {
-            Source = attempt.Source, Summary = attempt.Summary, ClientId = match.Id,
+            Source = attempt.Source,
+            Summary = attempt.Summary,
+            ClientId = match.Id,
         }, default);
         var request = Assert.IsType<SalesRequestDto>(Assert.IsType<OkObjectResult>(confirmed.Result).Value);
         Assert.Equal(f.Client.Id, request.ClientId);
@@ -708,9 +723,14 @@ public class SalesRequestTests
         var controller = ControllerFor(db, f.Admin, admin: true);
         var input = new SalesRequestCreateRequest
         {
-            NewClientName = "Клиент", NewClientPhone = "+7 901 990-10-01",
-            Source = "Site", Summary = "Консультация", Type = "PerCase", Amount = 123.45m,
-            ResponsibleUserId = f.Manager.Id, Comment = "Перезвонить"
+            NewClientName = "Клиент",
+            NewClientPhone = "+7 901 990-10-01",
+            Source = "Site",
+            Summary = "Консультация",
+            Type = "PerCase",
+            Amount = 123.45m,
+            ResponsibleUserId = f.Manager.Id,
+            Comment = "Перезвонить"
         };
         var permission = f.Manager.Role!.Permissions.Single(p => p.Section == RolePermissionCatalog.Requests);
         permission.CanView = false;
@@ -738,7 +758,8 @@ public class SalesRequestTests
         // These rows sort before the actual match and pass a loose digit-by-digit LIKE.
         db.Clients.AddRange(Enumerable.Range(0, 12).Select(i => new Client
         {
-            Name = $"Альфа {i:D2}", Phone = $"+7 (900) 111-22-33 доб. {i + 10}",
+            Name = $"Альфа {i:D2}",
+            Phone = $"+7 (900) 111-22-33 доб. {i + 10}",
         }));
         await db.SaveChangesAsync();
 
@@ -753,7 +774,9 @@ public class SalesRequestTests
         await using var db = f.Db;
         var others = Enumerable.Range(0, 12).Select(i => new Client
         {
-            Name = f.Client.Name, Phone = $"+7 (901) 555-00-{i:D2}", Email = $"client-{i:D2}@example.test",
+            Name = f.Client.Name,
+            Phone = $"+7 (901) 555-00-{i:D2}",
+            Email = $"client-{i:D2}@example.test",
         }).ToArray();
         db.Clients.AddRange(others);
         await db.SaveChangesAsync();

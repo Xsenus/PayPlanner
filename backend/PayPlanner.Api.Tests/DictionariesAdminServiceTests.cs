@@ -20,8 +20,12 @@ public class DictionariesAdminServiceTests
         var service = new ServiceDictionaryItem { Name = "Receipt service" };
         var payment = new Payment
         {
-            Service = service, Date = DateTime.UtcNow.Date, Amount = 100m,
-            PaidAmount = 100m, IsPaid = true, Status = PaymentStatus.Completed,
+            Service = service,
+            Date = DateTime.UtcNow.Date,
+            Amount = 100m,
+            PaidAmount = 100m,
+            IsPaid = true,
+            Status = PaymentStatus.Completed,
         };
         db.Payments.Add(payment);
         await db.SaveChangesAsync();

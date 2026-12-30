@@ -21,15 +21,22 @@ public partial class SystemJobsControllerTests
         TaskJournalItem Job(string title, int hours, string reminders = """["before12h"]""", string status = "new") =>
             new()
             {
-                Title = title, ObjectName = "Клиент", Status = status,
-                AssigneeUserId = worker.Id, AssigneeName = worker.FullName,
-                DueAt = now.AddHours(hours), RemindersJson = reminders, ChannelsJson = """["inApp"]"""
+                Title = title,
+                ObjectName = "Клиент",
+                Status = status,
+                AssigneeUserId = worker.Id,
+                AssigneeName = worker.FullName,
+                DueAt = now.AddHours(hours),
+                RemindersJson = reminders,
+                ChannelsJson = """["inApp"]"""
             };
 
         var active = Job("Проверить документы", 12);
         active.Participants.Add(new TaskJournalParticipant
         {
-            UserId = worker.Id, DisplayName = worker.FullName, Role = "assignee"
+            UserId = worker.Id,
+            DisplayName = worker.FullName,
+            Role = "assignee"
         });
         db.TaskJournalItems.AddRange(
             Job("Срок уже прошёл", -2),

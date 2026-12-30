@@ -38,9 +38,14 @@ public partial class TasksControllerTests
         TaskJournalItem task, User author, string text, int minute = 0, string kind = "comment", bool visible = true)
         => new()
         {
-            TaskJournalItemId = task.Id, AuthorUserId = author.Id, AuthorName = author.FullName,
-            Kind = kind, Text = text, IsExternalCalendarVisible = visible,
-            ExternalSource = visible ? "crm" : null, ExternalAuthorTrust = visible ? "verified-crm-user" : null,
+            TaskJournalItemId = task.Id,
+            AuthorUserId = author.Id,
+            AuthorName = author.FullName,
+            Kind = kind,
+            Text = text,
+            IsExternalCalendarVisible = visible,
+            ExternalSource = visible ? "crm" : null,
+            ExternalAuthorTrust = visible ? "verified-crm-user" : null,
             CreatedAt = new DateTime(2026, 8, 1, 12, 0, 0, DateTimeKind.Utc).AddMinutes(minute),
         };
 
@@ -67,8 +72,12 @@ public partial class TasksControllerTests
             CalendarCommentRow(other, reader, "Другая задача"));
         db.TaskJournalFiles.Add(new TaskJournalFile
         {
-            TaskJournalItemId = task.Id, DocumentKey = "test", UploadedByName = reader.FullName,
-            OriginalFileName = "private-file.pdf", StoredFileName = "private-file.pdf", StoragePath = "private-file.pdf",
+            TaskJournalItemId = task.Id,
+            DocumentKey = "test",
+            UploadedByName = reader.FullName,
+            OriginalFileName = "private-file.pdf",
+            StoredFileName = "private-file.pdf",
+            StoragePath = "private-file.pdf",
         });
         // The journal shows only its newest 200 rows. Exported comments can precede them.
         db.TaskJournalComments.AddRange(Enumerable.Range(2, 201)
@@ -262,7 +271,10 @@ public partial class TasksControllerTests
                 await db.SaveChangesAsync();
                 var sale = new SalesRequest
                 {
-                    StatusId = status.Id, ResponsibleUserId = admin.Id, CreatedByUserId = admin.Id, Summary = "Заявка",
+                    StatusId = status.Id,
+                    ResponsibleUserId = admin.Id,
+                    CreatedByUserId = admin.Id,
+                    Summary = "Заявка",
                 };
                 db.SalesRequests.Add(sale);
                 await db.SaveChangesAsync();

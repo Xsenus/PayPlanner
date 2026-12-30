@@ -1154,19 +1154,51 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         foreach (var section in new[] { RolePermissionCatalog.Cases, RolePermissionCatalog.Accounts,
             RolePermissionCatalog.Payments, RolePermissionCatalog.Acts, RolePermissionCatalog.Contracts })
         {
-            db.RolePermissions.Add(new RolePermission { RoleId = reader.RoleId, Section = section,
-                CanView = true, ViewScope = DataVisibilityScope.All });
+            db.RolePermissions.Add(new RolePermission
+            {
+                RoleId = reader.RoleId,
+                Section = section,
+                CanView = true,
+                ViewScope = DataVisibilityScope.All
+            });
         }
         var ordinary = await fixture.AddTaskAsync(author.Id, reader.Id, Assert.Single(task.Participants).UserId!.Value);
         db.UserNotifications.AddRange(
-            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.ChatTaskCreated,
-                ObjectType = "internalChat", ObjectId = threadId, TaskJournalItemId = ordinary.Id, EventKey = "request-chat" },
-            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
-                ObjectType = "task", ObjectId = task.Id, TaskJournalItemId = task.Id, EventKey = "request-task" },
-            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
-                ObjectType = "task", ObjectId = task.Id, EventKey = "request-task-by-id" },
-            new UserNotification { RecipientUserId = reader.Id, Type = UserNotificationTypes.TaskAssigned,
-                ObjectType = "task", ObjectId = ordinary.Id, TaskJournalItemId = ordinary.Id, EventKey = "ordinary-task" });
+            new UserNotification
+            {
+                RecipientUserId = reader.Id,
+                Type = UserNotificationTypes.ChatTaskCreated,
+                ObjectType = "internalChat",
+                ObjectId = threadId,
+                TaskJournalItemId = ordinary.Id,
+                EventKey = "request-chat"
+            },
+            new UserNotification
+            {
+                RecipientUserId = reader.Id,
+                Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                TaskJournalItemId = task.Id,
+                EventKey = "request-task"
+            },
+            new UserNotification
+            {
+                RecipientUserId = reader.Id,
+                Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task",
+                ObjectId = task.Id,
+                EventKey = "request-task-by-id"
+            },
+            new UserNotification
+            {
+                RecipientUserId = reader.Id,
+                Type = UserNotificationTypes.TaskAssigned,
+                ObjectType = "task",
+                ObjectId = ordinary.Id,
+                TaskJournalItemId = ordinary.Id,
+                EventKey = "ordinary-task"
+            });
         await db.SaveChangesAsync();
         var inbox = new NotificationInboxController(db) { ControllerContext = fixture.Controller(reader).ControllerContext };
         async Task<int> Unread() => Assert.IsType<int>(Assert.IsType<OkObjectResult>((await inbox.GetUnreadCount(default)).Result).Value);
@@ -1228,7 +1260,9 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         var result = await fixture.Controller(author).CreateTaskFromMessage(message.Id,
             new CreateTaskFromInternalChatMessageRequest
             {
-                Title = "Follow up", AssigneeUserId = reader.Id, DueAt = DateTime.UtcNow.AddDays(2)
+                Title = "Follow up",
+                AssigneeUserId = reader.Id,
+                DueAt = DateTime.UtcNow.AddDays(2)
             }, default);
         var created = await fixture.Db.TaskJournalItems.AsNoTracking().SingleOrDefaultAsync(t => t.Id != original.Id);
         if (allowed)
@@ -1282,8 +1316,12 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         await db.SaveChangesAsync();
         var request = new SalesRequest
         {
-            ClientId = clientCase.ClientId!.Value, ClientCaseId = clientCase.Id, StatusId = status.Id,
-            CreatedByUserId = author.Id, ResponsibleUserId = author.Id, Summary = "Private request"
+            ClientId = clientCase.ClientId!.Value,
+            ClientCaseId = clientCase.Id,
+            StatusId = status.Id,
+            CreatedByUserId = author.Id,
+            ResponsibleUserId = author.Id,
+            Summary = "Private request"
         };
         db.SalesRequests.Add(request);
         await db.SaveChangesAsync();
@@ -1294,8 +1332,12 @@ public sealed partial class InternalChatControllerTests : IClassFixture<PostgreS
         await db.SaveChangesAsync();
         var thread = Assert.IsType<InternalChatThreadDto>(Assert.IsType<OkObjectResult>(
             (await fixture.Controller(author).OpenTaskChat(task.Id, default)).Result).Value);
-        db.InternalChatMessages.Add(new InternalChatMessage { ThreadId = thread.Id,
-            AuthorUserId = author.Id, Text = "PRIVATE request discussion" });
+        db.InternalChatMessages.Add(new InternalChatMessage
+        {
+            ThreadId = thread.Id,
+            AuthorUserId = author.Id,
+            Text = "PRIVATE request discussion"
+        });
         await db.SaveChangesAsync();
         return (author, reader, request, task, thread.Id);
     }

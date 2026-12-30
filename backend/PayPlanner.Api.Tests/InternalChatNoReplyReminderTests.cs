@@ -21,7 +21,10 @@ public sealed partial class InternalChatControllerTests
         var (author, colleague, message) = await CreateReminderMessageAsync(fixture);
         fixture.Db.RolePermissions.Add(new RolePermission
         {
-            RoleId = colleague.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true, CanCreate = true
+            RoleId = colleague.RoleId,
+            Section = RolePermissionCatalog.Tasks,
+            CanView = true,
+            CanCreate = true
         });
         await fixture.Db.SaveChangesAsync();
         if (enableBeforeTask) await EnableReminderAsync(fixture, author, message.Id);

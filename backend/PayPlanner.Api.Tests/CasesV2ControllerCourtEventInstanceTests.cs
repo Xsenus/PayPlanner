@@ -23,8 +23,12 @@ public partial class CasesV2ControllerTests
         // Neither a matching instance code nor a matching URL in another case is relevant.
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[1], Instance = "appeal", CourtUrl = EventCardUrl,
-            CourtName = "Суд другого дела", CourtCaseNumber = "33-99/2026", Courtroom = "999",
+            ClientCaseId = seed.Cases[1],
+            Instance = "appeal",
+            CourtUrl = EventCardUrl,
+            CourtName = "Суд другого дела",
+            CourtCaseNumber = "33-99/2026",
+            Courtroom = "999",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -34,8 +38,10 @@ public partial class CasesV2ControllerTests
     private static CasesV2Controller.UpsertClientCaseCourtEventRequest EventInstanceRequest(string? instance)
         => new()
         {
-            EventType = "hearing", Title = "Заседание по выбранной инстанции",
-            ScheduledAt = DateTime.UnixEpoch.AddDays(15), CourtInstance = instance,
+            EventType = "hearing",
+            Title = "Заседание по выбранной инстанции",
+            ScheduledAt = DateTime.UnixEpoch.AddDays(15),
+            CourtInstance = instance,
         };
 
     private static async Task<string> CourtEventSourcesAsync(PaymentContext db) => JsonSerializer.Serialize(new
@@ -108,8 +114,12 @@ public partial class CasesV2ControllerTests
         var seed = await SeedEventCardAsync(db, EventCardUrl);
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "appeal", CourtUrl = EventCardUrl,
-            CourtName = "Областной суд", CourtCaseNumber = "33-22/2026", Courtroom = "22",
+            ClientCaseId = seed.Cases[0],
+            Instance = "appeal",
+            CourtUrl = EventCardUrl,
+            CourtName = "Областной суд",
+            CourtCaseNumber = "33-22/2026",
+            Courtroom = "22",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -150,14 +160,18 @@ public partial class CasesV2ControllerTests
         var seed = await SeedEventCardAsync(db, source == "empty" ? "" : EventCardUrl);
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "first", CourtName = "Районный суд",
-            CourtCaseNumber = "2-11/2026", Courtroom = "11",
+            ClientCaseId = seed.Cases[0],
+            Instance = "first",
+            CourtName = "Районный суд",
+            CourtCaseNumber = "2-11/2026",
+            Courtroom = "11",
             CourtUrl = source == "unique" ? "https://court.test/case/11" : EventCardUrl,
         });
         if (source != "missing")
             db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
             {
-                ClientCaseId = seed.Cases[0], Instance = "appeal",
+                ClientCaseId = seed.Cases[0],
+                Instance = "appeal",
                 CourtUrl = source switch
                 {
                     "empty" => "",
@@ -189,8 +203,10 @@ public partial class CasesV2ControllerTests
         existing.ScheduledAt = DateTime.UnixEpoch.AddDays(15);
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "appeal",
-            CourtName = "Областной суд", CourtCaseNumber = "33-22/2026",
+            ClientCaseId = seed.Cases[0],
+            Instance = "appeal",
+            CourtName = "Областной суд",
+            CourtCaseNumber = "33-22/2026",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -228,8 +244,11 @@ public partial class CasesV2ControllerTests
         existing.CourtInstance = "appeal";
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "appeal",
-            CourtName = "Областной суд", CourtCaseNumber = "33-22/2026", Courtroom = "22",
+            ClientCaseId = seed.Cases[0],
+            Instance = "appeal",
+            CourtName = "Областной суд",
+            CourtCaseNumber = "33-22/2026",
+            Courtroom = "22",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -257,8 +276,13 @@ public partial class CasesV2ControllerTests
         existing.CourtName = original.Name;
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "appeal", CourtUrl = EventCardUrl,
-            CourtId = another.Id, CourtName = another.Name, CourtCaseNumber = "33-22/2026", Courtroom = "22",
+            ClientCaseId = seed.Cases[0],
+            Instance = "appeal",
+            CourtUrl = EventCardUrl,
+            CourtId = another.Id,
+            CourtName = another.Name,
+            CourtCaseNumber = "33-22/2026",
+            Courtroom = "22",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -290,8 +314,12 @@ public partial class CasesV2ControllerTests
         db.ClientCaseCourts.Add(court);
         db.ClientCaseCourtInstances.Add(new ClientCaseCourtInstance
         {
-            ClientCaseId = seed.Cases[0], Instance = "first", CourtUrl = EventCardUrl,
-            CourtName = "Районный суд", CourtCaseNumber = "2-11/2026", Courtroom = "11",
+            ClientCaseId = seed.Cases[0],
+            Instance = "first",
+            CourtUrl = EventCardUrl,
+            CourtName = "Районный суд",
+            CourtCaseNumber = "2-11/2026",
+            Courtroom = "11",
         });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
