@@ -58,6 +58,11 @@ export const release1010InstalledRevision = '434d1b80e5c791fdbf1fd789387ec670185
 export const release1011InstalledRevision = '983558e1268d6ef7f2847816ef6f9b9c419f8f7a';
 export const release1012InstalledRevision = '031ef6ea338655068d6154f867de41a10c3f0025';
 export const release1013InstalledRevision = '2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282';
+export const release1014InstalledRevision = '4a61a7964925af997a764ebe4e2bb1d1b8afe981';
+export const invoiceReceiptsMigration = '20261227130010_AddInvoiceCreateReceiptsPostgreSql';
+const receiptsReviewSha = 'bb34dce6571be1be6cd77b11412a562ca5c222fdaf801971644d88a46cf205b2';
+const receiptsBaselineSha = 'babe066d2d41bb8c9bfde463662cac37a59eb7a2bfd73b1efc063bb9f5f0d27d';
+const receiptsCatalogSha = '43b801b493fd4e6301e195dd2a38d7333f40eea329d70b42378242db959ced59';
 const releasesAfterCorrections = new Map([
   [release1000InstalledRevision, ['1.14.1001']],
   [release1001InstalledRevision, ['1.14.1002']],
@@ -85,6 +90,7 @@ const caseWorkflowReviewSha = '70b67460b9d9e785eb3742a4b557b7b1ec9e57c9b1089d74c
 const caseWorkflowCatalogSha = '53f054ebf27e11be5734b090ebc32c46cdc8524c4352ce0fbb86f56bbc071abe';
 export const caseWorkflowFirstMigration = '20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql';
 const andreyInstalledBaselines = new Map([
+  [release1014InstalledRevision, { file: 'deployment-baseline-invoice-receipts.json', sha256: receiptsBaselineSha }],
   [andreyInstalledRevision, { file: 'deployment-baseline-andrey-installed.json', sha256: 'ef4a954f0ada717df78a0fe5d3548134e70079774fd125a02601eff97476c949' }],
   [crmFollowUpInstalledRevision, { file: 'deployment-baseline-crm-follow-up.json', sha256: 'd9a721693cc5a2defdcff74059e5a4f042a90feb55ee53c9e00cf221a569abfd' }],
   [release967InstalledRevision, { file: 'deployment-baseline-1.14.967-installed.json', sha256: '25912ec6199e778e92f7a452361eea3dd235c45db1bb80387aae25e94325b2b2' }],
@@ -180,6 +186,17 @@ export function reviewedActAnnual(root) {
 }
 
 export function validateReviewedBaseline(baseline, root) {
+  const receipts = baseline.previousRevision === release1014InstalledRevision;
+  if (receipts || baseline.expectedMigration === invoiceReceiptsMigration ||
+      baseline.expectedReleaseCatalogSha256 === receiptsCatalogSha) {
+    assert.ok(receipts && baseline.expectedMigration === invoiceReceiptsMigration, 'Invoice receipts require installed 1.14.1014 and the exact migration');
+    assert.equal(canonicalHash(baseline), receiptsBaselineSha, 'Reviewed 1.14.1014 baseline differs');
+    assert.equal(baseline.expectedReleaseCatalogSha256, receiptsCatalogSha);
+    assert.equal(baseline.expectedBaselineMigrationRows.length, 277);
+    assert.deepEqual(baseline.expectedBaselineMigrationRows.slice(-3).map(row => row.MigrationId), correctionMigrations.split('+'));
+    assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version),
+      ['1.15.1', '1.15.0', ...Array.from({ length: 92 }, (_, i) => '1.14.' + (1106 - i))]);
+  }
   const securityCenter = baseline.previousRevision === release978InstalledRevision;
   if (securityCenter || baseline.expectedMigration === securityCenterMigration) {
     assert.ok(securityCenter && baseline.expectedMigration === securityCenterMigration,
@@ -204,7 +221,7 @@ export function validateReviewedBaseline(baseline, root) {
     assert.equal(baseline.expectedReleaseCatalogSha256, correctionsCatalogSha);
     assert.deepEqual(baseline.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1000', '1.14.999', '1.14.998', '1.14.997']);
   }
-  if (reviewedInstalled && !caseWorkflow && !corrections) {
+  if (reviewedInstalled && !caseWorkflow && !corrections && !receipts) {
     assert.equal(canonicalHash(baseline), reviewedInstalled.sha256, 'Reviewed installed Andrey baseline differs');
     assert.equal(baseline.expectedMigration, null, 'Installed Andrey baseline requires a release without new migrations');
     const versions = releasesAfterCorrections.get(baseline.previousRevision);
@@ -215,17 +232,17 @@ export function validateReviewedBaseline(baseline, root) {
     }
     return;
   }
-  if (corrections || securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
+  if (receipts || corrections || securityCenter || caseWorkflow || baseline.expectedMigration?.startsWith(unifiedFirstMigration + '+')) {
     const andrey = baseline.expectedMigration.endsWith('+' + andreyLastMigration);
-    const profile = corrections ? 'corrections' : securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
+    const profile = receipts ? 'invoice-receipts' : corrections ? 'corrections' : securityCenter ? 'security-center' : caseWorkflow ? 'case-workflow' : andrey ? 'andrey' : 'unified';
     const reviewPath = join(root, `scripts/deploy-${profile}-review.json`);
     const reviewBytes = readFileSync(reviewPath);
     assert.equal(sha256(reviewBytes), fileHash(reviewPath), 'Reviewed unified admission changed while reading');
     const review = JSON.parse(reviewBytes.toString('utf8'));
-    const expectedReview = corrections ? correctionsReviewSha : securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
+    const expectedReview = receipts ? receiptsReviewSha : corrections ? correctionsReviewSha : securityCenter ? securityCenterReviewSha : caseWorkflow ? caseWorkflowReviewSha : andrey ? andreyReviewSha : unifiedReviewSha;
     assert.equal(canonicalHash(review), expectedReview, 'Reviewed unified admission changed');
     assert.equal(review.schemaVersion, 1);
-    assert.equal(review.migrationIds.length, corrections ? 3 : securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
+    assert.equal(review.migrationIds.length, receipts ? 1 : corrections ? 3 : securityCenter ? 1 : caseWorkflow ? 6 : andrey ? 39 : 37);
     assert.equal(baseline.expectedMigration, review.migrationIds.join('+'), 'Exact reviewed unified migration set required');
     assert.equal(canonicalHash(baseline), review.baselineUtf8CanonicalSha256, 'Reviewed unified baseline differs');
     const deltaPath = join(root, `scripts/deploy-${profile}-delta.json`);
@@ -233,8 +250,17 @@ export function validateReviewedBaseline(baseline, root) {
     assert.equal(sha256(deltaBytes), fileHash(deltaPath), 'Reviewed unified schema changed while reading');
     assert.equal(sha256(Buffer.from(deltaBytes.toString('utf8').replaceAll('\r\n', '\n'))), review.schemaDeltaFileSha256,
       'Reviewed unified schema fixture changed');
-    if (securityCenter || corrections) {
-      assert.deepEqual(review.migrationIds, corrections ? correctionMigrations.split('+') : [securityCenterMigration]);
+    if (receipts) {
+      assert.equal(review.releaseSeedsCount, 94);
+      assert.equal(canonicalHash(baseline.expectedReleaseSeeds), review.releaseSeedsSha256);
+      assert.deepEqual(review.migrationIds, [invoiceReceiptsMigration]);
+      const change = JSON.parse(deltaBytes.toString('utf8'));
+      assert.equal(change.constraints.added.length, 8);
+      assert.equal(change.indexes.added.length, 1);
+      assert.deepEqual(change.relations.added.filter(item => item.kind === 'r').map(item => item.name), ['InvoiceCreateReceipts']);
+    }
+    if (securityCenter || corrections || receipts) {
+      assert.deepEqual(review.migrationIds, receipts ? [invoiceReceiptsMigration] : corrections ? correctionMigrations.split('+') : [securityCenterMigration]);
       assert.equal(review.postgresVersion, '180006');
       const delta = JSON.parse(deltaBytes.toString('utf8'));
       assert.deepEqual(delta.migrations.added.map(row => row.MigrationId), review.migrationIds);
@@ -401,6 +427,10 @@ export function validateManualTransfer(operator, history, revision, baselineRevi
   if (baselineRevision === release1012InstalledRevision) {
     assert.equal(stopped.sha256, '3a146d89c5b0c75b51b4280311cc4e35b22f4db0ee1d5a8d48f4b850c423a2d9',
       'Wrong 1.14.1012 rollback archive');
+  }
+  if (baselineRevision === release1014InstalledRevision) {
+    assert.equal(stopped.sha256, '3ae11029ea386d00a7b22727e54ba7533060e67377a101eff3e1b7489daf4020',
+      'Wrong 1.14.1014 rollback archive');
   }
   if (baselineRevision === release1013InstalledRevision) {
     assert.equal(stopped.sha256, '84c8d1c2c5e351f2b7614e8f13dfa424adbd825389d87e4af75c252320617a84',

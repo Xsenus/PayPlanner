@@ -117,6 +117,10 @@ if current_baseline or corrections:
         accepted_baselines={'1ae00787b782f1faea18164f26f0f9b5c02a1396':'f2591daae95a67c6de5d2b5d3d9483eba80bf1e1b717fc9ab0945dee083487cb'}
     if corrections:
         accepted_baselines={'aa866289fec50ce9f36d1bcf1a4dcdb4428ce98d':'ec77992f2b5a8777b78e276b8b2d3ca6f4cf4d14d5e2a05188c0e6086904a940'}
+    if old=='4a61a7964925af997a764ebe4e2bb1d1b8afe981' or c['expectedMigration']=='20261227130010_AddInvoiceCreateReceiptsPostgreSql':
+        need(old=='4a61a7964925af997a764ebe4e2bb1d1b8afe981' and c['expectedMigration']=='20261227130010_AddInvoiceCreateReceiptsPostgreSql',
+             'Invoice receipt migration requires installed 1.14.1014')
+        accepted_baselines={'4a61a7964925af997a764ebe4e2bb1d1b8afe981':'4257f91ab4c80bb9fc54b186bae5ec2e16c721741ca016737763db88d85bb594'}
     need(old in accepted_baselines and hashlib.sha256(baseline_bytes).hexdigest()==accepted_baselines[old],
         'Reassess changed production baseline')
 need(re.fullmatch('[0-9]{8}T[0-9]{6}Z',c['backupUtc'] or ''),'Explicit backup identity required')
@@ -189,6 +193,8 @@ if 'historyTransfer' in c or 'manualTransfer' in h or 'retainedDeltaCoverage' in
         need(check['rollbackSha256']=='9474d7c3cfe5589e2778e3a74c394df696d71e80ac091af99302f90514e5e370','Wrong 1010 rollback archive')
     if old=='983558e1268d6ef7f2847816ef6f9b9c419f8f7a':
         need(check['rollbackSha256']=='ae7a3d3688a36a98f20a9df9caf541e062eaf75655a11a2fc552198bbcc726ec','Wrong 1011 rollback archive')
+    if old=='4a61a7964925af997a764ebe4e2bb1d1b8afe981':
+        need(check['rollbackSha256']=='3ae11029ea386d00a7b22727e54ba7533060e67377a101eff3e1b7489daf4020','Wrong 1014 rollback archive')
     if old=='2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282':
         need(check['rollbackSha256']=='84c8d1c2c5e351f2b7614e8f13dfa424adbd825389d87e4af75c252320617a84','Wrong 1013 rollback archive')
     if old=='031ef6ea338655068d6154f867de41a10c3f0025':
@@ -699,8 +705,12 @@ if [[ "$PHASE" == backup ]]; then
         "$OLD" == 434d1b80e5c791fdbf1fd789387ec670185081d6 ||
         "$OLD" == 983558e1268d6ef7f2847816ef6f9b9c419f8f7a ||
         "$OLD" == 031ef6ea338655068d6154f867de41a10c3f0025 ||
-        "$OLD" == 2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282 ]]; then
+        "$OLD" == 2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282 ||
+        "$OLD" == 4a61a7964925af997a764ebe4e2bb1d1b8afe981 ]]; then
     cp -a "$HERE/deploy-corrections-review.json" "$HERE/deploy-corrections-delta.json" "$BACKUP/"
+  fi
+  if [[ "$OLD" == 4a61a7964925af997a764ebe4e2bb1d1b8afe981 ]]; then
+    cp -a "$HERE/deploy-invoice-receipts-review.json" "$HERE/deploy-invoice-receipts-delta.json" "$BACKUP/"
   fi
   CHECKPOINT=systemd-inputs
   systemctl show "$SERVICE" -p FragmentPath -p DropInPaths -p EnvironmentFiles > "$BACKUP/unit-inputs.private.txt"

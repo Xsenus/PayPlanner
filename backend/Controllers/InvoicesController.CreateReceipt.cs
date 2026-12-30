@@ -60,8 +60,11 @@ public partial class InvoicesController
         // SQLite serializes writers at BEGIN. On PostgreSQL two snapshots may both see
         // an unused key. The losing insert rolls back its entire invoice and all links.
         catch (Exception error) when ((lease?.CommitStarted != true && (BalanceApplicationLease.IsConflict(error)
-            || error is DbUpdateException { InnerException: PostgresException
-                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_InvoiceCreateReceipts" } }))
+            || error is DbUpdateException
+            {
+                InnerException: PostgresException
+                { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: "PK_InvoiceCreateReceipts" }
+            }))
             || BalanceApplicationLease.IsDefiniteDatabaseAbort(error))
         {
             return StatusCode(StatusCodes.Status423Locked, new { message = "Сохранение занято. Повторите ту же попытку создания счёта." });

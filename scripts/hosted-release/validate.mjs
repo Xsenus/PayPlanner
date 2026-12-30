@@ -258,6 +258,7 @@ export function validateHostedRelease({ entry, checks, shard, legacy }) {
         : former.run;
       requireCommand(job, former.name, command);
       const environment = { ...former.env };
+      if (name === 'frontend' && former.name === 'Typecheck FE') environment.NODE_OPTIONS = '--max-old-space-size=2560';
       if (discoversPlan) environment.PAYPLANNER_TEST_TIMINGS = 'payplanner-test-timings.json';
       if (['Build backend with analyzers', 'Verify all Migrations style formatting',
         'Verify all Migrations analyzer formatting'].includes(former.name)) {

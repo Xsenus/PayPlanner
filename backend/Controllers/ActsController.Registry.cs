@@ -150,7 +150,14 @@ public partial class ActsController
 
         var rows = await SelectRows(access.Visibility).Select(row => new
         {
-            row.Id, row.Number, row.Date, row.Title, row.InvoiceNumber, row.Amount, row.Status, row.WorkflowStatus,
+            row.Id,
+            row.Number,
+            row.Date,
+            row.Title,
+            row.InvoiceNumber,
+            row.Amount,
+            row.Status,
+            row.WorkflowStatus,
             Client = row.Client != null ? row.Client.Name : null,
             Company = row.LegalEntity != null ? row.LegalEntity.ShortName : null,
             Responsible = row.Responsible != null ? row.Responsible.FullName : null,

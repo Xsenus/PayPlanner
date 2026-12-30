@@ -143,10 +143,15 @@ public sealed partial class GoogleCalendarSyncService
         link.SyncStatus = GoogleReviewStatus;
         _db.GoogleCalendarSyncLogs.Add(new GoogleCalendarSyncLog
         {
-            ConnectionId = link.ConnectionId, CalendarSyncCalendarId = link.CalendarSyncCalendarId,
-            TaskJournalItemId = task.Id, Operation = GoogleReviewOperation, Status = "pending",
-            Direction = "google-to-crm", Message = "Изменение события Google Calendar ожидает подтверждения.",
-            DetailsJson = JsonSerializer.Serialize(review, JsonOptions), CreatedAt = now,
+            ConnectionId = link.ConnectionId,
+            CalendarSyncCalendarId = link.CalendarSyncCalendarId,
+            TaskJournalItemId = task.Id,
+            Operation = GoogleReviewOperation,
+            Status = "pending",
+            Direction = "google-to-crm",
+            Message = "Изменение события Google Calendar ожидает подтверждения.",
+            DetailsJson = JsonSerializer.Serialize(review, JsonOptions),
+            CreatedAt = now,
         });
         return true;
     }

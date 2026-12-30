@@ -330,7 +330,14 @@ public static partial class ClientCaseDeadlineTaskSyncService
             // Participant-only edits need not update the task's timestamp.
             Participants = item.Participants.OrderBy(p => p.Id).Select(p => new
             {
-                p.Id, p.UserId, p.Role, p.SortOrder, p.DisplayName, p.Email, p.IsObserverSubscription, p.ApprovalStatus,
+                p.Id,
+                p.UserId,
+                p.Role,
+                p.SortOrder,
+                p.DisplayName,
+                p.Email,
+                p.IsObserverSubscription,
+                p.ApprovalStatus,
             }),
         };
 

@@ -35,7 +35,11 @@ public sealed partial class CalendarSyncController
         var page = await stopped.OrderByDescending(row => row.Id).Take(QueuePageSize + 1)
             .Select(row => new
             {
-                row.Id, row.TaskJournalItemId, row.Status, row.AttemptCount, row.UpdatedAt,
+                row.Id,
+                row.TaskJournalItemId,
+                row.Status,
+                row.AttemptCount,
+                row.UpdatedAt,
                 Provider = row.SourceProvider == YandexProvider ? GoogleProvider :
                     row.SourceProvider == GoogleProvider ? YandexProvider : null,
                 CanRetry = retryable.Any(candidate => candidate.Id == row.Id),

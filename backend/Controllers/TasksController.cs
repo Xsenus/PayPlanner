@@ -5049,8 +5049,12 @@ public partial class TasksController : ControllerBase
                 return BadRequest(new { message = "Проверьте дату и длительность задачи." });
             proposed = new TaskJournalItem
             {
-                Id = entity.Id, DueAt = requestDueAt, PlannedDurationMinutes = nextDuration, Status = nextStatus,
-                AssigneeUserId = participants.PrimaryAssigneeUserId, AssigneeName = participants.PrimaryAssigneeName,
+                Id = entity.Id,
+                DueAt = requestDueAt,
+                PlannedDurationMinutes = nextDuration,
+                Status = nextStatus,
+                AssigneeUserId = participants.PrimaryAssigneeUserId,
+                AssigneeName = participants.PrimaryAssigneeName,
                 Participants = participants.Items.Where(item => item.Role == "assignee").Select(ToParticipantEntity).ToList()
             };
         }
@@ -7159,7 +7163,8 @@ public partial class TasksController : ControllerBase
 
     private ConflictObjectResult StaleSchedule() => Conflict(new
     {
-        code = "staleSchedule", message = "Расписание изменилось. Обновите задачу и проверьте занятость ещё раз."
+        code = "staleSchedule",
+        message = "Расписание изменилось. Обновите задачу и проверьте занятость ещё раз."
     });
 
     private async Task<(ActionResult? Response, IReadOnlyList<TaskJournalItem>? Conflicts)> CheckScheduleConsentAsync(
@@ -7181,7 +7186,8 @@ public partial class TasksController : ControllerBase
         if (confirmation is not null)
             return (Conflict(new
             {
-                code = "scheduleConflict", message = "В это время исполнитель занят. Подтвердите пересечение расписания.",
+                code = "scheduleConflict",
+                message = "В это время исполнитель занят. Подтвердите пересечение расписания.",
                 scheduleConfirmationToken = confirmation
             }), null);
         if (request.ScheduleConfirmationToken is not null && checkedConflicts is not { Count: > 0 })
@@ -7226,8 +7232,13 @@ public partial class TasksController : ControllerBase
         var proposed = dueAt != entity.DueAt || duration > previousDuration
             ? new TaskJournalItem
             {
-                Id = entity.Id, DueAt = dueAt, PlannedDurationMinutes = duration, Status = entity.Status,
-                AssigneeUserId = entity.AssigneeUserId, AssigneeName = entity.AssigneeName, Participants = entity.Participants
+                Id = entity.Id,
+                DueAt = dueAt,
+                PlannedDurationMinutes = duration,
+                Status = entity.Status,
+                AssigneeUserId = entity.AssigneeUserId,
+                AssigneeName = entity.AssigneeName,
+                Participants = entity.Participants
             } : null;
         var consent = await CheckScheduleConsentAsync(entity, proposed, request, access, previewOnly, ct);
         if (consent.Response is not null) return consent.Response;

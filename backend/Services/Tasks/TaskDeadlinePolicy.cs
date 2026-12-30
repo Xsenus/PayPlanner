@@ -202,7 +202,9 @@ internal sealed record TaskDeadlinePolicy(bool Restrict, bool AllowRequests, int
             .Where(item => item.TaskJournalItemId == task.Id && item.Status == "pending")
             .Select(item => new
             {
-                item.RequestedByUserId, item.CurrentDueAt, item.RequestedDueAt,
+                item.RequestedByUserId,
+                item.CurrentDueAt,
+                item.RequestedDueAt,
                 Independent = item.CreatedComment != null && item.CreatedComment.TaskJournalItemId == task.Id
                     && item.CreatedComment.AuthorUserId == actorId
                     && item.CreatedComment.MetadataJson.Contains(IndependentReviewerMarker),

@@ -1328,6 +1328,16 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_calendar_totals_preserves_all_prior_items_and_admits_only_1013(self):
         self.check_installed_task_release(1012, proof.CALENDAR_TOTALS_INSTALLED_REVISION)
 
+    def test_invoice_receipts_reject_a_partial_or_reordered_release_catalog(self):
+        path = Path(proof.__file__).with_name('deployment-baseline-invoice-receipts.json')
+        plan = proof.read_json(path)
+        self.assertEqual(proof.validate_candidate_plan(plan), [proof.INVOICE_RECEIPTS_MIGRATION])
+        before = dict(releaseSeen=[], releaseRows=[], releaseItems=[])
+        proof.compare_releases(before, before, plan, 'unchanged')
+        for changed in (plan['expectedReleaseSeeds'][1:], list(reversed(plan['expectedReleaseSeeds']))):
+            with self.assertRaises(AssertionError):
+                proof.compare_releases(before, before, dict(plan, expectedReleaseSeeds=changed), 'unchanged')
+
     def test_installed_case_finance_preserves_all_prior_items_and_admits_only_1014(self):
         self.check_installed_task_release(1013, proof.CASE_FINANCE_INSTALLED_REVISION)
 

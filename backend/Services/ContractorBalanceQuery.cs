@@ -54,8 +54,11 @@ internal static class ContractorBalanceQuery
             .ToHashSetAsync(cancellationToken);
         var items = rows
             .Where(task => task.ContractorPaymentId is not int id || (
-                !shared.Contains(id) && task.ContractorPayment is { Type: PaymentType.Expense,
-                    DocumentKind: DocumentKind.Payment, InvoiceId: null } payment
+                !shared.Contains(id) && task.ContractorPayment is
+                {
+                    Type: PaymentType.Expense,
+                    DocumentKind: DocumentKind.Payment, InvoiceId: null
+                } payment
                 && (payment.SystemNotes?.Contains(TaskContractorPaymentLinks.Prefix, StringComparison.Ordinal) != true
                     || TaskContractorPaymentLinks.HasExactMarker(payment.SystemNotes, task.Id))))
             .Select(MapContractorBalanceItem)

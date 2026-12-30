@@ -1,0 +1,241 @@
+{
+  "columns": {
+    "added": [
+      {
+        "collation": "pg_catalog.\"default\"",
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CommandSha256",
+        "nullable": false,
+        "position": 5,
+        "table": "InvoiceCreateReceipts",
+        "type": "character varying(64)"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "ActorUserId",
+        "nullable": false,
+        "position": 2,
+        "table": "InvoiceCreateReceipts",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "CreatedAtUtc",
+        "nullable": false,
+        "position": 6,
+        "table": "InvoiceCreateReceipts",
+        "type": "timestamp without time zone"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "InvoiceId",
+        "nullable": false,
+        "position": 4,
+        "table": "InvoiceCreateReceipts",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "PaymentId",
+        "nullable": false,
+        "position": 3,
+        "table": "InvoiceCreateReceipts",
+        "type": "integer"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestId",
+        "nullable": false,
+        "position": 1,
+        "table": "InvoiceCreateReceipts",
+        "type": "uuid"
+      },
+      {
+        "collation": null,
+        "default": null,
+        "generated": "",
+        "identity": "",
+        "name": "RequestId",
+        "nullable": true,
+        "position": 1,
+        "table": "PK_InvoiceCreateReceipts",
+        "type": "uuid"
+      }
+    ],
+    "removed": []
+  },
+  "migrations": {
+    "added": [
+      {
+        "MigrationId": "20261227130010_AddInvoiceCreateReceiptsPostgreSql",
+        "ProductVersion": "9.0.9"
+      }
+    ],
+    "removed": []
+  },
+  "relations": {
+    "added": [
+      {
+        "forceRowSecurity": false,
+        "kind": "i",
+        "name": "PK_InvoiceCreateReceipts",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      },
+      {
+        "forceRowSecurity": false,
+        "kind": "r",
+        "name": "InvoiceCreateReceipts",
+        "options": null,
+        "owner": "__migration_owner__",
+        "partition": null,
+        "persistence": "p",
+        "rowSecurity": false,
+        "view": null
+      }
+    ],
+    "removed": []
+  },
+  "constraints": {
+    "added": [
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "CHECK (\"ActorUserId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND length(\"CommandSha256\"::text) = 64)",
+        "name": "CK_InvoiceCreateReceipts_Identity",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"ActorUserId\"",
+        "name": "InvoiceCreateReceipts_ActorUserId_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"CommandSha256\"",
+        "name": "InvoiceCreateReceipts_CommandSha256_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"CreatedAtUtc\"",
+        "name": "InvoiceCreateReceipts_CreatedAtUtc_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"InvoiceId\"",
+        "name": "InvoiceCreateReceipts_InvoiceId_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"PaymentId\"",
+        "name": "InvoiceCreateReceipts_PaymentId_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "NOT NULL \"RequestId\"",
+        "name": "InvoiceCreateReceipts_RequestId_not_null",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      },
+      {
+        "deferrable": false,
+        "deferred": false,
+        "definition": "PRIMARY KEY (\"RequestId\")",
+        "name": "PK_InvoiceCreateReceipts",
+        "table": "InvoiceCreateReceipts",
+        "validated": true
+      }
+    ],
+    "removed": []
+  },
+  "indexes": {
+    "added": [
+      {
+        "definition": "CREATE UNIQUE INDEX \"PK_InvoiceCreateReceipts\" ON public.\"InvoiceCreateReceipts\" USING btree (\"RequestId\")",
+        "live": true,
+        "name": "PK_InvoiceCreateReceipts",
+        "ready": true,
+        "table": "InvoiceCreateReceipts",
+        "valid": true
+      }
+    ],
+    "removed": []
+  },
+  "triggers": {
+    "added": [],
+    "removed": []
+  },
+  "routines": {
+    "added": [],
+    "removed": []
+  },
+  "sequences": {
+    "added": [],
+    "removed": []
+  },
+  "policies": {
+    "added": [],
+    "removed": []
+  },
+  "types": {
+    "added": [
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "b",
+        "name": "_InvoiceCreateReceipts",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      },
+      {
+        "baseType": "-",
+        "default": null,
+        "enumLabels": null,
+        "kind": "c",
+        "name": "InvoiceCreateReceipts",
+        "notNull": false,
+        "owner": "__migration_owner__"
+      }
+    ],
+    "removed": []
+  }
+}

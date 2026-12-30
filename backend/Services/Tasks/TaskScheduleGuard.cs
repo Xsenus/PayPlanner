@@ -51,13 +51,23 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
             .OrderBy(item => item.DueAt).ThenBy(item => item.Id)
             .Select(item => new TaskJournalItem
             {
-                Id = item.Id, Title = item.Title, DueAt = item.DueAt, PlannedDurationMinutes = item.PlannedDurationMinutes,
-                AssigneeUserId = item.AssigneeUserId, AssigneeName = item.AssigneeName, UpdatedAt = item.UpdatedAt,
-                CreatedAt = item.CreatedAt, Status = item.Status, SalesRequestId = item.SalesRequestId,
+                Id = item.Id,
+                Title = item.Title,
+                DueAt = item.DueAt,
+                PlannedDurationMinutes = item.PlannedDurationMinutes,
+                AssigneeUserId = item.AssigneeUserId,
+                AssigneeName = item.AssigneeName,
+                UpdatedAt = item.UpdatedAt,
+                CreatedAt = item.CreatedAt,
+                Status = item.Status,
+                SalesRequestId = item.SalesRequestId,
                 Participants = item.Participants.Where(person => person.Role.ToLower() == "assignee")
                     .Select(person => new TaskJournalParticipant
                     {
-                        UserId = person.UserId, Role = person.Role, DisplayName = person.DisplayName, Email = person.Email
+                        UserId = person.UserId,
+                        Role = person.Role,
+                        DisplayName = person.DisplayName,
+                        Email = person.Email
                     }).ToList()
             });
         var matches = new List<TaskJournalItem>();
@@ -76,13 +86,21 @@ internal sealed class TaskScheduleGuard(PaymentContext db, IDataProtectionProvid
     {
         static object Snapshot(TaskJournalItem item) => new
         {
-            item.Id, Start = item.DueAt.Ticks, Duration = TaskCalendarAvailability.StoredDuration(item.PlannedDurationMinutes),
-            Version = (item.UpdatedAt ?? item.CreatedAt).Ticks, item.Status, People = Assignees(item)
+            item.Id,
+            Start = item.DueAt.Ticks,
+            Duration = TaskCalendarAvailability.StoredDuration(item.PlannedDurationMinutes),
+            Version = (item.UpdatedAt ?? item.CreatedAt).Ticks,
+            item.Status,
+            People = Assignees(item)
         };
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            actorId, Current = Snapshot(current), Start = proposed.DueAt.Ticks,
-            proposed.PlannedDurationMinutes, proposed.Status, People = Assignees(proposed),
+            actorId,
+            Current = Snapshot(current),
+            Start = proposed.DueAt.Ticks,
+            proposed.PlannedDurationMinutes,
+            proposed.Status,
+            People = Assignees(proposed),
             Conflicts = conflicts.Select(Snapshot)
         }));
         if (supplied is { Length: > 0 and <= 1024 })

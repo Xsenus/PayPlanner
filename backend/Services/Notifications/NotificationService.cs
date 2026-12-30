@@ -3512,11 +3512,16 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             .OrderBy(item => item.DueAt).ThenBy(item => item.Id)
             .Select(item => new TaskJournalItem
             {
-                Id = item.Id, Title = item.Title, DueAt = item.DueAt, SalesRequestId = item.SalesRequestId,
-                AuthorUserId = item.AuthorUserId, AssigneeUserId = item.AssigneeUserId,
+                Id = item.Id,
+                Title = item.Title,
+                DueAt = item.DueAt,
+                SalesRequestId = item.SalesRequestId,
+                AuthorUserId = item.AuthorUserId,
+                AssigneeUserId = item.AssigneeUserId,
                 Participants = item.Participants.Select(person => new TaskJournalParticipant
                 {
-                    UserId = person.UserId, IsObserverSubscription = person.IsObserverSubscription,
+                    UserId = person.UserId,
+                    IsObserverSubscription = person.IsObserverSubscription,
                 }).ToList(),
             }).ToListAsync(ct);
         var source = rows.SingleOrDefault(item => item.Id == task.Id);

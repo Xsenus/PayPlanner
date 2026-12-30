@@ -868,7 +868,9 @@ public partial class NotificationInboxController : ControllerBase
         var sources = context.InternalChatMessages.Where(source => source.DeletedAt == null)
             .Select(source => new
             {
-                source.Id, source.ThreadId, source.AuthorUserId,
+                source.Id,
+                source.ThreadId,
+                source.AuthorUserId,
                 EventPrefix = "chat:" + source.Id.ToString() + recipientSuffix,
                 ReminderPrefix = "chat:" + source.Id.ToString() + ":no-reply:"
             });

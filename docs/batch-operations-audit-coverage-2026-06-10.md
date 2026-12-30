@@ -1,7 +1,7 @@
 ## 1.14.1011 — перенос срока и доставка запроса согласующему
 
-- При удалении файла блокируется строка задачи в `backend/Controllers/TasksController.cs:4039`. При изменении учёта удерживаются задача и настройка договора в `backend/Controllers/TasksController.cs:6274` и `backend/Controllers/TasksController.cs:6588`.
-- Перед групповым и одиночным удалением блокировки в `backend/Controllers/TasksController.cs:6763` и `backend/Controllers/TasksController.cs:7081` сохраняют прежние значения полей.
+- При удалении файла блокируется строка задачи в `backend/Controllers/TasksController.cs:4039`. При изменении учёта удерживаются задача и настройка договора в `backend/Controllers/TasksController.cs:6278` и `backend/Controllers/TasksController.cs:6592`.
+- Перед групповым и одиночным удалением блокировки в `backend/Controllers/TasksController.cs:6767` и `backend/Controllers/TasksController.cs:7085` сохраняют прежние значения полей.
 - При смене согласующего ожидающего запроса `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:61` обновляет получателя и сбрасывает резервирование и счётчик попыток. Отправитель резервирует доставку в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:107` и подтверждает её для того же резервирования в `backend/Services/Notifications/TaskDeadlineReviewerDispatchProcessor.cs:134`. Эти записи управляют доставкой и не меняют срок задачи.
 ## Актуальные строки после объединения 29 декабря 2026 года
 
@@ -54,7 +54,7 @@
 
 Сверены 253 вызова. Добавлены три операции с проверкой числа затронутых строк.
 
-- `backend/Controllers/CalendarSyncController.Queue.cs:79` возвращает одно подтверждённо неудачное поручение в очередь. Текущие права администратора, состояние, источник, причина, пауза и отсутствие конфликтующих отправок проверяются в условии записи. Сигнал обработчику поступает только после успешного изменения.
+- `backend/Controllers/CalendarSyncController.Queue.cs:83` возвращает одно подтверждённо неудачное поручение в очередь. Текущие права администратора, состояние, источник, причина, пауза и отсутствие конфликтующих отправок проверяются в условии записи. Сигнал обработчику поступает только после успешного изменения.
 - `backend/Services/Banking/BankStatementPendingQueue.cs:78` обновляет персональную отметку просмотра выписки с проверкой предыдущего значения. Финансовые документы не изменяются.
 - `backend/Controllers/ContactsController.Merge.cs:130` переносит заявки при объединении клиентов, обновляет снимок и версию каждой заявки. Несовпадение числа заявок отменяет транзакцию.
 
@@ -327,8 +327,8 @@
 - `backend/Data/PaymentContext.cs:5280`
 - `backend/Data/PaymentContext.cs:5283`
 - `backend/Data/PaymentContext.cs:5291`
-- `backend/Services/Banking/BankStatementImportService.cs:690`
-- `backend/Services/Banking/BankStatementImportService.cs:696`
+- `backend/Services/Banking/BankStatementImportService.cs:697`
+- `backend/Services/Banking/BankStatementImportService.cs:703`
 
 При зачёте переплаты версия согласования обновляется только у актуального акта и согласованного черновика. Состояние отправки акта записывается по ключу текущей попытки в одной транзакции с событием аудита. Подтверждение банковского возврата связывает списание и задачу только один раз в транзакции импорта.
 
@@ -386,7 +386,7 @@
 - `backend/Data/PaymentContext.cs:5096`
 - `backend/Services/Banking/BankStatementImportService.cs:610`
 - `backend/Services/Banking/BankStatementImportService.cs:629`
-- `backend/Services/Banking/BankStatementImportService.cs:671`
+- `backend/Services/Banking/BankStatementImportService.cs:678`
 - `backend/Services/Clients/ReconciliationSignatureTasks.cs:208`
 - `backend/Services/Clients/TerminationReconciliationSignatureTasks.cs:193`
 - `backend/Services/MoneyOperationInvoiceAllocationService.cs:54`
