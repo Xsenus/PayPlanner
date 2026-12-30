@@ -2127,7 +2127,7 @@
       "source": "agent",
       "items": [
         {
-          "type": "added",
+          "type": "improved",
           "text": "Для просмотра требуется право экспорта. Если загрузка не удалась, можно повторить её без отправки файла и без фиксации реквизитов."
         }
       ],
@@ -2889,5 +2889,5 @@
       "releasedAt": "2026-12-30T16:42:04Z"
     }
   ],
-  "expectedReleaseCatalogSha256": "43b801b493fd4e6301e195dd2a38d7333f40eea329d70b42378242db959ced59"
+  "expectedReleaseCatalogSha256": "ddaa653409d39399b53b11dd940c3431b7dfd68d726a8a7e3322c8201db289c5"
 }

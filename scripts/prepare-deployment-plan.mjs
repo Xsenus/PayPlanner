@@ -60,9 +60,9 @@ export const release1012InstalledRevision = '031ef6ea338655068d6154f867de41a10c3
 export const release1013InstalledRevision = '2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282';
 export const release1014InstalledRevision = '4a61a7964925af997a764ebe4e2bb1d1b8afe981';
 export const invoiceReceiptsMigration = '20261227130010_AddInvoiceCreateReceiptsPostgreSql';
-const receiptsReviewSha = 'bb34dce6571be1be6cd77b11412a562ca5c222fdaf801971644d88a46cf205b2';
-const receiptsBaselineSha = 'babe066d2d41bb8c9bfde463662cac37a59eb7a2bfd73b1efc063bb9f5f0d27d';
-const receiptsCatalogSha = '43b801b493fd4e6301e195dd2a38d7333f40eea329d70b42378242db959ced59';
+const receiptsReviewSha = '98b7c1b4554e7d1d49ee3783e039b4462ef57c4eb3b711768ae11565ef437f47';
+const receiptsBaselineSha = 'ff7c7e9e8b2a50fc4989c3d550442787fe5b451edfeabfb92a62ee07bf4c0436';
+const receiptsCatalogSha = 'ddaa653409d39399b53b11dd940c3431b7dfd68d726a8a7e3322c8201db289c5';
 const releasesAfterCorrections = new Map([
   [release1000InstalledRevision, ['1.14.1001']],
   [release1001InstalledRevision, ['1.14.1002']],
