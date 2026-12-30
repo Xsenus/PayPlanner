@@ -715,6 +715,90 @@ describe('CaseDocumentUploadStatusPanel', () => {
     expect(screen.getByText('document.pdf')).toBeTruthy();
   });
 
+  it('ignores an older page that finishes after switching cases', async () => {
+    let finish!: (value: { items: CaseDocumentUploadState[]; nextCursor: null }) => void;
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [], nextCursor: 'old-page' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue({ items: [], nextCursor: null });
+    const onPublished = vi.fn();
+    const view = render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+    await flush();
+    expect(screen.getByText('Загружаем состояние загрузок…')).toBeTruthy();
+    view.rerender(<CaseDocumentUploadStatusPanel caseId={102} revision={0} onPublished={onPublished} />);
+    await flush();
+    await act(async () => { finish({ items: [waiting], nextCursor: null }); });
+    await flush();
+    expect(screen.queryByText('document.pdf')).toBeNull();
+    expect(screen.queryByText('Страница 2')).toBeNull();
+    expect(screen.queryByText('Загружаем состояние загрузок…')).toBeNull();
+    expect(screen.queryByText('На этой странице нет загрузок.')).toBeNull();
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('distinguishes pending older page from confirmed results (rows: %s)', async populated => {
+    let finish!: (value: { items: CaseDocumentUploadState[]; nextCursor: null }) => void;
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [], nextCursor: 'older-cursor' })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const onPublished = vi.fn();
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    expect(screen.queryByText('На этой странице нет загрузок.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+    await flush();
+
+    expect(screen.getByText('Страница 2')).toBeTruthy();
+    expect(screen.getByText('Загружаем состояние загрузок…').getAttribute('role')).toBe('status');
+    expect(screen.queryByText('На этой странице нет загрузок.')).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Предыдущая страница' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Следующая страница' }).disabled).toBe(true);
+
+    await act(async () => { finish({ items: populated ? [waiting] : [], nextCursor: null }); });
+    expect(screen.queryByText('Загружаем состояние загрузок…')).toBeNull();
+    if (populated) {
+      expect(screen.getByText('document.pdf')).toBeTruthy();
+      expect(screen.queryByText('На этой странице нет загрузок.')).toBeNull();
+    } else {
+      expect(screen.getByText('На этой странице нет загрузок.').getAttribute('role')).toBe('status');
+      expect(screen.queryByText('document.pdf')).toBeNull();
+    }
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Предыдущая страница' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Следующая страница' }).disabled).toBe(true);
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(2);
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
+  it('shows an older page read error instead of confirmed empty and keeps the existing refresh route', async () => {
+    let fail!: (cause: Error) => void;
+    api.getPendingCaseDocumentUploads.mockResolvedValueOnce({ items: [], nextCursor: 'older-cursor' })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValueOnce({ items: [], nextCursor: null });
+    const onPublished = vi.fn();
+    render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={onPublished} />);
+    await flush();
+    fireEvent.click(screen.getByRole('button', { name: 'Следующая страница' }));
+    await flush();
+    expect(screen.getByText('Загружаем состояние загрузок…')).toBeTruthy();
+    await act(async () => { fail(new Error('synthetic discovery read failure')); });
+    expect(screen.getByRole('alert').textContent).toContain('Не удалось обновить состояние загрузок.');
+    expect(screen.queryByText('Загружаем состояние загрузок…')).toBeNull();
+    expect(screen.queryByText('На этой странице нет загрузок.')).toBeNull();
+    expect(screen.getByText('Страница 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить загрузки' }));
+    await flush();
+    expect(screen.queryByRole('region', { name: 'Состояние ваших загрузок' })).toBeNull();
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenLastCalledWith(101, undefined, expect.any(AbortSignal));
+    expect(api.getPendingCaseDocumentUploads).toHaveBeenCalledTimes(3);
+    expect(api.getCaseDocumentUploadStates).not.toHaveBeenCalled();
+    expect(api.retireCaseDocumentUpload).not.toHaveBeenCalled();
+    expect(api.uploadCaseDocument).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+  });
+
   it('resets cursor navigation on refresh, revision and task changes', async () => {
     api.getPendingCaseDocumentUploads.mockResolvedValue({ items: [], nextCursor: 'older-cursor' });
     const view = render(<CaseDocumentUploadStatusPanel caseId={101} revision={0} onPublished={vi.fn()} />);
