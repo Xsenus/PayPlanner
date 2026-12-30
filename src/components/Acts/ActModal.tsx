@@ -1,9 +1,10 @@
+import { actTitleError, suggestedActTitle } from '../../utils/actTitle';
 import { StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { hasStorableLineItemPrecision, lineItemPrecisionError, roundedLineTotal, sumLineAmounts } from '../../utils/lineItemMoney';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
 import { ArrowLeft, ChevronDown, Link2, Loader2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
 import type {
@@ -73,6 +74,7 @@ function actUnavailableMessage(status: 401 | 403 | 404): string {
 type FormState = {
   number: string;
   title: string;
+  titleEdited?: boolean;
   date: string;
   amount: string;
   creationMode: ActCreationMode;
@@ -548,6 +550,9 @@ export function ActModal({
   const [form, setForm] = useState<FormState>(() =>
     normalizeActToForm(act, defaultClientId, defaultResponsibleId, initialValues, profileTimeZoneId),
   );
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleErrorId = useId();
+  const titleError = actTitleError(form.title);
   const [localError, setLocalError] = useState<string | null>(null);
   const [sellerSelection, setSellerSelection] = useState<{ companyId: number | null; branchId: number | null }>({ companyId: null, branchId: null });
   const [invoiceDetails, setInvoiceDetails] = useState<Invoice | null>(null);
@@ -578,6 +583,7 @@ export function ActModal({
   const createOwner = useDocumentDeliveryOwner(JSON.stringify([editorScope, !isEdit && user?.role, !isEdit && user?.departmentId]));
   const restoreCreateDraft = (command: ActInput) => {
     setForm({ ...normalizeActToForm(null, defaultClientId, defaultResponsibleId, command, profileTimeZoneId),
+      titleEdited: true,
       creationMode: command.creationMode === 'Manual' ? 'Manual' : 'Partial' });
     setSellerSelection({ companyId: command.sellerCompanyId ?? null, branchId: command.sellerBranchId ?? null });
     setManualLineItems((command.lineItems ?? []).map((item, index) => createManualActLineItemRow(item, index)));
@@ -945,14 +951,16 @@ export function ActModal({
         changed = true;
       }
 
-      if (!previous.title.trim() && effectiveInvoiceDetails.description?.trim()) {
-        next = { ...next, title: effectiveInvoiceDetails.description.trim() };
+      const sameStoredInvoice = isEdit && currentAct?.invoiceId === effectiveInvoiceDetails.id;
+      const suggestion = sameStoredInvoice ? '' : suggestedActTitle(effectiveInvoiceDetails.description);
+      if (!previous.titleEdited && !previous.title.trim() && suggestion) {
+        next = { ...next, title: suggestion };
         changed = true;
       }
 
       return changed ? next : previous;
     });
-  }, [effectiveInvoiceDetails, linkedCounterpartyOwner, open]);
+  }, [currentAct?.invoiceId, effectiveInvoiceDetails, isEdit, linkedCounterpartyOwner, open]);
 
   const invoiceLineAvailability = useMemo<InvoiceLineAvailabilityRow[]>(() => {
     const sourceItems = effectiveInvoiceDetails?.lineItems ?? [];
@@ -1308,6 +1316,7 @@ export function ActModal({
   ) => {
     const value = event.target.value;
     setForm((previous) => {
+      if (field === 'title') return { ...previous, title: value, titleEdited: true };
       if (field === 'workflowStatus') {
         const workflowStatus = value as ActWorkflowStatus;
         return {
@@ -1477,6 +1486,11 @@ export function ActModal({
     ))) return;
     const revision = actReadRevisionRef.current;
     setLocalError(null);
+
+    if (titleError) {
+      titleInputRef.current?.focus();
+      return;
+    }
 
     if (isEdit && !form.number.trim()) {
       setLocalError('Номер акта обязателен');
@@ -1799,11 +1813,15 @@ export function ActModal({
                   <span className="font-medium text-slate-700">{t('actTitle') ?? 'Название'}</span>
                   <input
                     type="text"
+                    ref={titleInputRef}
+                    aria-invalid={titleError ? true : undefined}
+                    aria-describedby={titleError ? titleErrorId : undefined}
                     value={form.title}
                     onChange={handleChange('title')}
                     className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
                     placeholder="Например: услуги за отчетный период"
                   />
+                  {titleError && <span id={titleErrorId} className="text-xs text-rose-700">{titleError}</span>}
                 </label>
               </div>
             </section>

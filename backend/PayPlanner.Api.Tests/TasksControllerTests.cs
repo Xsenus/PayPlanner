@@ -12937,6 +12937,68 @@ public partial class TasksControllerTests : IDisposable
     }
 
     [Fact]
+    public async Task ReturnedTaskResubmissionPersistsCorrectedResultAndKeepsPreviousReview()
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateAdminUserAsync(db, "author@example.invalid", "Постановщик");
+        var assignee = await CreateTaskUserAsync(db, "executor@example.invalid", "Исполнитель", canEdit: false);
+        var approver = await CreateAdminUserAsync(db, "approver@example.invalid", "Согласующий");
+        var client = await CreateClientAsync(db, "Тестовая организация");
+        const string original = "Первый результат.";
+        const string corrected = "Новый результат с исправленной датой.";
+        var task = await CreateTaskAsync(db, author.Id, client.Id, assignee.Id, result: original, status: "onApproval");
+        task.Participants.Add(new TaskJournalParticipant
+        {
+            UserId = approver.Id,
+            Role = "approver",
+            DisplayName = approver.FullName,
+            Email = approver.Email,
+            ApprovalStatus = "pending",
+        });
+        await db.SaveChangesAsync();
+        var reviewer = CreateController(db, new RecordingNotificationService(), approver);
+        var returned = await reviewer.UpdateApproval(task.Id, new UpdateTaskJournalApprovalRequest
+        {
+            ExpectedUpdatedAt = ApprovalVersion(task),
+            Decision = "revisionRequested",
+            Resolution = "Исправьте дату.",
+            RevisionDueAt = DateTime.UtcNow.Date.AddDays(2).AddHours(10),
+        }, CancellationToken.None);
+        var revision = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(returned.Result).Value);
+        Assert.Equal("revision", revision.Status);
+        Assert.Equal(original, revision.Result);
+
+        db.ChangeTracker.Clear();
+        var executor = CreateController(db, new RecordingNotificationService(), assignee);
+        var submitted = await executor.UpdateStatus(task.Id, new UpdateTaskJournalStatusRequest
+        {
+            Status = "onApproval",
+            Result = $"  {corrected}  ",
+        }, CancellationToken.None);
+        var response = Assert.IsType<TaskJournalItemDto>(Assert.IsType<OkObjectResult>(submitted.Result).Value);
+        Assert.Equal("onApproval", response.Status);
+        Assert.Equal(corrected, response.Result);
+        var step = Assert.Single(response.Participants, p => p.Role == "approver");
+        Assert.Equal(approver.Id, step.UserId);
+        Assert.Equal("pending", step.ApprovalStatus);
+        Assert.Null(step.RespondedAt);
+        Assert.True(string.IsNullOrEmpty(step.Resolution));
+
+        db.ChangeTracker.Clear();
+        var stored = await db.TaskJournalItems.AsNoTracking().SingleAsync(item => item.Id == task.Id);
+        Assert.Equal("onApproval", stored.Status);
+        Assert.Equal(corrected, stored.Result);
+        var comments = await reviewer.GetComments(task.Id, CancellationToken.None);
+        var history = Assert.IsAssignableFrom<IReadOnlyList<TaskJournalCommentDto>>(
+            Assert.IsType<OkObjectResult>(comments.Result).Value);
+        var first = Assert.Single(history, entry => entry.Kind == "system"
+            && entry.Text.Contains("Возвращено на доработку", StringComparison.OrdinalIgnoreCase));
+        using var decision = JsonDocument.Parse(first.MetadataJson);
+        Assert.Equal("revisionRequested", decision.RootElement.GetProperty("decision").GetString());
+        Assert.Equal(original, decision.RootElement.GetProperty("taskResult").GetString());
+    }
+
+    [Fact]
     public async Task UpdateStatus_ReturnedTaskAllowsAssignedExecutorToResubmitWithoutCompletionAccess()
     {
         await using var db = await CreateContextAsync();
