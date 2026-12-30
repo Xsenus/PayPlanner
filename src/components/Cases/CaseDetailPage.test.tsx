@@ -5399,6 +5399,10 @@ describe('CaseDetailPage', () => {
         const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
         const before = totals.textContent;
         fireEvent.click(pages('Страницы счетов').getByRole('button', { name: 'Вперёд' }));
+        const calendar = () => within(panel().getByText('Календарь оплат').closest('section')!);
+        fireEvent.click(pages(calendarNav).getByRole('button', { name: 'Вперёд' }));
+        expect(calendar().getByText(/сентябрь 2026/u)).toBeTruthy();
+        expect(calendar().queryByText(/январь 2026/u)).toBeNull();
         fireEvent.click(picker());
         expect(screen.queryByRole('option', { name: 'Счета' })).toBeNull();
         fireEvent.click(screen.getByRole('option', { name: 'Начисления' }));
@@ -5406,7 +5410,10 @@ describe('CaseDetailPage', () => {
         expect(panel().getByText('Счет №С-13')).toBeTruthy();
         expect(visiblePaymentIds()).toEqual(['13']);
         expect(panel().getByText('Найдено: 1 из 13')).toBeTruthy();
-        expect(panel().queryByText(/сентябрь 2026/u)).toBeNull();
+        expect(calendar().getByText('1 платёж')).toBeTruthy();
+        expect(calendar().getByText(/январь 2026/u)).toBeTruthy();
+        expect(calendar().getByText('Взнос №13')).toBeTruthy();
+        expect(calendar().queryByText(/сентябрь 2026/u)).toBeNull();
         const summary = panel().getByRole('region', { name: 'Суммы по платежам' });
         expect(within(summary).getByText('Всего по плану').nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('35000₽');
         expect(totals.textContent).toBe(before);
@@ -5420,12 +5427,60 @@ describe('CaseDetailPage', () => {
         expect(download).toHaveBeenCalledOnce();
         expect(picker().textContent).toContain('Начисления');
         expect(panel().getByText('Найдено: 0 из 13')).toBeTruthy();
+        expect(calendar().getByText('Нет дат по выбранным условиям.')).toBeTruthy();
+        for (const label of ['План оплат', 'Оплачено', 'Остаток']) {
+          expect(calendar().getByText(label).nextElementSibling?.textContent?.replace(/\s/gu, '')).toBe('0₽');
+        }
+        expect(panel().queryByRole('region', { name: 'Суммы по платежам' })).toBeNull();
+        expect(totals.textContent).toBe(before);
         expect(button.hasAttribute('disabled')).toBe(true);
         fireEvent.click(picker());
         fireEvent.click(screen.getByRole('option', { name: 'Все виды' }));
         expect(panel().queryByRole('combobox', { name: /Документ платежа/u })).toBeNull();
         expect(panel().getByText('Найдено: 13 из 13')).toBeTruthy();
         expect(document.activeElement).toBe(panel().getByRole('searchbox'));
+      });
+
+      it('keeps distinct partial balances for two document kinds in the same direction across summary, calendar and CSV', async () => {
+        const download = observeDownload();
+        const detail = await financeForMonths([2, 1]);
+        const current = {
+          ...detail, calendar: null, canExportPayments: true,
+          payments: detail.payments.map(row => ({
+            ...row, type: 'Income', status: 'Pending', paidDate: null,
+            ...(row.id === 1
+              ? { documentKind: 'Payment', amount: 900, paidAmount: 400, outstandingAmount: 500 }
+              : { documentKind: 'Accrual', amount: 750, paidAmount: 125, outstandingAmount: 625 }),
+          })),
+        };
+        read.mockClear().mockResolvedValue(current);
+        render(<CaseDetailPage caseId={15} onBack={vi.fn()} canExportPayments />);
+        const exportButton = await screen.findByRole('button', { name: 'Платежи в CSV' });
+        const totals = panel().getByRole('group', { name: 'Итоги по делу за всё время' });
+        const original = totals.textContent;
+        for (const [name, id, plan, paid, rest] of [
+          ['Оплаты', '1', '900', '400', '500'],
+          ['Начисления', '2', '750', '125', '625'],
+        ] as const) {
+          fireEvent.click(panel().getByRole('combobox', { name: /Документ платежа/u }));
+          fireEvent.click(screen.getByRole('option', { name }));
+          expect(visiblePaymentIds()).toEqual([id]);
+          const summary = within(panel().getByRole('region', { name: 'Суммы по платежам' }));
+          const calendar = within(panel().getByText('Календарь оплат').closest('section')!);
+          const value = (scope: typeof calendar, label: string) =>
+            scope.getByText(label).nextElementSibling?.textContent?.replace(/\s/gu, '');
+          const expected = [plan, paid, rest].map(n => n + '₽');
+          expect(['Всего по плану', 'Оплачено', 'Остаток долга'].map(label => value(summary, label))).toEqual(expected);
+          expect(['План оплат', 'Оплачено', 'Остаток'].map(label => value(calendar, label))).toEqual(expected);
+          expect(totals.textContent).toBe(original);
+          download.mockClear();
+          fireEvent.click(exportButton);
+          await waitFor(() => expect(download).toHaveBeenCalledOnce());
+          const csv = download.mock.calls[0][1].split('\r\n').slice(1);
+          expect(csv).toHaveLength(1);
+          expect(csv[0].split(';')[0]).toBe(id);
+          expect(csv[0].split(';').slice(-3)).toEqual([plan, paid, rest].map(n => '"' + n + ',00"'));
+        }
       });
 
       it('applies calendar state to all pages, summary, calendar and fresh CSV, preserving case totals', async () => {

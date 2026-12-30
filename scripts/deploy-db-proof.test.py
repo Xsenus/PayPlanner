@@ -1325,6 +1325,9 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_calendar_scope_preserves_all_prior_items_and_admits_only_1012(self):
         self.check_installed_task_release(1011, proof.CALENDAR_SCOPE_INSTALLED_REVISION)
 
+    def test_installed_calendar_totals_preserves_all_prior_items_and_admits_only_1013(self):
+        self.check_installed_task_release(1012, proof.CALENDAR_TOTALS_INSTALLED_REVISION)
+
     def check_installed_task_release(self, version, revision):
         self.corrections_fixture()
         self.apply_fixture()

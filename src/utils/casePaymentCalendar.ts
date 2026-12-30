@@ -15,7 +15,7 @@ export function getPaymentCalendarState(payment: ClientCaseFinancePayment): Paym
     return 'cancelled';
   }
 
-  if (payment.outstandingAmount <= 0 || paidStatus.test(status)) {
+  if ((Number.isFinite(payment.outstandingAmount) && payment.outstandingAmount <= 0) || paidStatus.test(status)) {
     return 'paid';
   }
 

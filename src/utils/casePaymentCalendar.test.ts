@@ -34,6 +34,19 @@ describe('PAY-28 payment calendar states', () => {
     },
   );
 
+  it.each([
+    ['unpaid', 'planned'], ['неоплачен', 'planned'], ['Overdue', 'overdue'],
+    ['Paid', 'paid'], ['ClosedByTermination', 'reversed'], ['Cancelled', 'cancelled'],
+  ])('does not treat a missing balance as a settlement for %s', (status, expected) => {
+    const row = payment(status);
+    // Model an incomplete payload at the JSON boundary, without changing the DTO.
+    Object.assign(row, { outstandingAmount: null });
+    expect(getPaymentCalendarState(row)).toBe(expected);
+    const detail = { contracts: [], invoices: [], payments: [row] };
+    const filters = { search: '', from: '', to: '', paymentState: 'paid' as const };
+    expect(filterCaseFinance(detail, filters).payments).toEqual(expected === 'paid' ? [row] : []);
+  });
+
   it('keeps the existing precedence for settled, cancelled and reversed rows', () => {
     expect(getPaymentCalendarState(payment('Overdue', 0))).toBe('paid');
     expect(getPaymentCalendarState(payment('Cancelled', 0))).toBe('cancelled');
