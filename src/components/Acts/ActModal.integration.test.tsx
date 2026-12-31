@@ -622,6 +622,100 @@ describe('ActModal integration', () => {
     expect(screen.getAllByText('Поставщик').length).toBeGreaterThan(0);
   });
 
+  describe('DOC-07 full selection review', () => {
+    const conflict = () => Object.assign(new Error('Остаток по счёту изменился.'), {
+      status: 409, details: { code: 'actInvoiceRemainderChanged' },
+    });
+    const invoice = (used: number) => ({
+      id: 123, number: 'INV-123', date: '2026-04-15', amount: 1500, type: 'Income', clientId: 7,
+      lineItems: [{ id: 42, sourceKey: 'db:42', name: 'Занятие', quantity: 3, unit: 'шт', price: 500, sortOrder: 0 }],
+      acts: used ? [{ id: 81, status: 'Created', lineItems: [{ sourceKey: 'db:42', quantity: used }] }] : [],
+    } as unknown as Invoice);
+    const refresh = () => screen.getByRole('button', { name: 'Обновить остаток счёта' });
+
+    it.each(['create', 'edit'] as const)('requires a manual %s after reloading the current remainder', async (mode) => {
+      const editing = mode === 'edit';
+      const initial = invoice(editing ? 0 : 1);
+      const quantity = editing ? 3 : 2;
+      const next = editing ? 2 : 3;
+      const source = {
+        id: 91, number: 'ACT-91', date: '2026-04-16', amount: 1500, clientId: 7, status: 'Created',
+        invoiceId: 123, invoiceNumber: 'INV-123', creationMode: 'Full', workflowStatus: 'Draft',
+        lineItems: [{ id: 51, sourceKey: 'db:42', name: 'Занятие', quantity: 3, unit: 'шт', price: 500 }],
+      } as unknown as Act;
+      getActMock.mockResolvedValue(source);
+      getInvoiceMock.mockResolvedValueOnce(initial).mockResolvedValueOnce(invoice(editing ? 1 : 0));
+      const commit = vi.fn().mockRejectedValueOnce(conflict()).mockResolvedValueOnce(source);
+      const lookup = vi.fn();
+      render(<ActModal open mode={mode} act={editing ? source : null} onClose={vi.fn()}
+        onSubmit={editing ? commit : (payload, options) => createActGuarded(payload, options, { commit, lookup })}
+        submitting={false} clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+        initialValues={{ invoiceId: 123 }} invoiceSeed={initial} presentation="page" />);
+      const save = () => screen.getByRole('button', { name: editing ? 'Сохранить' : 'Создать' }) as HTMLButtonElement;
+      await waitFor(() => {
+        expect(screen.getByDisplayValue(String(quantity * 500))).toBeTruthy();
+        expect(save().disabled).toBe(false);
+      });
+      fireEvent.change(screen.getByLabelText('Комментарий'), { target: { value: 'Сохранить черновик' } });
+      fireEvent.click(save());
+      await screen.findByRole('button', { name: 'Обновить остаток счёта' });
+      expect(commit.mock.calls[0][0]).toMatchObject({
+        creationMode: 'Full', amount: quantity * 500, lineItems: [{ sourceKey: 'db:42', quantity }],
+      });
+      expect(save().disabled).toBe(true);
+      fireEvent.submit(save().closest('form')!);
+      expect(getInvoiceMock).toHaveBeenCalledTimes(1);
+      fireEvent.click(refresh());
+      await screen.findByText(/Остаток обновлён/);
+      expect(getInvoiceMock).toHaveBeenCalledTimes(2);
+      expect(getInvoiceMock).toHaveBeenLastCalledWith(123);
+      expect(await screen.findByDisplayValue(String(next * 500))).toBeTruthy();
+      expect(screen.getByDisplayValue('Сохранить черновик')).toBeTruthy();
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(save().disabled).toBe(false);
+      fireEvent.click(save());
+      await waitFor(() => expect(commit).toHaveBeenCalledTimes(2));
+      expect(commit.mock.calls[1][0]).toMatchObject({
+        invoiceId: 123, creationMode: 'Full', amount: next * 500, comment: 'Сохранить черновик',
+        lineItems: [{ sourceKey: 'db:42', quantity: next }],
+      });
+      if (!editing) {
+        expect(commit.mock.calls[1][1]).toBe(commit.mock.calls[0][1]);
+        expect(lookup).not.toHaveBeenCalled();
+      }
+    });
+
+    it('does not use the cached invoice or switch to manual submission on failed or empty refresh', async () => {
+      const initial = invoice(0);
+      getInvoiceMock.mockResolvedValueOnce(initial)
+        .mockRejectedValueOnce(new Error('Повторите загрузку счёта'))
+        .mockResolvedValueOnce({ ...initial, lineItems: [] })
+        .mockResolvedValueOnce(invoice(3));
+      const submit = vi.fn().mockRejectedValueOnce(conflict());
+      render(<ActModal open mode="create" act={null} onClose={vi.fn()} onSubmit={submit} submitting={false}
+        clients={[createClient(7, 'Иван Иванов')]} responsibles={[]} lookupsLoading={false}
+        initialValues={{ invoiceId: 123 }} invoiceSeed={initial} presentation="page" />);
+      const save = screen.getByRole('button', { name: 'Создать' }) as HTMLButtonElement;
+      await waitFor(() => {
+        expect(screen.getByDisplayValue('1500')).toBeTruthy();
+        expect(save.disabled).toBe(false);
+      });
+      fireEvent.click(save);
+      fireEvent.click(await screen.findByRole('button', { name: 'Обновить остаток счёта' }));
+      await screen.findByText('Повторите загрузку счёта');
+      expect(screen.queryByText('Занятие')).toBeNull();
+      expect(save.disabled).toBe(true);
+      for (const count of [3, 4]) {
+        fireEvent.click(refresh());
+        await screen.findByText('В счёте не осталось доступных позиций для акта.');
+        expect(getInvoiceMock).toHaveBeenCalledTimes(count);
+        expect(save.disabled).toBe(true);
+        fireEvent.submit(save.closest('form')!);
+        expect(submit).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
+
   it('uses invoice positions from the seed list when the detail response arrives without line items', async () => {
     const invoiceFromList = {
       id: 777,

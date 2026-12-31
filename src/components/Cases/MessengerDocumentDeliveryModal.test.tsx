@@ -41,6 +41,15 @@ describe('MessengerDocumentDeliveryModal', () => {
   describe('delivery ownership', () => {
     const pdf = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
     const financialDocument = { id: 44, originalFileName: 'invoice-44.pdf', documentType: 'Счёт', version: 1, sizeBytes: 0, sourceType: 'invoice' };
+    const recipient = { id: 8, clientId: 11, channel: 'telegram', provider: 'telegram', displayName: 'Иван Иванов',
+      maskedAddress: '***4567', verificationStatus: 'verified', verificationMethod: 'admin-confirmed' };
+    const alternative = { ...recipient, id: 9, displayName: 'Анна Петрова', maskedAddress: '***7654' };
+    const prepared = {
+      recipientBindingId: recipient.id,
+      id: 102, publicId: '00000000-0000-4000-8000-000000000102', documentType: 'invoice', documentId: 44,
+      documentVersion: 1, originalFileName: 'invoice-44.pdf', checksumSha256: 'fixture', sizeBytes: 8,
+      channel: 'telegram', provider: 'telegram', status: 'prepared', linkExpiresAt: '2027-01-01T10:00:00Z',
+    };
     const deferred = <T,>() => {
       let resolve!: (value: T) => void;
       let reject!: (error: Error) => void;
@@ -49,9 +58,11 @@ describe('MessengerDocumentDeliveryModal', () => {
     };
     beforeEach(() => {
       vi.mocked(apiService.getMessengerDocumentDeliveryConfiguration).mockResolvedValue({ enabled: true, linkLifetimeHours: 24, providers: [{ channel: 'telegram', enabled: true }] });
-      vi.mocked(apiService.getMessengerRecipients).mockResolvedValue([{ id: 8, clientId: 11, channel: 'telegram', provider: 'telegram', displayName: 'Иван Иванов', maskedAddress: '***4567', verificationStatus: 'verified', verificationMethod: 'admin-confirmed' }]);
+      vi.mocked(apiService.getMessengerRecipients).mockResolvedValue([recipient]);
       vi.mocked(apiService.getMessengerDocumentDeliveryHistory).mockResolvedValue([]);
-      vi.mocked(apiService.prepareFinancialDocumentMessengerDelivery).mockResolvedValue({ id: 102 } as Awaited<ReturnType<typeof apiService.prepareFinancialDocumentMessengerDelivery>>);
+      vi.mocked(apiService.prepareFinancialDocumentMessengerDelivery).mockImplementation(async (documentType, documentId) => ({
+        ...prepared, documentId, documentType,
+      }));
       vi.mocked(apiService.queueMessengerDocumentDelivery).mockResolvedValue({ id: 102, status: 'queued' });
     });
     const start = async () => {
@@ -60,13 +71,151 @@ describe('MessengerDocumentDeliveryModal', () => {
       fireEvent.click(screen.getByRole('button', { name: /Подготовить и отправить/ }));
     };
 
-    it.each(['close', 'document', 'client', 'rights', 'session', 'unmount'] as const)('stops after PDF generation on %s', async change => {
+    const confirmation = () => screen.getByLabelText<HTMLInputElement>(/Подтверждаю выбранный документ/);
+    const send = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Подготовить и отправить' });
+    const picker = () => screen.getByRole<HTMLButtonElement>('combobox', { name: /^Получатель документа/ });
+    const selectRecipient = async (name: string) => {
+      fireEvent.click(picker());
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(name) }));
+    };
+
+    it('requires new confirmation when changing a recipient, including switching back', async () => {
+      vi.mocked(apiService.getMessengerRecipients).mockResolvedValue([recipient, alternative]);
+      vi.mocked(apiService.prepareCaseDocumentMessengerDelivery).mockResolvedValue({
+        ...prepared, recipientBindingId: alternative.id, documentType: 'case-document', documentId: document.id, documentVersion: document.version,
+      });
+      render(<MessengerDocumentDeliveryModal document={document} clientId={11} onClose={vi.fn()} />);
+      await screen.findAllByText(/Иван Иванов/);
+      fireEvent.click(confirmation());
+      await selectRecipient(alternative.displayName);
+      expect(confirmation().checked).toBe(false);
+      expect(send().disabled).toBe(true);
+      await selectRecipient(recipient.displayName);
+      expect(confirmation().checked).toBe(false);
+      await selectRecipient(alternative.displayName);
+      expect(apiService.prepareCaseDocumentMessengerDelivery).not.toHaveBeenCalled();
+      fireEvent.click(confirmation());
+      fireEvent.click(send());
+      await waitFor(() => expect(apiService.queueMessengerDocumentDelivery).toHaveBeenCalledExactlyOnceWith(102));
+      expect(apiService.prepareCaseDocumentMessengerDelivery).toHaveBeenCalledExactlyOnceWith(
+        document.id, expect.objectContaining({ recipientBindingId: alternative.id, confirmRecipientAndDocument: true }),
+      );
+    });
+
+    it.each(['pdf', 'prepare', 'withdraw'] as const)('discards stale confirmation during %s', async (stage) => {
+      vi.mocked(apiService.getMessengerRecipients).mockResolvedValue([recipient, alternative]);
+      const originalPdf = deferred<Blob>();
+      const originalPreparation = deferred<typeof prepared>();
+      const preparePdf = vi.fn().mockResolvedValue(pdf);
+      if (stage === 'prepare') {
+        vi.mocked(apiService.prepareFinancialDocumentMessengerDelivery).mockReturnValueOnce(originalPreparation.promise);
+      } else {
+        preparePdf.mockReturnValueOnce(originalPdf.promise);
+      }
+      render(<MessengerDocumentDeliveryModal document={financialDocument} clientId={11} preparePdf={preparePdf} onClose={vi.fn()} />);
+      await start();
+      if (stage === 'prepare') await waitFor(() => expect(apiService.prepareFinancialDocumentMessengerDelivery).toHaveBeenCalledOnce());
+      if (stage === 'withdraw') {
+        fireEvent.click(confirmation());
+      } else {
+        await selectRecipient(alternative.displayName);
+        await selectRecipient(recipient.displayName);
+      }
+      expect(confirmation().checked).toBe(false);
+      expect(send().disabled).toBe(true);
+      fireEvent.click(confirmation());
+      await act(async () => { originalPdf.resolve(pdf); originalPreparation.resolve(prepared); });
+      expect(confirmation().checked).toBe(true);
+      expect(apiService.prepareFinancialDocumentMessengerDelivery).toHaveBeenCalledTimes(stage === 'prepare' ? 1 : 0);
+      expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
+      fireEvent.click(send());
+      await waitFor(() => expect(apiService.queueMessengerDocumentDelivery).toHaveBeenCalledExactlyOnceWith(102));
+    });
+
+    it('requires rechecking an edited contact and confirming the document with the created recipient', async () => {
+      vi.mocked(apiService.createMessengerRecipient).mockResolvedValue(alternative);
+      render(<MessengerDocumentDeliveryModal document={financialDocument} clientId={11} preparePdf={vi.fn().mockResolvedValue(pdf)} onClose={vi.fn()} />);
+      await screen.findAllByText(/Иван Иванов/);
+      fireEvent.click(confirmation());
+      fireEvent.click(screen.getByRole('button', { name: 'Добавить подтверждённый контакт' }));
+      expect(confirmation().checked).toBe(false);
+      fireEvent.change(screen.getByLabelText('Имя получателя'), { target: { value: alternative.displayName } });
+      const address = screen.getByLabelText('Контакт получателя');
+      fireEvent.change(address, { target: { value: '111111' } });
+      const ownership = screen.getByLabelText<HTMLInputElement>(/Контакт проверен и принадлежит/);
+      fireEvent.click(ownership);
+      fireEvent.change(address, { target: { value: '222222' } });
+      expect(ownership.checked).toBe(false);
+      const save = screen.getByRole('button', { name: 'Сохранить подтверждённый контакт' });
+      fireEvent.click(save);
+      expect(apiService.createMessengerRecipient).not.toHaveBeenCalled();
+      fireEvent.click(ownership);
+      fireEvent.click(confirmation());
+      fireEvent.click(save);
+      await screen.findAllByText(/Анна Петрова/);
+      expect(confirmation().checked).toBe(false);
+      expect(send().disabled).toBe(true);
+      expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
+    });
+
+    it('prevents confirmation for a foreign or unverified contact', async () => {
+      vi.mocked(apiService.getMessengerRecipients).mockResolvedValue([
+        { ...recipient, clientId: 12 }, { ...alternative, verificationStatus: 'pending' },
+      ]);
+      render(<MessengerDocumentDeliveryModal document={document} clientId={11} onClose={vi.fn()} />);
+      await screen.findAllByText(/Анна Петрова/);
+      expect(screen.queryAllByText(/Иван Иванов/)).toHaveLength(0);
+      expect(confirmation().disabled).toBe(true);
+      expect(send().disabled).toBe(true);
+      expect(apiService.prepareCaseDocumentMessengerDelivery).not.toHaveBeenCalled();
+    });
+
+    it.each([{ recipientBindingId: 9 }, { documentVersion: 2 }, { documentId: 45 }, { documentType: 'act' }, { channel: 'max' },
+      { provider: 'another' }, { status: 'sent' }, { id: 0 }])('does not queue a mismatched prepared response %j', async (changed) => {
+      vi.mocked(apiService.prepareFinancialDocumentMessengerDelivery).mockResolvedValueOnce({ ...prepared, ...changed });
+      render(<MessengerDocumentDeliveryModal document={financialDocument} clientId={11} preparePdf={vi.fn().mockResolvedValue(pdf)} onClose={vi.fn()} />);
+      await start();
+      expect((await screen.findByRole('alert')).textContent).toContain('Не удалось подтвердить версию документа');
+      expect(apiService.queueMessengerDocumentDelivery).not.toHaveBeenCalled();
+      expect(confirmation().checked).toBe(false);
+    });
+
+    it.each(['lost', 'different', 'not-queued'] as const)('does not repeat an uncertain queue result and refreshes history on demand: %s', async change => {
+      const pending = deferred<{ id: number; status: string }>();
+      vi.mocked(apiService.queueMessengerDocumentDelivery).mockReturnValueOnce(pending.promise);
+      render(<MessengerDocumentDeliveryModal document={financialDocument} clientId={11} preparePdf={vi.fn().mockResolvedValue(pdf)} onClose={vi.fn()} />);
+      await start();
+      await waitFor(() => expect(apiService.queueMessengerDocumentDelivery).toHaveBeenCalledOnce());
+      expect(picker().disabled).toBe(true);
+      expect(confirmation().disabled).toBe(true);
+      expect(send().disabled).toBe(true);
+      await act(async () => {
+        if (change === 'lost') pending.reject(new Error('unknown'));
+        else pending.resolve({ id: change === 'different' ? 999 : 102, status: change === 'different' ? 'queued' : 'prepared' });
+      });
+      expect((await screen.findByRole('alert')).textContent).toContain('Проверьте историю');
+      expect(screen.queryByText(/поставлен в безопасную очередь/)).toBeNull();
+      expect(confirmation().checked).toBe(false);
+      vi.mocked(apiService.getMessengerDocumentDeliveryHistory).mockResolvedValueOnce([{
+        ...prepared, clientId: 11, status: 'queued', recipient: recipient.maskedAddress,
+        attemptCount: 0, downloadCount: 0, createdAt: '2026-04-20T10:00:00Z',
+      }]);
+      fireEvent.click(screen.getByRole('button', { name: 'Обновить историю' }));
+      await screen.findByText('В очереди');
+      expect(send().disabled).toBe(true);
+      expect(apiService.prepareFinancialDocumentMessengerDelivery).toHaveBeenCalledOnce();
+      expect(apiService.queueMessengerDocumentDelivery).toHaveBeenCalledExactlyOnceWith(102);
+    });
+
+    it.each(['close', 'footer', 'document', 'version', 'client', 'rights', 'session', 'unmount'] as const)('stops after PDF generation on %s', async change => {
       const pending = deferred<Blob>(); const preparePdf = vi.fn(() => pending.promise);
       if (change === 'session') localStorage.setItem('pp_token', `synthetic.${btoa(JSON.stringify({ sub: '7' }))}.signature`);
       const props = { document: financialDocument, clientId: 11, ownerScope: 'actor7:export', preparePdf, onClose: vi.fn() };
       const view = render(<MessengerDocumentDeliveryModal {...props} />);
       await start(); expect(preparePdf).toHaveBeenCalledOnce();
       if (change === 'close') fireEvent.click(screen.getByRole('button', { name: 'Закрыть мастер отправки' }));
+      if (change === 'footer') fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
+      if (change === 'version') view.rerender(<MessengerDocumentDeliveryModal {...props} document={{ ...financialDocument, version: 2 }} />);
       if (change === 'unmount') view.unmount();
       if (change === 'document') view.rerender(<MessengerDocumentDeliveryModal {...props} document={{ ...financialDocument, id: 45 }} />);
       if (change === 'client') view.rerender(<MessengerDocumentDeliveryModal {...props} clientId={12} />);
@@ -173,6 +322,7 @@ describe('MessengerDocumentDeliveryModal', () => {
     }]);
     vi.mocked(apiService.getMessengerDocumentDeliveryHistory).mockResolvedValue([]);
     vi.mocked(apiService.prepareCaseDocumentMessengerDelivery).mockResolvedValue({
+      recipientBindingId: 8,
       id: 101,
       publicId: '00000000-0000-0000-0000-000000000101',
       documentType: 'case-document',
@@ -224,6 +374,7 @@ describe('MessengerDocumentDeliveryModal', () => {
     }]);
     vi.mocked(apiService.getMessengerDocumentDeliveryHistory).mockResolvedValue([]);
     vi.mocked(apiService.prepareFinancialDocumentMessengerDelivery).mockResolvedValue({
+      recipientBindingId: 8,
       id: 102,
       publicId: '00000000-0000-0000-0000-000000000102',
       documentType: 'invoice',

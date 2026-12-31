@@ -673,7 +673,9 @@ export function Accounts({
   const [pageInvoiceLoading, setPageInvoiceLoading] = useState(false);
   const pinDraftState = useRef<'opening' | 'consumed' | null>(null);
   const [resumeInvoiceDraft, setResumeInvoiceDraft] = useState<InvoiceEditorDraftState | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const { begin: beginInvoiceSubmit, invalidate: invalidateInvoiceSubmit, busy: submitting } = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, permissions.accounts, defaultType, routeInvoiceId, pageEditingInvoiceId, modalOpen,
+  ]));
   const [modalError, setModalError] = useState<string | null>(null);
   const [tableMenuPosition, setTableMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const [changeResponsibleOpen, setChangeResponsibleOpen] = useState(false);
@@ -1555,6 +1557,7 @@ export function Accounts({
   }, [canEdit, openEditPage, user?.id]);
 
   const closeModal = () => {
+    invalidateInvoiceSubmit();
     if (!pinInvoice?.baseline(resumeInvoiceDraft)) clearInvoiceEditorDraft(user?.id);
     setModalOpen(false);
     setSelectedInvoice(null);
@@ -1594,33 +1597,43 @@ export function Accounts({
   };
 
   const submitInvoice = async (payload: InvoiceInput) => {
-    setSubmitting(true);
+    const operation = beginInvoiceSubmit('save');
+    if (!operation) return;
     setModalError(null);
     try {
       if (pageEditingInvoiceId) {
         await apiService.updateInvoice(pageEditingInvoiceId, payload);
+        if (!operation.isCurrent()) return;
         toast.success('Изменения по счету сохранены.', 'Счет обновлен');
         await refreshAccounts();
-        deferEditorClose(closeEditPage);
-      } else {
-        await apiService.createInvoice(payload);
-        if (payload.billingTaskIds?.length) {
-          window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: payload.billingTaskIds } }));
-        }
-        if (page !== 1) {
-          setPage(1);
-        } else {
-          await refreshAccounts();
-        }
-        toast.success('Счет успешно создан.', 'Счет сохранен');
-        deferEditorClose(closeModal);
+        if (operation.isCurrent()) deferEditorClose(closeEditPage);
+        return;
       }
+      await apiService.createInvoice(payload);
+      if (!operation.isCurrent()) return;
     } catch (err) {
-      const message = extractDisplayErrorMessage(err, 'Не удалось сохранить счет.');
-      setModalError(message);
-      if (payload.creationCredit) throw err;
+      if (!operation.isCurrent()) return;
+      setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
+      if (!pageEditingInvoiceId && (payload.clientRequestId || payload.creationCredit)) throw err;
+      return;
     } finally {
-      setSubmitting(false);
+      operation.finish();
+    }
+
+    // Invalidate the confirmed form before the next render or any registry refresh.
+    try {
+      closeModal();
+      toast.success('Счет успешно создан.', 'Счет сохранен');
+      if (payload.billingTaskIds?.length) {
+        window.dispatchEvent(new CustomEvent(TASK_JOURNAL_EVENT, { detail: { bulkBillingIds: payload.billingTaskIds } }));
+      }
+      if (page !== 1) {
+        setPage(1);
+      } else {
+        await refreshAccounts();
+      }
+    } catch {
+      toast.error('Счёт создан. Обновите список счетов, чтобы увидеть изменения.');
     }
   };
 

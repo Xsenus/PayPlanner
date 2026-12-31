@@ -827,6 +827,27 @@ curl() { echo 'mock health'; printf '{"status":"ok"}' > "$body"; : > "$headers";
         self.plan = original
         self.check_corrections_evidence('0', 0)
 
+    def test_invoice_receipts_bind_1014_and_all_seed_rows_to_one_upgrade(self):
+        self.use_payment_reconciliation_baseline('deployment-baseline-invoice-receipts.json')
+        original = self.plan
+        self.assertEqual(original['previousRevision'], '4a61a7964925af997a764ebe4e2bb1d1b8afe981')
+        self.assertEqual(original['expectedMigration'], '20261227130010_AddInvoiceCreateReceiptsPostgreSql')
+        self.assertEqual(len(original['expectedBaselineMigrationRows']), 277)
+        seeds = original['expectedReleaseSeeds']
+        self.assertEqual([s['version'] for s in seeds],
+                         ['1.15.1', '1.15.0'] + [f'1.14.{i}' for i in range(1106, 1014, -1)])
+        for change in (dict(previousRevision='a'*40), dict(expectedMigration=None),
+                       dict(expectedReleaseSeeds=seeds[1:]), dict(expectedReleaseSeeds=list(reversed(seeds))),
+                       dict(expectedBaselineMigrationRows=original['expectedBaselineMigrationRows'][:-1])):
+            with self.subTest(field=next(iter(change))):
+                self.plan = dict(original, **change)
+                self.assertTrue(self.admission(1).stderr)
+        self.plan = original
+        for kind in ('review', 'delta'):
+            name = f'deploy-invoice-receipts-{kind}.json'
+            (self.root/name).write_bytes((self.scripts/name).read_bytes())
+        self.check_corrections_evidence('0', 1)
+
     def test_installed_1013_admits_only_1014_without_replaying_migrations_or_prior_seeds(self):
         self.use_payment_reconciliation_baseline('deployment-baseline-1.14.1013-installed.json')
         original = self.plan

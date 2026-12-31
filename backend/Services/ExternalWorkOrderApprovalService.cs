@@ -11,6 +11,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Cases;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Storage;
 
@@ -189,10 +190,17 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         var now = DateTime.UtcNow;
         await ValidatePreparedAttachmentsAsync(caseId, preparedAttachments, ct);
         var attachments = preparedAttachments.Select(item => item.Attachment).ToList();
-        var previousWorkOrderStatus = aggregate.WorkOrder.Status;
-        var previousApprovalRequestedAt = aggregate.WorkOrder.ApprovalRequestedAt;
-        var previousApprovalRequestedByUserId = aggregate.WorkOrder.ApprovalRequestedByUserId;
-        var previousApprovalRequestedByUserName = aggregate.WorkOrder.ApprovalRequestedByUserName;
+        var previous = new
+        {
+            aggregate.WorkOrder.Status,
+            aggregate.WorkOrder.ApprovalRequestedAt,
+            aggregate.WorkOrder.ApprovalRequestedByUserId,
+            aggregate.WorkOrder.ApprovalRequestedByUserName,
+            aggregate.WorkOrder.ApprovalDecisionAt,
+            aggregate.WorkOrder.ApprovalDecisionByUserId,
+            aggregate.WorkOrder.ApprovalDecisionByUserName,
+            aggregate.WorkOrder.ApprovalComment,
+        };
         var activeRequests = await _db.ExternalWorkOrderApprovalRequests
             .Where(item => item.ClientCaseWorkOrderId == aggregate.WorkOrder.Id
                 && (item.Status == "pending" || item.Status == "opened"))
@@ -239,6 +247,11 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
         aggregate.WorkOrder.ApprovalRequestedByUserId = actorUserId;
         aggregate.WorkOrder.ApprovalRequestedByUserName = Truncate(actorName, 256);
         aggregate.WorkOrder.Status = "pending_approval";
+        // A prior decision belongs to its own version, not to the new request.
+        aggregate.WorkOrder.ApprovalDecisionAt = null;
+        aggregate.WorkOrder.ApprovalDecisionByUserId = null;
+        aggregate.WorkOrder.ApprovalDecisionByUserName = string.Empty;
+        aggregate.WorkOrder.ApprovalComment = string.Empty;
         AppendCaseEvent(
             aggregate.ClientCase,
             $"Заказ-наряд «{aggregate.WorkOrder.Title}» версии {snapshot.Version} отправлен на внешнее согласование: {recipientName} ({MaskEmail(recipientEmail)}).");
@@ -280,14 +293,25 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
                 Revoke(undelivered, actorUserId, actorName, "Доставка email не выполнена.");
                 undelivered.Status = "delivery_failed";
                 var workOrder = undelivered.WorkOrder;
-                if (workOrder.Status == "pending_approval" && workOrder.ApprovalRequestedAt == undelivered.CreatedAt)
+                if (workOrder.Status == "pending_approval" && workOrder.ApprovalRequestedAt == undelivered.CreatedAt
+                    && workOrder.ApprovalRequestedByUserId == undelivered.CreatedByUserId
+                    && workOrder.ApprovalRequestedByUserName == undelivered.CreatedByUserName
+                    && workOrder.ApprovalDecisionAt is null && workOrder.ApprovalDecisionByUserId is null
+                    && string.IsNullOrEmpty(workOrder.ApprovalDecisionByUserName) && string.IsNullOrEmpty(workOrder.ApprovalComment))
                 {
-                    var replacedPendingApproval = previousWorkOrderStatus == "pending_approval"
-                        && activeRequests.Any(item => item.CreatedAt == previousApprovalRequestedAt);
-                    workOrder.Status = replacedPendingApproval ? "draft" : previousWorkOrderStatus;
-                    workOrder.ApprovalRequestedAt = replacedPendingApproval ? null : previousApprovalRequestedAt;
-                    workOrder.ApprovalRequestedByUserId = replacedPendingApproval ? null : previousApprovalRequestedByUserId;
-                    workOrder.ApprovalRequestedByUserName = replacedPendingApproval ? string.Empty : previousApprovalRequestedByUserName;
+                    var replacedPendingApproval = WorkOrderStatusRules.Normalize(previous.Status) == "pending_approval"
+                        && activeRequests.Any(item => item.CreatedAt == previous.ApprovalRequestedAt);
+                    workOrder.Status = replacedPendingApproval ? "draft" : previous.Status;
+                    workOrder.ApprovalRequestedAt = replacedPendingApproval ? null : previous.ApprovalRequestedAt;
+                    workOrder.ApprovalRequestedByUserId = replacedPendingApproval ? null : previous.ApprovalRequestedByUserId;
+                    workOrder.ApprovalRequestedByUserName = replacedPendingApproval ? string.Empty : previous.ApprovalRequestedByUserName;
+                    if (!replacedPendingApproval)
+                    {
+                        workOrder.ApprovalDecisionAt = previous.ApprovalDecisionAt;
+                        workOrder.ApprovalDecisionByUserId = previous.ApprovalDecisionByUserId;
+                        workOrder.ApprovalDecisionByUserName = previous.ApprovalDecisionByUserName;
+                        workOrder.ApprovalComment = previous.ApprovalComment;
+                    }
                 }
                 await _db.SaveChangesAsync(CancellationToken.None);
                 await recovery.CommitAsync(CancellationToken.None);
@@ -657,6 +681,12 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
             ?? throw new ExternalWorkOrderApprovalException(
                 "work_order_not_found",
                 "Заказ-наряд по делу не найден.");
+
+        if (WorkOrderStatusRules.Normalize(aggregate.WorkOrder.Status) == "invoice_created")
+        {
+            throw new ExternalWorkOrderApprovalException(
+                "work_order_invoiced", "По заказ-наряду уже создан счёт. Новое согласование недоступно.");
+        }
 
         if (aggregate.Items.Count == 0 || aggregate.WorkOrder.TotalAmount <= 0)
         {
@@ -1042,6 +1072,8 @@ public sealed class ExternalWorkOrderApprovalService : IExternalWorkOrderApprova
     private static PublicWorkOrderApprovalDecisionDto MapDecision(ExternalWorkOrderApprovalRequest entity)
         => new()
         {
+            PublicId = entity.PublicId,
+            Version = entity.Version,
             Status = entity.Status,
             Decision = entity.Decision,
             Comment = entity.DecisionComment,
@@ -1246,6 +1278,8 @@ public sealed class PublicWorkOrderApprovalDto
 
 public sealed class PublicWorkOrderApprovalDecisionDto
 {
+    public Guid PublicId { get; set; }
+    public int Version { get; set; }
     public string Status { get; set; } = string.Empty;
     public string Decision { get; set; } = string.Empty;
     public string Comment { get; set; } = string.Empty;

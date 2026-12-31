@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import { ForcedTaskRevisionModal } from './ForcedTaskRevisionModal';
 import { RealtimeNotificationToasts } from './RealtimeNotificationToasts';
+import type { ToastOptions } from '../../contexts/toastContextCore';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { defaultRestrictedRolePermissions } from '../../types/permissions';
 import {
@@ -20,6 +21,7 @@ import {
 
 const toastMock = vi.hoisted(() => ({
   showToast: vi.fn(),
+  dismissToast: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
@@ -94,6 +96,7 @@ function CalendarAccessProbe({ roleId }: { roleId: number }) {
 describe('RealtimeNotificationToasts', () => {
   beforeEach(() => {
     toastMock.showToast.mockReset();
+    toastMock.dismissToast.mockReset();
     toastMock.success.mockReset();
     toastMock.error.mockReset();
     apiMock.getRolePermissions.mockReset();
@@ -624,6 +627,127 @@ describe('RealtimeNotificationToasts', () => {
       unreadDelta: -1,
     }));
     window.removeEventListener(USER_NOTIFICATIONS_EVENT, listener);
+  });
+
+  describe('MSG-04 internal chat notifications', () => {
+    const message = (overrides: Partial<RealtimeUserNotification> = {}): RealtimeUserNotification => ({
+      id: 941, recipientUserId: 5, type: 'chatMention', eventKey: 'chat:22:5:chatMention',
+      title: 'Вас упомянули в чате', bodyPreview: 'Проверьте документы.', tone: 'cyan', toastEnabled: true,
+      objectType: 'internalChat', objectId: 12, taskJournalItemId: 81,
+      metadataJson: JSON.stringify({ threadId: 900, messageId: 22 }),
+      createdAt: new Date().toISOString(), ...overrides,
+    });
+    const deliver = (...items: RealtimeUserNotification[]) => act(() => {
+      const handler = connectionState.handlers.get(REALTIME_USER_NOTIFICATION_CREATED_EVENT)!;
+      items.forEach(item => handler(item));
+    });
+    const latestToast = () => toastMock.showToast.mock.lastCall![0] as ToastOptions;
+    const clickAction = async (label: string) => {
+      const action = latestToast().actions?.find(item => item.label === label);
+      expect(action).toBeDefined();
+      await act(async () => { await action!.onClick(); });
+    };
+
+    it.each([
+      { type: 'chatMessage', taskJournalItemId: null },
+      { type: 'chatMention', taskJournalItemId: 81 },
+      { type: 'chatReply', taskJournalItemId: 81 },
+      { type: 'chatNoReplyReminder', taskJournalItemId: null },
+    ])('opens the exact thread of a live $type instead of the linked task or metadata thread', async fields => {
+      const onOpenChat = vi.fn(), onOpenTask = vi.fn(), onOpenNotifications = vi.fn();
+      render(<RealtimeNotificationToasts userId={5} {...{ onOpenChat, onOpenTask, onOpenNotifications }} />);
+      await flushRealtimeStart();
+      const item = message(fields);
+      deliver(item, item);
+      expect(toastMock.showToast).toHaveBeenCalledOnce();
+      expect(latestToast()).toMatchObject({ title: item.title, actionLabel: 'К чату', domain: 'chat' });
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+      await clickAction('К чату');
+      expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(12);
+      expect(onOpenTask).not.toHaveBeenCalled();
+      expect(onOpenNotifications).not.toHaveBeenCalled();
+      expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(item.id);
+    });
+
+    it('replays a missed reply once when the same event also arrives live', async () => {
+      const onOpenChat = vi.fn(), onOpenTask = vi.fn();
+      const item = message({ type: 'chatReply', createdAt: new Date(Date.now() - 60_000).toISOString() });
+      window.localStorage.setItem('payplanner.realtimeToastLastSeenAt.v1.5', String(Date.now() - 120_000));
+      apiMock.getUserNotifications.mockResolvedValue({
+        items: [{ ...item, taskId: 81, isRead: false }], total: 1, page: 1, pageSize: 50,
+      });
+      render(<RealtimeNotificationToasts userId={5} onOpenChat={onOpenChat} onOpenTask={onOpenTask} />);
+      await waitFor(() => expect(toastMock.showToast).toHaveBeenCalledOnce());
+      expect(latestToast()).toMatchObject({ actionLabel: 'К чату', domain: 'chat' });
+      deliver(item);
+      expect(toastMock.showToast).toHaveBeenCalledOnce();
+      await act(async () => { await latestToast().onAction!(); });
+      expect(onOpenChat).toHaveBeenCalledExactlyOnceWith(12);
+      expect(onOpenTask).not.toHaveBeenCalled();
+      expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(item.id);
+    });
+
+    it.each([undefined, null, 0, -1, 12.5, Number.MAX_SAFE_INTEGER + 1, 12])(
+      'opens the inbox without a usable chat destination (thread %s, handler omitted for 12)', async objectId => {
+        const onOpenChat = vi.fn(), onOpenTask = vi.fn(), onOpenNotifications = vi.fn();
+        render(<RealtimeNotificationToasts userId={5} onOpenChat={objectId === 12 ? undefined : onOpenChat}
+          onOpenTask={onOpenTask} onOpenNotifications={onOpenNotifications} />);
+        await flushRealtimeStart();
+        deliver(message({ objectId }));
+        expect(toastMock.showToast).toHaveBeenCalledOnce();
+        expect(latestToast()).toMatchObject({ actionLabel: 'Открыть уведомления', domain: 'chat' });
+        await clickAction('Открыть уведомления');
+        expect(onOpenNotifications).toHaveBeenCalledOnce();
+        expect(onOpenChat).not.toHaveBeenCalled();
+        expect(onOpenTask).not.toHaveBeenCalled();
+      },
+    );
+
+    it('dismisses the former recipient’s chat toast and ignores its retained action after a user switch', async () => {
+      const firstChat = vi.fn(), nextChat = vi.fn();
+      toastMock.showToast.mockReturnValueOnce('shown-chat-941');
+      const view = render(<RealtimeNotificationToasts userId={5} onOpenChat={firstChat} />);
+      await flushRealtimeStart();
+      deliver(message());
+      expect(toastMock.showToast).toHaveBeenCalledOnce();
+      expect(latestToast()).toMatchObject({ domain: 'chat', onAction: expect.any(Function) });
+      const oldAction = latestToast().onAction!;
+      expect(toastMock.dismissToast).not.toHaveBeenCalled();
+      view.rerender(<RealtimeNotificationToasts userId={6} onOpenChat={nextChat} />);
+      await flushRealtimeStart();
+      expect(toastMock.dismissToast).toHaveBeenCalledWith('shown-chat-941');
+      await act(async () => { await oldAction(); });
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+      expect(firstChat).not.toHaveBeenCalled();
+      expect(nextChat).not.toHaveBeenCalled();
+    });
+
+    it('ignores another recipient and server-suppressed popups without acknowledging them', async () => {
+      const onOpenChat = vi.fn();
+      render(<RealtimeNotificationToasts userId={5} onOpenChat={onOpenChat} />);
+      await flushRealtimeStart();
+      deliver(message({ recipientUserId: 6 }), message({ id: 942, toastEnabled: false }));
+      expect(toastMock.showToast).not.toHaveBeenCalled();
+      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    });
+
+    it.each(['chat', 'task'])('snoozes only the %s without silencing its counterpart', async first => {
+      render(<RealtimeNotificationToasts userId={5} onOpenChat={vi.fn()} onOpenTask={vi.fn()} />);
+      await flushRealtimeStart();
+      const chat = message();
+      const task = message({ id: 942, type: 'taskChanged', eventKey: 'task:81:changed', objectType: 'task',
+        objectId: 81, title: 'Изменение задачи', metadataJson: null });
+      const [snoozed, other] = first === 'chat' ? [chat, task] : [task, chat];
+      deliver(snoozed);
+      expect(toastMock.showToast).toHaveBeenCalledOnce();
+      await clickAction('Отложить');
+      deliver({ ...snoozed, id: 943, eventKey: 'next-event' }, other);
+      expect(toastMock.showToast.mock.calls.map(([options]) => options.title)).toEqual([snoozed.title, other.title]);
+      expect(latestToast()).toMatchObject(first === 'chat'
+        ? { actionLabel: 'Открыть задачу', domain: 'task' } : { actionLabel: 'К чату', domain: 'chat' });
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+    });
   });
 
   it('snoozes repeated realtime toasts for the same object', async () => {

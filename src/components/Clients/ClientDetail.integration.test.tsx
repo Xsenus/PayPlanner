@@ -1745,6 +1745,8 @@ describe('ClientDetail integration', () => {
       render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
       const summary = await screen.findByLabelText('Краткие сведения о клиенте');
       expect(within(summary).getByText('12.10.2000 (25 лет)')).toBeTruthy();
+      const main = screen.getByRole('region', { name: 'Основная информация' });
+      expect(within(main).getByText('12.10.2000').closest('dd')?.textContent).toContain('(25 лет)');
     } finally {
       timeZoneSpy.mockRestore();
       vi.useRealTimers();
@@ -1769,11 +1771,73 @@ describe('ClientDetail integration', () => {
     expect(within(summary).getByText(/02\.01\.2000 \(\d+ (год|года|лет)\)/)).toBeTruthy();
 
     const menu = screen.getByRole('navigation', { name: 'Разделы клиента' });
-    expect(within(menu).getByRole('button', { name: 'Личные данные' })).toBeTruthy();
+    expect(within(menu).getByRole('button', { name: 'Личные данные' }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByRole('heading', { name: 'Основная информация' })).toBeTruthy();
     const service = screen.getByLabelText('Служебные сведения');
     expect(within(service).getByText('№ клиента')).toBeTruthy();
     expect(within(service).getByText('Дата создания')).toBeTruthy();
+  });
+
+  it('PAY-32: shows the saved profile settings as text and restores them when editing is cancelled', async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiService.getClient).mockResolvedValue({
+      ...createClient({ inn: '  ', snils: '\t' }),
+      responsibleUserId: 7, responsibleUserName: 'Ирина Белова', isClientAndSupplier: true, clientStatusId: 24, isActive: false,
+    });
+    const { container } = await renderLoadedClientProfile(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
+
+    function checkReadMode() {
+      const facts = within(screen.getByRole('group', { name: 'Параметры карточки' }));
+      for (const value of ['Ирина Белова', 'Выбранный статус #24', 'Физическое лицо', 'Да']) {
+        expect(facts.getByText(value)).toBeTruthy();
+      }
+      expect(screen.queryByRole('button', { name: 'Юридическое лицо' })).toBeNull();
+      expect(screen.queryByRole('combobox', { name: 'Ответственный' })).toBeNull();
+      expect(container.querySelector('[name="clientStatusId"], [name="isClientAndSupplier"], [name="isActive"]')).toBeNull();
+      expect(screen.getByText('Активный клиент').nextElementSibling?.textContent).toBe('Нет');
+      const main = within(screen.getByRole('region', { name: 'Основная информация' }));
+      for (const field of ['ИНН', 'СНИЛС']) expect(main.getByText(field).nextElementSibling?.textContent).toBe('Не указано');
+    }
+    checkReadMode();
+    await user.click(screen.getByRole('button', { name: 'Редактировать' }));
+    const supplier = screen.getByRole('checkbox', { name: /одновременно клиентом и поставщиком/ });
+    expect(supplier).toHaveProperty('checked', true);
+    await user.click(supplier);
+    expect(supplier).toHaveProperty('checked', false);
+    const active = screen.getByRole('checkbox', { name: 'Активный клиент' });
+    expect(active).toHaveProperty('checked', false);
+    await user.click(active);
+    expect(active).toHaveProperty('checked', true);
+    await user.click(screen.getByRole('button', { name: 'Отмена' }));
+    checkReadMode();
+    expect(apiService.updateClient).not.toHaveBeenCalled();
+  });
+
+  it('PAY-32: removes profile details and status when client access is revoked', async () => {
+    vi.mocked(apiService.getClient).mockResolvedValue({
+      ...createClient({ passportEntries: [{ series: '36 19', number: '664580' }] }),
+      clientStatusId: 24, responsibleUserId: 7, responsibleUserName: 'Ирина Белова', email: 'person@example.test',
+    });
+    const props = { clientId: 1, onBack: vi.fn(), initialSection: 'profile' as const };
+    const view = await renderLoadedClientProfile(<ClientDetail {...props} />);
+    expect(screen.getByText('664580')).toBeTruthy();
+    expect(screen.getByText('Выбранный статус #24')).toBeTruthy();
+    permissionsResult.clients.canView = false;
+    view.rerender(<ClientDetail {...props} />);
+    expect(screen.queryByRole('group', { name: 'Параметры карточки' })).toBeNull();
+    for (const text of ['Иванов Иван Иванович', '664580', 'Выбранный статус #24', 'Ирина Белова', 'person@example.test']) {
+      expect(view.container.textContent).not.toContain(text);
+    }
+    expect(apiService.getClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('PAY-32: keeps the legal client form separate from the individual read view', async () => {
+    vi.mocked(apiService.getClient).mockResolvedValue(createClient({ kind: 'legal' }));
+    const { container } = await renderLoadedClientProfile(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
+    expect(screen.queryByRole('group', { name: 'Параметры карточки' })).toBeNull();
+    expect(container.querySelector('[name="clientStatusId"]')).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Юридическое лицо' })).toHaveProperty('disabled', true);
+    expect(screen.queryByRole('region', { name: 'Основная информация' })).toBeNull();
   });
 
   it('does not enable hidden tab data hooks on the initial profile view', async () => {
@@ -1823,7 +1887,10 @@ describe('ClientDetail integration', () => {
     vi.mocked(useClientStatuses).mockReturnValueOnce({ statuses: [], loading: true, error: null, refresh: vi.fn() } as ReturnType<typeof useClientStatuses>);
     vi.mocked(useClientStatuses).mockReturnValue({ statuses: [], loading: true, error: null, refresh: vi.fn() } as ReturnType<typeof useClientStatuses>);
     await renderLoadedClientProfile(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
-    await screen.findByRole('button', { name: 'Редактировать' });
+    const facts = await screen.findByRole('group', { name: 'Параметры карточки' });
+    expect(within(facts).getByText('Сохранённый статус')).toBeTruthy();
+    expect(document.querySelector('select[name="clientStatusId"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать' }));
     const select = document.querySelector<HTMLSelectElement>('select[name="clientStatusId"]')!;
     expect(select.value).toBe('24');
     expect(select.selectedOptions[0].textContent).toBe('Сохранённый статус');
@@ -2236,6 +2303,11 @@ describe('ClientDetail integration', () => {
     render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="profile" />);
 
     const contacts = await screen.findByLabelText('Телефоны и email');
+    const facts = screen.getByRole('group', { name: 'Параметры карточки' });
+    expect(within(facts).getByText('Нет')).toBeTruthy();
+    expect(facts.querySelector('button, input, select, textarea')).toBeNull();
+    expect(screen.getByText('Активный клиент').nextElementSibling?.textContent).toBe('Да');
+    expect(screen.queryByRole('checkbox')).toBeNull();
     expect(within(contacts).getAllByText('Не указано')).toHaveLength(2);
     expect(within(contacts).queryByRole('textbox')).toBeNull();
     const notes = screen.getByLabelText('Заметки клиента');

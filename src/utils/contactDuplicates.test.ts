@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ContactDirectoryItemDto } from '../services/api';
-import { findContactDuplicateGroups, normalizeContactPhone } from './contactDuplicates';
+import { contactDuplicatePairKey, findContactDuplicateGroups, normalizeContactPhone } from './contactDuplicates';
 
 function contact(id: number, sourceType: ContactDirectoryItemDto['sourceType'], phone: string, email = '', contactType: ContactDirectoryItemDto['contactType'] = 'Person'): ContactDirectoryItemDto {
   return {
@@ -134,5 +134,59 @@ describe('contact duplicate discovery', () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0].contacts.map((item) => item.sourceId)).toEqual([1, 3]);
+  });
+
+  it('uses only enabled criteria when forming groups and explaining the direct pair', () => {
+    const a = { ...company(1, '9900000120'), phones: ['89991112233'] };
+    const b = { ...company(2, '9900000120'), emails: ['shared@example.org'] };
+    const c = { ...company(3, ''), phones: ['79991112233'], emails: b.emails };
+    const directory = [a, b, c];
+    const phone = findContactDuplicateGroups(directory, { phone: true, email: false, inn: false });
+    const email = findContactDuplicateGroups(directory, { phone: false, email: true, inn: false });
+    const inn = findContactDuplicateGroups(directory, { phone: false, email: false, inn: true });
+    expect(phone.map(group => group.contacts)).toEqual([[a, c]]);
+    expect(phone[0].suggestion.matches).toEqual(['телефон 79991112233']);
+    expect(email.map(group => group.contacts)).toEqual([[b, c]]);
+    expect(email[0].matches).toEqual(['email shared@example.org']);
+    expect(inn.map(group => group.contacts)).toEqual([[a, b]]);
+    expect(inn[0].suggestion.matches).toEqual(['ИНН']);
+  });
+
+  it('excludes an unordered pair by source and id, without losing neighbours sharing the family number', () => {
+    const a = contact(1, 'client', '89991112233', 'family@example.org');
+    const b = contact(1, 'external', '79991112233', 'family@example.org');
+    const c = contact(2, 'client', '79991112233');
+    const excluded = new Set([contactDuplicatePairKey(b, a)]);
+    const [group] = findContactDuplicateGroups([a, b, c], undefined, excluded);
+    expect(group.contacts).toHaveLength(3);
+    expect(group.matches).toEqual(['телефон 79991112233']);
+    expect(group.suggestion).toEqual({ primary: a, duplicate: c, matches: group.matches });
+    expect(findContactDuplicateGroups([c, b, a], undefined, excluded)).toEqual([group]);
+    excluded.add(contactDuplicatePairKey(c, a));
+    expect(findContactDuplicateGroups([a, b, c], undefined, excluded)[0].contacts).toEqual([b, c]);
+    excluded.add(contactDuplicatePairKey(b, c));
+    expect(findContactDuplicateGroups([a, b, c], undefined, excluded)).toEqual([]);
+  });
+
+  it('splits a chain across an excluded bridge and keeps shared identifiers within the directory-wide cap', () => {
+    const a = contact(1, 'client', '89991112233');
+    const b = contact(2, 'client', '79991112233', 'shared@example.org');
+    const c = contact(3, 'client', '79991112234', 'shared@example.org');
+    const d = contact(4, 'client', '89991112234');
+    const rest = Array.from({ length: 17 }, (_, i) => contact(i + 5, 'client', ''));
+    const directory = [a, b, c, d, ...rest].map(item => ({ ...item, phones: [...item.phones, '79991231234'] }));
+    const groups = findContactDuplicateGroups(directory, undefined, new Set([contactDuplicatePairKey(b, c)]));
+    expect(groups.map(group => group.contacts.map(item => item.sourceId))).toEqual([[1, 2], [3, 4]]);
+    expect(groups.map(group => group.matches)).toEqual([['телефон 79991112233'], ['телефон 79991112234']]);
+  });
+
+  it('finds a duplicate spanning the full 10,000-record directory and ignores names alone', () => {
+    const directory = Array.from({ length: 10_000 }, (_, index) => ({
+      ...contact(index + 1, 'external', '', `contact-${index}@example.org`), fullName: 'Тёзка',
+    }));
+    directory[9999].emails.push(directory[0].emails[0]);
+    const groups = findContactDuplicateGroups(directory);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].contacts.map(item => item.sourceId)).toEqual([1, 10000]);
   });
 });

@@ -366,6 +366,33 @@ public sealed class ActsSourceAvailabilityTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Save_ExpenseInvoiceRecognizesMixedOwnerTypes(bool update, bool expenseIsCompany)
+    {
+        await using var f = await Fixture.CreateAsync();
+        f.Permission(RolePermissionCatalog.Accounts).ViewScope = DataVisibilityScope.All;
+        f.Permission(RolePermissionCatalog.LegalEntities).ViewScope = DataVisibilityScope.All;
+        f.Invoice.Type = PaymentType.Expense;
+        f.Invoice.ClientId = expenseIsCompany ? f.ForeignClient.Id : null;
+        f.Invoice.LegalEntityId = expenseIsCompany ? null : f.ForeignCompany.Id;
+        f.Invoice.ExpenseClientId = expenseIsCompany ? null : f.OwnClient.Id;
+        f.Invoice.ExpenseLegalEntityId = expenseIsCompany ? f.ForeignCompany.Id : null;
+        await f.Db.SaveChangesAsync();
+
+        var request = f.Request();
+        request.InvoiceId = f.Invoice.Id;
+        request.CreationMode = ActCreationMode.Full;
+        request.ClientId = f.Invoice.ExpenseClientId;
+        request.LegalEntityId = f.Invoice.ExpenseLegalEntityId;
+        var dto = SuccessfulDto(await f.SaveAsync(update, request), update);
+        Assert.Equal(request.ClientId, dto.ClientId);
+        Assert.Equal(request.LegalEntityId, dto.LegalEntityId);
+    }
+
+    [Theory]
     [InlineData(false, "primary")]
     [InlineData(true, "primary")]
     [InlineData(false, "expense")]

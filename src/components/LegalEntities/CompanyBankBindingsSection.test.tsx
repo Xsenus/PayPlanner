@@ -4,7 +4,7 @@ import { CompanyBankConnectionsSection } from './CompanyBankConnectionsSection';
 import { apiService } from '../../services/api';
 import { bankConnectionFixture, bankReportFixture, bankVersion, bindingFixture } from '../../test/companyBankBindingFixtures';
 import { documentCopyTestSession } from '../../test/documentCopySession';
-import type { CompanyBankMatchReport } from '../../services/companyBankBindings';
+import { parseCompanyBankMatchReport, type CompanyBankMatchReport } from '../../services/companyBankBindings';
 
 const ui = vi.hoisted(() => ({ confirm: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('../../hooks/useDialog', () => ({ useDialog: () => ({ confirm: ui.confirm }) }));
@@ -27,6 +27,85 @@ describe('explicit company bank bindings', () => {
     vi.mocked(apiService.revokeCompanyBankAccount).mockResolvedValue({ bindingId: 77, state: 'Revoked', isReplay: false });
   });
   afterEach(() => session.restore());
+
+  it.each(['report', 'bind', 'revoke', 'verification'] as const)(
+    'BANK-08 drops every bank account and report on a denied %s request', async action => {
+      const error = Object.assign(new Error('Private account details'), { status: action === 'report' ? 401 : 403 });
+      if (action === 'revoke') {
+        vi.mocked(apiService.getCompanyBankAccountMatches).mockResolvedValueOnce({ ...bankReportFixture(), activeBindings: [bindingFixture()] });
+        vi.mocked(apiService.revokeCompanyBankAccount).mockRejectedValueOnce(error);
+      }
+      render(<CompanyBankConnectionsSection {...props} />);
+      await open();
+      if (action === 'revoke') {
+        fireEvent.click(screen.getByRole('button', { name: 'Снять связь' }));
+      } else {
+        choose();
+        if (action === 'bind') vi.mocked(apiService.bindCompanyBankAccount).mockRejectedValueOnce(error);
+        else vi.mocked(apiService.getCompanyBankAccountMatches).mockRejectedValueOnce(error);
+        fireEvent.click(screen.getByRole('button', { name: action === 'report' ? 'Обновить сверку счетов' : 'Подтвердить связь' }));
+      }
+      expect((await screen.findByRole('alert')).textContent).toContain('Доступ к банковским подключениям отозван');
+      expect(screen.queryByTestId('company-bank-connections')).toBeNull();
+      expect(screen.queryByText(/40702810200000000001|profile-A|Private account details/)).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(ui.success).not.toHaveBeenCalled();
+      expect(ui.error).not.toHaveBeenCalled();
+      expect(apiService.getBankConnections).toHaveBeenCalledOnce();
+      expect(apiService.bindCompanyBankAccount).toHaveBeenCalledTimes(action === 'bind' || action === 'verification' ? 1 : 0);
+      expect(apiService.revokeCompanyBankAccount).toHaveBeenCalledTimes(action === 'revoke' ? 1 : 0);
+    });
+
+  it('BANK-08 aborts a pending report on a denied journal read and ignores a late report', async () => {
+    const pending = deferred<CompanyBankMatchReport>();
+    vi.mocked(apiService.getCompanyBankAccountMatches).mockReturnValueOnce(pending.promise);
+    vi.mocked(apiService.getBankSyncLogs).mockRejectedValueOnce(new Error('HTTP 403 Forbidden'));
+    render(<CompanyBankConnectionsSection {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверить счета профиля' }));
+    const signal = vi.mocked(apiService.getCompanyBankAccountMatches).mock.calls[0][2]!;
+    fireEvent.click(screen.getByRole('button', { name: 'Журнал' }));
+    await screen.findByRole('alert');
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve({ ...bankReportFixture(), activeBindings: [bindingFixture()] }));
+    expect(screen.queryByTestId('company-bank-connections')).toBeNull();
+    expect(screen.queryByText(/40702810200000000001|profile-A/)).toBeNull();
+    expect(apiService.getBankConnections).toHaveBeenCalledOnce();
+  });
+
+  it('BANK-08 ignores an in-flight account sync result after the parallel report denies access', async () => {
+    const report = deferred<CompanyBankMatchReport>();
+    const sync = deferred<Awaited<ReturnType<typeof apiService.syncBankConnectionAccounts>>>();
+    vi.mocked(apiService.getCompanyBankAccountMatches).mockReturnValueOnce(report.promise);
+    vi.mocked(apiService.syncBankConnectionAccounts).mockReturnValueOnce(sync.promise);
+    render(<CompanyBankConnectionsSection {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Сверить счета профиля' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить счета' }));
+    expect(apiService.syncBankConnectionAccounts).toHaveBeenCalledOnce();
+    await act(async () => report.reject(new Error('HTTP 403 Forbidden')));
+    await screen.findByRole('alert');
+    await act(async () => sync.resolve({ added: 1, updated: 0, skipped: 0 }));
+    expect(screen.queryByTestId('company-bank-connections')).toBeNull();
+    expect(apiService.getBankConnections).toHaveBeenCalledOnce();
+    expect(ui.success).not.toHaveBeenCalled();
+    expect(ui.error).not.toHaveBeenCalled();
+  });
+
+  it('BANK-08 permits a manual report retry after HTTP 500 and clears the previous choices', async () => {
+    render(<CompanyBankConnectionsSection {...props} />);
+    await open();
+    choose();
+    vi.mocked(apiService.getCompanyBankAccountMatches).mockRejectedValueOnce(new Error('HTTP 500 Server Error'));
+    const retry = screen.getByRole('button', { name: 'Обновить сверку счетов' });
+    fireEvent.click(retry);
+    await screen.findByRole('alert');
+    expect(screen.queryByLabelText('Банковский источник')).toBeNull();
+    expect(screen.getByText('40702810200000000001')).toBeTruthy();
+    fireEvent.click(retry);
+    expect(await screen.findByLabelText('Банковский источник')).toHaveProperty('value', '');
+    expect(screen.queryByLabelText('Счёт профиля')).toBeNull();
+    expect(apiService.getCompanyBankAccountMatches).toHaveBeenCalledTimes(3);
+    expect(apiService.bindCompanyBankAccount).not.toHaveBeenCalled();
+  });
 
   it.each(['unique', 'ambiguous'] as const)('requires both explicit choices for %s candidates and refreshes authoritative bindings after confirmation', async kind => {
     const initial = bankReportFixture(); if (kind === 'ambiguous') { initial.groups[0].profileMatchStatus = 'Ambiguous'; initial.groups[0].profileCandidates.push({ id: 'profile-B', name: 'Второй расчётный' }); }
@@ -62,6 +141,39 @@ describe('explicit company bank bindings', () => {
     render(<CompanyBankConnectionsSection {...props} />); await open(); choose(); expect(screen.getByRole('button', { name: 'Подтвердить связь' })).toHaveProperty('disabled', false);
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить связь' })); await screen.findByText('Подтверждённые связи компании (1)');
     expect(Object.keys(vi.mocked(apiService.bindCompanyBankAccount).mock.calls[0][1]).sort()).toEqual(['bankAccountId', 'expectedVersion', 'profileAccountId']);
+  });
+
+  it('keeps the valid source selectable and allows revocation when the other source lacks a group and BIK', async () => {
+    const report = bankReportFixture();
+    const incomplete = {
+      bankAccountId: 102, provider: 'Sber', externalAccountId: 'incomplete', accountNumber: '40702810200000000002',
+      currency: 'RUB', status: 'Open', connectionStatus: 'Active', isHidden: false, issues: ['IncompleteBankIdentity'], linkedMoneyAccountIds: [],
+    };
+    const accounts = [...report.accounts, incomplete];
+    const old = { ...bindingFixture(), bankAccountId: 102, accountNumber: incomplete.accountNumber, profileAccountId: 'profile-old' };
+    vi.mocked(apiService.getCompanyBankAccountMatches)
+      .mockResolvedValueOnce(parseCompanyBankMatchReport({ ...report, accounts, activeBindings: [old] }, 5, 11))
+      .mockResolvedValueOnce(parseCompanyBankMatchReport({ ...report, accounts, version: bankVersion('B') }, 5, 11));
+    render(<CompanyBankConnectionsSection {...props} />);
+    await open();
+    choose();
+    expect(screen.getByRole('button', { name: 'Подтвердить связь' })).toHaveProperty('disabled', false);
+    fireEvent.click(screen.getByLabelText('Банковский источник'));
+    fireEvent.click(screen.getByRole('option', { name: 'Сбербанк · 40702810200000000002 · RUB · БИК не указан' }));
+    expect(screen.getByText('У банковского счёта не заполнены номер, БИК или валюта.')).toBeTruthy();
+    expect(screen.queryByLabelText('Счёт профиля')).toBeNull();
+    const bind = screen.getByRole('button', { name: 'Подтвердить связь' });
+    expect(bind).toHaveProperty('disabled', true);
+    fireEvent.click(bind);
+    expect(ui.confirm).not.toHaveBeenCalled();
+    expect(apiService.revokeCompanyBankAccount).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Снять связь' }));
+    await screen.findByText('Подтверждённые связи компании (0)');
+    expect(apiService.revokeCompanyBankAccount).toHaveBeenCalledExactlyOnceWith(11, old.id, report.version, expect.any(AbortSignal));
+    expect(apiService.bindCompanyBankAccount).not.toHaveBeenCalled();
+    expect(apiService.getCompanyBankAccountMatches).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Банковский источник')).toHaveProperty('value', '');
   });
 
   it.each(['readonly', 'draft'] as const)('permits reading but denies both commands in %s scope', async mode => {

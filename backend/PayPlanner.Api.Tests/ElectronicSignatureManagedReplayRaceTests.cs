@@ -1,8 +1,6 @@
-using System.Data.Common;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using PayPlanner.Api.Data;
@@ -56,8 +54,6 @@ public sealed partial class ElectronicSignaturePreparationRaceTests
                 normal.UseSqlite(connection);
                 racing.UseSqlite(connection);
             }
-            normal.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
-            racing.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
             PaymentContext Create(DbContextOptions options) => postgres
                 ? new PostgreSqlPaymentContext((DbContextOptions<PostgreSqlPaymentContext>)options, useObjectAuditModel: false)
                 : new PaymentContext(options, useObjectAuditModel: false);

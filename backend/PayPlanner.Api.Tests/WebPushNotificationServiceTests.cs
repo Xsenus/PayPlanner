@@ -370,6 +370,49 @@ public class WebPushNotificationServiceTests
         Assert.Contains("VAPID credentials", subscription.LastError, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RequestChatDelivery_WebPushChecksTheOriginalChatBeforeSending(bool retry, bool revoked)
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateUserWithSubscriptionAsync(db, "request-push@example.test");
+        var notification = await RequestChatDeliveryScenario.CreateAsync(db, user.Id);
+        var service = new SuccessfulWebPushNotificationService(db, notification.EventKey);
+        var original = new NotificationDelivery
+        {
+            EventKey = notification.EventKey,
+            Channel = NotificationChannels.WebPush,
+            RecipientUserId = user.Id,
+            RecipientAddress = (await db.UserPushSubscriptions.SingleAsync()).Endpoint,
+            Subject = notification.Title,
+            BodyPreview = notification.BodyPreview,
+            Status = NotificationDeliveryStatus.Failed
+        };
+        if (retry)
+        {
+            db.NotificationDeliveries.Add(original);
+            await db.SaveChangesAsync();
+        }
+        if (revoked) await RequestChatDeliveryScenario.RevokeAsync(db, user.Id);
+
+        if (retry)
+            Assert.NotNull(await service.RetryDeliveryAsync(original.Id));
+        else
+            await service.SendUserNotificationAsync(notification);
+
+        var delivery = await db.NotificationDeliveries.AsNoTracking().SingleAsync(row => row.Id != original.Id);
+        Assert.Equal(revoked ? NotificationDeliveryStatus.Skipped : NotificationDeliveryStatus.Sent, delivery.Status);
+        Assert.Equal(revoked ? 0 : 1, service.SendCount);
+        if (revoked)
+        {
+            Assert.Empty(delivery.Subject);
+            Assert.Empty(delivery.BodyPreview);
+        }
+    }
+
     [Fact]
     public async Task RetryDeliveryAsync_CreatesPendingOutboxBeforeCallingPushProvider()
     {
@@ -631,6 +674,7 @@ public class WebPushNotificationServiceTests
             _eventKeyPrefix = eventKeyPrefix;
         }
 
+        public int SendCount { get; private set; }
         public bool PendingRetryWasPersistedBeforeSend { get; private set; }
 
         protected override async Task SendSubscriptionAsync(
@@ -641,6 +685,7 @@ public class WebPushNotificationServiceTests
             string privateKey,
             CancellationToken cancellationToken)
         {
+            SendCount++;
             PendingRetryWasPersistedBeforeSend = await _db.NotificationDeliveries
                 .AsNoTracking()
                 .AnyAsync(item =>

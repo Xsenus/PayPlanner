@@ -261,7 +261,8 @@ public partial class TasksControllerTests
         var other = await CreateTaskUserAsync(db, "deadline-exception-member@example.test", "Другой автор", canEdit: true);
         var client = await CreateClientAsync(db, "Клиент исключения");
         var own = await CreateTaskAsync(db, admin.Id, client.Id, admin.Id);
-        var foreign = await CreateTaskAsync(db, other.Id, client.Id, admin.Id);
+        // The first move starts exactly when the other one-hour task ends.
+        var foreign = await CreateTaskAsync(db, other.Id, client.Id, admin.Id, dueAt: own.DueAt);
         await EnableDirectDeadlinePolicyAsync(db, other.Id);
         db.SystemSettings.Add(new SystemSetting { Key = "tasks.deadlineChangeAdminExceptionRoleIds", Value = $"[{admin.RoleId}]" });
         await db.SaveChangesAsync();

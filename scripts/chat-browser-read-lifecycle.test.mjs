@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { afterEach, test, vi } from 'vitest';
-import { checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
+import { reloadPendingChatSend, checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 test('navigation waits for an unfinished notification response even when chat reads are idle', async () => {
   const page = new EventEmitter();
@@ -253,4 +253,47 @@ test('serialized chat traffic guard reports each mismatch without printing locat
   assert.throws(() => check('published', [], ['page', 'network', 'private-text'], 0, 1), {
     message: 'Chat browser traffic phase=published outside=0 pageErrors=1 networkErrors=1 consoleErrors=1 sends=0/0 resumes=1/1',
   });
+});
+
+function pendingChatFixture(status, body) {
+  const events = [];
+  const api = 'http://127.0.0.1:5148';
+  const path = '/api/internal-chat/threads/10';
+  const key = 'owned';
+  const page = {
+    waitForResponse(matches) {
+      events.push('observe');
+      const read = (suffix, method = 'GET') => ({ url: () => api + path + suffix, request: () => ({ method: () => method }) });
+      assert.equal(matches(read('/sends')), false);
+      assert.equal(matches(read('/sends/other')), false);
+      assert.equal(matches(read('/sends/owned', 'POST')), false);
+      assert.equal(matches(read('/sends/owned')), true);
+      return Promise.resolve({ status: () => status, json: async () => body });
+    },
+    reload() { events.push('reload'); },
+    getByLabel(label, opts) {
+      assert.equal(label, 'Незавершённые отправки');
+      assert.equal(opts.exact, true);
+      return { getByRole: role => ({ waitFor: async () => { events.push(role); } }) };
+    },
+  };
+  const reload = runInNewContext(`(${reloadPendingChatSend})`);
+  return { events, run: () => reload(page, api, path, key) };
+}
+
+test('a reload confirms the original pending chat send before inspecting the draft', async () => {
+  const f = pendingChatFixture(200, { clientRequestId: 'owned', status: 'waiting' });
+  await f.run();
+  assert.deepEqual(f.events, ['observe', 'reload', 'status']);
+});
+
+test.each([
+  [500, { clientRequestId: 'owned' }],
+  [200, { clientRequestId: 'other' }],
+  [200, { clientRequestId: 'owned', status: 'published' }],
+  [200, { clientRequestId: 'owned', message: {} }],
+])('does not continue a failed, different or already sent chat attempt (%s, %j)', async (status, body) => {
+  const f = pendingChatFixture(status, body);
+  await assert.rejects(f.run, /Pending chat status/);
+  assert.deepEqual(f.events, ['observe', 'reload']);
 });

@@ -59,6 +59,19 @@ public class UsersControllerTests
         Assert.Null(context.Result);
     }
 
+    [Theory]
+    [InlineData(200)]
+    [InlineData(201)]
+    public async Task GetUserContractorBalance_FiltersBeforeStableLimitAndIncludesBothDates(int count)
+    {
+        await using var db = await CreateContextAsync();
+        var author = await CreateUserAsync(db, "author@example.test", "Постановщик", "admin");
+        var contractor = await CreateUserAsync(db, "contractor@example.test", "Исполнитель", "lawyer", isExternalContractor: true);
+        var controller = CreateController(db);
+        await ContractorBalanceCases.VerifyPeriodAsync(db, contractor, author, count,
+            (from, to) => controller.GetUserContractorBalance(contractor.Id, CancellationToken.None, from, to));
+    }
+
     [Fact]
     public async Task GetUserContractorBalance_ReturnsSelectedExecutorPaymentsWithClientContext()
     {

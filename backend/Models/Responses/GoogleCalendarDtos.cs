@@ -23,7 +23,13 @@ public sealed class GoogleCalendarStatusDto
     public string CallbackUrl { get; set; } = string.Empty;
     public GoogleCalendarConnectionDto? Connection { get; set; }
     public List<GoogleCalendarSyncLogDto> RecentLogs { get; set; } = [];
+    public List<GoogleCalendarPendingChangeDto> PendingChanges { get; set; } = [];
 }
+
+public sealed record GoogleCalendarPendingChangeDto(int Id, int TaskId, string CrmTitle, DateTime CrmVersion,
+    string? CalendarName, bool Deleted, string? Title, bool DescriptionChanged, string? CrmDescription,
+    string? Description, DateTime CrmStartAt, DateTime? StartAt, int CrmDurationMinutes, int? DurationMinutes,
+    string CrmStatus, string? Status);
 
 public sealed class GoogleCalendarConnectionDto
 {

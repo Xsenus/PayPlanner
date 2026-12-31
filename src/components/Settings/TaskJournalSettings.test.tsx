@@ -679,6 +679,7 @@ describe('TaskJournalSettings', () => {
 
     it('changes the four rules independently without changing the contract policy or existing settings', async () => {
       await open(initial);
+      expect(screen.getByText(/По умолчанию при закрытии дела задача на итоговый отчёт создаётся как внутренняя/u)).toBeTruthy();
       expect(control(hearing).textContent).toContain(paid);
       expect(control(cancellation).textContent).toContain(internal);
       expect(screen.getByText(/По умолчанию при закрытии дела задача на итоговый отчёт создаётся как внутренняя/u)).toBeTruthy();

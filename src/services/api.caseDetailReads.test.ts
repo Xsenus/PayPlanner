@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiService } from './api';
+import { AuthSessionChangedError } from './authService';
 import { documentCopyTestSession } from '../test/documentCopySession';
 
 let session: ReturnType<typeof documentCopyTestSession>;
@@ -37,6 +38,79 @@ describe('court link transport', () => {
     expect(String(url)).toMatch(/\/v2\/cases\/15\/court-sync\/detach$/);
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual(payload);
+  });
+});
+
+describe('case finance filters and CSV export', () => {
+  const filters = {
+    dateFrom: '2026-01-01', dateTo: '2026-03-31', dateField: 'paid', search: 'Счёт №2 + 3 & #7',
+    section: 'payments', order: 'asc',
+  } as const;
+
+  it('uses the same authorized query for the rows and the complete CSV, without page or permission hints', async () => {
+    const csv = 'Документ;Сумма\r\nСчёт;123,45';
+    const body = { caseId: 15, canExport: true, filters };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(body))
+      .mockResolvedValueOnce(new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8' } }));
+    vi.stubGlobal('fetch', fetch);
+    const { signal } = new AbortController();
+    const params = { ...filters, canExport: true, page: 2 };
+    expect(await apiService.getCaseFinance(15, { signal, filters: params })).toEqual(body);
+    const blob = await apiService.exportCaseFinanceCsv(15, params, signal);
+    expect(await blob.text()).toBe(csv);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const urls = fetch.mock.calls.map(([input, init]) => {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(init).toMatchObject({ cache: 'no-store', signal, redirect: 'error' });
+      expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${localStorage.getItem('pp_token')}`);
+      return new URL(String(input), 'http://fixture.test');
+    });
+    expect(urls.map(url => url.pathname)).toEqual(['/api/v2/cases/15/finance', '/api/v2/cases/15/finance/export.csv']);
+    expect(Object.fromEntries(urls[0].searchParams)).toEqual(filters);
+    expect(urls[1].search).toBe(urls[0].search);
+  });
+
+  it.each([401, 403, 404, 503])('retains HTTP%s without disclosing the response body', async status => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ message: 'private' }, { status }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.exportCaseFinanceCsv(15, {}, new AbortController().signal))
+      .rejects.toMatchObject({ status, message: expect.not.stringContaining('private') });
+    expect(String(fetch.mock.calls[0][0])).toMatch(/\/v2\/cases\/15\/finance\/export\.csv$/);
+  });
+
+  it.each([
+    [200, 'application/json', '{}'],
+    [200, 'text/html', '<html>'],
+    [200, 'text/csv-fake', 'private'],
+    [200, 'text/csv', ''],
+    [206, 'text/csv', 'partial'],
+  ] as const)('rejects HTTP%s with an invalid or incomplete %s file', async (status, type, body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'Content-Type': type } })));
+    await expect(apiService.exportCaseFinanceCsv(15, filters, new AbortController().signal)).rejects.toMatchObject({ status });
+  });
+
+  it('does not dispatch a cancelled download', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(apiService.exportCaseFinanceCsv(15, {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['abort', 'actor'] as const)('discards the blob after a late %s change', async change => {
+    const controller = new AbortController();
+    const response = new Response('private', { headers: { 'Content-Type': 'text/csv' } });
+    vi.spyOn(response, 'blob').mockImplementation(async () => {
+      if (change === 'abort') controller.abort();
+      else session.replace('actor');
+      return new Blob(['private']);
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    const result = apiService.exportCaseFinanceCsv(15, {}, controller.signal);
+    if (change === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    else await expect(result).rejects.toBeInstanceOf(AuthSessionChangedError);
   });
 });
 

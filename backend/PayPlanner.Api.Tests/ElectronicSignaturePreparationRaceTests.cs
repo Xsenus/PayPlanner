@@ -28,7 +28,14 @@ public sealed partial class ElectronicSignaturePreparationRaceTests : IClassFixt
     [InlineData(true, "other-unique")]
     [InlineData(false, "rollback")]
     [InlineData(true, "rollback")]
-    public async Task WinnerAfterInitialLookupReturnsCanonicalEnvelopeOnlyAfterExactCollisionAndConfirmedRollback(bool postgres, string fault)
+    public Task WinnerAfterInitialLookupReturnsCanonicalEnvelopeOnlyAfterExactCollisionAndConfirmedRollback(bool postgres, string fault)
+        => ExerciseWinnerAfterLookupAsync(postgres, fault);
+
+    [Fact]
+    public Task LocalPdfReplayRejectsChangedWinnerAfterConfirmedRollback()
+        => ExerciseWinnerAfterLookupAsync(false, "changed-winner");
+
+    private async Task ExerciseWinnerAfterLookupAsync(bool postgres, string fault)
     {
         var name = "pp_esign_race_" + Guid.NewGuid().ToString("N");
         var root = Path.Combine(Path.GetTempPath(), name);
@@ -51,8 +58,7 @@ public sealed partial class ElectronicSignaturePreparationRaceTests : IClassFixt
                 normal.UseSqlite(connection);
                 racing.UseSqlite(connection);
             }
-            normal.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning));
-            racing.ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)).AddInterceptors(barrier);
+            racing.AddInterceptors(barrier);
             PaymentContext Create(DbContextOptions options) => postgres
                 ? new PostgreSqlPaymentContext((DbContextOptions<PostgreSqlPaymentContext>)options, useObjectAuditModel: false)
                 : new PaymentContext(options, useObjectAuditModel: false);
@@ -88,12 +94,18 @@ public sealed partial class ElectronicSignaturePreparationRaceTests : IClassFixt
                 ElectronicSignatureTypes.Qualified, ElectronicSignatureSigningOrders.Sequential,
                 "KonturDiadoc", 10, false, userId, [new("Клиент", "client@example.test")]);
             var bytes = "%PDF-1.7 exact race input"u8.ToArray();
+            var persistedBytes = bytes.ToArray();
             ElectronicSignatureEnvelope? winner = null;
             barrier.RunWinner = async () =>
             {
                 await using var db = Create(normal.Options);
                 var service = new ElectronicSignatureService(db, configuration, protection, environment);
                 winner = await service.PrepareAsync(request, new MemoryStream(bytes), "invoice.pdf", CancellationToken.None);
+                if (fault == "changed-winner")
+                {
+                    persistedBytes[^1] = (byte)'!';
+                    await File.WriteAllBytesAsync(winner.SnapshotPath, persistedBytes);
+                }
                 if (fault == "other-unique")
                 {
                     Exception cause = postgres
@@ -115,12 +127,18 @@ public sealed partial class ElectronicSignaturePreparationRaceTests : IClassFixt
                     Assert.Equal(winner.Signers.Single().Id, result.Signers.Single().Id);
                     Assert.Equal(winner.SnapshotPath, result.SnapshotPath);
                 }
+                else if (fault == "changed-winner")
+                {
+                    var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                        service.PrepareAsync(request, new MemoryStream(bytes), "invoice.pdf", CancellationToken.None));
+                    Assert.Contains("сохранённую версию PDF", error.Message);
+                }
                 else
                 {
                     await Assert.ThrowsAsync<DbUpdateException>(() => service.PrepareAsync(request, new MemoryStream(bytes), "invoice.pdf", CancellationToken.None));
                 }
                 Assert.NotNull(winner);
-                Assert.Equal(bytes, await File.ReadAllBytesAsync(winner.SnapshotPath));
+                Assert.Equal(persistedBytes, await File.ReadAllBytesAsync(winner.SnapshotPath));
                 Assert.DoesNotContain(db.ChangeTracker.Entries<ElectronicSignatureEnvelope>(), e => e.State == EntityState.Added);
             }
             await using (var verification = Create(normal.Options))

@@ -7,6 +7,7 @@ import { ArrowLeft, ChevronDown, Link2, Loader2, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { apiService } from '../../services/api';
+import { isActInvoiceRemainderChanged } from '../../services/actCreateAttempts';
 import type {
   Act,
   ActCreationMode,
@@ -558,6 +559,9 @@ export function ActModal({
   const [invoiceDetails, setInvoiceDetails] = useState<Invoice | null>(null);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
+  const [remainderReview, setRemainderReview] = useState<'required' | 'ready' | null>(null);
+  const [invoiceReadAttempt, setInvoiceReadAttempt] = useState(0);
+  const invoiceReadRevisionRef = useRef(0);
   const [invoicePage, setInvoicePage] = useState<{ scope: string; items: InvoiceLookupRecord[]; more: boolean } | null>(null);
   const [invoiceQuery, setInvoiceQuery] = useState('');
   const [pickedInvoice, setPickedInvoice] = useState<{ scope: string; item: InvoiceLookupRecord } | null>(null);
@@ -705,6 +709,11 @@ export function ActModal({
   }, [currentPage, matches]);
 
   useEffect(() => {
+    setRemainderReview(null);
+  }, [actUnavailable, canViewInvoices, editorScope, linkedInvoiceId]);
+
+  useEffect(() => {
+    invoiceReadRevisionRef.current += 1;
     if (!open || !linkedInvoiceId || !canViewInvoices || actUnavailable) {
       setInvoiceDetails(null);
       setInvoiceError(null);
@@ -723,7 +732,10 @@ export function ActModal({
           return;
         }
 
+        if (invoice?.id !== linkedInvoiceId) throw new Error('Не удалось проверить связанный счёт.');
         setInvoiceDetails(invoice);
+        setRemainderReview((review) => review && Array.isArray(invoice.lineItems) && Array.isArray(invoice.acts)
+          ? 'ready' : review);
       })
       .catch((error) => {
         if (cancelled) {
@@ -742,7 +754,7 @@ export function ActModal({
     return () => {
       cancelled = true;
     };
-  }, [actUnavailable, canViewInvoices, editorScope, open, linkedInvoiceId]);
+  }, [actUnavailable, canViewInvoices, editorScope, open, linkedInvoiceId, invoiceReadAttempt]);
 
   useEffect(() => {
     const revision = ++actReadRevisionRef.current;
@@ -844,10 +856,13 @@ export function ActModal({
     [invoiceSeed, linkedInvoiceId],
   );
   const effectiveInvoiceDetails = useMemo(
-    () => canViewInvoices
-      ? mergeInvoiceDetails(invoiceDetails?.id === linkedInvoiceId ? invoiceDetails : null, invoiceSeedRecord, pickedRecord, selectedInvoiceLookupRecord)
-      : null,
-    [canViewInvoices, invoiceDetails, invoiceSeedRecord, linkedInvoiceId, pickedRecord, selectedInvoiceLookupRecord],
+    () => {
+      if (!canViewInvoices) return null;
+      const details = invoiceDetails?.id === linkedInvoiceId ? invoiceDetails : null;
+      // После конфликта пустой список в свежем ответе нельзя заменять записями из справочника.
+      return remainderReview ? details : mergeInvoiceDetails(details, invoiceSeedRecord, pickedRecord, selectedInvoiceLookupRecord);
+    },
+    [canViewInvoices, invoiceDetails, invoiceSeedRecord, linkedInvoiceId, pickedRecord, selectedInvoiceLookupRecord, remainderReview],
   );
   const actType = useMemo<PaymentKind | null>(
     () => effectiveInvoiceDetails?.type ?? currentAct?.type ?? null,
@@ -1047,10 +1062,10 @@ export function ActModal({
       return;
     }
 
-    if (linkedInvoiceId && effectiveInvoiceDetails && !invoiceLoading && !hasInvoiceLineItems && form.creationMode !== 'Manual') {
+    if (!remainderReview && linkedInvoiceId && effectiveInvoiceDetails && !invoiceLoading && !hasInvoiceLineItems && form.creationMode !== 'Manual') {
       setForm((previous) => ({ ...previous, creationMode: 'Manual' }));
     }
-  }, [effectiveInvoiceDetails, form.creationMode, hasInvoiceLineItems, invoiceLoading, linkedInvoiceId, open]);
+  }, [effectiveInvoiceDetails, form.creationMode, hasInvoiceLineItems, invoiceLoading, linkedInvoiceId, open, remainderReview]);
 
   const selectionSeedKey = useMemo(() => {
     const availabilityKey = invoiceLineAvailability
@@ -1290,6 +1305,7 @@ export function ActModal({
     () => invoiceLineAvailability.filter((item) => item.availableQuantity > 0).length,
     [invoiceLineAvailability],
   );
+  const remainderBlocked = remainderReview === 'required' || (remainderReview === 'ready' && availableLinesCount === 0);
   const selectedCounterpartyName = selectedClient?.name
     || (selectedLegalEntity ? getLegalEntityDisplayName(selectedLegalEntity) : '')
     || linkedCounterpartyName
@@ -1481,10 +1497,11 @@ export function ActModal({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (editorScopeRef.current !== editorScope || submitting || creation.busy || (!isEdit && creation.blocked) || (isEdit && (
+    if (editorScopeRef.current !== editorScope || invoiceLoading || remainderBlocked || submitting || creation.busy || (!isEdit && creation.blocked) || (isEdit && (
       actReadStateRef.current.scope !== editorScope || actReadStateRef.current.kind !== 'ready'
     ))) return;
     const revision = actReadRevisionRef.current;
+    const invoiceRevision = invoiceReadRevisionRef.current;
     setLocalError(null);
 
     if (titleError) {
@@ -1638,7 +1655,10 @@ export function ActModal({
       else await creation.submit(payload);
     } catch (error) {
       if (error instanceof StaleUiOperationError) return;
-      if (editorScopeRef.current === editorScope && actReadRevisionRef.current === revision && error instanceof Error && !errorMessage) {
+      if (editorScopeRef.current !== editorScope || actReadRevisionRef.current !== revision || invoiceReadRevisionRef.current !== invoiceRevision) return;
+      if (creationMode === 'Full' && linkedInvoiceId && isActInvoiceRemainderChanged(error)) {
+        setRemainderReview('required');
+      } else if (error instanceof Error && !errorMessage) {
         setLocalError(error.message);
       }
     }
@@ -2478,6 +2498,23 @@ export function ActModal({
           </div>
         )}
 
+        {remainderReview && linkedInvoiceId && canViewInvoices && (
+          <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            {invoiceLoading ? 'Проверяем остаток по счёту…'
+              : remainderReview === 'required' ? 'Перед сохранением обновите остаток по счёту.'
+                : availableLinesCount === 0 ? 'В счёте не осталось доступных позиций для акта.'
+                  : 'Остаток обновлён. Проверьте позиции и сумму перед сохранением.'}
+            {remainderBlocked && (
+              <button type="button" disabled={invoiceLoading || submitting || creation.busy}
+                onClick={() => {
+                  setRemainderReview('required');
+                  setInvoiceLoading(true);
+                  setInvoiceReadAttempt((attempt) => attempt + 1);
+                }} className="ml-2 underline">Обновить остаток счёта</button>
+            )}
+          </div>
+        )}
+
         {(localError || errorMessage) && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
             {localError || errorMessage}
@@ -2494,7 +2531,7 @@ export function ActModal({
           </button>
           <button
             type="submit"
-            disabled={submitting || creation.busy || (!isEdit && creation.blocked) || invoiceLoading || actDetailsLoading || actReadBlocked}
+            disabled={submitting || creation.busy || (!isEdit && creation.blocked) || invoiceLoading || remainderBlocked || actDetailsLoading || actReadBlocked}
             className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm transition-colors hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-indigo-300"
           >
             {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

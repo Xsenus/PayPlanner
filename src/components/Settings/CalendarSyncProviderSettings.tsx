@@ -17,6 +17,7 @@ import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { formatDateTimeInTimeZone, formatDateTimeWithSecondsInTimeZone, fromTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
 import { TablePagination } from '../ui/TablePagination';
+import { CalendarSyncQueue } from './CalendarSyncQueue';
 
 const LOG_PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 const MIN_CALENDAR_SYNC_INTERVAL_MINUTES = 1;
@@ -70,7 +71,7 @@ function CalendarSettingsScreen() {
   const timeZoneId = useUserTimeZone();
   const [providers, setProviders] = useState<CalendarSyncProviderDto[]>([]);
   const [readiness, setReadiness] = useState<CalendarSyncReadinessDto | null>(null);
-  const [logs, setLogs] = useState<CalendarSyncLogPageDto | null>(null);
+  const [logs, setLogs] = useState<(CalendarSyncLogPageDto & { revision: number }) | null>(null);
   const [settings, setSettings] = useState<CalendarSyncSettingsDto | null>(null);
   const [draft, setDraft] = useState<CalendarSyncSettingsDto | null>(null);
   const completedTasksSectionRef = useRef<HTMLDivElement>(null);
@@ -139,6 +140,10 @@ function CalendarSettingsScreen() {
     return ++journalRevision.current;
   }, []);
 
+  const denyQueue = useCallback(() => {
+    clearJournal('Нет доступа к очереди и журналу синхронизации.');
+  }, [clearJournal]);
+
   const readJournal = useCallback(async (query: Parameters<typeof apiService.getCalendarSyncLogs>[0]) => {
     const session = captureAuthSessionIdentity();
     const revision = clearJournal();
@@ -147,7 +152,7 @@ function CalendarSettingsScreen() {
     try {
       const loadedLogs = await apiService.getCalendarSyncLogs(query);
       if (!current()) return;
-      setLogs(loadedLogs);
+      setLogs({ ...loadedLogs, revision });
       setLogPage(loadedLogs.page);
       setLogPageSize(loadedLogs.pageSize);
     } catch (reason) {
@@ -611,6 +616,14 @@ function CalendarSettingsScreen() {
         </div>
       ) : null}
 
+      {logs && !loading && !logsLoading && (
+        <CalendarSyncQueue
+          key={logs.revision}
+          formatDate={value => formatCalendarSyncLogDateTime(value, timeZoneId)}
+          onDenied={denyQueue}
+        />
+      )}
+
       <div className="mt-5 rounded-2xl border border-gray-200 bg-white p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
@@ -689,6 +702,10 @@ function CalendarSettingsScreen() {
                 <option value="error">Ошибка</option>
                 <option value="warning">Внимание</option>
                 <option value="skipped">Пропущено</option>
+                <option value="pending">Ожидает решения</option>
+                <option value="accepted">Принято</option>
+                <option value="rejected">Отклонено</option>
+                <option value="superseded">Заменено</option>
               </SystemSelect>
             </label>
             <label className="block min-w-0">
@@ -1336,7 +1353,11 @@ function getCalendarLogStatusLabel(status: string) {
   if (status === 'success') return 'Успешно';
   if (status === 'error') return 'Ошибка';
   if (status === 'warning') return 'Внимание';
-  if (status === 'skipped') return 'Пропущено';
+  if (status === 'skip' || status === 'skipped') return 'Пропущено';
+  if (status === 'accepted') return 'Принято';
+  if (status === 'rejected') return 'Отклонено';
+  if (status === 'pending') return 'Ожидает решения';
+  if (status === 'superseded') return 'Заменено';
   return status || 'Неизвестно';
 }
 
@@ -1344,7 +1365,7 @@ function getCalendarLogStatusClass(status: string) {
   if (status === 'success') return 'bg-emerald-50 text-emerald-700';
   if (status === 'error') return 'bg-rose-50 text-rose-700';
   if (status === 'warning') return 'bg-amber-100 text-amber-800';
-  if (status === 'skipped') return 'bg-slate-100 text-slate-600';
+  if (status === 'skip' || status === 'skipped') return 'bg-slate-100 text-slate-600';
   return 'bg-gray-100 text-gray-700';
 }
 

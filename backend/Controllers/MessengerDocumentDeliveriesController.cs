@@ -138,22 +138,7 @@ public sealed class MessengerDocumentDeliveriesController : ControllerBase
                 request.RecipientBindingId,
                 request.Message,
                 ct);
-            var delivery = prepared.Delivery;
-            return Ok(new
-            {
-                delivery.Id,
-                delivery.PublicId,
-                delivery.DocumentType,
-                delivery.DocumentId,
-                delivery.DocumentVersion,
-                delivery.OriginalFileName,
-                delivery.ChecksumSha256,
-                delivery.SizeBytes,
-                delivery.Channel,
-                delivery.Provider,
-                delivery.Status,
-                delivery.LinkExpiresAt,
-            });
+            return Ok(ToPreparedResponse(prepared));
         }
         catch (InvalidOperationException ex)
         {
@@ -340,6 +325,7 @@ public sealed class MessengerDocumentDeliveriesController : ControllerBase
         return new
         {
             delivery.Id,
+            delivery.RecipientBindingId,
             delivery.PublicId,
             delivery.DocumentType,
             delivery.DocumentId,

@@ -127,7 +127,7 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var query = ApplyMoneyOperationVisibility(
-                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                    BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, await MatchingJournalBatchIdsAsync(search, cancellationToken)),
                     visibility);
                 var rows = await query
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
@@ -135,7 +135,7 @@ public partial class MoneyOperationsController : ControllerBase
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
 
-                return rows.Select(MapMoneyOperationRow).ToList();
+                return await MapJournalRowsAsync(rows, cancellationToken);
             },
             _logger,
             ct);
@@ -221,12 +221,13 @@ public partial class MoneyOperationsController : ControllerBase
             await using var readTransaction = _db.Database.CurrentTransaction is null
                 ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken)
                 : null;
+            var matchingBatchIds = await MatchingJournalBatchIdsAsync(search, cancellationToken);
             var query = BalanceJournalQuery(from, to, source, direction, accountingType, moneyAccountId,
-                    accountName, categoryName, search, visibility, balanceScope, companyId, currency)
+                    accountName, categoryName, search, visibility, balanceScope, companyId, currency, matchingBatchIds)
                 .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value);
             var openingQuery = from.HasValue && from.Value.Date > DateTime.MinValue
                 ? BalanceJournalQuery(null, from.Value.Date.AddDays(-1), source, direction, MoneyOperationAccountingType.Fact,
-                    moneyAccountId, accountName, categoryName, search, visibility, balanceScope, companyId, currency)
+                    moneyAccountId, accountName, categoryName, search, visibility, balanceScope, companyId, currency, matchingBatchIds)
                 : null;
             if (!supportsCurrencyContract &&
                 (await query.AnyAsync(item => item.Currency == null || item.Currency.Trim().ToUpper() != "RUB", cancellationToken)
@@ -241,7 +242,7 @@ public partial class MoneyOperationsController : ControllerBase
                 .Skip((page - 1) * pageSize)
                 .Take(pageSize)
                 .ToListAsync(cancellationToken);
-            var items = itemRows.Select(MapMoneyOperationRow).ToList();
+            var items = await MapJournalRowsAsync(itemRows, cancellationToken);
             if (rowsOnly)
             {
                 if (readTransaction is not null) await readTransaction.CommitAsync(cancellationToken);
@@ -435,14 +436,15 @@ public partial class MoneyOperationsController : ControllerBase
         var csv = await SqliteRetryHelper.ExecuteAsync(
             async cancellationToken =>
             {
+                var matchingBatchIds = await MatchingJournalBatchIdsAsync(search, cancellationToken);
                 var rows = await BalanceJournalQuery(from, to, source, direction, accountingType, moneyAccountId,
-                        accountName, categoryName, search, visibility, balanceScope, companyId, currency)
+                        accountName, categoryName, search, visibility, balanceScope, companyId, currency, matchingBatchIds)
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
 
-                return BuildMoneyOperationsCsv(rows.Select(MapMoneyOperationRow));
+                return BuildMoneyOperationsCsv(await MapJournalRowsAsync(rows, cancellationToken));
             },
             _logger,
             ct);
@@ -485,14 +487,14 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, await MatchingJournalBatchIdsAsync(search, cancellationToken)),
                         visibility)
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
 
-                return BuildMoneyOperationsExcelXml(rows.Select(MapMoneyOperationRow));
+                return BuildMoneyOperationsExcelXml(await MapJournalRowsAsync(rows, cancellationToken));
             },
             _logger,
             ct);
@@ -532,14 +534,14 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, await MatchingJournalBatchIdsAsync(search, cancellationToken)),
                         visibility)
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
 
-                return rows.Select(MapMoneyOperationRow).ToList();
+                return await MapJournalRowsAsync(rows, cancellationToken);
             },
             _logger,
             ct);
@@ -579,14 +581,14 @@ public partial class MoneyOperationsController : ControllerBase
             async cancellationToken =>
             {
                 var rows = await ApplyMoneyOperationVisibility(
-                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search),
+                        BuildMoneyOperationsQuery(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, await MatchingJournalBatchIdsAsync(search, cancellationToken)),
                         visibility)
                     .Where(item => !linkedInvoiceId.HasValue || item.LinkedInvoiceId == linkedInvoiceId.Value)
                     .OrderByDescending(item => item.Date)
                     .ThenByDescending(item => item.Id)
                     .ToListAsync(cancellationToken);
 
-                return rows.Select(MapMoneyOperationRow).ToList();
+                return await MapJournalRowsAsync(rows, cancellationToken);
             },
             _logger,
             ct);
@@ -886,8 +888,9 @@ public partial class MoneyOperationsController : ControllerBase
         int? moneyAccountId,
         string? accountName,
         string? categoryName,
-        string? search)
-        => CreateMoneyJournalQuery().Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search);
+        string? search,
+        int[]? matchingBatchIds = null)
+        => CreateMoneyJournalQuery().Build(from, to, source, direction, accountingType, moneyAccountId, accountName, categoryName, search, matchingBatchIds);
 
 
 
@@ -919,6 +922,9 @@ public partial class MoneyOperationsController : ControllerBase
             item.IsInvoiceLinkProtected = true;
             item.LinkedInvoiceId = null;
         }
+        item.IsBankImportProtected = await IsImportedMoneyOperationAsync(item, ct);
+        if (item.BankStatementImportBatchId is int batchId && !await ReadableJournalBatches().AnyAsync(batch => batch.Id == batchId, ct))
+            item.BankStatementImportBatchId = null;
         return Ok(item);
     }
 
@@ -2260,6 +2266,8 @@ public partial class MoneyOperationsController : ControllerBase
             entity = await LockMoneyOperationAsync(entity, ct);
             if (entity is null) return Conflict("Операция изменена другим запросом. Обновите запись.");
             if (!await CanAccessCustomMoneyOperationAsync(id, moneyAccess!.Visibility, ct)) return NotFound();
+            if ((model.UpdatedAtSpecified || model.UpdatedAt.HasValue) && model.UpdatedAt != entity.UpdatedAt)
+                return Conflict("Операция изменилась. Обновите журнал и откройте операцию заново.");
             if (await HasLateInvoiceReceiptAsync(id, ct)) return BadRequest(LateReceiptReviewMessage);
             if (await HasTerminationRefundDebitAsync(id, ct)) return Conflict("Списание связано с подтверждённым возвратом при расторжении.");
             var originalCashAccount = lease.Accounts[entity.MoneyAccountId!.Value];
@@ -2309,12 +2317,17 @@ public partial class MoneyOperationsController : ControllerBase
                 return BadRequest(moneyAccountError);
             }
 
-            var imported = entity.BankStatementImportBatchId.HasValue || entity.SourceMovementKey is not null;
+            // Older imports may have only the reverse reference on the statement row.
+            var imported = await IsImportedMoneyOperationAsync(entity, ct);
             var changesMoney = MoneyFactsChanged(entity, model);
             if (originalLinkedInvoiceId.HasValue && changesMoney)
                 return BadRequest("Финансовые данные связанной со счётом операции защищены от изменения через редактирование.");
             if (imported && changesMoney)
                 return BadRequest("Финансовые данные импортированной операции защищены от изменения. Можно изменить её описание или категорию.");
+            // Clients that did not send a number must preserve the exact stored value, including null.
+            if (imported && model.PaymentOrderNumber is not null
+                && !string.Equals(model.PaymentOrderNumber.Trim(), entity.PaymentOrderNumber?.Trim() ?? string.Empty, StringComparison.Ordinal))
+                return BadRequest("Номер платёжного поручения из банковской выписки изменить нельзя.");
             if (changesMoney && !await CompanyMoneyAccounts(moneyAccess!, forNewOperations: true).AnyAsync(account => account.Id == model.MoneyAccountId, ct))
                 return BadRequest("Денежный счёт недоступен для изменения финансовых данных операции.");
             if (!changesMoney) model.Date = entity.Date;
@@ -2347,7 +2360,8 @@ public partial class MoneyOperationsController : ControllerBase
             entity.ResponsibleUserId = model.ResponsibleUserId;
             entity.IncomeTypeId = model.IncomeTypeId;
             entity.CategoryName = model.CategoryName;
-            entity.PaymentOrderNumber = string.IsNullOrWhiteSpace(model.PaymentOrderNumber) ? null : model.PaymentOrderNumber.Trim();
+            if (!imported)
+                entity.PaymentOrderNumber = string.IsNullOrWhiteSpace(model.PaymentOrderNumber) ? null : model.PaymentOrderNumber.Trim();
             entity.Date = model.Date;
             entity.RecognitionDate = model.RecognitionDate;
             entity.IsAdvancePayment = model.IsAdvancePayment;
@@ -2397,12 +2411,13 @@ public partial class MoneyOperationsController : ControllerBase
             entity.UpdatedAt = DateTime.UtcNow;
 
             await _db.SaveChangesAsync(ct);
-            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value]);
+            await SyncCashOrderAsync(entity, lease.Accounts[entity.MoneyAccountId!.Value], originalCashAccount);
             if (await RefreshMoneyMutationAccessAsync(lease.Accounts.Values, static permission => permission.CanEdit, ct) is { } finalAccess)
                 return finalAccess;
             if (!preserveInvoiceLink && entity.LinkedInvoiceId.HasValue
                 && !await CanAccessMoneyInvoiceAsync(entity, entity.LinkedInvoiceId.Value, forWrite: true, ct)) return Forbid();
-            return originalLinkedInvoiceId.HasValue ? await GetById(id, ct) : Ok(entity);
+            entity.IsBankImportProtected = imported;
+            return originalLinkedInvoiceId.HasValue || entity.BankStatementImportBatchId.HasValue ? await GetById(id, ct) : Ok(entity);
         }, ct);
     }
 
@@ -2453,7 +2468,7 @@ public partial class MoneyOperationsController : ControllerBase
     private static bool IsAppliedToInvoice(MoneyOperation operation)
         => operation.LinkedInvoiceId.HasValue && operation.MatchStatus == MoneyOperationMatchStatus.Matched;
 
-    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account)
+    private async Task SyncCashOrderAsync(MoneyOperation operation, MoneyAccount account, MoneyAccount? originalAccount = null)
     {
         var existing = await _db.CashOrders
             .Where(order => order.MoneyOperationId == operation.Id && order.Status != CashOrderStatus.Cancelled)
@@ -2501,7 +2516,7 @@ public partial class MoneyOperationsController : ControllerBase
                 CompanyId = account.CompanyId,
                 Account = operation.AccountName,
                 PayerName = operation.CounterpartyName,
-                Basis = BuildCashOrderBasis(operation),
+                Basis = CashOrderBasis.ForOperation(operation),
                 Comment = operation.CategoryName,
                 CreatedAt = DateTime.UtcNow,
             });
@@ -2519,7 +2534,11 @@ public partial class MoneyOperationsController : ControllerBase
             existing.Currency = operation.Currency.Trim();
             existing.Account = operation.AccountName;
             existing.PayerName = operation.CounterpartyName;
-            existing.Basis = BuildCashOrderBasis(operation);
+            // A move to another company must not carry the previous company's saved text.
+            if (originalAccount is not null && originalAccount.CompanyId != account.CompanyId)
+            {
+                existing.Basis = CashOrderBasis.ForOperation(operation);
+            }
             existing.Comment = operation.CategoryName;
             existing.UpdatedAt = DateTime.UtcNow;
         }
@@ -2549,7 +2568,7 @@ public partial class MoneyOperationsController : ControllerBase
 
 
 
-    private static MoneyOperationListItemDto MapMoneyOperationRow(MoneyOperationQueryRow row)
+    private static MoneyOperationListItemDto MapMoneyOperationRow(MoneyOperationQueryRow row, string? attachment)
     {
         var source = ParseEnum<MoneyOperationSource>(row.Source);
         var direction = ParseEnum<MoneyOperationDirection>(row.Direction);
@@ -2591,6 +2610,7 @@ public partial class MoneyOperationsController : ControllerBase
             PaidAccountName = row.PaidAccountName,
             LinkedInvoiceId = row.LinkedInvoiceId,
             IsInvoiceLinkProtected = row.IsInvoiceLinkProtected,
+            IsBankImportProtected = row.IsBankImportProtected,
             IsLateInvoiceReceipt = row.IsLateInvoiceReceipt,
             HasLateReceiptInvoice = row.HasLateReceiptInvoice,
             LateReceiptRefundRequested = row.LateReceiptRefundRequested,
@@ -2608,8 +2628,8 @@ public partial class MoneyOperationsController : ControllerBase
             MatchStatus = matchStatus,
             MatchedAt = row.MatchedAt,
             MatchComment = row.MatchComment,
-            AttachmentCount = row.AttachmentCount ?? 0,
-            AttachmentSummary = row.AttachmentSummary,
+            AttachmentCount = attachment is null ? 0 : 1,
+            AttachmentSummary = attachment,
             CreatedAt = row.CreatedAt,
             UpdatedAt = row.UpdatedAt,
             IsReadonly = row.IsReadonly,
@@ -2812,9 +2832,11 @@ public partial class MoneyOperationsController : ControllerBase
     private static void AppendExcelRow(StringBuilder builder, IReadOnlyList<string> values, bool header = false)
     {
         builder.AppendLine("      <Row>");
-        foreach (var value in values)
+        for (var index = 0; index < values.Count; index++)
         {
-            var type = !header && decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out _)
+            var value = values[index];
+            // Only the amount, VAT rate and VAT amount are numeric. Keep identifiers verbatim.
+            var type = !header && index is 8 or 9 or 10 && value.Length != 0
                 ? "Number"
                 : "String";
             builder.Append("        <Cell><Data ss:Type=\"").Append(type).Append("\">");
@@ -3045,14 +3067,6 @@ public partial class MoneyOperationsController : ControllerBase
         var yearPrefix = $"{prefix}-{date:yyyy}-";
         var count = await _db.CashOrders.CountAsync(order => order.Number.StartsWith(yearPrefix));
         return $"{yearPrefix}{count + 1:0000}";
-    }
-
-    private static string BuildCashOrderBasis(MoneyOperation operation)
-    {
-        var source = operation.Direction == MoneyOperationDirection.Expense
-            ? "Выдача из кассы"
-            : "Прием наличных в кассу";
-        return string.Join(". ", new[] { source, operation.Purpose, operation.PaidInvoiceNumber }.Where(item => !string.IsNullOrWhiteSpace(item)));
     }
 
     private async Task<BankStatementAutoImportSettings> GetBankStatementAutoImportSettingsAsync(int userId, CancellationToken ct)

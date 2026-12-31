@@ -100,6 +100,11 @@ export function newActCreateKey() { return createClientRequestId(); }
 function statusOf(error: unknown) {
   return typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : null;
 }
+export function isActInvoiceRemainderChanged(error: unknown): boolean {
+  if (typeof error !== 'object' || !error || statusOf(error) !== 409 || !('details' in error)) return false;
+  const details = error.details;
+  return typeof details === 'object' && details !== null && 'code' in details && details.code === 'actInvoiceRemainderChanged';
+}
 function canonicalCommand(payload: ActInput): ActInput {
   // Number is assigned by the server. JSON cloning freezes the dispatched business command.
   return JSON.parse(JSON.stringify({ ...payload, number: '' })) as ActInput;
@@ -161,7 +166,9 @@ export async function createActGuarded(payload: ActInput, options: ActCreateOpti
       return accept(await ports.commit(command, key));
     } catch (error) {
       assertAuthSessionIdentity(owner.session);
-      if (statusOf(error) === 400 || statusOf(error) === 422) {
+      // The explicit remainder check rejects the command before issuing a number or creating the act.
+      if (statusOf(error) === 400 || statusOf(error) === 422
+        || (command.creationMode === 'Full' && command.lineItems?.length && isActInvoiceRemainderChanged(error))) {
         save({ ...entry, state: 'editable' });
         throw error;
       }

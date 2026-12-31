@@ -75,6 +75,10 @@ MAX_TASK_ALERTS_INSTALLED_REVISION='434d1b80e5c791fdbf1fd789387ec670185081d6'
 CALENDAR_SCOPE_INSTALLED_REVISION='983558e1268d6ef7f2847816ef6f9b9c419f8f7a'
 CALENDAR_TOTALS_INSTALLED_REVISION='031ef6ea338655068d6154f867de41a10c3f0025'
 CASE_FINANCE_INSTALLED_REVISION='2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282'
+ACT_TITLE_INSTALLED_REVISION='4a61a7964925af997a764ebe4e2bb1d1b8afe981'
+INVOICE_RECEIPTS_MIGRATION='20261227130010_AddInvoiceCreateReceiptsPostgreSql'
+INVOICE_RECEIPTS_BASELINE_SHA256='0c5cecbf400298a30c25402ce5bae237acf667c62ffa241968ac3105e8b9b68d'
+INVOICE_RECEIPTS_REVIEW_SHA256='77a5239b986c6a73749db8effc949289109f64229d49d562f765b9b9ce2c5546'
 TASK_LINKS_REQUIRED_RELEASES={
  '2026-12-27-case-finance-pages':'1.14.1003',
  '2026-12-27-case-finance-filters':'1.14.1004',
@@ -82,13 +86,14 @@ TASK_LINKS_REQUIRED_RELEASES={
  '2026-12-27-case-finance-workbook':'1.14.1006',
  '2026-12-28-payplanner-task-links-and-service-acts':'1.14.1007',
 }
-CORRECTIONS_PROFILE=frozenset((CORRECTIONS_INSTALLED_REVISION,PAYMENT_CASE_INSTALLED_REVISION,WORKFLOWS_INSTALLED_REVISION,TASK_LINKS_INSTALLED_REVISION,CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION))
+CORRECTIONS_PROFILE=frozenset((CORRECTIONS_INSTALLED_REVISION,PAYMENT_CASE_INSTALLED_REVISION,WORKFLOWS_INSTALLED_REVISION,TASK_LINKS_INSTALLED_REVISION,CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION))
 CORRECTIONS_INSTALLED_SCHEMA_SHA256='94b5ee92a083e4dc6c29f3dbfaaf2929f0379008ecaa4215752b30fb1f32e883'
 SECURITY_SCHEMA_REVISIONS=frozenset((SECURITY_INSTALLED_REVISION,INVOICE_INSTALLED_REVISION,POSTAL_INSTALLED_REVISION,POSTAL_PAUSE_INSTALLED_REVISION,TEST_SPEED_INSTALLED_REVISION,INVOICE_VIEW_INSTALLED_REVISION,BACKEND_SPEED_INSTALLED_REVISION,DEPLOY_SPEED_INSTALLED_REVISION,VITE_INSTALLED_REVISION,HEARING_INSTALLED_REVISION,COURT_INSTALLED_REVISION,DEADLINE_INSTALLED_REVISION,RESULT_APPROVAL_INSTALLED_REVISION,RECOVERY_INSTALLED_REVISION,CONFIGURATION_INSTALLED_REVISION,COURT_CALENDAR_INSTALLED_REVISION,CALENDAR_FILTER_INSTALLED_REVISION,CALENDAR_CHAT_INSTALLED_REVISION,CONTRACTS_COURT_INSTALLED_REVISION,COURT_AUTOMATION_INSTALLED_REVISION,SCHEDULE_INVOICE_INSTALLED_REVISION,COURT_ASSIGNMENT_INSTALLED_REVISION,*CORRECTIONS_PROFILE))
 SECURITY_INSTALLED_SCHEMA_SHA256='78c72251f2f996f6804f22deb76a8495594737265719561729696de54425cd79'
 CASE_SCHEMA_REVISIONS=frozenset((CASE_INSTALLED_REVISION,AUDIT_INSTALLED_REVISION,CRM_INSTALLED_REVISION,SECURITY_CENTER_REVISION,*SECURITY_SCHEMA_REVISIONS))
 CASE_INSTALLED_SCHEMA_SHA256='520a82424a8e82a855b26eacd21aba8ad4318f1866fb62d4e3e7c565340eaa32'
 ANDREY_INSTALLED_BASELINE_SHA256={
+ ACT_TITLE_INSTALLED_REVISION:INVOICE_RECEIPTS_BASELINE_SHA256,
  POSTAL_PAUSE_INSTALLED_REVISION:'117c522751bc8e99d1c26cb6772da28a0d23cfc7484985059e6cdfcd2c514c55',
  TEST_SPEED_INSTALLED_REVISION:'8896da61615a97ac89e90bc7ca9333a4f85b0b6587b741718a5aa87eb8f1690f',
  INVOICE_VIEW_INSTALLED_REVISION:'a5043f0206913f11c880dae97670fb1a2610b31118f212e291daa2d275279359',
@@ -192,7 +197,7 @@ def reviewed_act_annual():
  return review
 
 def is_unified_migration_list(value):
- return value in (CASE_WORKFLOW_MIGRATIONS,SECURITY_CENTER_MIGRATION,CORRECTION_MIGRATIONS) or (isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+'))
+ return value in (CASE_WORKFLOW_MIGRATIONS,SECURITY_CENTER_MIGRATION,CORRECTION_MIGRATIONS,INVOICE_RECEIPTS_MIGRATION) or (isinstance(value,str) and value.startswith(UNIFIED_FIRST_MIGRATION+'+'))
 
 def is_andrey_review(value):
  return isinstance(value,str) and value.endswith('+'+ANDREY_LAST_MIGRATION)
@@ -200,13 +205,14 @@ def is_andrey_review(value):
 def reviewed_unified(value=None):
  andrey=is_andrey_review(value)
  workflow=value==CASE_WORKFLOW_MIGRATIONS
+ receipts=value==INVOICE_RECEIPTS_MIGRATION
  corrections=value==CORRECTION_MIGRATIONS
  security=value==SECURITY_CENTER_MIGRATION
  if security:
   need(re.fullmatch('[0-9a-f]{64}',SECURITY_CENTER_REVIEW_SHA256),'Security center qualification not approved')
- profile='corrections' if corrections else 'security-center' if security else 'case-workflow' if workflow else 'andrey' if andrey else 'unified'
+ profile='invoice-receipts' if receipts else 'corrections' if corrections else 'security-center' if security else 'case-workflow' if workflow else 'andrey' if andrey else 'unified'
  review=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-review.json'))
- pinned=(CORRECTION_REVIEW_SHA256 if corrections else SECURITY_CENTER_REVIEW_SHA256 if security else CASE_WORKFLOW_REVIEW_SHA256 if workflow
+ pinned=(INVOICE_RECEIPTS_REVIEW_SHA256 if receipts else CORRECTION_REVIEW_SHA256 if corrections else SECURITY_CENTER_REVIEW_SHA256 if security else CASE_WORKFLOW_REVIEW_SHA256 if workflow
          else ANDREY_REVIEW_SHA256 if andrey else UNIFIED_REVIEW_SHA256)
  need(hashlib.sha256(canonical(review).encode()).hexdigest()==pinned,'Reviewed unified admission changed')
  ids=review['migrationIds']
@@ -215,6 +221,10 @@ def reviewed_unified(value=None):
   need(ids==[SECURITY_CENTER_MIGRATION] and review.get('postgresVersion')=='180006'
        and review.get('baselineCanonicalSha256')==SECURITY_CENTER_BASELINE_SHA256,
        'Exact security center migration, baseline and PostgreSQL qualification required')
+ elif receipts:
+  need(ids==[INVOICE_RECEIPTS_MIGRATION] and review.get('postgresVersion')=='180006'
+       and review.get('baselineCanonicalSha256')==INVOICE_RECEIPTS_BASELINE_SHA256
+       and review.get('releaseSeedsCount')==94,'Invoice receipt migration or qualification differs')
  elif corrections:
   need('+'.join(ids)==CORRECTION_MIGRATIONS and review.get('postgresVersion')=='180006'
        and review.get('baselineCanonicalSha256')==CORRECTION_BASELINE_SHA256,
@@ -228,12 +238,21 @@ def reviewed_unified(value=None):
 def reviewed_unified_delta(review):
  profile='andrey' if review['migrationIds'][-1]==ANDREY_LAST_MIGRATION else 'unified'
  if '+'.join(review['migrationIds'])==CASE_WORKFLOW_MIGRATIONS:profile='case-workflow'
+ if review['migrationIds']==[INVOICE_RECEIPTS_MIGRATION]:profile='invoice-receipts'
  if review['migrationIds']==[SECURITY_CENTER_MIGRATION]:profile='security-center'
  if '+'.join(review['migrationIds'])==CORRECTION_MIGRATIONS:profile='corrections'
  delta=read_json(pathlib.Path(__file__).with_name(f'deploy-{profile}-delta.json'))
  need(hashlib.sha256(canonical(delta).encode()).hexdigest()==review['schemaDeltaSha256'],'Reviewed unified schema fixture changed')
  if profile=='security-center':validate_security_delta(delta)
  if profile=='corrections':validate_correction_delta(delta)
+ if profile=='invoice-receipts':
+  need(all(set(d)=={'added','removed'} and not d['removed'] for d in delta.values())
+       and delta['migrations']['added']==[dict(MigrationId=INVOICE_RECEIPTS_MIGRATION,ProductVersion='9.0.9')]
+       and unified_new_tables(delta)==['InvoiceCreateReceipts']
+       and len(delta['constraints']['added'])==8
+       and len(delta['indexes']['added'])==1
+       and not any(delta[k]['added'] for k in ('routines','policies','triggers','sequences')),
+       'Unexpected invoice receipts schema')
  return delta
 
 def reviewed_migration_ids(value):
@@ -262,7 +281,12 @@ def validate_candidate_plan(plan):
        'Reviewed security center upgrade baseline differs')
   reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
   reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS))
- if plan['expectedMigration']==CORRECTION_MIGRATIONS:
+ if plan.get('previousRevision')==ACT_TITLE_INSTALLED_REVISION or plan['expectedMigration']==INVOICE_RECEIPTS_MIGRATION:
+  need(plan.get('previousRevision')==ACT_TITLE_INSTALLED_REVISION and plan['expectedMigration']==INVOICE_RECEIPTS_MIGRATION,
+       'Invoice receipts require the exact 1.14.1014 source and mandatory migration')
+  for migration in ('+'+ANDREY_LAST_MIGRATION,CASE_WORKFLOW_MIGRATIONS,SECURITY_CENTER_MIGRATION,CORRECTION_MIGRATIONS):
+   reviewed_unified_delta(reviewed_unified(migration))
+ elif plan['expectedMigration']==CORRECTION_MIGRATIONS:
   need(plan.get('previousRevision')==COURT_ASSIGNMENT_INSTALLED_REVISION,'Unexpected corrections source revision')
   reviewed_unified_delta(reviewed_unified('+'+ANDREY_LAST_MIGRATION))
   reviewed_unified_delta(reviewed_unified(CASE_WORKFLOW_MIGRATIONS))
@@ -484,6 +508,8 @@ def security_existing_tables(case_delta):
 
 def unified_existing_tables(delta):
  ids=[row['MigrationId'] for row in delta.get('migrations',{}).get('added',[])]
+ if ids==[INVOICE_RECEIPTS_MIGRATION]:
+  return installed_unified_tables(reviewed_unified_delta(reviewed_unified(CORRECTION_MIGRATIONS)))
  if ids==CORRECTION_MIGRATIONS.split('+'):
   return correction_existing_tables()
  if ids==[SECURITY_CENTER_MIGRATION]:
@@ -578,21 +604,23 @@ def validate_installed_andrey_source(snapshot,revision):
  if revision in CORRECTIONS_PROFILE:expected=CORRECTIONS_INSTALLED_SCHEMA_SHA256
  need(hashlib.sha256(canonical(schema).encode()).hexdigest()==expected,
       'Installed Andrey schema or ownership differs')
- if revision in (TASK_LINKS_INSTALLED_REVISION,CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+ if revision in (TASK_LINKS_INSTALLED_REVISION,CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
   required=TASK_LINKS_REQUIRED_RELEASES
-  if revision in (CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+  if revision in (CONTRACT_REVIEW_INSTALLED_REVISION,TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-28-payplanner-task-contract-review':'1.14.1008'}
   # Identical snapshots cannot reveal an update already absent before startup.
-  if revision in (TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+  if revision in (TERMINATION_CLIENT_INSTALLED_REVISION,MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-29-payplanner-termination-client-link':'1.14.1009'}
-  if revision in (MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+  if revision in (MAX_TASK_ALERTS_INSTALLED_REVISION,CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-29-payplanner-max-task-alerts':'1.14.1010'}
-  if revision in (CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+  if revision in (CALENDAR_SCOPE_INSTALLED_REVISION,CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-29-payplanner-calendar-scope':'1.14.1011'}
-  if revision in (CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION):
+  if revision in (CALENDAR_TOTALS_INSTALLED_REVISION,CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-29-payplanner-calendar-totals':'1.14.1012'}
-  if revision==CASE_FINANCE_INSTALLED_REVISION:
+  if revision in (CASE_FINANCE_INSTALLED_REVISION,ACT_TITLE_INSTALLED_REVISION):
    required={**required,'2026-12-30-payplanner-case-finance-uploads-acts-clients':'1.14.1013'}
+  if revision==ACT_TITLE_INSTALLED_REVISION:
+   required={**required,'2026-12-30-payplanner-task-revision-act-title':'1.14.1014'}
   for identity,version in required.items():
    versions=[r.get('Version') for r in snapshot['releaseRows'] if r['ReleaseId']==identity]
    need(versions==[version],'Missing or invalid installed release '+version)
@@ -602,8 +630,11 @@ def compare_releases(a,b,plan,phase):
  ids=reviewed_migration_ids(plan['expectedMigration'])
  candidate=len(ids)==18
  annual=ids==[ACT_ANNUAL_MIGRATION]
- if candidate or annual:
-  review=reviewed_act_annual() if annual else reviewed_candidate()
+ receipts=ids==[INVOICE_RECEIPTS_MIGRATION]
+ if receipts:
+  need(plan.get('previousRevision')==ACT_TITLE_INSTALLED_REVISION,'Unexpected invoice receipts source')
+ if candidate or annual or receipts:
+  review=reviewed_unified(INVOICE_RECEIPTS_MIGRATION) if receipts else reviewed_act_annual() if annual else reviewed_candidate()
   need(len(plan['expectedReleaseSeeds'])==review['releaseSeedsCount'] and hashlib.sha256(json.dumps(plan['expectedReleaseSeeds'],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()==review['releaseSeedsSha256'],'Exact reviewed candidate release seeds required')
  if phase=='unchanged':
   need(a['releaseRows']==b['releaseRows'] and a['releaseItems']==b['releaseItems'],'Release catalog changed before startup')
@@ -611,7 +642,7 @@ def compare_releases(a,b,plan,phase):
  old={r['ReleaseId']:r for r in a['releaseRows']};new={r['ReleaseId']:r for r in b['releaseRows']}
  need(len(old)==len(a['releaseRows']) and len(new)==len(b['releaseRows']),'Duplicate release identity')
  seeds={r['releaseId']:r for r in plan['expectedReleaseSeeds']}
- need(len(seeds)==len(plan['expectedReleaseSeeds']) and len(seeds)<=(review['releaseSeedsCount'] if candidate or annual else 20),'Exact reviewed release seeds required')
+ need(len(seeds)==len(plan['expectedReleaseSeeds']) and len(seeds)<=(review['releaseSeedsCount'] if candidate or annual or receipts else 20),'Exact reviewed release seeds required')
  need(not set(old)&set(seeds) and set(new)==set(old)|set(seeds),'Unexpected release insertion/removal or stale baseline')
  for identity,row in old.items():need(new[identity]==row,'Previously published/manual release row changed')
  old_ids={r['Id'] for r in old.values()}
@@ -759,7 +790,7 @@ def main():
   if source_revision in CORRECTIONS_PROFILE:
    # These tables may already contain payments and invoice corrections. Hash every row, including ActLineItem.
    unified_tables=installed_unified_tables(reviewed_unified_delta(reviewed_unified(CORRECTION_MIGRATIONS)))
-   known_new_tables=()
+   known_new_tables=('InvoiceCreateReceipts',) if source_revision==ACT_TITLE_INSTALLED_REVISION else ()
    added_columns=()
   elif source_revision in SECURITY_SCHEMA_REVISIONS:
    # All session tables and the audit link already exist. Compare every column, including nonempty rows.

@@ -283,6 +283,118 @@ describe('AppSettings', () => {
     });
   });
 
+  describe('service of unpaid processing installments', () => {
+    const rules = {
+      maxClientCasesPerInvoice: 2, maxActsPerInvoice: 3,
+      installmentCaseMode: 'PerInstallment' as const, closePaymentAfterSave: true,
+    };
+    const option = { name: 'Заполнять пустую услугу взноса «В обработке» из счёта' };
+    const save = () => screen.getByRole('button', { name: 'Сохранить правила счетов и платежей' });
+    const success = 'Правила счетов и платежей сохранены';
+
+    beforeEach(() => {
+      vi.spyOn(apiService, 'getInvoiceNumberingSettings').mockResolvedValue({ startNumber: 1, allocationStrategy: 'max-plus-one' });
+      confirmSettings.mockResolvedValue(true);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      confirmSettings.mockReset();
+    });
+
+    it('defaults an omitted rule to off and saves both explicit choices with the other rules intact', async () => {
+      vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue(rules);
+      const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings').mockImplementation(async input => input);
+      render(<AppSettings initialSection="general" />);
+      const toggle = await screen.findByRole('checkbox', option);
+      expect(toggle).toHaveProperty('checked', false);
+      expect(screen.getByText(/по которому ещё не было оплат/)).toBeTruthy();
+      expect(screen.getByText(/проведённые и сторнированные платежи/)).toBeTruthy();
+
+      fireEvent.click(toggle);
+      confirmSettings.mockResolvedValueOnce(false);
+      fireEvent.click(save());
+      await waitFor(() => expect(save()).toHaveProperty('disabled', false));
+      expect(write).not.toHaveBeenCalled();
+      expect(toggle).toHaveProperty('checked', true);
+      fireEvent.click(save());
+      expect(await screen.findByText(success)).toBeTruthy();
+      expect(write).toHaveBeenCalledExactlyOnceWith({ ...rules, fillEmptyProcessingInstallmentService: true });
+      expect(toggle).toHaveProperty('checked', true);
+
+      fireEvent.click(toggle);
+      expect(screen.queryByText(success)).toBeNull();
+      fireEvent.click(save());
+      expect(await screen.findByText(success)).toBeTruthy();
+      expect(write).toHaveBeenNthCalledWith(2, { ...rules, fillEmptyProcessingInstallmentService: false });
+      expect(toggle).toHaveProperty('checked', false);
+    });
+
+    it.each([false, true])('does not confirm a change from %s when an older server omits the field', async initial => {
+      vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue({ ...rules, fillEmptyProcessingInstallmentService: initial });
+      const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings').mockResolvedValue(rules);
+      render(<AppSettings initialSection="general" />);
+      const toggle = await screen.findByRole('checkbox', option);
+      expect(toggle).toHaveProperty('checked', initial);
+      fireEvent.click(toggle);
+      fireEvent.click(save());
+      expect(await screen.findByText(/Сервер не подтвердил настройку заполнения услуги взноса/)).toBeTruthy();
+      expect(write).toHaveBeenCalledExactlyOnceWith({ ...rules, fillEmptyProcessingInstallmentService: !initial });
+      expect(screen.queryByText(success)).toBeNull();
+    });
+
+    it('displays the actual server choice when the server ignored an explicit reset', async () => {
+      const enabled = { ...rules, fillEmptyProcessingInstallmentService: true };
+      vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue(enabled);
+      vi.spyOn(apiService, 'updateInvoiceRulesSettings').mockResolvedValue(enabled);
+      render(<AppSettings initialSection="general" />);
+      const toggle = await screen.findByRole('checkbox', option);
+      fireEvent.click(toggle);
+      fireEvent.click(save());
+      expect(await screen.findByText(/Сервер не подтвердил настройку заполнения услуги взноса/)).toBeTruthy();
+      expect(toggle).toHaveProperty('checked', true);
+      expect(screen.queryByText(success)).toBeNull();
+    });
+
+    it('keeps a failed choice available for retry and does not save on the failed read', async () => {
+      vi.spyOn(apiService, 'getInvoiceRulesSettings')
+        .mockResolvedValueOnce({ ...rules, fillEmptyProcessingInstallmentService: 'false' as unknown as boolean })
+        .mockResolvedValue({ ...rules, fillEmptyProcessingInstallmentService: false });
+      const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings')
+        .mockRejectedValueOnce(new Error('Нет связи с сервером'))
+        .mockImplementation(async input => input);
+      render(<AppSettings initialSection="general" />);
+      expect(await screen.findByText(/Не удалось проверить правила счетов и платежей/)).toBeTruthy();
+      expect(screen.queryByRole('checkbox', option)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку правил счетов и платежей' }));
+      const toggle = await screen.findByRole('checkbox', option);
+      expect(write).not.toHaveBeenCalled();
+      fireEvent.click(toggle);
+      fireEvent.click(save());
+      expect(await screen.findByText('Нет связи с сервером')).toBeTruthy();
+      expect(screen.queryByText(success)).toBeNull();
+      expect(toggle).toHaveProperty('checked', true);
+      fireEvent.click(save());
+      expect(await screen.findByText(success)).toBeTruthy();
+      expect(write).toHaveBeenNthCalledWith(2, { ...rules, fillEmptyProcessingInstallmentService: true });
+    });
+
+    it('stops before writing if administrator access is lost during confirmation', async () => {
+      let approve!: (value: boolean) => void;
+      confirmSettings.mockImplementationOnce(() => new Promise<boolean>(resolve => { approve = resolve; }));
+      vi.spyOn(apiService, 'getInvoiceRulesSettings').mockResolvedValue(rules);
+      const write = vi.spyOn(apiService, 'updateInvoiceRulesSettings');
+      const view = render(<AppSettings initialSection="general" />);
+      fireEvent.click(await screen.findByRole('checkbox', option));
+      fireEvent.click(save());
+      authMockState.isAdmin = false;
+      view.rerender(<AppSettings initialSection="general" />);
+      await act(async () => { approve(true); });
+      expect(screen.queryByRole('checkbox', option)).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+    });
+  });
+
   it('retries an unavailable rule read without writing the default payment options', async () => {
     const load = vi.spyOn(apiService, 'getInvoiceRulesSettings')
       .mockRejectedValueOnce(new Error('Нет связи'))
@@ -335,6 +447,7 @@ describe('AppSettings', () => {
       confirmSettings.mockResolvedValueOnce(false);
       fireEvent.click(save);
       await waitFor(() => expect(confirmSettings).toHaveBeenCalledOnce());
+      await waitFor(() => expect(save).toHaveProperty('disabled', false));
       expect(write).not.toHaveBeenCalled();
       confirmSettings.mockResolvedValueOnce(true);
       fireEvent.click(save);

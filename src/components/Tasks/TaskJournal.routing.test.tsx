@@ -43,22 +43,35 @@ describe('TaskJournal', () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
     expect(apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toEqual([]);
   });
+  function mockMissingTableLayout() {
+    // getUserSetting translates a missing record (404) to null, distinct from an unsuccessful GET.
+    apiMock.getUserSetting.mockImplementation(async (key: string) => {
+      if (key === 'task_journal_table_settings_v1') return null;
+      throw new Error('not found');
+    });
+  }
+
   it('reference layout regression: the normal journal still reads and saves its layout', async () => {
+    mockMissingTableLayout();
     await renderJournal([createTask()]);
     expect(apiMock.getUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toHaveLength(1);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
-    const writes = apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1');
+    const writes = apiMock.initializeUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1');
+    expect(apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toEqual([]);
     expect(writes).toHaveLength(1); expect(JSON.parse(writes[0][1]).pageSize).toBe(25);
   });
   it('reference layout regression: opening a routed task cancels an already scheduled layout save', async () => {
+    mockMissingTableLayout();
     const view = await renderJournal([createTask()]);
     view.rerender(<TaskJournal routeTaskId={101} />);
     await screen.findByTestId('task-legacy-card-window');
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
     expect(apiMock.getUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toHaveLength(1);
+    expect(apiMock.initializeUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toEqual([]);
     expect(apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toEqual([]);
   });
   it('reference layout regression: returning from the routed card restores journal layout loading and saving', async () => {
+    mockMissingTableLayout();
     const setup = await renderJournal([createTask()]); setup.unmount(); vi.clearAllMocks();
     const view = render(<TaskJournal routeTaskId={101} />);
     await screen.findByTestId('task-legacy-card-window');
@@ -67,7 +80,8 @@ describe('TaskJournal', () => {
     await screen.findByTestId('task-table');
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
     expect(apiMock.getUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toHaveLength(1);
-    expect(apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toHaveLength(1);
+    expect(apiMock.initializeUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toHaveLength(1);
+    expect(apiMock.upsertUserSetting.mock.calls.filter(([key]) => key === 'task_journal_table_settings_v1')).toEqual([]);
   });
 
 
@@ -586,6 +600,34 @@ describe('TaskJournal', () => {
     expect(apiMock.getTaskJournalCaseAutomationCandidates).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['legacy', 'modern'] as const)('REQ-06 rejects a late request task after a newer denial in the %s card', async taskCardWindowMode => {
+    const view = await renderJournal([], { settings: { taskCardWindowMode }, waitForTitle: null });
+    let finish!: (task: TaskJournalItem) => void;
+    apiMock.getTaskJournalItem
+      .mockImplementationOnce(() => new Promise<TaskJournalItem>(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce({ status: 403 });
+    const change = vi.fn();
+    view.rerender(<TaskJournal routeTaskId={101} onRouteTaskChange={change} />);
+    await waitFor(() => expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(1));
+    fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+      detail: { source: 'realtime', reason: 'user-role-changed' },
+    }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith(null));
+    await act(async () => finish(createTask({ id: 101, title: 'Закрытое обсуждение', salesRequestId: 88 })));
+    expect(screen.queryByTestId(`task-${taskCardWindowMode}-card-window`)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Открыть заявку' })).toBeNull();
+    expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['legacy', 'modern'] as const)('REQ-06 refuses another task returned for a request link in the %s card', async taskCardWindowMode => {
+    const view = await renderJournal([], { settings: { taskCardWindowMode }, waitForTitle: null });
+    apiMock.getTaskJournalItem.mockResolvedValueOnce(createTask({ id: 102, salesRequestId: 77 }));
+    const change = vi.fn();
+    view.rerender(<TaskJournal routeTaskId={101} onRouteTaskChange={change} />);
+    await waitFor(() => expect(change).toHaveBeenCalledWith(null));
+    expect(screen.queryByTestId(`task-${taskCardWindowMode}-card-window`)).toBeNull();
+  });
+
   it.each(['legacy', 'modern'] as const)('shares only the pending routed task read in the %s card', async (taskCardWindowMode) => {
     const view = await renderJournal([], { settings: { taskCardWindowMode }, waitForTitle: null });
     let finishRead!: (task: TaskJournalItem) => void;
@@ -626,6 +668,37 @@ describe('TaskJournal', () => {
     expect(within(card).getByDisplayValue('Текущая карточка')).toBeTruthy();
     expect(screen.queryByDisplayValue('Прежняя карточка')).toBeNull();
     expect(apiMock.getTaskJournalItem).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['legacy', 'modern'] as const)('UX-01 returns from the %s card to the same temporary sort and nondefault page size', async taskCardWindowMode => {
+    const tasks = Array.from({ length: 15 }, (_, index) => createTask({ id: index + 1, title: `Поручение ${index + 1}` }));
+    localStorage.setItem('pp.task_journal.table_settings.v1.user:7', JSON.stringify({ pageSize: 10 }));
+    const view = await renderJournal(tasks, { withRoute: true, settings: { taskCardWindowMode } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Сортировка журнала задач' }), { target: { value: 'counterparty:desc' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Вперёд' }));
+    const row = (await screen.findByText('Поручение 11')).closest('tr');
+    const saved = localStorage.getItem('pp.task_journal.filters.v1.user:7');
+    expect(JSON.parse(saved ?? '{}').listPosition?.page).toBe(2);
+    apiMock.getTaskJournalItem.mockResolvedValue(tasks[10]);
+    apiMock.getTaskJournalItems.mockClear();
+    fireEvent.click(within(row!).getByTitle('Просмотр'));
+    await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+    expect(apiMock.getTaskJournalItems).not.toHaveBeenCalled();
+    expect(localStorage.getItem('pp.task_journal.filters.v1.user:7')).toBe(saved);
+
+    fireEvent.click(screen.getByRole('button', { name: taskCardWindowMode === 'modern' ? 'К журналу' : 'Журнал задач' }));
+    await screen.findByText('Поручение 11');
+    expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([2]);
+    expect(apiMock.getTaskJournalItems.mock.calls[0][0]).toMatchObject({
+      pageSize: 10, sortBy: 'counterparty', sortDir: 'desc',
+    });
+    view.unmount();
+
+    // PAY-6 starts a fresh journal with the nearest due date. Page 2 belonged to another order.
+    await renderJournal(tasks);
+    expect(apiMock.getTaskJournalItems.mock.calls[0][0]).toMatchObject({
+      page: 1, pageSize: 10, sortBy: 'dueAt', sortDir: 'asc',
+    });
   });
 
   it('opens an existing task as a full page when the route is synced', async () => {

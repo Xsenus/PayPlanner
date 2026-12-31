@@ -504,6 +504,9 @@ public partial class CasesV2ControllerTests
         var company = Assert.Single((await ReadRegistryAsync(db, seed)).Totals);
         Assert.Equal(seed.First.Id, company.CompanyId);
         Assert.Equal(50m, company.Income.Accrued);
+        var finance = await ReadFilteredFinanceAsync(CreateController(db, seed.Actor), seed.Case.Id, new() { Section = "payments" });
+        Assert.Equal(company.Income.Accrued, finance.Totals.IncomeTotal);
+        Assert.Equal(instalment.Id, Assert.Single(finance.Payments).Id);
         Assert.Equal(company.Income.Accrued, detail.IncomeTotal);
         Assert.Equal(20m, detail.IncomePaid);
         Assert.Equal(30m, detail.IncomeOutstanding);

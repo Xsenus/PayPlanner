@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -343,6 +344,156 @@ describe('InvoiceModal integration', () => {
   }
   const paymentReadProps = () => ({ ...referenceProps(), mode: 'edit' as const, invoice: { id: 91, invoiceEntityId: 910, number: 'СЧ-91', date: '2026-11-02', dueDate: '2026-11-05', amount: 1000,
     clientId: 1, type: 'Expense', status: 'Pending', workflowStatus: 'Draft', isPaid: false, createdAt: '2026-11-02' } as Invoice, clients: [createTestClient(1, 'Клиент счёта')] });
+
+  it('keeps the invoice service separate from the line items on resave', async () => {
+    const props = paymentReadProps();
+    render(<InvoiceModal {...props} invoice={{ ...props.invoice, serviceId: 73 }} />);
+    await screen.findByLabelText('Номер счёта');
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ serviceId: 73 })));
+    expect(props.onSubmit.mock.calls[0][0]).not.toHaveProperty('clientRequestId');
+  });
+
+  describe('invoice creation retry', () => {
+    const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+    const retry = 'Повторить сохранение счёта';
+    const retryCopy = 'Повторить создание копии';
+    const submit = () => fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    const prepareCreate = async () => {
+      const props = { ...referenceProps(), defaultClientId: 1, clients: [createTestClient(1, 'Контрагент')] };
+      const view = render(<InvoiceModal {...props} />);
+      const number = await screen.findByLabelText('Номер счёта');
+      fireEvent.change(number, { target: { value: 'СЧ-42' } });
+      fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '125,75' } });
+      return { ...props, number, view };
+    };
+    const copyProps = () => {
+      const props = paymentReadProps();
+      return { ...props, presentation: 'page' as const, onRefreshRequested: vi.fn(),
+        invoice: { ...props.invoice, type: 'Income' as const, serviceId: 73 } };
+    };
+
+    it.each(['Failed to fetch', 'HTTP 503', 'HTTP 423', 'Сервер не подтвердил создание счёта.'])(
+      'keeps a locked create command until explicit retry after %s', async message => {
+        const { onSubmit, number } = await prepareCreate();
+        const pending = createDeferred<void>();
+        onSubmit.mockRejectedValueOnce(new Error(message)).mockReturnValueOnce(pending.promise);
+        submit();
+        const button = await screen.findByRole('button', { name: retry });
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        const first = onSubmit.mock.calls[0][0];
+        expect(first).toMatchObject({ clientRequestId: expect.stringMatching(uuid), number: 'СЧ-42', amount: 125.75, clientId: 1 });
+        expect(first).not.toHaveProperty('creationCredit');
+        expect(number.matches(':disabled')).toBe(true);
+        fireEvent.click(button);
+        fireEvent.click(button);
+        await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+        expect(onSubmit.mock.calls[1][0]).toEqual(first);
+        await act(async () => pending.resolve());
+        expect(screen.queryByRole('button', { name: retry })).toBeNull();
+        expect(number.matches(':disabled')).toBe(false);
+      });
+
+    it.each([false, true])('allows corrections after definitive rejection (following a lost reply: %s)', async lost => {
+      const { onSubmit, number } = await prepareCreate();
+      if (lost) onSubmit.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      onSubmit.mockRejectedValueOnce(new Error('HTTP 400 - Проверьте номер'));
+      submit();
+      if (lost) fireEvent.click(await screen.findByRole('button', { name: retry }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(lost ? 2 : 1));
+      await waitFor(() => expect(number.matches(':disabled')).toBe(false));
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(number).toHaveProperty('value', 'СЧ-42');
+      const key = onSubmit.mock.calls[0][0].clientRequestId;
+      expect(key).toMatch(uuid);
+      fireEvent.change(number, { target: { value: 'СЧ-43' } });
+      submit();
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(lost ? 3 : 2));
+      expect(onSubmit.mock.lastCall?.[0]).toMatchObject({ number: 'СЧ-43', amount: 125.75, clientRequestId: expect.stringMatching(uuid) });
+      expect(onSubmit.mock.lastCall?.[0].clientRequestId).not.toBe(key);
+    });
+
+    it.each(['close', 'actor'])('ignores late lost create responses after %s', async change => {
+      const { onSubmit, view } = await prepareCreate();
+      const pending = createDeferred<void>();
+      onSubmit.mockReturnValueOnce(pending.promise);
+      submit();
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+      if (change === 'actor') baseAuthSession.replace('actor');
+      else view.rerender(<InvoiceModal {...referenceProps()} open={false} />);
+      await act(async () => pending.reject(new TypeError('Failed to fetch')));
+      view.rerender(<InvoiceModal {...referenceProps()} />);
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+    });
+
+    it('never sends a pending command under a replacement session, even before the next render', async () => {
+      const { onSubmit, view } = await prepareCreate();
+      onSubmit.mockRejectedValueOnce(new Error('HTTP 503'));
+      submit();
+      const button = await screen.findByRole('button', { name: retry });
+      baseAuthSession.replace('actor');
+      fireEvent.click(button);
+      view.rerender(<InvoiceModal {...referenceProps()} />);
+      expect(onSubmit).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: retry })).toBeNull();
+    });
+
+    it('reuses the original copy command, excludes source acts and starts the next copy with a fresh key', async () => {
+      const props = copyProps();
+      const create = vi.mocked(apiService.createInvoice);
+      create.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockRejectedValueOnce(new Error('HTTP 423'))
+        .mockResolvedValue({ ...props.invoice, id: 92, invoiceEntityId: 920 });
+      render(<InvoiceModal {...props} />);
+      const copy = await screen.findByRole('button', { name: 'Копировать' });
+      fireEvent.click(copy);
+      const again = await screen.findByRole('button', { name: retryCopy });
+      expect(copy).toHaveProperty('disabled', true);
+      expect(create).toHaveBeenCalledOnce();
+      const first = create.mock.calls[0][0];
+      expect(first).toMatchObject({ clientRequestId: expect.stringMatching(uuid), serviceId: 73,
+        number: 'СЧ-91 (копия)', actId: null, actIds: [] });
+      expect(first).not.toHaveProperty('expectedInstallmentPayments');
+      expect(props.onRefreshRequested).not.toHaveBeenCalled();
+      fireEvent.click(again);
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(again).toHaveProperty('disabled', false));
+      fireEvent.click(again);
+      await waitFor(() => expect(props.onRefreshRequested).toHaveBeenCalledOnce());
+      expect(create.mock.calls.map(([body]) => body)).toEqual([first, first, first]);
+      expect(screen.queryByRole('button', { name: retryCopy })).toBeNull();
+      await waitFor(() => expect(copy).toHaveProperty('disabled', false));
+      fireEvent.click(copy);
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(4));
+      expect(create.mock.calls[3][0].clientRequestId).toMatch(uuid);
+      expect(create.mock.calls[3][0].clientRequestId).not.toBe(first.clientRequestId);
+    });
+
+    it('never offers a retry of a confirmed copy when only the refresh failed', async () => {
+      const props = copyProps();
+      props.onRefreshRequested.mockRejectedValueOnce(new Error('HTTP 503'));
+      vi.mocked(apiService.createInvoice).mockResolvedValueOnce({ ...props.invoice, id: 92, invoiceEntityId: 920 });
+      render(<InvoiceModal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Копировать' }));
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(expect.stringContaining('Копия создана.')));
+      expect(props.onRefreshRequested).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('button', { name: retryCopy })).toBeNull();
+      expect(apiService.createInvoice).toHaveBeenCalledOnce();
+    });
+
+    it('drops an unresolved copy when another invoice opens', async () => {
+      const props = copyProps();
+      vi.mocked(apiService.createInvoice).mockRejectedValueOnce(new Error('HTTP 500'));
+      const view = render(<InvoiceModal {...props} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Копировать' }));
+      await screen.findByRole('button', { name: retryCopy });
+      view.rerender(<InvoiceModal {...props} invoice={{ ...props.invoice, id: 92, invoiceEntityId: 920 }} />);
+      expect(screen.queryByRole('button', { name: retryCopy })).toBeNull();
+      expect(apiService.createInvoice).toHaveBeenCalledOnce();
+      expect(props.onRefreshRequested).not.toHaveBeenCalled();
+    });
+  });
 
   describe('invoice shared statuses', () => {
     const oldStatus = () => ({ id: 701, code: 'Draft' as const, name: 'Прежний закрытый статус', description: '', colorHex: '#ffffff', isActive: true,
@@ -4740,6 +4891,95 @@ describe('InvoiceModal integration', () => {
       expect(apiService.createCase).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: null, legalEntityId: 9 })); expect(props.onClientCaseCreated).toHaveBeenCalledOnce(); expect(await screen.findByText('Owned new case')).toBeTruthy();
     });
 
+    it.each([true, false])('DOC-06 selects the complete expense owner for cases and responsibility (company %s)', async expenseCompany => {
+      const props = propsFor();
+      const owner = expenseCompany ? { clientId: null, legalEntityId: 1 } : { clientId: 1, legalEntityId: null };
+      vi.mocked(apiService.createCase).mockResolvedValue(createdCase(owner));
+      const client = { ...createTestClient(1, 'Физлицо'), responsibleUserId: 31 };
+      const company = { id: 1, shortName: 'Организация', responsibleUserId: 32 } as LegalEntitySummary;
+      render(<InvoiceModal {...props} clients={[client]} legalEntities={[company]} defaultType="Expense"
+        defaultClientId={expenseCompany ? 1 : undefined} defaultLegalEntityId={expenseCompany ? undefined : 1}
+        defaultExpenseClientId={expenseCompany ? undefined : 1} defaultExpenseLegalEntityId={expenseCompany ? 1 : undefined} />);
+      await waitFor(() => expect(apiService.getCases).toHaveBeenCalledExactlyOnceWith({
+        clientId: owner.clientId ?? undefined, legalEntityId: owner.legalEntityId ?? undefined,
+      }));
+      const save = await openCase();
+      await act(async () => { await save({ title: 'Owned new case' }); });
+      expect(apiService.createCase).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(owner));
+      fireEvent.change(screen.getByLabelText(/Номер сч/i), { target: { value: 'EXP-MIXED' } });
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'Expense', clientId: owner.legalEntityId, legalEntityId: owner.clientId,
+        expenseClientId: owner.clientId, expenseLegalEntityId: owner.legalEntityId,
+        clientCaseIds: [440], responsibleIds: [expenseCompany ? 32 : 31],
+      })));
+    });
+
+    it('DOC-06 keeps the selected expense case when only the supplier changes to a company', async () => {
+      const props = propsFor();
+      const company = { id: 9, shortName: 'Новый поставщик', isClientAndSupplier: true, clients: [] } as unknown as LegalEntitySummary;
+      vi.mocked(apiService.getLegalEntities).mockResolvedValue([company]);
+      vi.mocked(apiService.createCase).mockResolvedValue(createdCase({ clientId: 2 }));
+      render(<InvoiceModal {...props} defaultType="Expense" defaultExpenseClientId={2} legalEntities={[company]} />);
+      const save = await openCase();
+      await act(async () => { await save({ title: 'Owned new case' }); });
+      await screen.findByText('Owned new case');
+      fireEvent.click(screen.getByRole('button', { name: /открыть выбор: поставщик/i }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Юридические лица' }));
+      await selectPickerOption('Новый поставщик');
+      fireEvent.change(screen.getByLabelText(/Номер сч/i), { target: { value: 'EXP-SWITCH' } });
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        clientId: null, legalEntityId: 9, expenseClientId: 2, expenseLegalEntityId: null, clientCaseIds: [440],
+      })));
+    });
+
+    it.each([null, 1])('DOC-06 retains a legacy case of a legal expense owner when lookup is denied (supplier %s)', async clientId => {
+      permissionState.value = { ...defaultRolePermissions, cases: { ...defaultRolePermissions.cases, canView: false } };
+      const props = propsFor();
+      const invoice = { id: 91, clientId, legalEntityId: clientId ? null : 1, expenseLegalEntityId: 1, number: 'EXP-LEGACY',
+        date: '2026-10-31', type: 'Expense', status: 'Pending', amount: 0, clientCaseId: 741, clientCaseTitle: 'Saved case', lineItems: [] } as unknown as Invoice;
+      render(<InvoiceModal {...props} mode="edit" invoice={invoice} defaultClientId={undefined} />);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        clientId, legalEntityId: invoice.legalEntityId, expenseClientId: null, expenseLegalEntityId: 1, clientCaseIds: [741],
+      })));
+      expect(apiService.getCases).not.toHaveBeenCalled();
+    });
+
+    it.each([null, 2])('DOC-06 preserves the saved expense client %s over conflicting picker defaults', async expenseClientId => {
+      const props = propsFor();
+      const invoice = { id: 92, clientId: 1, legalEntityId: null, expenseClientId, expenseLegalEntityId: null, number: 'EXP-EDIT',
+        date: '2026-10-31', type: 'Expense', status: 'Pending', amount: 0, clientCaseId: 742, lineItems: [] } as unknown as Invoice;
+      render(<InvoiceModal {...props} mode="edit" invoice={invoice} defaultLegalEntityId={12} defaultExpenseLegalEntityId={13} />);
+      await waitFor(() => expect(apiService.getCases).toHaveBeenCalledExactlyOnceWith({
+        clientId: expenseClientId ?? 1, legalEntityId: undefined,
+      }));
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        clientId: 1, legalEntityId: null, expenseClientId, expenseLegalEntityId: null, clientCaseIds: [742],
+      })));
+    });
+
+    it('DOC-06 does not add a default case when editing an invoice without one', async () => {
+      const props = propsFor();
+      const invoice = { id: 93, clientId: 1, number: 'EXP-NO-CASE', date: '2026-10-31', type: 'Expense',
+        status: 'Pending', amount: 0, clientCaseId: null, lineItems: [] } as unknown as Invoice;
+      render(<InvoiceModal {...props} mode="edit" invoice={invoice} defaultClientCaseId={742} />);
+      fireEvent.submit(document.getElementById('invoice-edit-form')!);
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        clientId: 1, clientCaseId: null, clientCaseIds: [],
+      })));
+    });
+
+    it('DOC-06 rejects a case that also includes a different type of owner with the same ID', async () => {
+      vi.mocked(apiService.getCases).mockResolvedValue([createdCase({ clientId: 1, legalEntityId: 1, title: 'Ambiguous case' })]);
+      render(<InvoiceModal {...propsFor()} defaultType="Expense" defaultExpenseLegalEntityId={1} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Выбрать дело' }));
+      expect(await screen.findByText(/Не удалось подтвердить принадлежность списка дел/)).toBeTruthy();
+      expect(screen.queryByText('Ambiguous case')).toBeNull();
+    });
+
     it('creates and loads client cases for the expense client on expense invoices', async () => {
       const getCasesMock = vi.mocked(apiService.getCases);
       const createCaseMock = vi.mocked(apiService.createCase);
@@ -4955,6 +5195,7 @@ describe('InvoiceModal integration', () => {
     await waitFor(() => expect(props.onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       number: 'СЧ-ЗАЧЁТ', amount: 50000, creationCredit: { requestId: expect.any(String), sellerCompanyId: 41, amount: 12345.67 },
     })));
+    expect(props.onSubmit.mock.calls[0][0]).not.toHaveProperty('clientRequestId');
     expect(apiService.getClientBalance).not.toHaveBeenCalled();
     if (retry) {
       fireEvent.click(await screen.findByRole('button', { name: 'Повторить сохранение счёта' }));
@@ -5026,6 +5267,7 @@ describe('InvoiceModal integration', () => {
     });
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('sellerCompanyId');
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('sellerBranchId');
+    expect(onSubmit.mock.calls[0][0].clientRequestId).toEqual(expect.any(String));
   });
 
   it('opens the client case modal above the invoice overlay', async () => {
@@ -5836,6 +6078,9 @@ describe('InvoiceModal integration', () => {
     expect(apply).toHaveProperty('disabled', true);
     const [common, line] = screen.getAllByTestId('line-item-vat-rate');
     fireEvent.change(common, { target: { value: 'none' } });
+    fireEvent.change(price, { target: { value: '100,0000000000000001' } });
+    expect(apply).toHaveProperty('disabled', true);
+    fireEvent.change(price, { target: { value: '100,00' } });
     expect(screen.getByText(/К оплате после применения 179,00/u)).toBeTruthy();
     fireEvent.submit(document.getElementById('invoice-edit-form')!);
     expect(save).not.toHaveBeenCalled();
@@ -5871,24 +6116,31 @@ describe('InvoiceModal integration', () => {
     fireEvent.blur(screen.getByLabelText('Цена'));
 
     await waitFor(() => {
+      expect(screen.getByLabelText('Цена')).toHaveProperty('value', '2 500,00');
       expect(screen.getByLabelText('Сумма позиции').textContent).toBe('7 500,00');
       expect(screen.getAllByText(/7 500,00/).length).toBeGreaterThan(1);
     });
   });
 
-  it.each([
-    { quantity: '1.5', price: '10.075' },
-    { quantity: '1.50001', price: '10' },
-  ])('prevents saving line precision that changes in storage: $quantity × $price', async ({ quantity, price }) => {
+  function renderPrecisionInvoice(presentation: 'modal' | 'page' = 'modal') {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const invoice = {
       id: 955, invoiceEntityId: 955, number: 'PRECISION', date: '2026-10-10', amount: 15,
       type: 'Income', status: 'Pending', clientId: 1,
       lineItems: [{ name: 'Service', quantity: 1.5, price: 10, unit: 'шт', vatRate: '20' }],
     } as unknown as Invoice;
-    render(<InvoiceModal open mode="edit" invoice={invoice} onClose={vi.fn()} onSubmit={onSubmit}
+    render(<InvoiceModal open mode="edit" presentation={presentation} invoice={invoice} onClose={vi.fn()} onSubmit={onSubmit}
       submitting={false} clients={[createTestClient(1, 'Client owner')]} responsibles={[]}
       lookupsLoading={false} relatedPayments={[]} />);
+    if (presentation === 'page') fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+    return onSubmit;
+  }
+
+  it.each([
+    { quantity: '1.5', price: '10.075' },
+    { quantity: '1.50001', price: '10' },
+  ])('prevents saving line precision that changes in storage: $quantity × $price', async ({ quantity, price }) => {
+    const onSubmit = renderPrecisionInvoice();
     fireEvent.change(screen.getByLabelText('Количество'), { target: { value: quantity } });
     fireEvent.change(screen.getByLabelText('Цена'), { target: { value: price } });
     fireEvent.submit(document.getElementById('invoice-edit-form')!);
@@ -5896,6 +6148,71 @@ describe('InvoiceModal integration', () => {
       'В цене допускается до двух знаков после запятой, в количестве — до четырёх.', 'Проверьте данные счета',
     ));
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { field: 'Цена', raw: '10.075', hint: 'До 2 знаков после запятой' },
+    { field: 'Цена', raw: '1 210,075', hint: 'До 2 знаков после запятой' },
+    { field: 'Цена', raw: '10,0800000000000001', hint: 'До 2 знаков после запятой' },
+    { field: 'Количество', raw: '1,50001', hint: 'До 4 знаков после запятой' },
+  ])('keeps excess line precision on Tab and saves only the correction: $field $raw', async ({ field, raw, hint }) => {
+    const user = userEvent.setup();
+    const onSubmit = renderPrecisionInvoice();
+    const input = screen.getByLabelText(field);
+    await user.click(input);
+    fireEvent.change(input, { target: { value: raw } });
+    await user.tab();
+    expect(input).toHaveProperty('value', raw);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBe(hint);
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Количество'), { target: { value: '1,2345' } });
+    fireEvent.change(screen.getByLabelText('Цена'), { target: { value: '10,08' } });
+    fireEvent.blur(screen.getByLabelText('Цена'));
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+    expect(input.hasAttribute('aria-describedby')).toBe(false);
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(screen.getByLabelText('Цена')).toHaveProperty('value', '10,08');
+    expect(screen.getByLabelText('Сумма позиции').textContent).toBe('12,44');
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({ amount: 12.44, lineItems: [{ quantity: 1.2345, price: 10.08 }] });
+  });
+
+  it('checks line precision even without a name because the row still contributes to the total', async () => {
+    const props = paymentReadProps();
+    render(<InvoiceModal {...props} />);
+    const price = screen.getByLabelText('Цена');
+    fireEvent.change(price, { target: { value: '10,075' } });
+    fireEvent.blur(price);
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await act(async () => {});
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    fireEvent.change(price, { target: { value: '1 250,500' } });
+    fireEvent.blur(price);
+    expect(price).toHaveProperty('value', '1 250,50');
+    fireEvent.submit(document.getElementById('invoice-edit-form')!);
+    await waitFor(() => expect(props.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amount: 1250.5, lineItems: [] })));
+  });
+
+  it.each(['Оплачен', 'Копировать', 'Рассрочка'])('blocks excess line precision before %s writes the invoice', async action => {
+    renderPrecisionInvoice('page');
+    const price = screen.getByLabelText('Цена');
+    fireEvent.change(price, { target: { value: '10,075' } });
+    fireEvent.blur(price);
+    if (action !== 'Рассрочка') fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+    fireEvent.click(screen.getByText(action, { selector: 'button' }));
+    if (action === 'Рассрочка') fireEvent.click(await screen.findByRole('button', { name: 'apply-installment-plan' }));
+    await act(async () => {});
+    expect(apiService.updateInvoice).not.toHaveBeenCalled();
+    expect(apiService.createInvoice).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith('В цене допускается до двух знаков после запятой, в количестве — до четырёх.');
+    if (action === 'Рассрочка') act(() => installmentPlannerPropsSpy.mock.lastCall![0].onCancel());
+    else fireEvent.click(screen.getByRole('button', { name: 'Редактировать счёт' }));
+    expect(screen.queryByTestId('installment-planner')).toBeNull();
+    expect(screen.getByLabelText('Цена')).toHaveProperty('value', '10,075');
   });
 
   it.each(['change', 'close', 'cancel'] as const)('aborts an image-selected download on invoice %s', async action => {

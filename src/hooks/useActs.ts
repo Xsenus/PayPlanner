@@ -1,43 +1,14 @@
 import type { DocumentReadOwner } from './useDocumentDeliveryOwner';
 import type { ActCreateOptions } from '../services/actCreateAttempts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { apiService } from '../services/api';
-import type { Act, ActInput, ActStatus, ActWorkflowStatus, ActsSummary, PaymentKind } from '../types';
+import { apiService, type ActsQueryParams } from '../services/api';
+import type { Act, ActInput, ActsSummary } from '../types';
 import { normalizeActArray, normalizeActsSummary } from '../utils/acts';
 import { extractDisplayErrorMessage } from '../utils/errorUtils';
 import { awaitOwnedUiResult } from '../utils/StaleUiOperationError';
 
-export type ActsSortKey =
-  | 'date'
-  | 'number'
-  | 'amount'
-  | 'invoiceNumber'
-  | 'counterpartyInn'
-  | 'status'
-  | 'client'
-  | 'responsible'
-  | 'createdAt';
-
-export interface ActsFilters {
-  from?: string;
-  to?: string;
-  status?: ActStatus;
-  workflowStatus?: ActWorkflowStatus;
-  type?: PaymentKind;
-  clientId?: number;
-  legalEntityId?: number;
-  contractId?: number;
-  invoiceId?: number;
-  paymentId?: number;
-  caseId?: number;
-  responsibleId?: number;
-  search?: string;
-  sortBy?: ActsSortKey;
-  sortDir?: 'asc' | 'desc';
-  page?: number;
-  pageSize?: number;
-  enabled?: boolean;
-}
+export type ActsSortKey = NonNullable<ActsQueryParams['sortBy']>;
+export type ActsFilters = Omit<ActsQueryParams, 'includeLineItems'> & { enabled?: boolean };
 
 export interface ActsPagination {
   page: number;
@@ -68,6 +39,7 @@ function makeSummaryKey(filters: ActsFilters): string {
     workflowStatus: filters.workflowStatus ?? null,
     type: filters.type ?? null,
     clientId: filters.clientId ?? null,
+    clientIds: filters.clientIds ?? null,
     legalEntityId: filters.legalEntityId ?? null,
     contractId: filters.contractId ?? null,
     invoiceId: filters.invoiceId ?? null,
@@ -153,6 +125,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
             workflowStatus: filters.workflowStatus,
             type: filters.type,
             clientId: filters.clientId,
+            clientIds: filters.clientIds,
             legalEntityId: filters.legalEntityId,
             contractId: filters.contractId,
             invoiceId: filters.invoiceId,
@@ -193,7 +166,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
         }
       }
     },
-    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, captureReadOwner],
+    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.clientIds, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, filters.sortBy, filters.sortDir, filters.page, filters.pageSize, captureReadOwner],
   );
 
   const fetchSummary = useCallback(
@@ -226,6 +199,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
             workflowStatus: filters.workflowStatus,
             type: filters.type,
             clientId: filters.clientId,
+            clientIds: filters.clientIds,
             legalEntityId: filters.legalEntityId,
             contractId: filters.contractId,
             invoiceId: filters.invoiceId,
@@ -253,7 +227,7 @@ export function useActs(filters: ActsFilters, readOwner?: DocumentReadOwner): Us
         }
       }
     },
-    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, captureReadOwner],
+    [enabled, filters.from, filters.to, filters.status, filters.workflowStatus, filters.type, filters.clientId, filters.clientIds, filters.legalEntityId, filters.contractId, filters.invoiceId, filters.paymentId, filters.caseId, filters.responsibleId, filters.search, captureReadOwner],
   );
 
   useEffect(() => {

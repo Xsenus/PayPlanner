@@ -3499,6 +3499,71 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         return deliveries;
     }
 
+    private async Task<Dictionary<int, TaskJournalItem[]>> ResolveVisibleScheduleConflictsAsync(
+        TaskJournalItem task, IReadOnlyList<TaskJournalItem> conflicts, int actorUserId, CancellationToken ct)
+    {
+        var candidates = ResolveTaskNotificationUserIds(task, actorUserId);
+        var conflictIds = conflicts.Select(item => item.Id).Where(id => id > 0 && id != task.Id).Distinct().ToArray();
+        if (candidates.Count == 0 || conflictIds.Length == 0) return [];
+
+        // Read the current task links and titles together. A caller may hold an older assignment or request.
+        var rows = await _context.TaskJournalItems.AsNoTracking().AsSingleQuery()
+            .Where(item => item.Id == task.Id || conflictIds.Contains(item.Id))
+            .OrderBy(item => item.DueAt).ThenBy(item => item.Id)
+            .Select(item => new TaskJournalItem
+            {
+                Id = item.Id,
+                Title = item.Title,
+                DueAt = item.DueAt,
+                SalesRequestId = item.SalesRequestId,
+                AuthorUserId = item.AuthorUserId,
+                AssigneeUserId = item.AssigneeUserId,
+                Participants = item.Participants.Select(person => new TaskJournalParticipant
+                {
+                    UserId = person.UserId,
+                    IsObserverSubscription = person.IsObserverSubscription,
+                }).ToList(),
+            }).ToListAsync(ct);
+        var source = rows.SingleOrDefault(item => item.Id == task.Id);
+        if (source is null || source.SalesRequestId != task.SalesRequestId || rows.Count < 2) return [];
+
+        var currentRecipients = ResolveTaskNotificationUserIds(source, actorUserId).Intersect(candidates).ToArray();
+        var approved = await _context.Users.AsNoTracking()
+            .Where(user => currentRecipients.Contains(user.Id) && user.IsActive && user.IsApproved)
+            .Select(user => user.Id).ToArrayAsync(ct);
+        var access = await _context.ResolveDataVisibilitiesForUsersAsync(approved, RolePermissionCatalog.Tasks,
+            ct, requireExplicitView: true);
+        var requestIds = rows.Select(item => item.SalesRequestId).OfType<int>().Distinct().ToArray();
+        var readers = new HashSet<(int UserId, int RequestId)>();
+        if (requestIds.Length > 0)
+        {
+            var pairs = await _context.SalesRequestReaders()
+                .Where(reader => approved.Contains(reader.UserId) && requestIds.Contains(reader.RequestId))
+                .ToListAsync(ct);
+            foreach (var pair in pairs) readers.Add((pair.UserId, pair.RequestId));
+        }
+
+        var sourceParticipants = TaskObserverAccess.AccessParticipants(source);
+        var otherTasks = rows.Where(row => row.Id != source.Id)
+            .Select(row => (Task: row, Participants: TaskObserverAccess.AccessParticipants(row))).ToArray();
+        var result = new Dictionary<int, TaskJournalItem[]>();
+        foreach (var (userId, visibility) in access)
+        {
+            if (visibility is null) continue;
+            bool CanRead(TaskJournalItem item, int[] participants) =>
+                (visibility.SeesAll || participants.Any(visibility.CanSeeUser))
+                && (item.SalesRequestId is not int requestId || readers.Contains((userId, requestId)));
+
+            if (!CanRead(source, sourceParticipants)
+                || TaskObserverAccess.ReliesOnSubscription(source, userId) != TaskObserverAccess.ReliesOnSubscription(task, userId))
+                continue;
+            // Hidden rows must not crowd visible entries out of the five-item preview.
+            result[userId] = otherTasks.Where(row => CanRead(row.Task, row.Participants))
+                .Take(5).Select(row => row.Task).ToArray();
+        }
+        return result;
+    }
+
     public async Task<IReadOnlyList<NotificationDelivery>> NotifyTaskScheduleConflictAsync(
         TaskJournalItem task,
         IReadOnlyList<TaskJournalItem> conflicts,
@@ -3506,18 +3571,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         int actorUserId,
         CancellationToken cancellationToken = default)
     {
-        var effectiveConflicts = conflicts
-            .Where(item => item.Id != task.Id)
-            .OrderBy(item => item.DueAt)
-            .ThenBy(item => item.Id)
-            .Take(5)
-            .ToList();
-        if (effectiveConflicts.Count == 0)
-        {
-            return Array.Empty<NotificationDelivery>();
-        }
-
-        var recipients = ResolveTaskNotificationUserIds(task, actorUserId);
+        var visibleConflicts = await ResolveVisibleScheduleConflictsAsync(task, conflicts, actorUserId, cancellationToken);
+        var recipients = visibleConflicts.Keys;
         if (recipients.Count == 0)
         {
             return Array.Empty<NotificationDelivery>();
@@ -3525,8 +3580,6 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         var channels = ResolveTaskMessageChannels(task);
         var conflictSubject = $"Конфликт расписания: {task.Title}";
-        var conflictKey = string.Join('-', effectiveConflicts.Select(item => item.Id).OrderBy(id => id));
-        var eventKey = $"task:{task.Id}:schedule-conflict:{task.DueAt:yyyyMMddHHmm}:{task.PlannedDurationMinutes}:{conflictKey}";
         var recipientTimeZones = await CalendarTimeZoneHelper.ResolveUserTimeZonesAsync(
             _context,
             recipients,
@@ -3539,7 +3592,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 NotificationChannels.Toast,
                 NotificationChannels.WebPush,
             ]),
-            cancellationToken, task: task);
+            cancellationToken);
         var templateDefinition = NotificationTemplateCatalog.Find(NotificationTemplateKeys.TaskScheduleConflict);
         var templateStorage = templateDefinition is null
             ? new NotificationTemplateStorage()
@@ -3552,6 +3605,11 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         foreach (var userId in recipients)
         {
+            var effectiveConflicts = visibleConflicts[userId];
+            // Event keys are returned by the inbox and must follow the same privacy rules as the body.
+            var conflictKey = effectiveConflicts.Length == 0 ? "busy"
+                : string.Join('-', effectiveConflicts.Select(item => item.Id).OrderBy(id => id));
+            var eventKey = $"task:{task.Id}:schedule-conflict:{task.DueAt:yyyyMMddHHmm}:{task.PlannedDurationMinutes}:{conflictKey}";
             var recipientTimeZone = recipientTimeZones[userId];
             var conflictBody = BuildTaskScheduleConflictBody(task, effectiveConflicts, actorName, recipientTimeZone);
             var message = RenderTemplate(
@@ -3582,7 +3640,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                         conflictTaskIds = effectiveConflicts.Select(item => item.Id).ToArray()
                     },
                     cancellationToken,
-                    recipientNotificationChannels[userId]);
+                    recipientNotificationChannels[userId],
+                    objectVisibilityValidated: true);
             }
 
             var enabledChannels = channels
@@ -5047,6 +5106,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
         bool replayRealtimeOnRetry = false,
         int? expectedApprovalParticipantId = null,
         bool deferDelivery = false,
+        bool objectVisibilityValidated = false,
         TaskJournalDeadlineChangeRequest? deadlineRoute = null)
         => CreateUserNotificationAsync(
             new NotificationEventEnvelope(
@@ -5062,6 +5122,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 metadata,
                 task),
             cancellationToken,
+            objectVisibilityValidated: objectVisibilityValidated,
             resolvedNotificationChannels: resolvedNotificationChannels,
             retryMaxQueue: retryMaxQueue,
             replayRealtimeOnRetry: replayRealtimeOnRetry,
@@ -5506,6 +5567,8 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         return objectType switch
         {
+            "internalchat" => await InternalChatDeliveryGuard.CanSendEventAsync(_context, notificationEvent.RecipientUserId,
+                objectId, notificationEvent.EventKey, type, cancellationToken),
             "task" => await CanRecipientSeeDataScopedObjectAsync(
                 notificationEvent.RecipientUserId,
                 RolePermissionCatalog.Tasks,
@@ -6635,8 +6698,10 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
                 ["task.assignmentDetails"] = assignmentDetails ?? string.Empty,
             });
 
+    private const string PrivateConflictSummary = "В это время исполнитель занят.";
+
     private static string BuildConflictSummary(IReadOnlyList<TaskJournalItem> conflicts, TimeZoneInfo timeZone)
-        => string.Join(
+        => conflicts.Count == 0 ? PrivateConflictSummary : string.Join(
             Environment.NewLine,
             conflicts.Select(item =>
                 $"- {item.Title} · {FormatTaskDueAt(item.DueAt, timeZone)}"));
@@ -6670,6 +6735,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
             "atDue" => "Наступил срок выполнения задачи.",
             "before15m" => "До срока задачи осталось около 15 минут.",
             "before1h" => "До срока задачи остался примерно 1 час.",
+            "before12h" => "До срока задачи осталось около 12 часов.",
             "before1d" => "До срока задачи остался примерно 1 день.",
             "termination-confirmation-3d" => "Прошло 3 дня с запроса подтверждения расторжения.",
             "termination-confirmation-5d" => "Прошло 5 дней с запроса подтверждения расторжения.",
@@ -6982,6 +7048,7 @@ public sealed partial class NotificationService : INotificationService, ICaseDoc
 
         lines.Add(string.Empty);
         lines.Add("Пересечения:");
+        if (conflicts.Count == 0) lines.Add(PrivateConflictSummary);
         foreach (var conflict in conflicts)
         {
             var conflictDue = FormatTaskDueAt(conflict.DueAt, timeZone);

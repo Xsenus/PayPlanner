@@ -365,7 +365,7 @@ public sealed class MessengerDocumentDeliveryService : IMessengerDocumentDeliver
     public async Task<MessengerDocumentDelivery> QueueAsync(int deliveryId, CancellationToken ct)
     {
         EnsureEnabled();
-        var delivery = await _db.MessengerDocumentDeliveries
+        var delivery = await _db.MessengerDocumentDeliveries.AsNoTracking()
             .Include(item => item.RecipientBinding)
             .FirstOrDefaultAsync(item => item.Id == deliveryId, ct)
             ?? throw new InvalidOperationException("Подготовленная отправка не найдена.");
@@ -383,14 +383,35 @@ public sealed class MessengerDocumentDeliveryService : IMessengerDocumentDeliver
             throw new InvalidOperationException("Защищённый токен отправки отсутствует. Подготовьте отправку повторно.");
         }
 
-        var now = DateTime.UtcNow;
-        delivery.Status = MessengerDocumentDeliveryStatuses.Queued;
-        delivery.QueuedAt = now;
-        delivery.NextAttemptAt = now;
-        delivery.LastError = null;
-        delivery.UpdatedAt = now;
-        await _db.SaveChangesAsync(ct);
-        return delivery;
+        // A repeated acknowledgement cannot put an in-flight delivery back in the queue
+        // or replace the retry schedule selected by the worker.
+        if (delivery.Status == MessengerDocumentDeliveryStatuses.Prepared)
+        {
+            var now = DateTime.UtcNow;
+            await _db.MessengerDocumentDeliveries
+                .Where(row => row.Id == deliveryId && row.Status == MessengerDocumentDeliveryStatuses.Prepared
+                    && row.UpdatedAt == delivery.UpdatedAt && row.RecipientBindingId == delivery.RecipientBindingId
+                    && row.DownloadCount == 0 && row.LinkExpiresAt > now
+                    && row.RecipientBinding.IsActive && row.RecipientBinding.VerificationStatus == "verified")
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.Status, MessengerDocumentDeliveryStatuses.Queued)
+                    .SetProperty(row => row.QueuedAt, now)
+                    .SetProperty(row => row.NextAttemptAt, now)
+                    .SetProperty(row => row.LastError, (string?)null)
+                    .SetProperty(row => row.UpdatedAt, now), ct);
+        }
+
+        var current = _db.MessengerDocumentDeliveries.Local.FirstOrDefault(item => item.Id == deliveryId);
+        if (current is not null)
+        {
+            await _db.Entry(current).ReloadAsync(ct);
+            if (_db.Entry(current).State == EntityState.Detached) current = null;
+        }
+        else current = await _db.MessengerDocumentDeliveries.FirstOrDefaultAsync(item => item.Id == deliveryId, ct);
+        if (current is null || current.Status != MessengerDocumentDeliveryStatuses.Queued
+            || current.RecipientBindingId != delivery.RecipientBindingId || current.LinkExpiresAt != delivery.LinkExpiresAt)
+            throw new InvalidOperationException("Состояние доставки изменилось. Обновите историю отправок.");
+        return current;
     }
 
     public async Task<PreparedMessengerDocumentDelivery> PrepareGeneratedDocumentAsync(

@@ -1,10 +1,11 @@
 import type {
   ClientCase,
+  ClientCaseCourtComplaint,
   ClientCaseCourtEvent,
   ClientCaseCourtInstance,
   ClientCaseProceduralDeadline,
 } from '../types';
-import { getEffectiveScheduleTime } from './timeZoneDate';
+import { getEffectiveScheduleTime, parseInstant } from './timeZoneDate';
 
 export type CourtProcessSummaryTone = 'emerald' | 'amber' | 'rose' | 'slate' | 'blue';
 
@@ -42,6 +43,7 @@ export interface CourtInstanceStage {
 
 const TERMINAL_EVENT_STATUSES = new Set(['archived', 'cancelled', 'completed', 'held']);
 const INACTIVE_DEADLINE_STATUSES = new Set(['closed', 'cancelled', 'archived']);
+const RECORDED_COMPLAINT_STATUSES = new Set(['filed', 'accepted', 'returned', 'satisfied', 'rejected']);
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 function eventText(event: ClientCaseCourtEvent) {
@@ -96,16 +98,13 @@ function isAppealMovement(event: ClientCaseCourtEvent) {
 
 function hasPopulatedLaterInstance(instance: ClientCaseCourtInstance) {
   return instance.instance !== 'first' && Boolean(
-    instance.courtName
-    || instance.courtCaseNumber
-    || instance.courtUrl
-    || instance.complaints?.some((complaint) => !complaint.isArchived),
+    instance.courtName?.trim() || instance.courtCaseNumber?.trim() || instance.courtUrl?.trim(),
   );
 }
 
 function getTime(value?: string | null) {
   if (!value) return null;
-  const time = Date.parse(value);
+  const time = parseInstant(value).getTime();
   return Number.isFinite(time) ? time : null;
 }
 
@@ -114,7 +113,26 @@ function isActiveDeadline(deadline: ClientCaseProceduralDeadline) {
 }
 
 function isActiveCourtEvent(event: ClientCaseCourtEvent) {
-  return (event.movementStatus || '').trim().toLowerCase() !== 'archived';
+  return !['archived', 'cancelled'].includes((event.movementStatus || '').trim().toLowerCase());
+}
+
+function recordedComplaintSummary(complaint: ClientCaseCourtComplaint): CourtProcessSummaryItem {
+  const side = complaint.filedBy === 'ours' ? 'Наша сторона'
+    : complaint.filedBy === 'opponent' ? 'Другая сторона' : 'Сторона не указана';
+  const filedAt = getTime(complaint.filedAt) === null ? null : complaint.filedAt;
+  return {
+    status: 'confirmed',
+    label: 'Обжалование зафиксировано',
+    detail: [
+      complaint.title || complaint.complaintTypeLabel, complaint.targetInstanceLabel, side, complaint.statusLabel,
+      filedAt ? null : 'Дата подачи не указана',
+    ].filter(Boolean).join(' · '),
+    basis: 'жалоба в карточке дела',
+    date: filedAt,
+    dateLabel: 'Дата подачи',
+    allDay: true,
+    tone: 'blue',
+  };
 }
 
 export function buildCourtInstanceStage(
@@ -123,7 +141,7 @@ export function buildCourtInstanceStage(
 ): CourtInstanceStage {
   const relevant = events
     .filter((event) => event.courtInstance === courtInstance)
-    .filter((event) => !['archived', 'cancelled'].includes((event.movementStatus || '').trim().toLowerCase()))
+    .filter(isActiveCourtEvent)
     .sort((left, right) => (getTime(right.scheduledAt) ?? 0) - (getTime(left.scheduledAt) ?? 0));
   const confirmedResultEvent = relevant.find((event) => (
     ['completed', 'held'].includes((event.movementStatus || '').trim().toLowerCase())
@@ -211,7 +229,7 @@ function getLatestSourceCheckedAt(
 }
 
 export function buildCourtCaseProcessSummary(
-  caseItem: Pick<ClientCase, 'courtDecisionAt'>,
+  caseItem: Pick<ClientCase, 'courtDecisionAt'> & Partial<Pick<ClientCase, 'id'>>,
   events: ClientCaseCourtEvent[],
   instances: ClientCaseCourtInstance[],
   proceduralDeadlines: ClientCaseProceduralDeadline[] = [],
@@ -229,7 +247,12 @@ export function buildCourtCaseProcessSummary(
     scheduleTimeCache.set(cacheKey, time);
     return time;
   };
-  const activeEvents = events.filter(isActiveCourtEvent);
+  const belongsToCase = (item: { clientCaseId: number }) => caseItem.id == null || item.clientCaseId === caseItem.id;
+  const activeEvents = events.filter(belongsToCase).filter(isActiveCourtEvent);
+  const activeDeadlines = proceduralDeadlines
+    .filter(belongsToCase)
+    .filter(isActiveDeadline)
+    .filter((deadline) => getTime(deadline.dueAt) !== null);
   const decisionEvent = activeEvents
     .filter(isDecisionEvent)
     .sort((left, right) => (
@@ -293,17 +316,23 @@ export function buildCourtCaseProcessSummary(
   const appealDecisionEvent = hasLaterScheduledAppealEvent ? null : appealDecisionCandidate;
   const appealProceedingEvent = appealProceedingEvents[0];
   const completedAppealHearing = appealProceedingEvent?.hearingOutcome === 'considered'
+    && ['held', 'completed'].includes((appealProceedingEvent.movementStatus || '').trim().toLowerCase())
     ? appealProceedingEvent
     : null;
-  const laterInstance = instances.find(hasPopulatedLaterInstance);
-  const activeComplaint = instances
-    .flatMap((instance) => instance.complaints ?? [])
-    .find((complaint) => !complaint.isArchived);
-  const hasAppeal = Boolean(appealEvent || appealProceedingEvent || laterInstance || activeComplaint);
-  const appealDeadline = proceduralDeadlines
+  const appealMovement = appealEvent ?? appealProceedingEvent;
+  const caseInstances = instances.filter(belongsToCase);
+  const laterInstance = caseInstances.find(hasPopulatedLaterInstance);
+  const complaints = caseInstances.flatMap((instance) => (instance.complaints ?? []).filter((complaint) =>
+    instance.id > 0 && complaint.courtInstanceId === instance.id && complaint.clientCaseId === instance.clientCaseId
+    && !complaint.isArchived));
+  // Follow the server's ordering across instances. CreatedAt is never displayed as a filing date.
+  const complaintTime = (item: ClientCaseCourtComplaint) => getTime(item.filedAt) ?? getTime(item.createdAt) ?? 0;
+  const recordedComplaint = complaints
+    .filter((item) => RECORDED_COMPLAINT_STATUSES.has(item.status))
+    .sort((left, right) => complaintTime(right) - complaintTime(left) || right.id - left.id)[0];
+  const hasDraft = complaints.some((item) => item.status === 'draft');
+  const appealDeadline = activeDeadlines
     .filter((deadline) => deadline.deadlineType === 'appeal')
-    .filter(isActiveDeadline)
-    .filter((deadline) => getTime(deadline.dueAt) !== null)
     .sort((left, right) => (
       getScheduleTime(left.dueAt, left.allDay) ?? 0
     ) - (
@@ -330,18 +359,32 @@ export function buildCourtCaseProcessSummary(
           allDay: completedAppealHearing.allDay,
           tone: 'blue',
         }
-    : hasAppeal
+    : recordedComplaint
+      ? recordedComplaintSummary(recordedComplaint)
+    : appealMovement || laterInstance
       ? {
           status: 'confirmed',
           label: 'Обжалование зафиксировано',
-          detail: appealEvent?.resultSummary
-            || activeComplaint?.title
-            || appealProceedingEvent?.title
+          detail: appealMovement?.resultSummary
+            || appealMovement?.title
             || (laterInstance ? `${laterInstance.instanceLabel}: ${laterInstance.courtCaseNumber || 'карточка связана'}` : 'В деле есть сведения об обжаловании.'),
-          basis: appealEvent || appealProceedingEvent ? 'актуальное движение дела' : activeComplaint ? 'активная жалоба' : 'связанная судебная инстанция',
-          date: appealEvent?.scheduledAt || appealProceedingEvent?.scheduledAt || activeComplaint?.filedAt || null,
-          allDay: appealEvent?.scheduledAt ? appealEvent.allDay : appealProceedingEvent?.allDay,
+          basis: appealMovement ? 'актуальное движение дела' : 'связанная судебная инстанция',
+          date: appealMovement?.scheduledAt || null,
+          allDay: appealMovement?.allDay,
           tone: 'blue',
+        }
+    : hasDraft
+      ? {
+          status: 'pending',
+          label: 'Жалоба в черновике',
+          detail: appealDeadline?.isOverdue
+            ? 'Подача жалобы не подтверждена. Контрольный срок обжалования уже истёк.'
+            : 'Подача жалобы не подтверждена.',
+          basis: appealDeadline ? 'черновик жалобы и процессуальный срок' : 'черновик жалобы',
+          date: appealDeadline?.dueAt || null,
+          dateLabel: appealDeadline ? 'Срок до' : undefined,
+          allDay: appealDeadline?.allDay,
+          tone: appealDeadline?.isOverdue ? 'rose' : 'amber',
         }
     : hasDecision
       ? {
@@ -366,9 +409,6 @@ export function buildCourtCaseProcessSummary(
           tone: 'amber',
         };
 
-  const activeDeadlines = proceduralDeadlines
-    .filter(isActiveDeadline)
-    .filter((deadline) => getTime(deadline.dueAt) !== null);
   const sourceCheckedAt = getLatestSourceCheckedAt(
     activeEvents,
     activeDeadlines,

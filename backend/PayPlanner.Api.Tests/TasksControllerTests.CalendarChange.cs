@@ -528,8 +528,15 @@ public partial class TasksControllerTests
         request.Status = "done";
         var notifications = new RecordingNotificationService();
         var outbox = new RecordingExternalCalendarTaskSyncOutbox();
-        var result = await CreateController(db, notifications, actor, externalCalendarTaskSyncOutbox: outbox)
-            .UpdateTask(item.Id, request, default);
+        var controller = CreateController(db, notifications, actor, externalCalendarTaskSyncOutbox: outbox);
+        var preview = await controller.PreviewTaskSchedule(item.Id, request, default);
+        Assert.IsType<TaskSchedulePreviewDto>(Assert.IsType<OkObjectResult>(preview.Result).Value);
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Equal(before.DueAt, unchanged.DueAt);
+        Assert.Equal(before.PlannedDurationMinutes, unchanged.PlannedDurationMinutes);
+        Assert.Equal(before.UpdatedAt, unchanged.UpdatedAt);
+        Assert.Empty(await db.TaskJournalComments.AsNoTracking().ToListAsync());
+        var result = await controller.UpdateTask(item.Id, request, default);
         Assert.IsType<OkObjectResult>(result.Result);
         var after = await db.TaskJournalItems.AsNoTracking().SingleAsync();
         Assert.Equal(operation == "move" ? request.DueAt : before.DueAt, after.DueAt);
@@ -641,6 +648,12 @@ public partial class TasksControllerTests
     [Fact]
     public async Task CalendarChangeSerializesDifferentTasksForSameExecutorOnPostgres()
     {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PAYPLANNER_TEST_POSTGRES")))
+        {
+            Assert.False(string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase));
+            return;
+        }
+
         await using var template = new PostgreSqlModelTemplate();
         await using var lease = await template.CreateDatabaseAsync();
         var options = new DbContextOptionsBuilder<PostgreSqlPaymentContext>().UseNpgsql(lease.ConnectionString);

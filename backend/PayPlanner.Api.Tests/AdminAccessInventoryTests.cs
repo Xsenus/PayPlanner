@@ -14,6 +14,7 @@ public class AdminAccessInventoryTests
         yield return ["FormRequirementsController.cs"];
         yield return ["LegalEntitiesController.cs"];
         yield return ["SystemJobsController.cs"];
+        yield return ["TaxRegisterController.cs"];
         yield return ["UserActivityController.cs"];
         yield return ["UsersController.cs"];
         yield return ["UserSettingsController.cs"];
@@ -25,7 +26,7 @@ public class AdminAccessInventoryTests
     {
         var source = ReadSourceFile("backend", "Controllers", controllerFileName);
 
-        if (controllerFileName == "LegalEntitiesController.cs")
+        if (controllerFileName is "LegalEntitiesController.cs" or "TaxRegisterController.cs")
             Assert.Contains("if (!await _db.IsApprovedUserAdminAsync(context.HttpContext.User, context.HttpContext.RequestAborted))", source, StringComparison.Ordinal);
         else
             Assert.Contains("IsUserAdminOrLegacyFallbackAsync", source, StringComparison.Ordinal);

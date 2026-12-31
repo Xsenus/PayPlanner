@@ -65,6 +65,59 @@ public partial class LegalEntitiesControllerTests
     }
 
     [Theory]
+    [InlineData("LogoVersionId", "missing", 11)]
+    [InlineData("LogoVersionId", "null", 11)]
+    [InlineData("LogoVersionId", "false", 11)]
+    [InlineData("SealVersionId", "missing", 12)]
+    [InlineData("SealVersionId", "null", 12)]
+    [InlineData("SealVersionId", "false", 12)]
+    [InlineData("SignatureVersionId", "missing", 13)]
+    [InlineData("SignatureVersionId", "null", 13)]
+    [InlineData("SignatureVersionId", "false", 13)]
+    [InlineData("SealVersionId", "missing", 0)]
+    [InlineData("SignatureVersionId", "false", -1)]
+    public async Task LegacySeller_VersionWithoutFrozenMarkerNeverReadsLiveProfile(string field, string marker, int versionId)
+    {
+        var capture = new LegacySellerQueryCapture();
+        await using var db = await SqliteTestContextFactory.CreateAsync(interceptor: capture);
+        var company = new LegalEntity
+        {
+            ShortName = "Live profile",
+            LogoDataUrl = CompanyImageTestData.TransparentPng,
+            SealDataUrl = CompanyImageTestData.TransparentPng,
+            DirectorSignatureDataUrl = CompanyImageTestData.TransparentPng
+        };
+        db.LegalEntities.Add(company);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        capture.Commands.Clear();
+
+        var json = JsonNode.Parse(SellerLegalEntityComposer.ToSnapshotJson(new LegalEntity { Id = company.Id, ShortName = "Historical" }))!.AsObject();
+        json[field] = versionId;
+        switch (marker)
+        {
+            case "missing": json.Remove("ImagesFrozen"); break;
+            case "null": json["ImagesFrozen"] = null; break;
+            case "false": json["ImagesFrozen"] = false; break;
+            default: throw new ArgumentOutOfRangeException(nameof(marker));
+        }
+        var snapshot = json.ToJsonString();
+        Assert.Equal(versionId, Assert.Single(SellerLegalEntityComposer.ReadImageVersionIds(snapshot)));
+        Assert.Null(SellerLegalEntityComposer.ReadMetadata(snapshot, out var snapshotCompanyId));
+        Assert.Null(snapshotCompanyId);
+        Assert.Throws<SellerSelectionException>(() => SellerLegalEntityComposer.ReadFrozenImageReferences(snapshot));
+        Assert.Null(SellerLegalEntityComposer.FromSnapshot(snapshot, company));
+
+        var document = new Contract { SellerCompanyId = company.Id, SellerSnapshotJson = snapshot };
+        var service = new DocumentSellerService(db);
+        await Assert.ThrowsAsync<SellerSelectionException>(() => service.ReadImagePrintDefaultsAsync(document, default));
+        await Assert.ThrowsAsync<SellerSelectionException>(() => service.ResolveAsync(document, company, false, default));
+        Assert.Empty(capture.Commands);
+        Assert.Empty(db.ChangeTracker.Entries());
+        Assert.Equal(snapshot, document.SellerSnapshotJson);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task LegacySeller_ReadsOnlyExactSourceImageColumnsWithoutLiveAddresses(bool deleted)

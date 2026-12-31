@@ -8,6 +8,24 @@ public sealed class CaseInactivityAutomationSchedulePolicyTests
     private static readonly TimeZoneInfo Moscow =
         CalendarTimeZoneHelper.ResolveTimeZone("Europe/Moscow");
 
+    [Theory]
+    [InlineData(true, "Ошибка чтения", true)]
+    [InlineData(true, "", true)]
+    [InlineData(false, null, true)]
+    [InlineData(true, null, false)]
+    public void Evaluate_OnlyCompletedRunsCloseTheCurrentWindow(bool enabled, string? error, bool retry)
+    {
+        var now = new DateTime(2026, 7, 30, 6, 5, 0, DateTimeKind.Utc);
+        var start = new TimeOnly(9, 0);
+        var yesterday = new DateOnly(2026, 7, 29);
+        var first = CaseInactivityAutomationSchedulePolicy.Evaluate(now, start, Moscow, yesterday);
+        Assert.True(first.ShouldRun);
+        var result = new TaskJournalAutomationSchedulerResult(0, 0, enabled, error);
+        var completedOn = result.Completed ? first.LocalDate : yesterday;
+        Assert.Equal(retry, CaseInactivityAutomationSchedulePolicy.Evaluate(now.AddMinutes(5), start, Moscow, completedOn).ShouldRun);
+        Assert.False(CaseInactivityAutomationSchedulePolicy.Evaluate(now.AddMinutes(15), start, Moscow, completedOn).ShouldRun);
+    }
+
     [Fact]
     public void Evaluate_RunsInsideConfiguredLocalWindow()
     {

@@ -125,6 +125,31 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(api.saveCaseJournal).not.toHaveBeenCalled();
   });
 
+  it('VIS-08 keeps each disclosure target but removes the collapsed event details and actions', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(latest)).mockResolvedValueOnce({ ...page(latest, first), allEvents: true });
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText(latest.action);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Все события' }));
+    const trigger = (await screen.findByText(first.action)).closest('button')!;
+    const id = trigger.getAttribute('aria-controls')!;
+    const details = document.getElementById(id)!;
+    expect(details.hidden).toBe(true);
+    expect(details.childElementCount).toBe(0);
+    expect(screen.getByText(latest.action).closest('button')!.getAttribute('aria-controls')).not.toBe(id);
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(details.hidden).toBe(false);
+    expect(within(details).getByText(first.debtor)).toBeTruthy();
+    expect(within(details).queryByRole('button', { name: 'Добавить событие' })).toBeNull();
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(trigger);
+    expect(document.getElementById(id)).toBe(details);
+    expect(details.hidden).toBe(true);
+    expect(details.childElementCount).toBe(0);
+    expect(api.getCaseJournal).toHaveBeenCalledTimes(2);
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
   it('renders separate proceedings, local times and documents, with history available to a reader', async () => {
     const other: Entry = { ...first, id: 95, entryId: 17, proceedingNumber: '002/26', status: 'terminated', action: 'Прекращено по заявлению' };
     api.getCaseJournal.mockResolvedValueOnce(page(latest, other)).mockResolvedValueOnce(page(latest, first));
@@ -198,8 +223,81 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(api.getCaseJournal).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { amount: 1_000_000_000_000 },
+    { balance: 0.001 },
+    { balance: -0.01 },
+    { balance: 0 },
+    { balance: latest.amount },
+    { proceedingNumber: ' ' },
+    { action: '' },
+    { occurredAt: '2026-02-30T03:24:00Z' },
+  ])('CRT-08 rejects a malformed partial event %o', async fields => {
+    api.getCaseJournal.mockResolvedValueOnce(page({ ...latest, ...fields }));
+    render(<CaseEnforcementJournal {...props} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(latest.action)).toBeNull();
+    expect(button('Добавить производство')).toHaveProperty('disabled', true);
+  });
+
+  it('CRT-08 accepts zero and the maximum amount and keeps sub-millisecond ordering', async () => {
+    const newer: Entry = {
+      ...latest, amount: 999999999999.99, balance: 0.29, occurredAt: '2026-09-08T03:24:15.000001Z',
+    };
+    const older: Entry = {
+      ...first, id: newer.id + 1, entryId: 35, proceedingNumber: '321/26', amount: 0, balance: 0, status: 'completed',
+    };
+    api.getCaseJournal.mockResolvedValueOnce(page(newer, older));
+    render(<CaseEnforcementJournal {...props} />);
+    expect(await screen.findByText(newer.action)).toBeTruthy();
+    expect(screen.getByText(older.action)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('CRT-08 rejects two versions of one proceeding in the current list', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(latest, first));
+    render(<CaseEnforcementJournal {...props} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(latest.action)).toBeNull();
+    expect(screen.queryByText(first.action)).toBeNull();
+  });
+
+  it('CRT-08 rejects repeated entry and version pairs even with different event IDs', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(latest))
+      .mockResolvedValueOnce({ ...page({ ...first, id: first.id + 1 }, first), allEvents: true });
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText(latest.action);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Все события' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(first.action)).toBeNull();
+  });
+
+  it('CRT-08 rejects a history page in ascending revision order', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(latest)).mockResolvedValueOnce(page(first, latest));
+    render(<CaseEnforcementJournal {...props} />);
+    const item = await expand(latest);
+    fireEvent.click(item.getByRole('button', { name: 'История производства' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(first.action)).toBeNull();
+    expect(screen.queryByText(latest.action)).toBeNull();
+  });
+
+  it('CRT-08 rejects a list that ignores status or event order', async () => {
+    api.getCaseJournal.mockResolvedValueOnce(page(first)).mockResolvedValueOnce(page(latest))
+      .mockResolvedValueOnce(page({ ...first, id: first.id + 1, entryId: 15, proceedingNumber: '15/26' }, first));
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText(first.action);
+    choose(/^Фильтр по статусу производства/, 'Возбуждено');
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(latest.action)).toBeNull();
+    choose(/^Порядок событий/, 'Сначала старые');
+    expect((await screen.findByRole('alert')).textContent).toContain('Не удалось загрузить');
+    expect(screen.queryByText(first.action)).toBeNull();
+    expect(api.saveCaseJournal).not.toHaveBeenCalled();
+  });
+
   it('uses the server for pagination, ordering, status and search and returns to page one when filtering', async () => {
-    const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: i + 10, entryId: i + 100, proceedingNumber: String(i) }));
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: 29 - i, entryId: i + 100, proceedingNumber: String(i) }));
     api.getCaseJournal.mockResolvedValueOnce({ ...page(...items), total: 21 })
       .mockResolvedValueOnce({ ...page(latest), total: 21, page: 2 }).mockResolvedValue(page());
     render(<CaseEnforcementJournal {...props} />);
@@ -231,7 +329,7 @@ describe('Журнал ФССП в карточке дела', () => {
   });
 
   it('waits for server search and offers no prefilled duplicate for a match beyond the displayed page', async () => {
-    const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: i + 10, entryId: i + 100, proceedingNumber: String(i) }));
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...first, id: 29 - i, entryId: i + 100, proceedingNumber: String(i) }));
     api.getCaseJournal.mockResolvedValueOnce({ ...page(...items), total: 21 }).mockResolvedValueOnce(page(latest));
     render(<CaseEnforcementJournal {...props} />);
     await screen.findByRole('button', { name: 'Вперёд' });
@@ -256,12 +354,13 @@ describe('Журнал ФССП в карточке дела', () => {
   });
 
   it('creates a manual entry with an explicitly chosen document and an unambiguous local date', async () => {
-    api.getCaseJournal.mockResolvedValueOnce(page());
+    const created = { ...first, occurredAt: '2026-09-08T03:24:00Z', officer: null, note: null };
+    api.getCaseJournal.mockResolvedValueOnce(page()).mockResolvedValue(page(created));
     api.getCaseDocumentRegistry.mockResolvedValue({
       items: [{ id: 56, clientCaseId: 42, originalFileName: 'Постановление.pdf', documentType: 'Постановление', version: 1 }],
       page: 1, pageSize: 10, total: 1,
     });
-    api.saveCaseJournal.mockResolvedValue(first);
+    api.saveCaseJournal.mockResolvedValue(created);
     render(<CaseEnforcementJournal {...props} />);
     await screen.findByText('По делу пока нет записей ФССП.');
     fireEvent.click(button('Добавить производство'));
@@ -286,6 +385,47 @@ describe('Журнал ФССП в карточке дела', () => {
       occurredAt: '2026-09-08T03:24:00.000Z', operationId: expect.any(String),
     }, expect.any(AbortSignal));
   });
+
+  it.each(['same', 'newer', 'replaced', 'missing', 'denied', 'cancel'] as const)(
+    'CRT-08 rechecks an interrupted append after reconnect (%s)', async outcome => {
+      const retainedAttempt = { current: null };
+      api.saveCaseJournal.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(latest);
+      const journal = <CaseEnforcementJournal {...props} retainedAttempt={retainedAttempt} />;
+      const view = render(journal);
+      fireEvent.click((await expand(first)).getByRole('button', { name: 'Добавить событие' }));
+      choose(/^Статус производства/, 'Частично исполнено');
+      fill('Остаток долга, ₽', '123,45');
+      fill('Действие', latest.action);
+      setTime('2026-09-11T10:24');
+      save();
+      await screen.findByText(/Сохранение не подтверждено/);
+      const original = api.saveCaseJournal.mock.calls[0][2];
+      if (outcome === 'cancel') fireEvent.click(button('Отмена'));
+      view.unmount();
+      if (outcome === 'denied') api.getCaseJournal.mockRejectedValueOnce({ status: 403 });
+      if (outcome === 'replaced') api.getCaseJournal.mockResolvedValueOnce(page({ ...first, id: 101 }));
+      if (outcome === 'newer') api.getCaseJournal.mockResolvedValueOnce(page(latest));
+      if (outcome === 'missing') api.getCaseJournal.mockResolvedValueOnce(page());
+      render(journal);
+      expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+      if (outcome === 'cancel') await screen.findByText(first.action);
+      else if (outcome === 'denied') await screen.findByRole('alert');
+      else await screen.findByText(/Сохранение по производству/);
+      expect(api.saveCaseJournal).toHaveBeenCalledTimes(1);
+      if (outcome === 'same') {
+        api.getCaseJournal.mockResolvedValueOnce(page(latest));
+        fireEvent.click(button('Повторить сохранение'));
+        expect(await screen.findByText('Запись добавлена в журнал ФССП.')).toBeTruthy();
+        expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+        expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(original);
+      } else {
+        expect(screen.queryByRole('button', { name: 'Повторить сохранение' })).toBeNull();
+        if (outcome === 'cancel' || outcome === 'denied') expect(document.body.textContent).not.toContain(latest.action);
+        else fireEvent.click(button('Сверка завершена'));
+      }
+      await waitFor(() => expect(retainedAttempt.current).toBeNull());
+    },
+  );
 
   it('appends from the last version without carrying over an unrelated action, note or file', async () => {
     api.getCaseJournal.mockResolvedValueOnce(page(first)).mockResolvedValueOnce(page(latest));
@@ -333,9 +473,78 @@ describe('Журнал ФССП в карточке дела', () => {
     expect(api.saveCaseJournal).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { proceedingNumber: '987/26/77032-ИП' },
+    { department: 'Другое подразделение' },
+    { debtor: 'Другой должник' },
+    { officer: null },
+    { action: 'Иное действие' },
+    { note: 'Чужое основание' },
+    { amount: 10000 },
+    { balance: 9999.98 },
+    { occurredAt: '2026-09-08T03:24:15.000001Z' },
+    { documentId: 89, documentName: 'Другой документ.pdf' },
+  ])('CRT-08 retains the draft and key when the saved event differs in %o', async mismatch => {
+    const accepted: Entry = { ...first, id: 92, version: 2, action: 'Запрос', note: null, documentId: null, documentName: null };
+    api.getCaseJournal.mockResolvedValueOnce(page(first)).mockResolvedValue(page(accepted));
+    api.saveCaseJournal.mockResolvedValueOnce({ ...accepted, ...mismatch }).mockResolvedValueOnce(accepted);
+    await append();
+    fill('Действие', accepted.action);
+    setTime('2026-09-08T10:24');
+    save();
+    expect((await screen.findByRole('alert')).textContent).toContain('Сохранение не подтверждено');
+    expect(screen.queryByText('Запись добавлена в журнал ФССП.')).toBeNull();
+    expect(textbox('Действие').value).toBe(accepted.action);
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(1);
+    save();
+    expect(await screen.findByText('Запись добавлена в журнал ФССП.')).toBeTruthy();
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+    expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(api.saveCaseJournal.mock.calls[0][2]);
+  });
+
+  it('CRT-08 checks a new proceeding and its document without rewriting the number or comparing date strings', async () => {
+    const accepted: Entry = {
+      ...first, proceedingNumber: '№ 123 / 26 / 54001–ип', occurredAt: '2026-09-08T10:24:00.0000000+07:00',
+      officer: undefined, note: null,
+    };
+    api.getCaseJournal.mockResolvedValueOnce(page()).mockResolvedValue(page(accepted));
+    api.getCaseDocumentRegistry.mockResolvedValue({
+      items: [{ id: 56, clientCaseId: 42, originalFileName: 'Постановление.pdf', documentType: 'Постановление', version: 1 }],
+      page: 1, pageSize: 10, total: 1,
+    });
+    api.saveCaseJournal.mockResolvedValueOnce({ ...accepted, proceedingNumber: '123/26/54001-ИП' })
+      .mockResolvedValueOnce({ ...accepted, documentId: null, documentName: null })
+      .mockResolvedValueOnce(accepted);
+    render(<CaseEnforcementJournal {...props} />);
+    await screen.findByText('По делу пока нет записей ФССП.');
+    fireEvent.click(button('Добавить производство'));
+    fill('Номер исполнительного производства', `  ${accepted.proceedingNumber}  `);
+    fill('Подразделение ФССП', first.department);
+    fill('Должник', first.debtor);
+    fill('Сумма взыскания, ₽', '9999,99');
+    fill('Остаток долга, ₽', '9999.99');
+    fill('Действие', `  ${first.action}  `);
+    setTime('2026-09-08T10:24');
+    fireEvent.click(button('Выбрать документ'));
+    fireEvent.click(await screen.findByText('Постановление.pdf'));
+    for (const count of [1, 2]) {
+      save();
+      expect((await screen.findByRole('alert')).textContent).toContain('Сохранение не подтверждено');
+      expect(api.saveCaseJournal).toHaveBeenCalledTimes(count);
+      expect(screen.queryByText('Запись добавлена в журнал ФССП.')).toBeNull();
+    }
+    save();
+    expect(await screen.findByText('Запись добавлена в журнал ФССП.')).toBeTruthy();
+    const command = api.saveCaseJournal.mock.calls[0][2];
+    expect(command).toMatchObject({ proceedingNumber: accepted.proceedingNumber, documentId: 56,
+      occurredAt: '2026-09-08T03:24:00.000Z', operationId: expect.any(String) });
+    expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(command);
+    expect(api.saveCaseJournal.mock.calls[2][2]).toEqual(command);
+  });
+
   it('keeps the balance on closure, preserves the recorded seconds and retries a lost response with the same key', async () => {
     const action = 'Окончено без поступления денег';
-    api.saveCaseJournal.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...latest, action, status: 'completed', balance: first.balance });
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...latest, action, status: 'completed', balance: first.balance, occurredAt: first.occurredAt });
     await append();
     fill('Действие', action);
     choose(/^Статус производства/, 'Окончено');
@@ -349,6 +558,57 @@ describe('Журнал ФССП в карточке дела', () => {
     const request = api.saveCaseJournal.mock.calls[0][2];
     expect(request).toMatchObject({ occurredAt: '2026-09-08T03:24:15.000Z', status: 'completed', balance: first.balance, operationId: expect.any(String) });
     expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(request);
+  });
+
+  it('VIS-08 blocks clicks and form submission until a failed conflict refresh confirms the original row', async () => {
+    let rejectRead!: (error: Error) => void;
+    const checking = new Promise<ReturnType<typeof page>>((_, reject) => { rejectRead = reject; });
+    const action = 'Отправлен запрос';
+    const updated = { ...first, id: 92, version: 2, action, note: null, documentId: null, documentName: null };
+    api.getCaseJournal.mockResolvedValueOnce(page(first)).mockReturnValueOnce(checking)
+      .mockResolvedValueOnce(page(first)).mockResolvedValue(page(updated));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Проверьте данные.')).mockResolvedValueOnce(updated);
+    await append();
+    fill('Действие', action);
+    setTime('2026-09-08T10:24');
+    save();
+    expect(await screen.findByText('Сверяем данные с журналом ФССП…')).toBeTruthy();
+    const form = screen.getByRole('form', { name: 'Новое событие' });
+    const expectBlocked = () => {
+      expect(button('Сохранить запись')).toHaveProperty('disabled', true);
+      expect(textbox('Действие').value).toBe(action);
+      save();
+      fireEvent.submit(form);
+      expect(api.saveCaseJournal).toHaveBeenCalledTimes(1);
+    };
+    expectBlocked();
+    await act(async () => { rejectRead(new Error('offline')); });
+    expect(await screen.findByText(/Перед сохранением повторите загрузку журнала/)).toBeTruthy();
+    expectBlocked();
+    fireEvent.click(button('Повторить загрузку'));
+    await waitFor(() => expect(button('Сохранить запись')).toHaveProperty('disabled', false));
+    expect(textbox('Действие').value).toBe(action);
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(1);
+    save();
+    expect(await screen.findByText('Запись добавлена в журнал ФССП.')).toBeTruthy();
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(2);
+    const original = api.saveCaseJournal.mock.calls[0][2];
+    expect(original).toMatchObject({ action, expectedVersion: first.version, entryId: first.entryId, operationId: expect.any(String) });
+    expect(api.saveCaseJournal.mock.calls[1][2]).toEqual(original);
+  });
+
+  it.each(['missing', 'replaced'])('VIS-08 keeps an append blocked after a conflict when its original row is %s', async scenario => {
+    api.getCaseJournal.mockResolvedValueOnce(page(first))
+      .mockResolvedValueOnce(scenario === 'missing' ? page() : page({ ...first, id: 92 }));
+    api.saveCaseJournal.mockRejectedValueOnce(new Error('HTTP 409 - Проверьте данные.'));
+    await append();
+    fill('Действие', 'Черновик запроса');
+    save();
+    expect(await screen.findByText(/Данные производства изменились/)).toBeTruthy();
+    expect(button('Сохранить запись')).toHaveProperty('disabled', true);
+    fireEvent.submit(screen.getByRole('form', { name: 'Новое событие' }));
+    expect(textbox('Действие').value).toBe('Черновик запроса');
+    expect(api.saveCaseJournal).toHaveBeenCalledTimes(1);
   });
 
   it('preserves the user draft on conflict but does not silently replace the expected version', async () => {

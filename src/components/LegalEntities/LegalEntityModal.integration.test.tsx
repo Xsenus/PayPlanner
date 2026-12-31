@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { imageFixtureBytes, imageFixtureFile, installBlobArrayBufferForTests } from './legalEntityImageTestFixtures';
@@ -478,6 +478,44 @@ describe('LegalEntityModal integration', () => {
       beforeEach(() => {
         registry.mockReset().mockResolvedValue(group());
         vi.mocked(apiService.getInvoices).mockResolvedValue({ items: [invoice], total: 1, page: 1, pageSize: 5 });
+      });
+
+      it.each(['page', 'modal'] as const)('invoice view access: opens the representative without payment or edit access in %s', async mode => {
+        const onOpenInvoice = vi.fn();
+        const props = { ...propsFor(mode), allowEdit: mode === 'modal', canViewCases: false, canViewActs: false,
+          canViewPayments: false, onOpenInvoice, relatedRecordPermissions: { accounts: relatedPermissions() } };
+        const view = render(<LegalEntityModal {...props} />);
+        const link = await screen.findByRole('link', { name: /GROUP-INV/ });
+        expect(link.getAttribute('href')).toBe('/invoices/91');
+        expect(screen.queryByRole('button', { name: /GROUP-INV/ })).toBeNull();
+        fireEvent.click(link);
+        expect(onOpenInvoice).toHaveBeenCalledExactlyOnceWith(91, 'Income');
+        expect(invoiceModalPropsSpy).not.toHaveBeenCalled();
+        expect(registry).not.toHaveBeenCalled();
+        expect(apiService.getPaymentsV2).not.toHaveBeenCalled();
+        expect(apiService.getLegalEntityCaseFinanceSummaries).not.toHaveBeenCalled();
+
+        view.rerender(<LegalEntityModal {...props} canViewAccounts={false} />);
+        expect(screen.queryByText(/GROUP-INV/)).toBeNull();
+        expect(screen.queryByRole('heading', { name: 'Счета' })).toBeNull();
+        expect(apiService.getInvoices).toHaveBeenCalledOnce();
+      });
+
+      it('invoice view access: keeps the direct link separate from editing and hides both on revocation', async () => {
+        const props = { ...propsFor('page'), relatedRecordPermissions: { accounts: relatedPermissions({ canEdit: true }) } };
+        const view = render(<LegalEntityModal {...props} />);
+        const link = await screen.findByRole('link', { name: /GROUP-INV/ });
+        expect(link.getAttribute('href')).toBe('/invoices/91');
+        await openEditor();
+        expect(invoiceModalPropsSpy.mock.lastCall?.[0]).toMatchObject({ mode: 'edit', invoice });
+        view.rerender(<LegalEntityModal {...props} relatedRecordPermissions={{ accounts: relatedPermissions() }} />);
+        expect(screen.queryByTestId(fixture.invoice)).toBeNull();
+        expect(screen.queryByRole('button', { name: /GROUP-INV/ })).toBeNull();
+        expect(screen.getByRole('link', { name: /GROUP-INV/ })).toBeTruthy();
+        view.rerender(<LegalEntityModal {...props} relatedRecordPermissions={{ accounts: relatedPermissions({ canView: false }) }} />);
+        expect(screen.queryByText(/GROUP-INV/)).toBeNull();
+        expect(screen.queryByRole('heading', { name: 'Счета' })).toBeNull();
+        expect(apiService.getInvoices).toHaveBeenCalledOnce();
       });
 
       it.each(['page', 'modal'] as const)('reads the full group on edit and reloads after schedule changes in %s', async mode => {
@@ -1537,6 +1575,121 @@ describe('LegalEntityModal integration', () => {
     const responsibleProps = (mode: 'page' | 'modal') => ({ isOpen: true, mode, initial: createInitialLegalEntity({ shortName: 'Профиль', isOwnCompany: false }), allowEdit: true,
       allowDelete: false, canViewCases: false, canViewAccounts: false, canViewActs: false, canViewPayments: false,
       onClose: vi.fn(), onSubmit: vi.fn(), suggest: vi.fn(), findById: vi.fn() });
+    describe('CMP-05 responsible assignment', () => {
+      const selection = () => document.querySelector<HTMLSelectElement>('select[name="responsibleUserId"]')!;
+      const control = () => screen.getByRole('combobox', { name: /^Ответственный\./ });
+      const submit = async () => {
+        await act(async () => { fireEvent.submit(selection().form!); });
+      };
+      const ownProps = (mode: 'page' | 'modal', overrides: Partial<LegalEntityDetail> = {}) => {
+        const initial = createInitialLegalEntity({ shortName: 'Профиль', isOwnCompany: true, ...overrides });
+        return { ...responsibleProps(mode), initial, onSubmit: vi.fn().mockResolvedValue(initial) };
+      };
+      const requireResponsible = () => {
+        const requiredKeys = new Set(['ResponsibleUserId']);
+        vi.mocked(useFormRequirements).mockReturnValue({
+          requiredKeys, isRequired: key => requiredKeys.has(key), loading: false, refresh: vi.fn(),
+        });
+      };
+      beforeEach(() => {
+        vi.mocked(apiService.getActResponsibles).mockResolvedValue([{ id: 8, fullName: 'Другой сотрудник' }]);
+      });
+      afterEach(() => { vi.mocked(useFormRequirements).mockReset(); });
+
+      for (const mode of ['page', 'modal'] as const) {
+        it(`${mode} keeps the assigned employee when the lookup omits them and editing is delegated`, async () => {
+          requireResponsible();
+          const p = ownProps(mode, { responsibleUserId: 7, responsibleUserName: 'Сохранённое имя' });
+          render(<LegalEntityModal {...p} canManageOwnCompanySettings={false} />);
+          await waitFor(() => expect(responsibleNames()).toContain('Другой сотрудник'));
+          expect(control()).toHaveProperty('disabled', true);
+          expect(control().textContent).toContain('Сохранённое имя');
+          expect(screen.getByText('Ответственного назначает администратор.').id).toBe(control().getAttribute('aria-describedby'));
+          expect(selection().value).toBe('7');
+          fireEvent.change(selection(), { target: { value: '8' } });
+          fireEvent.change(screen.getByDisplayValue('Профиль'), { target: { value: 'Новые реквизиты' } });
+          await submit();
+          expect(p.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ responsibleUserId: 7, shortName: 'Новые реквизиты' }));
+        });
+
+        it(`${mode} explains a missing required assignment and preserves delegated input`, async () => {
+          requireResponsible();
+          const p = ownProps(mode, { responsibleUserId: null });
+          render(<LegalEntityModal {...p} canManageOwnCompanySettings={false} />);
+          await waitFor(() => expect(responsibleNames()).toContain('Другой сотрудник'));
+          expect(control()).toHaveProperty('disabled', true);
+          expect(control().getAttribute('aria-required')).toBe('true');
+          expect(control().getAttribute('aria-invalid')).toBe('true');
+          expect(screen.getByText(/Попросите администратора назначить ответственного/).id).toBe(control().getAttribute('aria-describedby'));
+          fireEvent.change(screen.getByDisplayValue('Профиль'), { target: { value: 'Черновик' } });
+          await submit();
+          expect(p.onSubmit).not.toHaveBeenCalled();
+          expect(p.onClose).not.toHaveBeenCalled();
+          expect(screen.getByDisplayValue('Черновик')).toBeTruthy();
+          expect(screen.getByText('Не заполнено обязательное поле «Ответственный».')).toBeTruthy();
+        });
+
+        it(`${mode} accepts an empty optional assignment after resolving a legacy own company`, async () => {
+          const p = ownProps(mode, { isOwnCompany: undefined, responsibleUserId: null });
+          render(<LegalEntityModal {...p} />);
+          await screen.findByText('Ответственного назначает администратор.');
+          expect(selection().disabled).toBe(true);
+          await submit();
+          expect(p.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ responsibleUserId: null }));
+        });
+
+        it(`${mode} lets an administrator complete a required assignment`, async () => {
+          requireResponsible();
+          const p = ownProps(mode);
+          p.onSubmit.mockResolvedValue({ ...p.initial, responsibleUserId: 8 });
+          render(<LegalEntityModal {...p} canManageOwnCompanySettings />);
+          await waitFor(() => expect(selection().disabled).toBe(false));
+          expect(screen.getByText('Выберите ответственного, чтобы сохранить профиль.')).toBeTruthy();
+          await submit();
+          expect(p.onSubmit).not.toHaveBeenCalled();
+          fireEvent.click(control());
+          fireEvent.click(screen.getByRole('option', { name: 'Другой сотрудник' }));
+          expect(control().getAttribute('aria-invalid')).toBeNull();
+          await submit();
+          expect(p.onSubmit).toHaveBeenCalledWith(expect.objectContaining({ responsibleUserId: 8 }));
+        });
+
+        it(`${mode} discards a draft assignment and closes the list when administrator rights are revoked`, async () => {
+          vi.mocked(apiService.getActResponsibles).mockResolvedValue([
+            { id: 8, fullName: 'Другой сотрудник' }, { id: 7, fullName: 'Текущий сотрудник' },
+          ]);
+          const p = ownProps(mode, { responsibleUserId: 7, responsibleUserName: 'Сохранённое имя' });
+          const view = render(<LegalEntityModal {...p} canManageOwnCompanySettings />);
+          await waitFor(() => expect(selection().disabled).toBe(false));
+          expect(control().textContent).toContain('Текущий сотрудник');
+          expect(responsibleNames()).not.toContain('Сохранённое имя');
+          fireEvent.change(selection(), { target: { value: '8' } });
+          expect(selection().value).toBe('8');
+          fireEvent.click(control());
+          expect(screen.getByRole('listbox', { name: 'Ответственный' })).toBeTruthy();
+          view.rerender(<LegalEntityModal {...p} canManageOwnCompanySettings={false} />);
+          expect(screen.queryByRole('listbox', { name: 'Ответственный' })).toBeNull();
+          await waitFor(() => expect(responsibleNames()).toContain('Текущий сотрудник'));
+          expect(selection().disabled).toBe(true);
+          expect(selection().value).toBe('7');
+          view.rerender(<LegalEntityModal {...p} canManageOwnCompanySettings />);
+          await waitFor(() => expect(selection().disabled).toBe(false));
+          expect(selection().value).toBe('7');
+        });
+
+        it(`${mode} keeps read-only profiles locked and leaves other companies editable`, async () => {
+          const p = ownProps(mode, { responsibleUserId: 8 });
+          const view = render(<LegalEntityModal {...p} canManageOwnCompanySettings allowEdit={false} />);
+          await waitFor(() => expect(responsibleNames()).toContain('Другой сотрудник'));
+          expect(control()).toHaveProperty('disabled', true);
+          expect(selection().value).toBe('8');
+          expect(p.onSubmit).not.toHaveBeenCalled();
+          view.rerender(<LegalEntityModal {...responsibleProps(mode)} canManageOwnCompanySettings={false} />);
+          await waitFor(() => expect(selection().disabled).toBe(false));
+          expect(screen.queryByText('Ответственного назначает администратор.')).toBeNull();
+        });
+      }
+    });
     it.each(['page', 'modal'] as const)('responsible baseline: %s hides the previous catalogue on permission change', async mode => {
       vi.mocked(apiService.getActResponsibles).mockReset().mockResolvedValueOnce([{ id: 7, fullName: 'Прежний ответственный' }]).mockReturnValue(new Promise(() => {}));
       const p = responsibleProps(mode); const view = render(<LegalEntityModal {...p} deleteOwnerScope="all" />);
@@ -2096,6 +2249,35 @@ describe('LegalEntityModal integration', () => {
     } finally { deferred.restore(); }
   });
 
+  it.each(['page', 'modal'] as const)('CMP-01 cancels a seal replacement and its removal when edit access changes in %s', async mode => {
+    const user = userEvent.setup();
+    const deferred = deferCompanyImageProcessing();
+    const initial = createInitialLegalEntity({ shortName: 'Компания', sealDataUrl: 'data:image/png;base64,c2VhbA==' });
+    const submit = vi.fn<(payload: LegalEntityInput) => Promise<LegalEntityDetail>>().mockResolvedValue(initial);
+    const props = { isOpen: true, mode, initial, onClose: vi.fn(), onSubmit: submit,
+      suggest: vi.fn().mockResolvedValue([]), findById: vi.fn(), allowEdit: true, allowDelete: false };
+    confirmMock.mockResolvedValue(true);
+    try {
+      const view = render(<LegalEntityModal {...props} />);
+      await screen.findByAltText('Печать компании');
+      await user.click(screen.getByRole('button', { name: 'Удалить изображение' }));
+      const input = screen.getByText('Печать компании').parentElement!.querySelector<HTMLInputElement>('input[type="file"]')!;
+      await user.upload(input, imageFixtureFile('stale-seal.png'));
+      await waitFor(() => expect(deferred.images).toHaveLength(1));
+      const oldLoad = deferred.images[0].onload;
+      view.rerender(<LegalEntityModal {...props} allowEdit={false} />);
+      view.rerender(<LegalEntityModal {...props} />);
+      await act(async () => { oldLoad?.(); });
+      expect((await screen.findByAltText('Печать компании')).getAttribute('src')).toBe(initial.sealDataUrl);
+      expect(screen.queryByText(/^Изображение помечено на удаление/)).toBeNull();
+      fireEvent.change(screen.getByDisplayValue('Компания'), { target: { value: 'Новое название' } });
+      await user.click(screen.getByRole('button', { name: /^Сохранить$/ }));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.calls[0][0]).toMatchObject({ sealChanged: false, shortName: 'Новое название' });
+      expect(Object.hasOwn(submit.mock.calls[0][0], 'sealDataUrl')).toBe(false);
+    } finally { deferred.restore(); }
+  });
+
   it.each(['page', 'modal'] as const)('cancels a pending replacement when restoring the saved seal in %s mode', async mode => {
     const user = userEvent.setup();
     const deferred = deferCompanyImageProcessing();
@@ -2257,6 +2439,106 @@ describe('LegalEntityModal integration', () => {
     expect(payload[flag]).toBe(action === 'remove');
     if (action === 'remove') expect(payload[field]).toBeNull();
     else expect(Object.hasOwn(payload, field)).toBe(false);
+  });
+
+  it.each(['page', 'modal'] as const)('CMP-01 restores rejected replacements before saving company details in %s', async mode => {
+    const user = userEvent.setup();
+    const deferred = deferCompanyImageProcessing();
+    const initial = createInitialLegalEntity({
+      shortName: 'Компания', logoDataUrl: 'data:image/png;base64,bG9nbw==',
+      sealDataUrl: 'data:image/png;base64,c2VhbA==', directorSignatureDataUrl: 'data:image/png;base64,c2lnbg==',
+    });
+    const submit = vi.fn<(payload: LegalEntityInput) => Promise<LegalEntityDetail>>().mockResolvedValue(initial);
+    confirmMock.mockResolvedValue(true);
+    const fields = [
+      ['Логотип компании', 'logoDataUrl', 'Логотип компании: выбран пустой файл. Выберите изображение.'],
+      ['Печать компании', 'sealDataUrl', 'Не удалось обработать изображение.'],
+      ['Подпись руководителя', 'directorSignatureDataUrl', 'Подпись руководителя: не удалось подготовить изображение для сохранения. Выберите другой файл.'],
+    ] as const;
+    try {
+      render(<LegalEntityModal isOpen mode={mode} onClose={vi.fn()} onSubmit={submit} initial={initial}
+        suggest={vi.fn().mockResolvedValue([])} findById={vi.fn()} allowEdit allowDelete={false} />);
+      fireEvent.change(await screen.findByDisplayValue('Компания'), { target: { value: 'Обновлённая компания' } });
+      for (const [label, field, message] of fields) {
+        const card = within((await screen.findByText(label)).parentElement!);
+        await user.click(card.getByRole('button', { name: 'Удалить изображение' }));
+        const input = card.getByLabelText<HTMLInputElement>('Выбрать файл');
+        if (field === 'logoDataUrl') {
+          await user.upload(input, new File([], 'empty.png', { type: 'image/png' }));
+        } else {
+          const index = deferred.images.length;
+          await user.upload(input, imageFixtureFile(`${field}.png`));
+          await waitFor(() => expect(deferred.images).toHaveLength(index + 1));
+          if (field === 'sealDataUrl') {
+            await act(async () => { deferred.images[index].onerror?.(); });
+          } else {
+            deferred.encode.mockReturnValueOnce('data:,');
+            await act(async () => { deferred.images[index].onload?.(); });
+          }
+        }
+        await screen.findByText(message);
+        expect(card.getByAltText(label).getAttribute('src')).toBe(initial[field]);
+        expect(card.queryByText(/^Изображение помечено на удаление/)).toBeNull();
+        expect(card.getByLabelText<HTMLInputElement>('Выбрать другой файл').value).toBe('');
+      }
+      await user.click(screen.getByRole('button', { name: /^Сохранить$/ }));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      const payload = submit.mock.calls[0][0];
+      expect(payload).toMatchObject({
+        shortName: 'Обновлённая компания', logoChanged: false, sealChanged: false, directorSignatureChanged: false,
+      });
+      for (const [, field] of fields) expect(Object.hasOwn(payload, field)).toBe(false);
+    } finally { deferred.restore(); }
+  });
+
+  it.each(['page', 'modal'] as const)('CMP-01 keeps the successful retry and a separate deletion after a late rejection in %s', async mode => {
+    const user = userEvent.setup();
+    const deferred = deferCompanyImageProcessing();
+    const initial = createInitialLegalEntity({
+      shortName: 'Компания', logoDataUrl: 'data:image/png;base64,bG9nbw==', sealDataUrl: 'data:image/png;base64,c2VhbA==',
+    });
+    const submit = vi.fn<(payload: LegalEntityInput) => Promise<LegalEntityDetail>>().mockResolvedValue(initial);
+    confirmMock.mockResolvedValue(true);
+    const old = imageFixtureFile('delayed.png');
+    let rejectHeader!: (reason: Error) => void;
+    vi.spyOn(old, 'slice').mockReturnValue({
+      arrayBuffer: () => new Promise<ArrayBuffer>((_, reject) => { rejectHeader = reject; }),
+    } as Blob);
+    try {
+      render(<LegalEntityModal isOpen mode={mode} onClose={vi.fn()} onSubmit={submit} initial={initial}
+        suggest={vi.fn().mockResolvedValue([])} findById={vi.fn()} allowEdit allowDelete={false} />);
+      const seal = within((await screen.findByText('Печать компании')).parentElement!);
+      const logo = within(screen.getByText('Логотип компании').parentElement!);
+      await user.click(seal.getByRole('button', { name: 'Удалить изображение' }));
+      await user.click(logo.getByRole('button', { name: 'Удалить изображение' }));
+      const input = logo.getByLabelText<HTMLInputElement>('Выбрать файл');
+      await user.upload(input, old);
+      await waitFor(() => expect(rejectHeader).toBeDefined());
+      const latest = imageFixtureFile('latest.png');
+      await user.upload(input, latest);
+      await waitFor(() => expect(deferred.images).toHaveLength(1));
+      deferred.encode.mockReturnValueOnce('');
+      await act(async () => { deferred.images[0].onload?.(); });
+      const message = 'Логотип компании: не удалось подготовить изображение для сохранения. Выберите другой файл.';
+      await screen.findByText(message);
+      expect(logo.getByAltText('Логотип компании').getAttribute('src')).toBe(initial.logoDataUrl);
+      await user.upload(logo.getByLabelText('Выбрать другой файл'), latest);
+      await waitFor(() => expect(deferred.images).toHaveLength(2));
+      const replacement = deferred.images[1].source;
+      await act(async () => { deferred.images[1].onload?.(); });
+      await waitFor(() => expect(logo.getByAltText('Логотип компании').getAttribute('src')).toBe(replacement));
+      await act(async () => { rejectHeader(new Error('late read failure')); });
+      expect(screen.queryByText(message)).toBeNull();
+      expect(screen.queryByText(/не удалось прочитать заголовок изображения/i)).toBeNull();
+      expect(logo.queryByText('Выбрать другой файл')).toBeNull();
+      expect(logo.getByAltText('Логотип компании').getAttribute('src')).toBe(replacement);
+      expect(seal.getByText(/^Изображение помечено на удаление/)).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: /^Сохранить$/ }));
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+      expect(submit.mock.calls[0][0]).toMatchObject({
+        logoChanged: true, logoDataUrl: replacement, sealChanged: true, sealDataUrl: null, directorSignatureChanged: false,
+      });
+    } finally { deferred.restore(); }
   });
 
   it.each(['page', 'modal'] as const)('rejects source metadata in the %s form before reading, preserving the draft and other image', async mode => {
@@ -2514,6 +2796,38 @@ describe('LegalEntityModal integration', () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
     expect(onClose).not.toHaveBeenCalled(); expect(screen.queryByDisplayValue('Wrong returned profile')).toBeNull();
     expect(screen.getByRole('checkbox', { name: 'Свой набор для счетов' })).toHaveProperty('checked', true);
+  });
+
+  it.each(['page', 'modal'] as const)('CMP-05 edits required primary contacts separately from existing lists in %s', async mode => {
+    const requiredKeys = new Set(['Phone', 'Email']);
+    await vi.mocked(useFormRequirements).withImplementation(() => ({
+      requiredKeys, isRequired: key => requiredKeys.has(key), loading: false, refresh: async () => {},
+    }), async () => {
+      const initial = createInitialLegalEntity({
+        shortName: 'Контакты компании', phone: '', email: '',
+        contactPhonesJson: JSON.stringify(['+70000000001']),
+        contactEmailsJson: JSON.stringify(['other@example.test']),
+      });
+      const submit = vi.fn<(payload: LegalEntityInput) => Promise<LegalEntityDetail>>().mockResolvedValue(initial);
+      render(<LegalEntityModal isOpen mode={mode} onClose={vi.fn()} onSubmit={submit} initial={initial}
+        suggest={vi.fn().mockResolvedValue([])} findById={vi.fn()} allowEdit allowDelete={false} />);
+      await screen.findByText('Печать компании');
+      fireEvent.click(screen.getByRole('button', { name: 'Контакты' }));
+      const phone = screen.getByLabelText('Основной телефон');
+      const email = screen.getByLabelText('Основная электронная почта');
+      for (const input of [phone, email]) {
+        expect(input).toHaveProperty('value', '');
+        expect(input.getAttribute('aria-required')).toBe('true');
+      }
+      fireEvent.change(phone, { target: { value: '+70000000002' } });
+      fireEvent.change(email, { target: { value: 'primary@example.test' } });
+      fireEvent.submit(phone.closest('form')!);
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(submit.mock.calls[0][0]).toMatchObject({
+        phone: '+70000000002', email: 'primary@example.test',
+        contactPhonesJson: initial.contactPhonesJson, contactEmailsJson: initial.contactEmailsJson,
+      });
+    });
   });
 
   it('hides logo, seal and signature fields for non-own legal entities', async () => {

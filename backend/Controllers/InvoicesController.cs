@@ -1693,12 +1693,16 @@ public partial class InvoicesController : ControllerBase
     public Task<ActionResult<InvoiceDto>> Create([FromBody] UpsertInvoiceRequest request, CancellationToken ct)
         => request.CreationCredit is { } credit
             ? CreateWithCreditAsync(request, credit, ct)
-            : CreateInvoiceAsync(request, null, null, ct);
+            : request.ClientRequestId is Guid requestId
+                ? CreateWithReceiptAsync(request, requestId, ct)
+                : CreateInvoiceAsync(request, null, null, ct);
 
     private async Task<ActionResult<InvoiceDto>> CreateInvoiceAsync(UpsertInvoiceRequest request,
-        InvoiceCreditSource? creditSource, BalanceApplicationLease? creditLease, CancellationToken ct)
+        InvoiceCreditSource? creditSource, BalanceApplicationLease? creationLease, CancellationToken ct,
+        InvoiceCreateReceipt? receipt = null)
     {
-        if (await RequireAccountsPermissionAsync(permission => permission.CanCreate, ct) is { } forbidden)
+        // A keyed command already checked the approved actor under its transaction.
+        if (receipt is null && await RequireAccountsPermissionAsync(permission => permission.CanCreate, ct) is { } forbidden)
         {
             return forbidden;
         }
@@ -1783,7 +1787,7 @@ public partial class InvoicesController : ControllerBase
             .Where(id => id > 0)
             .Distinct()
             .ToList();
-        await using var createTransaction = creditLease is null
+        await using var createTransaction = creationLease is null
             ? await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct)
             : null;
         if (_db.Database.IsNpgsql() && billingTaskIds.Count > 0)
@@ -1796,11 +1800,13 @@ public partial class InvoicesController : ControllerBase
         var billingTasks = billingTaskIds.Count == 0
             ? []
             : await _db.TaskJournalItems
-                .Where(task => billingTaskIds.Contains(task.Id))
+                // The classification can remain billable after cancellation. Qualify the
+                // complete selection in SQL after locking, even for a previously tracked task.
+                .Where(task => billingTaskIds.Contains(task.Id) && task.Status != "cancelled")
                 .ToListAsync(ct);
         if (billingTasks.Count != billingTaskIds.Count)
         {
-            return BadRequest(new { message = "Одна или несколько платных задач не найдены." });
+            return BadRequest(new { message = "Одна или несколько платных задач отменены или недоступны. Обновите список задач и проверьте состав счёта." });
         }
 
         if (billingTasks.Any(task =>
@@ -1940,11 +1946,18 @@ public partial class InvoicesController : ControllerBase
         {
             return installmentSyncError;
         }
-        await _db.SaveChangesAsync(ct);
-        if (creditSource is not null)
+        if (receipt is not null)
         {
-            if (await PostInvoiceCreationCreditAsync(payment, creditSource, ct) is { } rejected) return rejected;
-            await creditLease!.CommitAsync(ct);
+            receipt.InvoiceId = invoice.Id;
+            receipt.PaymentId = payment.Id;
+            _db.InvoiceCreateReceipts.Add(receipt);
+        }
+        await _db.SaveChangesAsync(ct);
+        if (creditSource is not null && await PostInvoiceCreationCreditAsync(payment, creditSource, ct) is { } rejected)
+            return rejected;
+        if (creationLease is not null)
+        {
+            await creationLease.CommitAsync(ct);
         }
         else
         {
@@ -1970,6 +1983,8 @@ public partial class InvoicesController : ControllerBase
         {
             return forbidden;
         }
+        if (request.ClientRequestId.HasValue)
+            return BadRequest(new { message = "Идентификатор попытки создания неприменим к изменению счёта." });
         if (request.CreationCredit is not null)
             return BadRequest(new { message = "Зачёт при создании применяется только к новому счёту. Для сохранённого счёта используйте оплату с баланса." });
 
@@ -2091,6 +2106,17 @@ public partial class InvoicesController : ControllerBase
             await LockInvoiceDeletionPaymentsAsync([payment], ct);
         }
 
+        // The tracked representative was read before the lock. A payment could
+        // have been posted while the request was validating the invoice.
+        if (!await _db.Payments.AsNoTracking().AnyAsync(current =>
+                current.Id == id && current.InvoiceId == payment.InvoiceId
+                && current.DocumentKind == payment.DocumentKind && current.Amount == payment.Amount
+                && current.Status == payment.Status && current.InvoiceWorkflowStatus == payment.InvoiceWorkflowStatus
+                && current.PaidAmount == payment.PaidAmount && current.IsPaid == payment.IsPaid
+                && current.PaidDate == payment.PaidDate && current.LastPaymentDate == payment.LastPaymentDate
+                && current.ServiceId == payment.ServiceId, ct))
+            return Conflict(new { message = "Оплата или услуга счёта изменилась. Обновите счёт перед сохранением." });
+
         // Check the original rows under the aggregate lock, before a representative payment can be forked.
         if (ShouldReplaceInstallmentPlan(request) && request.ExpectedInstallmentPayments is { } expectedPayments
             && !await MatchesInstallmentSnapshotAsync(existingInvoiceEntityId, id, expectedPayments, ct))
@@ -2124,7 +2150,7 @@ public partial class InvoicesController : ControllerBase
             ? clientCaseValidation.ClientCaseIds[0]
             : null;
 
-        var (forkRepresentative, unpaidSummary) = await ResolveProtectedRepresentativeAsync(
+        var editTarget = await ResolveInvoiceEditTargetAsync(
                 payment,
                 number,
                 invoiceDate,
@@ -2134,6 +2160,8 @@ public partial class InvoicesController : ControllerBase
                 resolvedExpenseLegalEntityId,
                 resolvedClientCaseId,
                 ct);
+        var forkRepresentative = editTarget == InvoiceEditTarget.NewRepresentative;
+        var unpaidSummary = editTarget == InvoiceEditTarget.UnpaidSummary;
         if (await CheckInvoiceContractChangeAsync(payment, request.ContractId, forkRepresentative || unpaidSummary, ct) is { } contractConflict)
             return contractConflict;
 
@@ -2216,7 +2244,10 @@ public partial class InvoicesController : ControllerBase
         payment.ContractId = request.ContractId;
         payment.ClientCaseId = resolvedClientCaseId;
         payment.PaymentSourceId = request.PaymentSourceId;
-        payment.ServiceId = request.ServiceId;
+        if (editTarget != InvoiceEditTarget.RecordedReceipt)
+        {
+            payment.ServiceId = request.ServiceId;
+        }
         payment.IncomeTypeId = request.IncomeTypeId;
         payment.DealTypeId = request.DealTypeId;
         payment.PaymentStatusId = request.PaymentStatusEntityId;
@@ -2274,6 +2305,7 @@ public partial class InvoicesController : ControllerBase
         {
             return installmentSyncError;
         }
+        await InvoiceManagedPaymentRules.PreserveReversedServicesAsync(_db, ct, payment.Id);
         await _db.SaveChangesAsync(ct);
         await updateTransaction.CommitAsync(ct);
 
@@ -2320,7 +2352,9 @@ public partial class InvoicesController : ControllerBase
         return Ok(await LoadInvoiceDtoAsync(payment.Id, ct));
     }
 
-    private async Task<(bool Fork, bool UnpaidSummary)> ResolveProtectedRepresentativeAsync(
+    private enum InvoiceEditTarget { Invoice, RecordedReceipt, NewRepresentative, UnpaidSummary }
+
+    private async Task<InvoiceEditTarget> ResolveInvoiceEditTargetAsync(
         Payment payment,
         string normalizedNumber,
         DateTime invoiceDate,
@@ -2331,15 +2365,18 @@ public partial class InvoicesController : ControllerBase
         int? resolvedClientCaseId,
         CancellationToken ct)
     {
-        if (payment.DocumentKind != DocumentKind.Invoice || !HasProtectedInstallmentActivity(payment))
+        var ownRow = await InvoiceManagedPaymentRules.PreserveServiceAsync(_db, payment, request.ServiceId, ct)
+            ? InvoiceEditTarget.RecordedReceipt : InvoiceEditTarget.Invoice;
+        var protectedActivity = HasProtectedInstallmentActivity(payment);
+        if (payment.DocumentKind != DocumentKind.Invoice || !protectedActivity && ownRow == InvoiceEditTarget.Invoice)
         {
-            return (false, false);
+            return ownRow;
         }
 
         var invoiceEntityId = payment.InvoiceId ?? payment.Invoice?.Id;
         if (!invoiceEntityId.HasValue || invoiceEntityId.Value <= 0)
         {
-            return (false, false);
+            return ownRow;
         }
 
         var siblingPayments = await _db.Payments
@@ -2362,21 +2399,29 @@ public partial class InvoicesController : ControllerBase
             })
             .ToListAsync(ct);
 
-        if (siblingPayments.Count == 0) return (false, false);
+        if (siblingPayments.Count == 0) return ownRow;
         if (siblingPayments.Any(InvoiceManagedPaymentRules.IsGeneratedInstallmentPayment))
         {
             var replacingSummary = payment.ContractId != request.ContractId && request.InstallmentPlan is not null
                 && request.Status is PaymentStatus.Pending or PaymentStatus.Overdue && request.PaidDate is null
                 && IsUnpaidInstallmentSummary(payment, siblingPayments);
-            return (false, replacingSummary);
+            if (replacingSummary) return InvoiceEditTarget.UnpaidSummary;
+            // A converted legacy schedule can include the representative as
+            // its last receipt. A regular schedule has a separate summary row.
+            return IsConvertedLegacyInstallmentAggregate(siblingPayments.Append(payment).ToList(), payment)
+                ? ownRow : InvoiceEditTarget.Invoice;
         }
 
         if (IsRepresentativeOfLegacyInvoiceRows(payment, siblingPayments)
             || IsProtectedStateCoveredByRelatedPayments(payment, siblingPayments, request.Amount))
         {
-            return (false, false);
+            // Determine who received the money from the original amounts,
+            // even when the editor is reducing the invoice total.
+            return IsProtectedStateCoveredByRelatedPayments(payment, siblingPayments, payment.Amount)
+                ? InvoiceEditTarget.Invoice : ownRow;
         }
 
+        if (!protectedActivity) return ownRow;
         var existingNumber = Normalize(payment.Invoice?.Number) ?? Normalize(payment.Account) ?? string.Empty;
         var existingInvoiceDate = payment.Invoice?.Date.Date
             ?? payment.AccountDate?.Date
@@ -2384,12 +2429,12 @@ public partial class InvoicesController : ControllerBase
 
         if (!string.Equals(existingNumber, normalizedNumber, StringComparison.OrdinalIgnoreCase))
         {
-            return (true, false);
+            return InvoiceEditTarget.NewRepresentative;
         }
 
         if (existingInvoiceDate != invoiceDate.Date || payment.Date.Date != dueDate.Date)
         {
-            return (true, false);
+            return InvoiceEditTarget.NewRepresentative;
         }
 
         if (Math.Abs(payment.Amount - request.Amount) > 0.01m
@@ -2404,10 +2449,11 @@ public partial class InvoicesController : ControllerBase
             || payment.ClientCaseId != resolvedClientCaseId
             || !Nullable.Equals(payment.PaidDate?.Date, request.PaidDate?.Date))
         {
-            return (true, false);
+            return InvoiceEditTarget.NewRepresentative;
         }
 
-        return (ShouldReplaceInstallmentPlan(request), false);
+        return ShouldReplaceInstallmentPlan(request) ? InvoiceEditTarget.NewRepresentative : ownRow;
+
     }
 
     // A stored "completed" flag can describe the invoice header even when the entire
@@ -2737,8 +2783,12 @@ public partial class InvoicesController : ControllerBase
             await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.InstallmentCaseModeKey, request.InstallmentCaseMode, now, ct);
         if (request.ClosePaymentAfterSave is bool close)
             await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey, close ? "true" : "false", now, ct);
-        await UpsertSystemSettingAsync(InvoiceMaxClientCasesSettingKey, request.MaxClientCasesPerInvoice.ToString(), now, ct);
-        await UpsertSystemSettingAsync(InvoiceMaxActsSettingKey, request.MaxActsPerInvoice.ToString(), now, ct);
+        if (request.FillEmptyProcessingInstallmentService is bool fillService)
+            await UpsertSystemSettingAsync(InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey, fillService ? "true" : "false", now, ct);
+        if (request.MaxClientCasesPerInvoice is int maxCases)
+            await UpsertSystemSettingAsync(InvoiceMaxClientCasesSettingKey, maxCases.ToString(), now, ct);
+        if (request.MaxActsPerInvoice is int maxActs)
+            await UpsertSystemSettingAsync(InvoiceMaxActsSettingKey, maxActs.ToString(), now, ct);
         await _db.SaveChangesAsync(ct);
 
         return Ok(await GetInvoiceRulesSettingsAsync(ct));
@@ -4834,9 +4884,14 @@ public partial class InvoicesController : ControllerBase
     private sealed record CounterpartyOwner(int? ClientId, int? LegalEntityId);
 
     private static CounterpartyOwner ResolveInvoiceCaseOwner(UpsertInvoiceRequest request)
-        => request.Type == PaymentType.Expense
-            ? new CounterpartyOwner(ResolveInvoiceExpenseClientId(request) ?? request.ClientId, ResolveInvoiceExpenseLegalEntityId(request) ?? request.LegalEntityId)
+    {
+        // A supplier is the fallback only when the expense has no owner of its own.
+        var expenseClientId = ResolveInvoiceExpenseClientId(request);
+        var expenseLegalEntityId = ResolveInvoiceExpenseLegalEntityId(request);
+        return expenseClientId.HasValue || expenseLegalEntityId.HasValue
+            ? new CounterpartyOwner(expenseClientId, expenseLegalEntityId)
             : new CounterpartyOwner(request.ClientId, request.LegalEntityId);
+    }
 
     private async Task<ActionResult?> ValidateCounterpartyAsync(int? clientId, int? legalEntityId, string fieldName, CancellationToken ct)
     {
@@ -5702,8 +5757,28 @@ public partial class InvoicesController : ControllerBase
             .ThenBy(payment => payment.Id)
             .ToList();
 
-        var keepPaymentCases = existingInstallmentPayments.Count > 0
-            && InvoiceManagedPaymentRules.AllowsPaymentCase((await GetInvoiceRulesSettingsAsync(ct)).InstallmentCaseMode, invoicePayment);
+        var rules = existingInstallmentPayments.Count > 0 ? await GetInvoiceRulesSettingsAsync(ct) : null;
+        var keepPaymentCases = rules is not null
+            && InvoiceManagedPaymentRules.AllowsPaymentCase(rules.InstallmentCaseMode, invoicePayment);
+
+        // Only matched schedule rows are eligible. PreserveReversedServicesAsync
+        // checks their previous receipts in one batch before the update commits.
+        var eligibleSequences = rules?.FillEmptyProcessingInstallmentService == true && invoicePayment.ServiceId is > 0
+            ? existingInstallmentPayments.GroupBy(item => item.Metadata!.Sequence)
+                .Where(group => group.Key > 0 && group.Count() == 1)
+                .Select(group => group.Key).ToHashSet()
+            : null;
+        void FillProcessingService(Payment row, int sequence)
+        {
+            if (eligibleSequences?.Contains(sequence) == true
+                && invoicePayment.ServiceId is > 0 && row.ServiceId is null
+                && row.DocumentKind == DocumentKind.Payment && row.Status == PaymentStatus.Processing
+                && row.PaidAmount == 0m && !InvoiceManagedPaymentRules.HasSettlementEvidence(row)
+                && row.ContractId == invoicePayment.ContractId
+                && InvoiceManagedPaymentRules.SameCaseOwner(row, invoicePayment))
+                row.ServiceId = invoicePayment.ServiceId;
+        }
+
         // A case inherited from the old invoice follows its edits. Only a distinct selection belongs to the installment.
         var originalCaseId = _db.Entry(invoicePayment).Property(item => item.ClientCaseId).OriginalValue;
         int? SeparateCaseFor(Payment payment)
@@ -5717,6 +5792,7 @@ public partial class InvoicesController : ControllerBase
             {
                 var installment = item.Payment;
                 var ownCase = SeparateCaseFor(installment);
+                FillProcessingService(installment, item.Metadata!.Sequence);
                 if (SyncPaymentBindingsFromInvoice(installment, invoicePayment))
                     SyncInvoiceClientCasesFromInvoice(installment, invoicePayment, ownCase);
                 SyncPaymentResponsibles(installment, responsibleIds);
@@ -5816,6 +5892,7 @@ public partial class InvoicesController : ControllerBase
                     return BadRequest($"Нельзя изменить платеж рассрочки №{item.Sequence}: по нему уже есть движение.");
                 }
 
+                FillProcessingService(existing.Payment, existing.Metadata!.Sequence);
                 ApplyInstallmentPayment(
                     existing.Payment,
                     invoicePayment,
@@ -6245,11 +6322,7 @@ public partial class InvoicesController : ControllerBase
     }
 
     private static bool HasReceivedMoney(Payment payment)
-        => payment.PaidAmount > 0m
-           || payment.IsPaid
-           || payment.PaidDate.HasValue
-           || payment.LastPaymentDate.HasValue
-           || payment.Status == PaymentStatus.Completed;
+        => InvoiceManagedPaymentRules.HasRecordedPayment(payment);
 
     private static bool HasSingleCounterpartyOwner(int? clientId, int? legalEntityId)
         => (clientId.HasValue && clientId.Value > 0 && !legalEntityId.HasValue)
@@ -7240,7 +7313,8 @@ public partial class InvoicesController : ControllerBase
             .AsNoTracking()
             .Where(x => x.Key == InvoiceMaxClientCasesSettingKey || x.Key == InvoiceMaxActsSettingKey
                 || x.Key == CorrectionReviewSettings.Reviewer || x.Key == CorrectionReviewSettings.Manager
-                || x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey || x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey)
+                || x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey || x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey
+                || x.Key == InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey)
             .ToListAsync(ct);
 
         var caseMode = settings.FirstOrDefault(x => x.Key == InvoiceManagedPaymentRules.InstallmentCaseModeKey)?.Value;
@@ -7250,6 +7324,7 @@ public partial class InvoicesController : ControllerBase
             CorrectionManagerUserId = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == CorrectionReviewSettings.Manager)?.Value, 0),
             InstallmentCaseMode = InvoiceManagedPaymentRules.IsKnownCaseMode(caseMode) ? caseMode! : InvoiceManagedPaymentRules.FromInvoice,
             ClosePaymentAfterSave = settings.Any(x => x.Key == InvoiceManagedPaymentRules.ClosePaymentAfterSaveKey && x.Value == "true"),
+            FillEmptyProcessingInstallmentService = settings.Any(x => x.Key == InvoiceManagedPaymentRules.FillEmptyProcessingInstallmentServiceKey && x.Value == "true"),
             MaxClientCasesPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxClientCasesSettingKey)?.Value, 1),
             MaxActsPerInvoice = ParsePositiveSetting(settings.FirstOrDefault(x => x.Key == InvoiceMaxActsSettingKey)?.Value, 1),
         };

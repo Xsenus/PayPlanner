@@ -168,6 +168,7 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
     'deployment-baseline-1.14.1011-installed.json',
     'deployment-baseline-1.14.1012-installed.json',
     'deployment-baseline-1.14.1013-installed.json',
+    'deployment-baseline-invoice-receipts.json', 'deploy-invoice-receipts-review.json', 'deploy-invoice-receipts-delta.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     assert.ok(preflightTransfer.args.some(arg => basename(arg) === name), name + ' is required by the Linux database proof tests');
@@ -196,11 +197,20 @@ test('schedules both Linux scripts and exact transferred-byte checks before pack
 });
 
 const securityBaselines = ['security-center', '1.14.979-installed', '1.14.980-installed', '1.14.981-installed', '1.14.982-installed', '1.14.982-881005871-installed', '1.14.983-installed', '1.14.983-fe10d3ced-installed', '1.14.983-046ee33af-installed', '1.14.983-9b91fa9ee-installed', '1.14.984-installed', '1.14.985-installed', '1.14.986-installed', '1.14.987-installed', '1.14.988-installed', '1.14.989-installed', '1.14.990-installed', '1.14.991-installed', '1.14.992-installed', '1.14.993-installed', '1.14.994-installed', '1.14.995-installed', '1.14.996-installed'];
-const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed', '1.14.1007-installed', '1.14.1008-installed', '1.14.1009-installed', '1.14.1010-installed', '1.14.1011-installed', '1.14.1012-installed', '1.14.1013-installed'];
+const correctionBaselines = ['corrections', '1.14.1000-installed', '1.14.1001-installed', '1.14.1002-installed', '1.14.1007-installed', '1.14.1008-installed', '1.14.1009-installed', '1.14.1010-installed', '1.14.1011-installed', '1.14.1012-installed', '1.14.1013-installed', 'invoice-receipts'];
 for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa67f-installed', '1.14.977-installed', ...securityBaselines, ...correctionBaselines]) {
   test(`includes both installed and new schema evidence for ${baseline}`, async t => {
     const { config } = fixture(t);
     const state = harness(config);
+    if (baseline === 'invoice-receipts') {
+      const review = JSON.parse(readFileSync(resolve('scripts/deploy-invoice-receipts-review.json')));
+      for (const source of Object.keys(review.migrationSourceFiles)) {
+        assert.match(source, /^backend\/[A-Za-z0-9_./]+\.cs$/);
+        assert.ok(!source.includes('..'));
+        mkdirSync(dirname(join(config.root, source)), { recursive: true });
+        writeFileSync(join(config.root, source), readFileSync(resolve(source)));
+      }
+    }
     const prepare = state.options.prepare;
     state.options.prepare = () => {
       const prepared = prepare();
@@ -218,6 +228,7 @@ for (const baseline of ['case-workflow', '1.14.976-installed', '1.14.976-2546aa6
       assert.equal(controls.args.includes(join(state.directory(), `deploy-security-center-${part}.json`)),
         securityBaselines.includes(baseline) || correctionBaselines.includes(baseline));
       assert.equal(controls.args.includes(join(state.directory(), `deploy-corrections-${part}.json`)), correctionBaselines.includes(baseline));
+      assert.equal(controls.args.includes(join(state.directory(), `deploy-invoice-receipts-${part}.json`)), baseline === 'invoice-receipts');
     }
   });
 }
@@ -260,6 +271,9 @@ test('rejects a mismatched corrections plan before transferring installer contro
   assert.equal(caseFinance.previousRevision, '2d880c7316cbb1d9f0a9f3ffde5c1473a13ad282');
   assert.deepEqual(caseFinance.expectedReleaseSeeds.map(seed => seed.version), ['1.14.1014']);
   assert.equal(caseFinance.expectedMigration, null);
+  const receipts = JSON.parse(readFileSync(resolve('scripts/deployment-baseline-invoice-receipts.json'), 'utf8'));
+  assert.equal(receipts.expectedReleaseSeeds.length, 94);
+  assert.deepEqual(receipts.expectedBaselineMigrationRows, caseFinance.expectedBaselineMigrationRows);
   assert.deepEqual(caseFinance.expectedBaselineMigrationRows, calendarTotals.expectedBaselineMigrationRows);
   const migrations = baseline.expectedMigration.split('+');
   for (const [name, patch, reason] of [
@@ -317,6 +331,8 @@ test('rejects a mismatched corrections plan before transferring installer contro
     ['1013 changes migrations hash', { ...calendarTotals, expectedPreviousMigrationsSha256: 'f'.repeat(64) }, /plan differs: expectedPreviousMigrationsSha256/],
     ['1014 on an older API', { ...caseFinance, previousRevision: calendarTotals.previousRevision }, /1\.14\.1014 requires installed 1\.14\.1013/],
     ['1013 stale catalog', { ...caseFinance, expectedReleaseCatalogSha256: calendarTotals.expectedReleaseCatalogSha256 }, /plan differs: expectedReleaseCatalogSha256/],
+    ['receipts wrong source', { ...receipts, previousRevision: caseFinance.previousRevision }, /require installed 1\.14\.1014/],
+    ['receipts missing migration', { ...receipts, expectedMigration: null }, /Exact invoice receipt migration required/],
     ['1014 missing seed', { ...caseFinance, expectedReleaseSeeds: [] }, /plan differs: expectedReleaseSeeds/],
     ['1014 extra release', { ...caseFinance, expectedReleaseSeeds: [...caseFinance.expectedReleaseSeeds, calendarTotals.expectedReleaseSeeds[0]] }, /plan differs: expectedReleaseSeeds/],
     ['1014 incomplete schema', { ...caseFinance, expectedBaselineMigrationRows: caseFinance.expectedBaselineMigrationRows.slice(1) }, /plan differs: expectedBaselineMigrationRows/],
@@ -805,6 +821,7 @@ test('changed history, security-center or corrections evidence after Linux prefl
     'deployment-baseline-1.14.1011-installed.json',
     'deployment-baseline-1.14.1012-installed.json',
     'deployment-baseline-1.14.1013-installed.json',
+    'deployment-baseline-invoice-receipts.json', 'deploy-invoice-receipts-review.json', 'deploy-invoice-receipts-delta.json',
     'deployment-baseline-corrections.json', 'deploy-corrections-review.json', 'deploy-corrections-delta.json',
     'deploy-security-center-review.json', 'deploy-security-center-delta.json']) {
     await t.test(name, async child => {

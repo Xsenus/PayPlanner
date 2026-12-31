@@ -1,5 +1,6 @@
 import { setupTaskJournalTests, apiMock, dialogMock, toastMock, casesState, legalEntitiesState, authState, permissionsState, todayAt, toDatetimeLocalInputValue, dateKey, createTask, renderJournal, openFirstTaskForEdit, openNewTaskFormAsGlobalInternal, continueTaskWizardForClient } from './TaskJournal.test-support';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ClientCase, LegalEntitySummary } from '../../types';
 import { fromTimeZoneDateTimeInput } from '../../utils/timeZoneDate';
@@ -268,6 +269,122 @@ describe('TaskJournal', () => {
     });
   });
 
+  describe('CAL-06 weekly keyboard', () => {
+    const toggle = (mode: 'legacy' | 'modern') =>
+      screen.getByTestId(mode === 'modern' ? 'task-week-schedule-toggle' : 'task-day-schedule-toggle');
+    const schedule = () => screen.getByRole('dialog', { name: 'Расписание задачи на неделю' });
+    const start = () => within(schedule()).getByLabelText('Дата и время в расписании');
+    const apply = () => within(schedule()).getByRole('button', { name: 'Применить расписание' });
+    const changeStart = (value: string) => fireEvent.change(start(), { target: { value } });
+    const mockProfileZone = (zone: string) => apiMock.getUserSetting.mockImplementation(async (key: string) => (
+      key === 'profile.timeZoneId' ? { key, value: zone } : null
+    ));
+
+    it.each(['legacy', 'modern'] as const)('checks the typed week in the profile zone and applies only to the %s draft', async taskCardWindowMode => {
+      const user = userEvent.setup();
+      mockProfileZone('Europe/Samara');
+      await renderJournal([createTask({ title: 'Занято в понедельник', dueAt: '2026-09-27T20:00:00Z' })],
+        { waitForTitle: null, settings: { taskCardWindowMode } });
+      await openNewTaskFormAsGlobalInternal();
+      const due = screen.getByTestId('task-due-at-input');
+      fireEvent.change(due, { target: { value: '2026-09-23T10:00' } });
+      const duration = screen.getByTestId(`task-${taskCardWindowMode}-card-window`).querySelector('option[value="480"]')!.closest('select')!;
+      fireEvent.change(duration, { target: { value: '60' } });
+      toggle(taskCardWindowMode).focus();
+      await user.keyboard('{Enter}');
+      expect(document.activeElement).toBe(start());
+      expect(start()).toHaveProperty('value', '2026-09-23T10:00');
+      await within(schedule()).findByText('Время свободно');
+
+      changeStart('2026-09-28T00:15');
+      await within(schedule()).findByText('Найдено пересечений: 1');
+      expect(schedule().querySelector('[aria-current="date"]')?.textContent).toContain('28');
+      expect(apply()).toHaveProperty('disabled', true);
+      expect(apiMock.getTaskJournalItems.mock.calls.some(([query]) =>
+        query.assigneeUserId === 7 && query.from === '2026-09-27T12:00:00.000Z' && query.to === '2026-10-05T03:59:59.999Z')).toBe(true);
+      changeStart('2026-09-28T01:00');
+      expect(within(schedule()).getByText('Время свободно')).toBeTruthy();
+      within(schedule()).getByRole('button', { name: '+ 15 мин' }).focus();
+      await user.keyboard('{Enter}');
+      expect(due).toHaveProperty('value', '2026-09-23T10:00');
+      expect(duration).toHaveProperty('value', '60');
+      apply().focus();
+      await user.keyboard('{Enter}');
+      expect(screen.queryByTestId('task-week-schedule-dialog')).toBeNull();
+      expect(due).toHaveProperty('value', '2026-09-28T01:00');
+      expect(duration).toHaveProperty('value', '75');
+      expect(apiMock.createTaskJournalItem).not.toHaveBeenCalled();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+
+    it.each(['legacy', 'modern'] as const)('rejects empty and skipped local times and resets the %s draft on Escape', async taskCardWindowMode => {
+      mockProfileZone('Europe/Moscow');
+      await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode } });
+      await openNewTaskFormAsGlobalInternal();
+      const initial = '2010-03-28T10:00';
+      const due = screen.getByTestId('task-due-at-input');
+      fireEvent.change(due, { target: { value: initial } });
+      const trigger = toggle(taskCardWindowMode);
+      trigger.focus();
+      fireEvent.click(trigger);
+      await within(schedule()).findByText('Время свободно');
+      changeStart('');
+      expect(within(schedule()).getByText('Введите дату и время')).toBeTruthy();
+      expect(apply()).toHaveProperty('disabled', true);
+      changeStart('2010-03-28T02:30');
+      expect(start().getAttribute('aria-invalid')).toBe('true');
+      expect(within(schedule()).getByText('Такого времени нет в выбранном часовом поясе')).toBeTruthy();
+      expect(within(schedule()).queryByText('Время свободно')).toBeNull();
+      expect(apply()).toHaveProperty('disabled', true);
+      fireEvent.click(within(schedule()).getByTestId('task-week-schedule-day-2010-03-28'), { clientY: 64 });
+      expect(start()).toHaveProperty('value', '2010-03-28T09:00');
+      expect(apply()).toHaveProperty('disabled', false);
+      fireEvent.keyDown(start(), { key: 'Escape' });
+      expect(document.activeElement).toBe(trigger);
+      expect(due).toHaveProperty('value', initial);
+      fireEvent.click(trigger);
+      expect(start()).toHaveProperty('value', initial);
+      expect(start().getAttribute('aria-invalid')).toBe('false');
+    });
+
+    it('requires a fresh check on return to the starting week and ignores a late response', async () => {
+      await renderJournal([], { waitForTitle: null });
+      await openNewTaskFormAsGlobalInternal();
+      const initial = '2026-09-23T10:00';
+      fireEvent.change(screen.getByTestId('task-due-at-input'), { target: { value: initial } });
+      fireEvent.click(toggle('legacy'));
+      await within(schedule()).findByText('Время свободно');
+      let finish!: () => void;
+      apiMock.getTaskJournalItems.mockClear().mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ items: [], total: 0 });
+      })).mockRejectedValueOnce(new Error('Расписание недоступно'));
+      changeStart('2026-09-30T10:00');
+      expect(within(schedule()).getByText('Загрузка занятости…')).toBeTruthy();
+      expect(apply()).toHaveProperty('disabled', true);
+      changeStart(initial);
+      expect(apiMock.getTaskJournalItems.mock.calls[0][1].signal.aborted).toBe(true);
+      expect(apply()).toHaveProperty('disabled', true);
+      await within(schedule()).findByText('Занятость не проверена');
+      await act(async () => finish());
+      expect(within(schedule()).queryByText('Время свободно')).toBeNull();
+      expect(apply()).toHaveProperty('disabled', true);
+      fireEvent.click(within(schedule()).getByRole('button', { name: 'Повторить загрузку' }));
+      await within(schedule()).findByText('Время свободно');
+      expect(apply()).toHaveProperty('disabled', false);
+    });
+
+    it.each(['legacy', 'modern'] as const)('keeps the %s schedule locked when a deadline request is required', async taskCardWindowMode => {
+      await renderJournal([createTask({ assigneeUserId: 7, authorUserId: 7 })], {
+        settings: { taskCardWindowMode, restrictExecutorEditing: false, restrictExecutorDeadlineChanges: true },
+      });
+      await openFirstTaskForEdit();
+      expect(toggle(taskCardWindowMode)).toHaveProperty('disabled', true);
+      fireEvent.click(toggle(taskCardWindowMode));
+      expect(screen.queryByTestId('task-week-schedule-dialog')).toBeNull();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['legacy', 'modern'] as const)('shows a 15-minute schedule adjustment in the %s card duration field', async (taskCardWindowMode) => {
     await renderJournal([createTask({ plannedDurationMinutes: 60 })], {
       settings: { taskCardWindowMode },
@@ -332,6 +449,38 @@ describe('TaskJournal', () => {
       submit: () => fireEvent.click(card.getAllByRole('button', { name: 'Создать задачу' }).at(-1)!),
     };
   };
+
+  it.each(['legacy', 'modern'] as const)('shows an HTTP 409 calendar conflict without re-posting the %s draft on refusal', async mode => {
+    const { apiService } = await vi.importActual<typeof import('../../services/api')>('../../services/api');
+    const { documentCopyTestSession } = await import('../../test/documentCopySession');
+    const session = documentCopyTestSession();
+    const send = vi.fn<typeof globalThis.fetch>(async () => Response.json({
+      code: 'calendarConflict', message: 'Исполнитель уже занят в это время. Обновите календарь и выберите другое время.',
+    }, { status: 409 }));
+    vi.stubGlobal('fetch', send);
+    try {
+      const { card, submit } = await openScheduledDraft(mode);
+      apiMock.createTaskJournalItem.mockImplementationOnce(apiService.createTaskJournalItem.bind(apiService));
+      dialogMock.confirm.mockResolvedValueOnce(false);
+      submit();
+      const message = 'У исполнителя уже есть задача на это время.';
+      expect(await screen.findByText(message)).toBeTruthy();
+      await waitFor(() => expect(card.getAllByRole('button', { name: 'Создать задачу' }).at(-1)).toHaveProperty('disabled', false));
+      expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: message }));
+      expect(send).toHaveBeenCalledTimes(1);
+      const [url, options] = send.mock.calls[0];
+      expect(String(url)).toMatch(/\/tasks$/);
+      expect(options?.method).toBe('POST');
+      expect(JSON.parse(String(options?.body)).calendarChange.conflictPolicy).toBe('block');
+      expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+      expect(card.getByDisplayValue('Проверка срока')).toBeTruthy();
+      expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+      expect(apiMock.uploadTaskJournalFile).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      session.restore();
+    }
+  });
 
   it.each(['legacy', 'modern'] as const)('asks once about a server-only conflict and sends materials once in the %s card', async mode => {
     const { card, submit } = await openScheduledDraft(mode);
@@ -786,9 +935,10 @@ describe('TaskJournal', () => {
     expect(within(listbox).queryByRole('option', { name: /АО Василек/ })).toBeNull();
   });
 
-  it('shows and saves approval due date in the task editor', async () => {
+  it.each(['legacy', 'modern'] as const)('shows and saves approval due date in the task editor (%s)', async (taskCardWindowMode) => {
     const approvalDueAt = todayAt(16, 30);
-    await renderJournal([createTask({ approvalDueAt })]);
+    const task = createTask({ approvalDueAt });
+    await renderJournal([task], { settings: { taskCardWindowMode } });
 
     await openFirstTaskForEdit();
 
@@ -800,12 +950,57 @@ describe('TaskJournal', () => {
     fireEvent.change(approvalDueAtInput, {
       target: { value: toDatetimeLocalInputValue(nextApprovalDueAt) },
     });
+    if (taskCardWindowMode === 'modern') {
+      const card = within(screen.getByTestId('task-modern-card-window'));
+      for (const [name, mode] of [['Расширенный вид', 'expanded'], ['Компактный вид', 'compact']] as const) {
+        fireEvent.click(card.getByRole('button', { name: 'Еще' }));
+        fireEvent.click(card.getByRole('button', { name }));
+        expect(card.getByTestId('task-modern-layout').getAttribute('data-layout-mode')).toBe(mode);
+        expect(card.getByTestId('task-approval-due-at-input')).toHaveProperty('value', toDatetimeLocalInputValue(nextApprovalDueAt));
+      }
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    }
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
     expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({
+      dueAt: task.dueAt,
       approvalDueAt: nextApprovalDueAt.toISOString(),
     }));
+  });
+
+  it('clears the approval due date before approval through the modern card picker', async () => {
+    const task = createTask({ status: 'new', approvalDueAt: todayAt(16, 30) });
+    await renderJournal([task], { settings: { taskCardWindowMode: 'modern' } });
+    await openFirstTaskForEdit();
+    const group = within(screen.getByTestId('task-modern-approver-group'));
+    fireEvent.click(group.getByRole('button', { name: 'Выбрать: Срок согласования' }));
+    const picker = await screen.findByRole('dialog', { name: 'Выбор даты' });
+    fireEvent.click(within(picker).getByRole('button', { name: 'Очистить' }));
+    expect(group.getByTestId('task-approval-due-at-input')).toHaveProperty('value', '');
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+      dueAt: task.dueAt, approvalDueAt: null,
+    })));
+  });
+
+  it.each(['legacy', 'modern'] as const)('shows the approval due date without editing in the read-only %s card', async (taskCardWindowMode) => {
+    authState.isAdmin = false;
+    permissionsState.taskCanEdit = false;
+    permissionsState.taskCanEditOthers = false;
+    const approvalDueAt = todayAt(16, 30);
+    await renderJournal([createTask({ approvalDueAt })], { settings: { taskCardWindowMode } });
+    fireEvent.click(screen.getAllByTitle('Просмотр')[0]);
+    const input = await screen.findByTestId('task-approval-due-at-input');
+    expect(input).toHaveProperty('value', toDatetimeLocalInputValue(new Date(approvalDueAt)));
+    expect(input).toHaveProperty('disabled', true);
+    if (taskCardWindowMode === 'modern') {
+      const picker = screen.getByRole('button', { name: 'Выбрать: Срок согласования' });
+      expect(picker.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(picker);
+      expect(screen.queryByRole('dialog', { name: 'Выбор даты' })).toBeNull();
+    }
+    expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
   });
 
   it('adds an observer from the task actions menu', async () => {
@@ -1323,6 +1518,77 @@ describe('TaskJournal', () => {
     const payload = apiMock.updateTaskJournalItem.mock.calls[0][1];
     expect(payload.participants).toEqual(expect.arrayContaining([expect.objectContaining({ userId: 8, role: 'observer' })]));
     expect(payload.participants.some((participant: { userId?: number | null; role: string }) => participant.userId === 8 && participant.role === 'approver')).toBe(false);
+  });
+
+  describe.each(['legacy', 'modern'] as const)('TSK-09 namesakes in the %s task card', (taskCardWindowMode) => {
+    const primary = { id: 7, name: 'Администратор', email: 'admin@example.com' };
+    const first = { id: 18, name: 'Анна Иванова', email: 'first@example.com' };
+    const second = { id: 19, name: 'Анна Иванова', email: 'second@example.com' };
+    const options = { assignees: [primary, first, second], settings: { taskCardWindowMode } };
+
+    it.each(['assignee', 'approver', 'observer'] as const)('removes only the selected %s and keeps their other role', async (role) => {
+      const otherRole = role === 'observer' ? 'approver' : 'observer';
+      await renderJournal([createTask({
+        ...(role === 'approver' && {
+          status: 'onApproval',
+          result: 'Документ отправлен на согласование.',
+          approvalDueAt: todayAt(16, 30),
+        }),
+        participants: [
+          { id: 101, userId: first.id, role, displayName: first.name, email: first.email, sortOrder: 0 },
+          { id: 102, userId: second.id, role, displayName: second.name, email: second.email, sortOrder: 1 },
+          { id: 103, userId: first.id, role: otherRole, displayName: first.name, email: first.email },
+        ],
+      })], options);
+      await openFirstTaskForEdit();
+      const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+      const groupId = role === 'assignee' ? 'task-additional-assignees-list' : `task-${taskCardWindowMode}-${role}-group`;
+      const group = within(card).getByTestId(groupId);
+      const removeButtons = within(group).getAllByRole('button', { name: /^Удалить (участника|исполнителя|согласующего|наблюдателя) Анна Иванова/ });
+      expect(removeButtons).toHaveLength(2);
+      expect.soft(removeButtons[0].getAttribute('aria-label')).toContain(`(${first.email})`);
+      expect.soft(removeButtons[1].getAttribute('aria-label')).toContain(`(${second.email})`);
+      fireEvent.click(removeButtons[0]);
+
+      const remainingGroup = within(card).queryByTestId(groupId);
+      expect.soft(remainingGroup && within(remainingGroup).queryByText(second.email)).toBeTruthy();
+      expect.soft(remainingGroup && within(remainingGroup).queryByText(first.email)).toBeNull();
+      fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+      const [, payload] = apiMock.updateTaskJournalItem.mock.calls[0];
+      expect(payload.participants).toEqual(expect.arrayContaining([
+        expect.objectContaining({ userId: second.id, role }),
+        expect.objectContaining({ userId: first.id, role: otherRole }),
+      ]));
+      expect(payload.participants).not.toContainEqual(expect.objectContaining({ userId: first.id, role }));
+      if (role === 'approver') {
+        expect(payload.status).toBe('onApproval');
+        expect(payload.approvalDueAt).toBeTruthy();
+      }
+    });
+
+    it('keeps the additional assignee when replacing a primary assignee with the same name', async () => {
+      await renderJournal([createTask({
+        assigneeUserId: first.id,
+        assigneeName: first.name,
+        participants: [
+          { userId: first.id, role: 'assignee', displayName: first.name, email: first.email },
+          { userId: second.id, role: 'assignee', displayName: second.name, email: second.email },
+        ],
+      })], options);
+      await openFirstTaskForEdit();
+      const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
+      expect(within(card).getByTestId('task-additional-assignees-list').textContent).toContain(second.email);
+      fireEvent.change(within(card).getByTestId('task-assignee-select'), { target: { value: String(primary.id) } });
+
+      expect.soft(within(card).queryByTestId('task-additional-assignees-list')?.textContent ?? '').toContain(second.email);
+      fireEvent.click(within(card).getByRole('button', { name: 'Сохранить' }));
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+      const [, payload] = apiMock.updateTaskJournalItem.mock.calls[0];
+      expect(payload.assigneeUserId).toBe(primary.id);
+      expect(payload.participants).toContainEqual(expect.objectContaining({ userId: second.id, role: 'assignee' }));
+      expect(payload.participants).not.toContainEqual(expect.objectContaining({ userId: first.id, role: 'assignee' }));
+    });
   });
 
   it('sends a change comment with task edits', async () => {

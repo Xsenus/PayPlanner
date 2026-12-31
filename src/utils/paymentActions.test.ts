@@ -29,6 +29,11 @@ function createPayment(overrides: Partial<Payment> = {}): Payment {
 }
 
 describe('buildCancelledPaymentPayload', () => {
+  it.each([17, null])('keeps the recorded service %s when cancelling a payment', serviceId => {
+    const payment = createPayment({ serviceId, status: 'Completed', paidAmount: 15000, isPaid: true });
+    expect(buildCancelledPaymentPayload(payment).serviceId).toBe(serviceId);
+  });
+
   it('keeps expense attribution when cancelling a legal-entity expense payment', () => {
     const payload = buildCancelledPaymentPayload(createPayment({
       clientId: 77,

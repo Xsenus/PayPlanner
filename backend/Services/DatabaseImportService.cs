@@ -892,6 +892,8 @@ public sealed partial class DatabaseImportService : IDatabaseImportService
 
         if (table.Inserted > 0 || table.Updated > 0)
         {
+            if (typeof(T) == typeof(Payment) && table.Updated > 0)
+                await InvoiceManagedPaymentRules.PreserveReversedServicesAsync(target, cancellationToken);
             await SaveImportedChangesAsync(target, cancellationToken);
         }
 

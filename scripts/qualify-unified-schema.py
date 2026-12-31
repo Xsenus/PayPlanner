@@ -162,12 +162,13 @@ source = proof.read_json(scripts / 'deployment-baseline-corrections.json')
 for key in set(proof.BASELINE_KEYS) - {'expectedMigration', 'expectedReleaseCatalogSha256', 'expectedReleaseSeeds'}:
     assert source[key] == installed_996[key], 'Installed source changed: ' + key
 assert source['expectedReleaseSeeds'][3:] == installed_996['expectedReleaseSeeds']
+corrections_target = proof.CORRECTION_MIGRATIONS.split('+')[-1]
 before = measure('corrections-before', source=source)
 assert before['migrationRows'] == source['expectedBaselineMigrationRows']
 assert len(before['migrationRows']) == 274
-apply(scripts.parent)
+apply(scripts.parent, corrections_target)
 after = measure('corrections-after', 'corrections-before', source)
-apply(scripts.parent)
+apply(scripts.parent, corrections_target)
 again = measure('corrections-repeat', 'corrections-before', source)
 assert {k: v for k, v in again.items() if k != 'utc'} == {k: v for k, v in after.items() if k != 'utc'}
 for key in ('fingerprints', 'chatFingerprints', 'supplementalFingerprints', 'releaseRows', 'releaseItems', 'releaseSeen'):
@@ -218,7 +219,7 @@ protected = proof.installed_unified_tables(delta)
 assert set(proof.CORRECTION_TABLES) | {"ActLineItem"} <= set(protected)
 assert set(current["unifiedProjectionColumns"]) == set(protected)
 assert not current["unifiedNewColumnCounts"] and not current["unifiedNewTableCounts"]
-apply(scripts.parent)
+apply(scripts.parent, corrections_target)
 no_migration = measure("corrections-installed-repeat", "corrections-installed", installed_1000)
 proof.require_security_fingerprints(current)
 proof.require_security_fingerprints(no_migration)
@@ -228,3 +229,80 @@ assert {k: v for k, v in current.items() if k not in ("utc", "baselineSha256")} 
     k: v for k, v in no_migration.items() if k not in ("utc", "baselineSha256")
 }, "Repeat update changed the installed corrections schema or rows"
 print(json.dumps({"installedMigrationCount": len(current["migrationRows"]), "protectedTables": len(protected)}))
+
+
+# Rehearse the next migration independently. Historical 274 -> 277 evidence
+# must not acquire the new table, and an extra migration must fail this gate.
+receipts_id = "20261227130010_AddInvoiceCreateReceiptsPostgreSql"
+receipts_table = "InvoiceCreateReceipts"
+assert query("""SELECT to_json(to_regclass('public."InvoiceCreateReceipts"') IS NULL)""") == [True]
+apply(scripts.parent)
+receipts = measure("invoice-receipts", "corrections-installed", installed_1000)
+apply(scripts.parent)
+repeated = measure("invoice-receipts-repeat", "corrections-installed", installed_1000)
+assert {k: v for k, v in receipts.items() if k != "utc"} == {k: v for k, v in repeated.items() if k != "utc"}
+assert receipts["migrationRows"] == current["migrationRows"] + [
+    {"MigrationId": receipts_id, "ProductVersion": "9.0.9"}
+]
+for snapshot in (receipts, repeated):
+    proof.require_security_fingerprints(snapshot)
+    proof.compare_unified_fingerprints(current, snapshot, protected)
+    proof.compare_installed_act_annual_rows(current, snapshot)
+    for key in ("fingerprints", "chatFingerprints", "supplementalFingerprints", "releaseRows", "releaseItems", "releaseSeen"):
+        assert current[key] == snapshot[key], "Receipt migration changed " + key
+    assert snapshot["baselineSha256"] == proof.digest(evidence_dir / "corrections-installed.private.json")
+assert query('SELECT to_json(count(*)) FROM public."InvoiceCreateReceipts"') == [0]
+delta, migration_ids = measured_delta(current, receipts)
+assert migration_ids == [receipts_id]
+assert all(not change["removed"] for change in delta.values())
+assert proof.unified_new_tables(delta) == [receipts_table]
+pk = "PK_InvoiceCreateReceipts"
+assert {(row["name"], row["kind"]) for row in delta["relations"]["added"]} == {
+    (receipts_table, "r"), (pk, "i")
+}
+assert all(not delta[k]["added"] for k in ("triggers", "sequences", "policies", "routines"))
+assert {row["name"] for row in delta["types"]["added"]} == {receipts_table, "_" + receipts_table}
+assert {(row["table"], row["name"], row["type"], row["nullable"]) for row in delta["columns"]["added"]} == {
+    (receipts_table, "RequestId", "uuid", False),
+    (receipts_table, "ActorUserId", "integer", False),
+    (receipts_table, "PaymentId", "integer", False),
+    (receipts_table, "InvoiceId", "integer", False),
+    (receipts_table, "CommandSha256", "character varying(64)", False),
+    (receipts_table, "CreatedAtUtc", "timestamp without time zone", False),
+    (pk, "RequestId", "uuid", True),
+}
+# PostgreSQL 18 reports each required column as a separate constraint.
+required_columns = ("RequestId", "ActorUserId", "PaymentId", "InvoiceId", "CommandSha256", "CreatedAtUtc")
+required_constraints = {
+    f"{receipts_table}_{column}_not_null": f'NOT NULL "{column}"'
+    for column in required_columns
+}
+required_constraints[pk] = 'PRIMARY KEY ("RequestId")'
+identity = "CK_InvoiceCreateReceipts_Identity"
+constraints = delta["constraints"]["added"]
+assert len(constraints) == len(required_constraints) + 1
+assert {row["name"] for row in constraints} == set(required_constraints) | {identity}
+for row in constraints:
+    assert row["table"] == receipts_table and row["validated"] is True
+    assert row["deferrable"] is False and row["deferred"] is False
+    if row["name"] == identity:
+        definition = row["definition"].replace('"CommandSha256"::text', '"CommandSha256"')
+        assert definition == (
+            'CHECK ("ActorUserId" > 0 AND "PaymentId" > 0 AND "InvoiceId" > 0 '
+            'AND length("CommandSha256") = 64)'
+        )
+    else:
+        assert row["definition"] == required_constraints[row["name"]]
+assert len(delta["indexes"]["added"]) == 1
+index = delta["indexes"]["added"][0]
+assert index["name"] == pk and index["table"] == receipts_table
+assert index["live"] and index["ready"] and index["valid"]
+assert index["definition"] == 'CREATE UNIQUE INDEX "PK_InvoiceCreateReceipts" ON public."InvoiceCreateReceipts" USING btree ("RequestId")'
+summary = {
+    "postgresVersion": server_version, "revision": os.environ["GITHUB_SHA"],
+    "beforeMigrationCount": len(current["migrationRows"]), "afterMigrationCount": len(receipts["migrationRows"]),
+    "deltaSha256": hashlib.sha256(proof.canonical(delta).encode()).hexdigest(), "migrationIds": migration_ids,
+}
+(evidence_dir / "invoice-receipts-delta.json").write_text(json.dumps(delta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+(evidence_dir / "invoice-receipts-qualification.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(summary, indent=2))

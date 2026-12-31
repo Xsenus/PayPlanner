@@ -9,6 +9,8 @@ import {
   type CaseJournalRow,
 } from '../../services/api';
 import { captureAuthSessionIdentity } from '../../services/authService';
+import { parseCourtAmountInput } from '../../utils/courtAmounts';
+import { parseInstant } from '../../utils/timeZoneDate';
 import { createClientRequestId } from '../../utils/clientRequestId';
 import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracking } from '../../utils/postalTracking';
@@ -16,7 +18,11 @@ import { isActivePostalTrackingStatus, isPostalTrackingStatus, parsePostalTracki
 type PageQuery = { search?: string; page: number; pageSize: number };
 type PageRead<T> = { key: string; result?: CaseJournalPage<T>; error?: string; denied?: boolean };
 const positiveId = (value: number) => Number.isSafeInteger(value) && value > 0;
-const isDenied = (error: unknown) => [401, 403, 404].some(status => isHttpErrorStatus(error, status));
+const hasStatus = (error: unknown, ...codes: number[]) => {
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : null;
+  return codes.some(code => typeof status === 'number' ? status === code : isHttpErrorStatus(error, code));
+};
+const isDenied = (error: unknown) => hasStatus(error, 401, 403, 404);
 const deniedMessage = 'Нет доступа к записям этого дела. Обновите страницу.';
 
 function validRow(kind: CaseJournalKind, row: CaseJournalRow<CaseJournalKind>) {
@@ -36,9 +42,50 @@ function validRow(kind: CaseJournalKind, row: CaseJournalRow<CaseJournalKind>) {
       (['letter', 'packet'].includes(row.itemType) || (tracked && row.itemType === 'unspecified'));
   }
   return 'amount' in row && ['opened', 'active', 'partial', 'terminated', 'completed'].includes(row.status) &&
-    [row.proceedingNumber, row.department, row.debtor, row.action].every(value => typeof value === 'string') &&
+    [row.proceedingNumber, row.department, row.debtor, row.action].every(value => typeof value === 'string' && value.trim()) &&
     (row.officer == null || typeof row.officer === 'string') &&
-    Number.isFinite(row.amount) && Number.isFinite(row.balance) && row.balance >= 0 && row.balance <= row.amount;
+    eventInstant(row.occurredAt) !== null && eventInstant(row.createdAt) !== null &&
+    [row.amount, row.balance].every(value => typeof value === 'number' && parseCourtAmountInput(String(value)) === value) &&
+    row.balance <= row.amount && (row.status !== 'partial' || (row.balance > 0 && row.balance < row.amount));
+}
+
+// Compare instants in UTC, preserving the .NET fraction beyond JavaScript milliseconds.
+function eventInstant(value: string) {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,7}))?(?:Z|[+-]\d{2}:\d{2})?$/.exec(value);
+  const instant = parseInstant(value);
+  if (!match || !Number.isFinite(instant.getTime()) || new Date(match[1]).toISOString().slice(0, 10) !== match[1]) return null;
+  return instant.toISOString().slice(0, -1) + (match[2] ?? '').slice(3).padEnd(4, '0');
+}
+
+function matchesEnforcement(row: CaseJournalRow<CaseJournalKind>, draft: CaseJournalDraft<CaseJournalKind>) {
+  if (!('proceedingNumber' in row) || !('proceedingNumber' in draft)) return false;
+  const text = (value?: string | null) => value?.trim() || null;
+  // Number aliases are for search. The saved event retains the submitted text.
+  return text(row.proceedingNumber) === text(draft.proceedingNumber) &&
+    text(row.department) === text(draft.department) && text(row.debtor) === text(draft.debtor) &&
+    text(row.officer) === text(draft.officer) && text(row.action) === text(draft.action) &&
+    text(row.note) === text(draft.note) && (row.documentId ?? null) === (draft.documentId ?? null) &&
+    row.amount === draft.amount && row.balance === draft.balance &&
+    eventInstant(row.occurredAt) === eventInstant(draft.occurredAt);
+}
+
+function validEnforcementPage<K extends CaseJournalKind>(rows: readonly CaseJournalRow<K>[], status: string,
+  history: boolean, allEvents: boolean, order: 'asc' | 'desc') {
+  const seen = new Set<string>();
+  let previousTime = '';
+  return rows.every((row, index) => {
+    const key = history || allEvents ? `${row.entryId}/${row.version}` : String(row.entryId);
+    if (seen.has(key) || (status && row.status !== status)) return false;
+    seen.add(key);
+    const previous = rows[index - 1];
+    if (history) return !previous || previous.version > row.version;
+    const instant = eventInstant(row.occurredAt);
+    if (!instant) return false;
+    const ascending = previous && (previousTime === instant ? previous.id < row.id : previousTime < instant);
+    previousTime = instant;
+    return !previous || ascending === (order === 'asc');
+  });
 }
 
 // Both the journal and the document picker use bounded server pages. Hide a previous
@@ -103,7 +150,7 @@ export function useJournalPage<T extends { id: number }>(
 const initialFilters = { status: '', direction: '', order: 'desc' as 'asc' | 'desc', entryId: null as number | null, allEvents: false };
 
 export type JournalAttempt<K extends CaseJournalKind> = {
-  current: { caseId: number; command: CaseJournalDraft<K> & { operationId: string } } | null;
+  current: { caseId: number; sourceRowId?: number; command: CaseJournalDraft<K> & { operationId: string } } | null;
 };
 
 export function useCaseJournal<K extends CaseJournalKind>(
@@ -125,7 +172,8 @@ export function useCaseJournal<K extends CaseJournalKind>(
     // Older servers ignore the new query parameter and return only current versions.
     if ((kind === 'postal' && result.trackingAvailable !== undefined && typeof result.trackingAvailable !== 'boolean') ||
         (result.allEvents ?? false) !== allEvents || result.items.some(row => !validRow(kind, row) ||
-        (entryId !== null && row.entryId !== entryId))) {
+        (entryId !== null && row.entryId !== entryId)) ||
+        (kind === 'enforcement' && !validEnforcementPage(result.items, status, entryId !== null, allEvents, order))) {
       throw new Error('Не удалось подтвердить записи журнала.');
     }
     return result;
@@ -134,7 +182,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
   const [saveError, setSaveError] = useState<string | null>(null);
   const [writeDenied, setWriteDenied] = useState(false);
   // A reconnect remounts the screen even if case and access scope did not change.
-  // Restore unconfirmed creations and explicit tracking changes. Never POST on mount.
+  // Keep the original key and snapshot for explicit retries. Never POST on mount.
   const [interrupted, setInterrupted] = useState(() =>
     canEdit && retained?.current?.caseId === caseId ? retained.current.command : null);
   const attempt = useRef<string | null>(interrupted?.operationId ?? null);
@@ -180,8 +228,18 @@ export function useCaseJournal<K extends CaseJournalKind>(
     }
     return null;
   };
+  const enforcementRetryError = () => {
+    if (!interrupted || kind !== 'enforcement') return null;
+    if (!Object.is(retained?.current?.command, interrupted) || list.loading || list.error || entryId !== null || allEvents)
+      return 'Сначала проверьте текущие сведения в журнале.';
+    if (interrupted.entryId != null && !list.items.some(row => row.entryId === interrupted.entryId
+      && row.version === interrupted.expectedVersion && row.id === retained?.current?.sourceRowId))
+      return 'Исходная запись не найдена или изменилась. Сверьте номер и историю производства.';
+    return null;
+  };
   const save = async (draft: CaseJournalDraft<K>): Promise<boolean> => {
     if (!canEdit || list.accessDenied || writeDenied || !positiveId(caseId) || trackingChangeError(draft)) return false;
+    if (kind === 'enforcement' && interrupted && (draft !== interrupted || enforcementRetryError())) return false;
     const toggle = kind === 'postal' && 'trackingPaused' in draft && draft.trackingPaused !== undefined;
     const previous = kind === 'postal' && !toggle && draft.entryId != null
       ? list.items.find(row => row.entryId === draft.entryId) : undefined;
@@ -196,12 +254,16 @@ export function useCaseJournal<K extends CaseJournalKind>(
     try {
       // An edited retry may follow a lost acknowledgement. Keep the same key until the
       // editor closes so the server can reject a second, different untracked letter.
-      attempt.current ??= createClientRequestId();
+      attempt.current ??= interrupted?.operationId ?? createClientRequestId();
       command = Object.assign({}, draft, { operationId: attempt.current });
-      if (retained && (draft.entryId == null || toggle)) retained.current = { caseId, command };
+      if (retained && kind === 'enforcement' && !interrupted) {
+        const sourceRowId = list.items.find(row => row.entryId === draft.entryId)?.id;
+        retained.current = { caseId, command, sourceRowId };
+      } else if (retained && kind === 'postal' && (draft.entryId == null || toggle)) retained.current = { caseId, command };
       const row = await apiService.saveCaseJournal<K>(caseId, kind, command, controller.signal);
       if (!operation.isCurrent()) return false;
       if (!validRow(kind, row) ||
+          (kind === 'enforcement' && !matchesEnforcement(row, command)) ||
           (expectedPause !== undefined && (!('direction' in row) || row.trackingPaused !== expectedPause)) ||
           ('trackingNumber' in draft && draft.trackingNumber &&
             (!('trackingNumber' in row) || row.trackingNumber !== draft.trackingNumber)) ||
@@ -223,11 +285,11 @@ export function useCaseJournal<K extends CaseJournalKind>(
         setWriteDenied(true);
         setSaveError(deniedMessage);
         list.reload();
-      } else if (isHttpErrorStatus(error, 409)) {
+      } else if (hasStatus(error, 409)) {
         setSaveError(extractDisplayErrorMessage(error, 'Запись уже существует или изменилась. Сверьте данные с журналом.'));
         list.reload();
       } else {
-        setSaveError(isHttpErrorStatus(error, 400)
+        setSaveError(hasStatus(error, 400)
           ? extractDisplayErrorMessage(error, 'Проверьте заполненные поля.')
           : 'Сохранение не подтверждено. Повторите попытку с теми же данными.');
       }
@@ -240,7 +302,7 @@ export function useCaseJournal<K extends CaseJournalKind>(
 
   return {
     ...list, ...filters, save, saveError, saving: owner.busy, setEntryId, interrupted,
-    retryError: interrupted && trackingChangeError(interrupted),
+    retryError: interrupted && (enforcementRetryError() || trackingChangeError(interrupted)),
     accessDenied: list.accessDenied || writeDenied,
     clearSaveError: () => setSaveError(null),
     beginDraft: () => {

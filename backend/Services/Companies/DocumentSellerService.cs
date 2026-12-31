@@ -136,6 +136,12 @@ public static class SellerLegalEntityComposer
     public static SellerSnapshotMetadata? ReadMetadata(string? json)
         => ReadMetadata(json, out _);
 
+    // Legacy snapshots may omit the marker but never refer to versioned assets.
+    // A lost marker must not switch a historical document to live profile images.
+    private static bool HasUnmarkedImageVersions(SellerSnapshotData data) =>
+        data.ImagesFrozen != true &&
+        (data.LogoVersionId.HasValue || data.SealVersionId.HasValue || data.SignatureVersionId.HasValue);
+
     internal static SellerSnapshotMetadata? ReadMetadata(string? json, out int? companyId)
     {
         companyId = null;
@@ -143,8 +149,9 @@ public static class SellerLegalEntityComposer
         try
         {
             var data = JsonSerializer.Deserialize<SellerSnapshotData>(json);
-            companyId = data?.Id;
-            return data is null ? null : new SellerSnapshotMetadata(data.FrozenAtUtc, data.FreezeReason, data.ImagesFrozen != true,
+            if (data is null || HasUnmarkedImageVersions(data)) return null;
+            companyId = data.Id;
+            return new SellerSnapshotMetadata(data.FrozenAtUtc, data.FreezeReason, data.ImagesFrozen != true,
                 data.ShortName, data.BranchName, ReadPrintDefaults(data), data.ImagePrintDefaultsFrozen == true);
         }
         catch (JsonException) { return null; }
@@ -183,6 +190,8 @@ public static class SellerLegalEntityComposer
     internal static IReadOnlyList<(int CompanyId, string Kind, int VersionId)> ReadFrozenImageReferences(string json)
     {
         var data = JsonSerializer.Deserialize<SellerSnapshotData>(json);
+        if (data is not null && HasUnmarkedImageVersions(data))
+            throw new SellerSelectionException("Сохранённые ссылки на изображения документа повреждены. Автоматическая замена изображениями профиля недоступна.");
         if (data?.ImagesFrozen != true) return [];
         var references = new List<(int CompanyId, string Kind, int VersionId)>(3);
         foreach (var (versionId, kind) in new[] { (data.LogoVersionId, CompanyBrandImageKinds.Logo),
@@ -217,7 +226,7 @@ public static class SellerLegalEntityComposer
             return null;
         }
 
-        if (data is null)
+        if (data is null || HasUnmarkedImageVersions(data))
         {
             return null;
         }

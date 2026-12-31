@@ -14,6 +14,33 @@ namespace PayPlanner.Api.Tests;
 public class DictionariesAdminServiceTests
 {
     [Fact]
+    public async Task DeleteService_ProtectsReceiptsInRecycleBin()
+    {
+        await using var db = await CreateContextAsync();
+        var service = new ServiceDictionaryItem { Name = "Receipt service" };
+        var payment = new Payment
+        {
+            Service = service,
+            Date = DateTime.UtcNow.Date,
+            Amount = 100m,
+            PaidAmount = 100m,
+            IsPaid = true,
+            Status = PaymentStatus.Completed,
+        };
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        db.Payments.Remove(payment);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.Empty(await db.Payments.ToListAsync());
+
+        var result = await new DictionariesAdminController(db).DeleteService(service.Id);
+        Assert.IsType<BadRequestObjectResult>(result);
+        var stored = await db.Payments.IgnoreQueryFilters().AsNoTracking().SingleAsync();
+        Assert.Equal(service.Id, stored.ServiceId);
+    }
+
+    [Fact]
     public async Task CreateDepartment_RefreshesLinkedUsersAndAffectedPeersAfterSave()
     {
         await using var db = await CreateContextAsync();

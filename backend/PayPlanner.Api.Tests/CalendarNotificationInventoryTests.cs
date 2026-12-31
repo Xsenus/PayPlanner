@@ -17,9 +17,14 @@ public class CalendarNotificationInventoryTests
             "NotifyTaskScheduleConflictIfNeededAsync",
             "SafeSyncExternalCalendarTaskAsync");
 
+        Assert.Matches(
+            """\[HttpPut\("\{id:int\}"\)\]\s+public\s+Task<ActionResult<TaskJournalItemDto>>\s+UpdateTask\([^)]*\)\s*=>\s*UpdateTaskCoreAsync\(id, request, previewOnly: false, ct\);""",
+            controllerSource);
+        AssertMethodContains(controllerSource, "PreviewTaskSchedule",
+            "UpdateTaskCoreAsync(id, request, previewOnly: true, ct)");
         AssertMethodContains(
             controllerSource,
-            "UpdateTask",
+            "UpdateTaskCoreAsync",
             "NotifyTaskChangedAsync",
             "NotifyTaskReassignedAsync",
             "NotifyTaskCancelledAsync",
@@ -54,7 +59,7 @@ public class CalendarNotificationInventoryTests
             "NotifyTaskApprovalDecisionAsync",
             "SafeSyncExternalCalendarTaskAsync");
 
-        foreach (var method in new[] { "CreateTask", "UpdateTask", "UpdateStatusCoreAsync", "BulkUpdateTasks", "UpdateApproval" })
+        foreach (var method in new[] { "CreateTask", "UpdateTaskCoreAsync", "UpdateStatusCoreAsync", "BulkUpdateTasks", "UpdateApproval" })
         {
             AssertMethodContains(controllerSource, method,
                 "new TaskStatusNotificationOutbox", "_db.TaskStatusNotificationOutboxes.Add(statusNotification)",
@@ -62,7 +67,7 @@ public class CalendarNotificationInventoryTests
                 "new TaskStatusNotificationDispatchProcessor", "processor.ProcessAsync(");
         }
 
-        foreach (var method in new[] { "UpdateTask", "UpdateStatusCoreAsync", "BulkUpdateTasks" })
+        foreach (var method in new[] { "UpdateTaskCoreAsync", "UpdateStatusCoreAsync", "BulkUpdateTasks" })
         {
             AssertMethodContains(controllerSource, method,
                 "TaskCompletionNotificationPolicy.CoalescedEventType",

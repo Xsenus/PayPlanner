@@ -14,14 +14,16 @@ public partial class ContactsController
     private sealed record MergeAliasSource(int Id, int? ResponsibleUserId, int? LegalEntityId, int? ParentContactId, int? LinkedClientId, int? LinkedLegalEntityId);
 
     private async Task<ActionResult<ContactMergePreview>> RunMergeBoundaryAsync(
-        Func<Task<ActionResult<ContactMergePreview>>> action, bool execute, CancellationToken ct)
+        Func<Task<ActionResult<ContactMergePreview>>> action, bool execute, CancellationToken ct, bool mergingClient = false)
     {
         var actor = User.GetUserId();
         if (User.Identity?.IsAuthenticated != true || actor is not > 0) return Unauthorized();
         BalanceApplicationLease? lease = null;
         try
         {
-            lease = await BalanceApplicationLease.BeginAsync(_db, actor.Value, ct);
+            lease = execute && mergingClient
+                ? await BalanceApplicationLease.BeginForClientMergeAsync(_db, actor.Value, ct)
+                : await BalanceApplicationLease.BeginAsync(_db, actor.Value, ct);
             if (!await _db.Users.AsNoTracking().AnyAsync(x => x.Id == actor.Value && x.IsActive && x.IsApproved, ct)) return Unauthorized();
             var result = await action();
             if (execute && result.Result is OkObjectResult) await lease.CommitAsync(ct);
@@ -100,6 +102,34 @@ public partial class ContactsController
         foreach (var x in sourceClients) Owner(x.ResponsibleUserId, clients);
         foreach (var x in sourceLegal) Owner(x.ResponsibleUserId, legal);
         foreach (var x in sourceContacts) Owner(x.ResponsibleUserId, clients);
+
+        if (pair.Duplicate is Client duplicate)
+        {
+            var linked = _db.SalesRequests.AsNoTracking().Where(item => item.ClientId == duplicate.Id);
+            var summary = await linked.GroupBy(_ => 1)
+                .Select(group => new { Count = group.Count(), MaxVersion = group.Max(item => item.Version) })
+                .SingleOrDefaultAsync(ct);
+            if (summary is not null)
+            {
+                // Authorize the whole set before exposing even the preview count. Requests do not use
+                // the legacy contact permission fallback.
+                var access = await _db.ResolveSectionAccessAsync(User, RolePermissionCatalog.Requests, ct, requireApprovedUser: true);
+                if (access is null || (!access.Visibility.IsAdmin && access.Permission is not { CanView: true, CanEdit: true }))
+                    return (null, Forbid());
+                if (!access.Visibility.SeesAll)
+                {
+                    if (await linked.ApplySalesRequestVisibility(access.Visibility).CountAsync(ct) != summary.Count)
+                        return (null, Forbid());
+                    if (_db.Database.IsNpgsql())
+                    {
+                        var requestOwners = linked.Select(item => item.ResponsibleUserId)
+                            .Union(linked.Select(item => item.CreatedByUserId));
+                        foreach (var id in await requestOwners.ToArrayAsync(ct)) Owner(id, access);
+                    }
+                }
+                pair = pair with { RequestCount = summary.Count, RequestVersionFull = summary.MaxVersion == int.MaxValue };
+            }
+        }
 
         // Aliases are additional records: the selected full profile's scope does not authorize them.
         var clientIds = sourceClients.Select(x => x.Id).ToArray(); var legalIds = sourceLegal.Select(x => x.Id).ToArray();

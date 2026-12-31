@@ -6712,6 +6712,7 @@ public partial class NotificationServiceTests
     {
         await using var db = await CreateContextAsync();
         var author = await CreateUserAsync(db, "schedule-author@example.com");
+        db.RolePermissions.Add(new RolePermission { RoleId = author.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true });
         var assignee = new User
         {
             Email = "schedule-assignee@example.com",
@@ -6767,6 +6768,170 @@ public partial class NotificationServiceTests
         Assert.Equal(UserNotificationTypes.TaskScheduleConflict, notification.Type);
         Assert.Contains("Конфликт расписания", notification.Title);
         Assert.Contains("Существующая задача", notification.BodyPreview);
+    }
+
+    private static User ScheduleReader(string name, string taskScope, string? requestScope = null, string? department = null)
+    {
+        var role = new Role { Name = name };
+        role.Permissions.Add(new RolePermission { Section = RolePermissionCatalog.Tasks, CanView = true, ViewScope = taskScope });
+        if (requestScope is not null)
+            role.Permissions.Add(new RolePermission { Section = RolePermissionCatalog.Requests, CanView = true, ViewScope = requestScope });
+        return new User
+        {
+            Email = $"{name}@example.test",
+            FullName = name,
+            PasswordHash = "hash",
+            Role = role,
+            IsActive = true,
+            IsApproved = true,
+            Department = department,
+        };
+    }
+
+    private static TaskJournalItem ScheduleEntry(string title, User assignee, int minute, int? requestId = null)
+        => new()
+        {
+            ObjectName = "Дело",
+            Title = title,
+            Status = "new",
+            PlannedDurationMinutes = 60,
+            AssigneeUserId = assignee.Id,
+            AssigneeName = assignee.FullName,
+            SalesRequestId = requestId,
+            DueAt = new DateTime(2026, 10, 1, 9, minute, 0, DateTimeKind.Utc),
+            ChannelsJson = "[\"inApp\"]",
+        };
+
+    [Fact]
+    public async Task NotifyTaskScheduleConflictAsync_FiltersTitlesKeysAndMetadataForEachRecipientInBatches()
+    {
+        var interceptor = new RecordingCommandInterceptor();
+        await using var db = await CreateContextAsync(interceptor);
+        var actor = await CreateUserAsync(db, "actor@example.test");
+        var executor = ScheduleReader("executor", DataVisibilityScope.All, department: "Team");
+        var team = ScheduleReader("team", DataVisibilityScope.Department, DataVisibilityScope.Own, "Team");
+        var owner = ScheduleReader("owner", DataVisibilityScope.Own);
+        var sales = ScheduleReader("sales", DataVisibilityScope.All, DataVisibilityScope.Own);
+        db.Users.AddRange(executor, team, owner, sales);
+        await db.SaveChangesAsync();
+        var request = new SalesRequest { ResponsibleUserId = sales.Id, CreatedByUserId = actor.Id, Summary = "Только для продаж" };
+        db.SalesRequests.Add(request);
+        await db.SaveChangesAsync();
+        var task = ScheduleEntry("Планёрка", executor, 0);
+        foreach (var user in new[] { team, owner, sales })
+            task.Participants.Add(new TaskJournalParticipant { UserId = user.Id, Role = "observer", DisplayName = user.FullName });
+        var privateTask = ScheduleEntry("Закрытые переговоры", executor, 10, request.Id);
+        var departmentTask = ScheduleEntry("Встреча группы", executor, 20);
+        departmentTask.Participants.Add(new TaskJournalParticipant
+        {
+            UserId = owner.Id,
+            Role = "observer",
+            DisplayName = owner.FullName,
+            IsObserverSubscription = true,
+        });
+        var shared = ScheduleEntry("Доступный звонок", executor, 30);
+        shared.Participants.Add(new TaskJournalParticipant { UserId = owner.Id, Role = "observer", DisplayName = owner.FullName });
+        db.TaskJournalItems.AddRange(task, privateTask, departmentTask, shared);
+        await db.SaveChangesAsync();
+        var push = new RecordingWebPushNotificationService();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), webPushNotificationService: push);
+        interceptor.ReaderCommands.Clear();
+
+        // The caller still holds a snapshot without the request link.
+        var stale = ScheduleEntry("Старое название", executor, 10);
+        stale.Id = privateTask.Id;
+        var deliveries = await service.NotifyTaskScheduleConflictAsync(
+            task, [shared, task, stale, departmentTask, shared], actor.FullName, actor.Id);
+
+        Assert.Empty(deliveries);
+        var notifications = await db.UserNotifications.AsNoTracking().ToListAsync();
+        Assert.Equal(4, notifications.Count);
+        Assert.Equal(4, push.Notifications.Count);
+        foreach (var notification in notifications.Concat(push.Notifications))
+        {
+            var expected = notification.RecipientUserId == owner.Id ? new[] { shared }
+                : notification.RecipientUserId == sales.Id ? new[] { privateTask, departmentTask, shared }
+                : new[] { departmentTask, shared };
+            using var metadata = JsonDocument.Parse(notification.MetadataJson!);
+            Assert.Equal(expected.Select(item => item.Id), metadata.RootElement.GetProperty("conflictTaskIds")
+                .EnumerateArray().Select(item => item.GetInt32()));
+            Assert.EndsWith(":" + string.Join('-', expected.Select(item => item.Id).Order()), notification.EventKey);
+            Assert.DoesNotContain(stale.Title, notification.BodyPreview);
+            foreach (var item in new[] { shared, departmentTask, privateTask })
+            {
+                if (expected.Contains(item)) Assert.Contains(item.Title, notification.BodyPreview);
+                else Assert.DoesNotContain(item.Title, notification.BodyPreview);
+            }
+        }
+        Assert.Single(interceptor.ReaderCommands, sql => sql.Contains("FROM \"TaskJournalItems\"", StringComparison.Ordinal));
+        Assert.Single(interceptor.ReaderCommands, sql => sql.Contains("\"SalesRequests\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task NotifyTaskScheduleConflictAsync_MasksPrivateRowsBeforeTakingFiveAndKeepsGenericWarning()
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "actor@example.test");
+        var executor = ScheduleReader("executor", DataVisibilityScope.All);
+        var observer = ScheduleReader("observer", DataVisibilityScope.Own);
+        db.Users.AddRange(executor, observer);
+        await db.SaveChangesAsync();
+        var request = new SalesRequest { ResponsibleUserId = actor.Id, CreatedByUserId = actor.Id, Summary = "Скрыто" };
+        db.SalesRequests.Add(request);
+        await db.SaveChangesAsync();
+        var task = ScheduleEntry("Общая задача", executor, 0);
+        task.Participants.Add(new TaskJournalParticipant { UserId = observer.Id, Role = "observer", DisplayName = observer.FullName });
+        var hidden = Enumerable.Range(1, 5).Select(i => ScheduleEntry($"Секрет {i}", executor, i, request.Id));
+        var visible = ScheduleEntry("Позднее пересечение", executor, 15);
+        var conflicts = hidden.Append(visible).ToList();
+        db.TaskJournalItems.AddRange(conflicts.Append(task));
+        await db.SaveChangesAsync();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService());
+
+        await service.NotifyTaskScheduleConflictAsync(task, conflicts, actor.FullName, actor.Id);
+        await service.NotifyTaskScheduleConflictAsync(task, conflicts, actor.FullName, actor.Id);
+
+        var notifications = await db.UserNotifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notifications.Count);
+        Assert.All(notifications, item => Assert.DoesNotContain("Секрет", item.BodyPreview));
+        var allowed = notifications.Single(item => item.RecipientUserId == executor.Id);
+        Assert.Contains(visible.Title, allowed.BodyPreview);
+        Assert.EndsWith($":{visible.Id}", allowed.EventKey);
+        var masked = notifications.Single(item => item.RecipientUserId == observer.Id);
+        Assert.Contains("В это время исполнитель занят.", masked.BodyPreview);
+        Assert.DoesNotContain(visible.Title, masked.BodyPreview);
+        Assert.Contains("\"conflictTaskIds\":[]", masked.MetadataJson);
+        Assert.EndsWith(":busy", masked.EventKey);
+    }
+
+    [Theory]
+    [InlineData("revoked")]
+    [InlineData("unapproved")]
+    [InlineData("request")]
+    public async Task NotifyTaskScheduleConflictAsync_SkipsRecipientsWithoutCurrentSourceAccess(string reason)
+    {
+        await using var db = await CreateContextAsync();
+        var actor = await CreateUserAsync(db, "actor@example.test");
+        var recipient = ScheduleReader("recipient", DataVisibilityScope.All, DataVisibilityScope.Own);
+        db.Users.Add(recipient);
+        await db.SaveChangesAsync();
+        var request = new SalesRequest { ResponsibleUserId = recipient.Id, CreatedByUserId = actor.Id, Summary = "Заявка" };
+        db.SalesRequests.Add(request);
+        await db.SaveChangesAsync();
+        var task = ScheduleEntry("Проверить заявку", recipient, 0, request.Id);
+        var other = ScheduleEntry("Встреча", recipient, 15);
+        db.TaskJournalItems.AddRange(task, other);
+        await db.SaveChangesAsync();
+        if (reason == "revoked") recipient.Role!.Permissions.Single(p => p.Section == RolePermissionCatalog.Tasks).CanView = false;
+        if (reason == "unapproved") recipient.IsApproved = false;
+        if (reason == "request") request.ResponsibleUserId = actor.Id;
+        await db.SaveChangesAsync();
+        var push = new RecordingWebPushNotificationService();
+        var service = CreateService(db, new RecordingEmailService(), new RecordingTelegramService(), webPushNotificationService: push);
+
+        Assert.Empty(await service.NotifyTaskScheduleConflictAsync(task, [other], actor.FullName, actor.Id));
+        Assert.Empty(await db.UserNotifications.AsNoTracking().ToListAsync());
+        Assert.Empty(push.Notifications);
     }
 
     [Fact]
@@ -6897,7 +7062,11 @@ public partial class NotificationServiceTests
         Assert.Single(interceptor.ReaderCommands, command =>
             command.Contains("FROM \"Users\"", StringComparison.Ordinal)
             && command.Contains("\"RoleId\"", StringComparison.Ordinal)
-            && command.Contains("\"RoleName\"", StringComparison.Ordinal));
+            && command.Contains("\"RoleName\"", StringComparison.Ordinal)
+            && !command.Contains("\"RolePermissions\"", StringComparison.Ordinal));
+        Assert.Single(interceptor.ReaderCommands, command =>
+            command.Contains("FROM \"Users\"", StringComparison.Ordinal)
+            && command.Contains("\"RolePermissions\"", StringComparison.Ordinal));
         Assert.Single(interceptor.ReaderCommands, command =>
             command.Contains("FROM \"SystemSettings\"", StringComparison.Ordinal)
             && command.Contains(RoleNotificationPreferenceSettings.SettingKey, StringComparison.Ordinal));
@@ -6927,6 +7096,7 @@ public partial class NotificationServiceTests
     {
         await using var db = await CreateContextAsync();
         var author = await CreateUserAsync(db, "conflict-push-author@example.com");
+        db.RolePermissions.Add(new RolePermission { RoleId = author.RoleId, Section = RolePermissionCatalog.Tasks, CanView = true });
         var assignee = new User
         {
             Email = "conflict-push-assignee@example.com",

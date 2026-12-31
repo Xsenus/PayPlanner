@@ -73,7 +73,7 @@ public partial class ActsController
         }
         else
         {
-            await lease.AcquireActRowsAsync([id], ct);
+            await lease.AcquireActAsync(id, null, new UpsertActRequest(), ct);
         }
     }
 

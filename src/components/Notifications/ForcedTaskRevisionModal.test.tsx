@@ -10,6 +10,7 @@ import { TASK_JOURNAL_REALTIME_EVENT } from '../../services/realtimeNotification
 import {
   FORCED_TASK_SNOOZE_STORAGE_KEY,
   getForcedTaskApprovalSnoozeKey,
+  getForcedTaskDeadlineChangeSnoozeKey,
   getForcedTaskSnoozeStorageKey,
   snoozeForcedTaskActions,
 } from '../../utils/forcedTaskActionSnoozes';
@@ -710,6 +711,180 @@ describe('ForcedTaskRevisionModal', () => {
       expect(within(prompt).getByRole('alert').textContent).toContain('Не удалось отложить');
       expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
     } finally { write.mockRestore(); }
+  });
+
+  describe('MSG-05 personal snooze events', () => {
+    const apiCalls = () => Object.fromEntries(Object.entries(apiMock).map(([name, mock]) => [name, mock.mock.calls.length]));
+
+    function snoozeInAnotherTab(userId: number, item: string, until = Date.now() + 600_000) {
+      const key = getForcedTaskSnoozeStorageKey(userId)!;
+      const newValue = JSON.stringify({ [item]: until });
+      window.localStorage.setItem(key, newValue);
+      fireEvent(window, new StorageEvent('storage', { key, newValue, storageArea: window.localStorage }));
+    }
+
+    function pendingDecisions() {
+      let conflict!: () => void;
+      let finish!: () => void;
+      const first = new Promise<void>((_, reject) => {
+        conflict = () => reject(new Error('HTTP 409 Conflict - Решение по первой задаче уже принято.'));
+      });
+      const second = new Promise<void>(resolve => { finish = resolve; });
+      return { first, second, conflict, finish };
+    }
+
+    it.each(['approve', 'revision'] as const)('MSG-05 late 409 on %s leaves the next approval independent', async action => {
+      const decisions = pendingDecisions();
+      apiMock.updateTaskJournalApproval.mockReturnValueOnce(decisions.first).mockReturnValueOnce(decisions.second);
+      mockNotificationPages([], [], [], [
+        createApprovalRequestNotification(),
+        createApprovalRequestNotification({
+          id: 62, taskId: 405, objectId: 405, title: 'Задача ожидает согласования: Второй иск',
+          eventKey: 'task:405:approval-request:702:20260630120000000',
+          metadataJson: JSON.stringify({ actorUserId: 8, currentApproverId: 702 }),
+        }),
+      ]);
+      apiMock.getTaskJournalItem.mockImplementation(async (taskId: number) => taskId === 404
+        ? createApprovalTask({ result: 'Первый результат' })
+        : createApprovalTask({
+          id: 405, title: 'Второй иск', result: 'Второй результат',
+          participants: [{ ...createApprovalTask().participants[0], id: 702 }],
+        }));
+      render(<ForcedTaskRevisionModal />);
+      const comment = () => screen.getByLabelText('Комментарий для возврата на доработку');
+      const approve = () => screen.getByRole('button', { name: 'Согласовать и завершить' });
+      await screen.findByText('Первый результат');
+      await waitFor(() => expect(approve()).toHaveProperty('disabled', false));
+      fireEvent.change(comment(), { target: { value: 'Исправить первый иск' } });
+      fireEvent.click(action === 'approve' ? approve() : screen.getByRole('button', { name: 'Вернуть на доработку' }));
+      expect(apiMock.updateTaskJournalApproval.mock.calls[0].slice(0, 2)).toEqual([404, action === 'approve' ? 'approved' : 'revisionRequested']);
+
+      snoozeInAnotherTab(7, getForcedTaskApprovalSnoozeKey(404));
+      await screen.findByText('Второй результат');
+      await waitFor(() => expect(approve()).toHaveProperty('disabled', false));
+      fireEvent.change(comment(), { target: { value: 'Комментарий ко второму иску' } });
+      const sending = action === 'revision';
+      if (sending) fireEvent.click(approve());
+      expect(comment()).toHaveProperty('disabled', sending);
+      await act(async () => { decisions.conflict(); });
+
+      expect.soft(screen.queryByText(/Задача изменилась/)).toBeNull();
+      expect.soft(approve()).toHaveProperty('disabled', sending);
+      expect.soft(comment()).toHaveProperty('disabled', sending);
+      expect(comment()).toHaveProperty('value', 'Комментарий ко второму иску');
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+      if (sending) {
+        expect(apiMock.updateTaskJournalApproval.mock.calls[1].slice(0, 2)).toEqual([405, 'approved']);
+        await act(async () => { decisions.finish(); });
+        expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(62);
+      }
+    });
+
+    it.each(['approve', 'reject'] as const)('MSG-05 late 409 on deadline %s leaves the next deadline independent', async action => {
+      const decisions = pendingDecisions();
+      const firstAction = action === 'approve' ? apiMock.approveTaskJournalDeadlineChangeRequest : apiMock.rejectTaskJournalDeadlineChangeRequest;
+      firstAction.mockReturnValueOnce(decisions.first);
+      apiMock.approveTaskJournalDeadlineChangeRequest.mockReturnValueOnce(decisions.second);
+      mockNotificationPages([], [], [
+        createDeadlineChangeNotification(),
+        createDeadlineChangeNotification({
+          id: 52, taskId: 304, objectId: 304, title: 'Запрос переноса срока: Второе заявление',
+          eventKey: 'task:304:deadline-change-request:902:requested',
+          metadataJson: JSON.stringify({ deadlineChangeRequestId: 902, reviewerUserId: 7 }),
+        }),
+      ]);
+      apiMock.getTaskJournalDeadlineChangeRequest.mockImplementation(async (taskId: number, requestId: number) => ({
+        id: requestId, taskJournalItemId: taskId, reviewerUserId: 7, status: 'pending',
+        requestedDueAt: taskId === 303 ? '2026-06-30T09:00:00Z' : '2026-07-02T11:00:00Z',
+        reason: taskId === 303 ? 'Первая причина' : 'Вторая причина',
+      }));
+      render(<ForcedTaskRevisionModal />);
+      const comment = () => screen.getByLabelText('Комментарий к решению');
+      const approve = () => screen.getByRole('button', { name: 'Согласовать перенос' });
+      await screen.findByText(/Первая причина/);
+      await waitFor(() => expect(approve()).toHaveProperty('disabled', false));
+      fireEvent.change(comment(), { target: { value: 'Комментарий к первому сроку' } });
+      fireEvent.click(action === 'approve' ? approve() : screen.getByRole('button', { name: 'Отказать' }));
+      expect(firstAction.mock.calls[0].slice(0, 2)).toEqual([303, 901]);
+
+      snoozeInAnotherTab(7, getForcedTaskDeadlineChangeSnoozeKey(303, 901));
+      await screen.findByText(/Вторая причина/);
+      await waitFor(() => expect(approve()).toHaveProperty('disabled', false));
+      fireEvent.change(comment(), { target: { value: 'Комментарий ко второму сроку' } });
+      const sending = action === 'reject';
+      if (sending) fireEvent.click(approve());
+      expect(comment()).toHaveProperty('disabled', sending);
+      await act(async () => { decisions.conflict(); });
+
+      expect.soft(screen.queryByText('Решение по первой задаче уже принято.')).toBeNull();
+      expect.soft(approve()).toHaveProperty('disabled', sending);
+      expect.soft(comment()).toHaveProperty('disabled', sending);
+      expect(comment()).toHaveProperty('value', 'Комментарий ко второму сроку');
+      expect(apiMock.markUserNotificationRead).not.toHaveBeenCalled();
+      if (sending) {
+        expect(apiMock.approveTaskJournalDeadlineChangeRequest).toHaveBeenCalledExactlyOnceWith(304, 902, {
+          approvedDueAt: '2026-07-02T11:00:00.000Z', comment: 'Комментарий ко второму сроку',
+        });
+        await act(async () => { decisions.finish(); });
+        expect(apiMock.markUserNotificationRead).toHaveBeenCalledExactlyOnceWith(52);
+      }
+    });
+
+    async function openApprovalBeforeRevision() {
+      mockNotificationPages([createNotification()], [], [], [createApprovalRequestNotification({ createdAt: '2026-06-29T11:00:00Z' })]);
+      render(<ForcedTaskRevisionModal />);
+      const prompt = await screen.findByTestId('forced-task-approval-prompt');
+      const comment = within(prompt).getByLabelText('Комментарий для возврата на доработку');
+      await waitFor(() => expect(comment).toHaveProperty('disabled', false));
+      expect(screen.getByText('Еще обязательных уведомлений: 1')).toBeTruthy();
+      return comment;
+    }
+
+    it('advances to the next queued notification on an approval snooze from another tab without a refetch or decision', async () => {
+      await openApprovalBeforeRevision();
+      const before = apiCalls();
+      snoozeInAnotherTab(7, getForcedTaskApprovalSnoozeKey(404));
+      expect(screen.queryByTestId('forced-task-approval-prompt')).toBeNull();
+      expect(screen.getByText('Задача на доработку')).toBeTruthy();
+      expect(screen.queryByText(/Еще обязательных уведомлений/)).toBeNull();
+      expect(apiCalls()).toEqual(before);
+    });
+
+    it('keeps the open approval draft when another tab snoozes only the queued revision by notification ID', async () => {
+      const comment = await openApprovalBeforeRevision();
+      fireEvent.change(comment, { target: { value: 'Нужно уточнить второй пункт' } });
+      fireEvent.change(screen.getByLabelText('Срок доработки'), { target: { value: '2099-01-10T10:30' } });
+      const before = apiCalls();
+      snoozeInAnotherTab(7, '31');
+      expect(screen.queryByText(/Еще обязательных уведомлений/)).toBeNull();
+      expect(screen.getByLabelText('Комментарий для возврата на доработку')).toHaveProperty('value', 'Нужно уточнить второй пункт');
+      expect(screen.getByLabelText('Срок доработки')).toHaveProperty('value', '2099-01-10T10:30');
+      expect(apiCalls()).toEqual(before);
+    });
+
+    it('responds to the journal event only for the current deadline change request', async () => {
+      mockNotificationPages([], [], [createDeadlineChangeNotification()]);
+      render(<ForcedTaskRevisionModal />);
+      await waitFor(() => expect(screen.getByLabelText('Новый срок задачи')).toHaveProperty('value', '2026-06-30T13:00'));
+      const before = apiCalls();
+      act(() => { snoozeForcedTaskActions(7, [getForcedTaskDeadlineChangeSnoozeKey(303, 902)], 30); });
+      expect(screen.getByTestId('forced-deadline-change-prompt')).toBeTruthy();
+      act(() => { snoozeForcedTaskActions(7, [getForcedTaskDeadlineChangeSnoozeKey(303, 901)], 30); });
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(apiCalls()).toEqual(before);
+    });
+
+    it('ignores expired and other employee snoozes without reloading the active queue', async () => {
+      mockNotificationPages([createNotification()]);
+      render(<ForcedTaskRevisionModal />);
+      const prompt = await screen.findByRole('dialog');
+      const before = apiCalls();
+      act(() => { snoozeForcedTaskActions(8, ['31'], 30); });
+      snoozeInAnotherTab(8, '31');
+      snoozeInAnotherTab(7, '31', Date.now() - 1);
+      expect(screen.getByRole('dialog')).toBe(prompt);
+      expect(apiCalls()).toEqual(before);
+    });
   });
 
   it('shares an approval snooze with the approvals journal', async () => {

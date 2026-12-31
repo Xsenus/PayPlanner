@@ -8,7 +8,7 @@ namespace PayPlanner.Api.Tests;
 public partial class ProviderSpecificSqlTests
 {
     private const string SupplementarySqlInventoryPath = "backend/PayPlanner.Api.Tests/Fixtures/provider-specific-sql-locks.json";
-    private const string SupplementarySqlInventorySha256 = "9974c90d3398ca6312c61baeb99ad6e674365202622e21d53fa74ae4cd876298";
+    private const string SupplementarySqlInventorySha256 = "defc6dfca4e0dabe7f33d54b2a2a895d87d5c6c8d9f337b6c44e2db153bda0a1";
 
     // Keep every original owner-specific guard assertion. The additional owners
     // bind the complete source, including caller/helper transaction and provider

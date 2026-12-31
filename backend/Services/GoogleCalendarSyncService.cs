@@ -20,7 +20,7 @@ using PayPlanner.Api.Services.Tasks;
 
 namespace PayPlanner.Api.Services;
 
-public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
+public sealed partial class GoogleCalendarSyncService : IGoogleCalendarSyncService
 {
     // Keep this stored phase prefix stable so previously failed links remain recoverable.
     private const string DuplicateCleanupErrorPrefix = "Очистка дублей не завершена: ";
@@ -279,7 +279,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         connection.IsEnabled = request.IsEnabled ?? connection.IsEnabled;
         connection.SyncEnabled = request.SyncEnabled ?? connection.SyncEnabled;
         connection.CalendarMode = NormalizeKnownValue(request.CalendarMode, connection.CalendarMode, ["personal", "adminByAssignee"]);
-        connection.ConflictResolutionMode = NormalizeKnownValue(request.ConflictResolutionMode, connection.ConflictResolutionMode, ["crmWins", "googleWins", "latestWins"]);
+        var policy = await LoadCalendarSyncSettingsAsync(cancellationToken);
+        connection.ConflictResolutionMode = EffectiveGoogleMode(policy, NormalizeKnownValue(
+            request.ConflictResolutionMode, connection.ConflictResolutionMode, ["crmWins", "googleWins", "latestWins", "manualConfirmation"]));
         connection.SyncFromDate = NormalizeSyncFromDate(request.SyncFromDate);
         connection.UpdatedAt = DateTime.UtcNow;
         await AddLogAsync(connection.Id, null, null, "system", "settings-updated", "success", "Настройки Google Calendar сохранены.", BuildConnectionSettingsDetails(connection), cancellationToken);
@@ -415,13 +417,16 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             {
                 item.UserId,
                 IsAdmin = item.User.Role != null && item.User.Role.Name == "admin",
+                // A previous assignee can still own an exported or unconfirmed copy.
+                HasLink = item.TaskLinks.Any(link => link.TaskJournalItemId == taskId
+                    && (link.SyncStatus == "active" || link.SyncStatus == "create-pending" || link.SyncStatus == GoogleReviewStatus)),
             })
             .ToListAsync(cancellationToken);
 
         CalendarTaskDispatchFailureKind? failure = null;
         foreach (var item in userIds)
         {
-            if (!item.IsAdmin && !TaskBelongsToUser(task, item.UserId))
+            if (!item.IsAdmin && !item.HasLink && !TaskBelongsToUser(task, item.UserId))
             {
                 continue;
             }
@@ -593,6 +598,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             .FirstOrDefaultAsync(item => item.UserId == userId, cancellationToken);
         if (connection is null || !connection.IsEnabled || !connection.SyncEnabled)
         {
+            if (forceFull) throw new InvalidOperationException(CalendarPersonalDiagnostics.ConnectionFailure);
             return new ConnectionSyncResult(0, 0, 0);
         }
 
@@ -626,7 +632,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             errors++;
             connection.LastError = Trim(ex.Message, 2000);
             await AddLogAsync(connection.Id, null, null, "google-to-crm", "import", "error", "Не удалось загрузить изменения из Google Calendar.", ex.Message, cancellationToken);
-            if (ex is GoogleDeadlineImportException || (await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken)).Restrict)
+            if (ex is GoogleDeadlineImportException || (await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken)).Restrict
+                || EffectiveGoogleMode(await LoadCalendarSyncSettingsAsync(cancellationToken), connection.ConflictResolutionMode) == ManualGoogleMode)
             {
                 // A failed import can hide a proposed deadline. Do not export over it before retrying.
                 await _db.SaveChangesAsync(cancellationToken);
@@ -674,7 +681,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 {
                     if (ShouldHideCompletedTask(settings, task))
                     {
-                        await DeleteTaskLinkForCompletedTaskAsync(connection, task.Id, cancellationToken, links, logContext);
+                        await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: false, links, logContext);
                     }
                     else
                     {
@@ -758,6 +765,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
 
         var task = await _db.TaskJournalItems
+            .AsNoTracking()
             .Include(item => item.Participants)
             .FirstOrDefaultAsync(item => item.Id == taskId, cancellationToken);
         if (task is null)
@@ -766,6 +774,18 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
 
         var logContext = new CalendarSyncLogContext(connection.Id, connection.User, [task]);
+
+        var visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
+        if (!CanSyncTaskForConnection(connection, task, visibility)
+            || (task.SalesRequestId.HasValue && !await _db.TaskJournalItems.AsNoTracking()
+                .ApplySalesRequestTaskPrivacy(visibility, _db).AnyAsync(item => item.Id == taskId, cancellationToken)))
+        {
+            await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: true, logContext: logContext);
+            connection.LastIncrementalSyncAt = DateTime.UtcNow;
+            connection.UpdatedAt = DateTime.UtcNow;
+            await _db.SaveChangesAsync(cancellationToken);
+            return;
+        }
 
         if (IsBeforeSyncFromDate(connection, task))
         {
@@ -776,20 +796,10 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             return;
         }
 
-        var visibility = await ResolveConnectionCalendarVisibilityAsync(connection.UserId, cancellationToken);
-        if (!CanSyncTaskForConnection(connection, task, visibility))
-        {
-            await DeleteTaskLinkForRevokedAccessAsync(connection, task.Id, cancellationToken, logContext);
-            connection.LastIncrementalSyncAt = DateTime.UtcNow;
-            connection.UpdatedAt = DateTime.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-            return;
-        }
-
         var settings = await LoadCalendarSyncSettingsAsync(cancellationToken);
         if (ShouldHideCompletedTask(settings, task))
         {
-            await DeleteTaskLinkForCompletedTaskAsync(connection, task.Id, cancellationToken, logContext: logContext);
+            await DeleteHiddenTaskLinkAsync(connection, task.Id, cancellationToken, accessRevoked: false, logContext: logContext);
         }
         else
         {
@@ -1014,10 +1024,15 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                     // Use policy read after the provider response, not before the network round trip.
                     var deadlinePolicy = await TaskDeadlinePolicy.ReadAsync(_db, cancellationToken);
                     var completionPolicy = await TaskCompletionApprovalPolicy.ReadAsync(_db, cancellationToken);
+                    var currentMode = await _db.GoogleCalendarConnections.AsNoTracking()
+                        .Where(row => row.Id == connection.Id && row.UserId == connection.UserId && row.IsEnabled && row.SyncEnabled)
+                        .Select(row => row.ConflictResolutionMode).SingleOrDefaultAsync(cancellationToken);
+                    if (currentMode is null) return imported;
+                    var conflictMode = EffectiveGoogleMode(await LoadCalendarSyncSettingsAsync(cancellationToken), currentMode);
                     foreach (var googleEvent in eventPage)
                     {
                         if (await ApplyGoogleEventAsync(connection, calendar, googleEvent, accessToken, cancellationToken,
-                                importTimeZones, visibility, deadlinePolicy.Restrict, completionPolicy.Mode != "off"))
+                                importTimeZones, visibility, conflictMode, deadlinePolicy.Restrict, completionPolicy.Mode != "off"))
                         {
                             imported++;
                         }
@@ -1056,6 +1071,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         CancellationToken cancellationToken,
         Dictionary<int, TimeZoneInfo> importTimeZones,
         DataVisibilityAccess visibility,
+        string conflictMode,
         bool checkDeadlines,
         bool checkCompletion)
     {
@@ -1128,7 +1144,15 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             return false;
         }
 
-        if (link.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus || CalendarCreateReservation.Parse(link.LastError) is not null) return false;
+        if (link.SyncStatus is TaskDeadlinePolicy.CalendarPendingStatus or GoogleDetachedStatus
+            || CalendarCreateReservation.Parse(link.LastError) is not null) return false;
+        if (conflictMode == ManualGoogleMode || link.SyncStatus == GoogleReviewStatus)
+        {
+            if (link.CalendarSyncCalendarId != calendar.Id || !IsLinkedGoogleEvent(link, calendar.GoogleCalendarId, googleEvent.Id)
+                || (taskId.HasValue && taskId.Value != link.TaskJournalItemId)) return false;
+            await QueueGoogleReviewAsync(connection, calendar, link, googleEvent, cancellationToken);
+            return false;
+        }
         if (string.Equals(googleEvent.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
         {
             if (string.Equals(link.SyncStatus, "detached", StringComparison.Ordinal))
@@ -1149,7 +1173,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             return false;
         }
 
-        if (connection.ConflictResolutionMode == "crmWins")
+        if (conflictMode == "crmWins")
         {
             link.LastGoogleHash = nextHash;
             link.LastDirection = "google-to-crm";
@@ -1256,7 +1280,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
         if (canApplyOtherFields && importedStartAt.HasValue && importedEndAt.HasValue)
         {
-            var minutes = Math.Max(15, (int)Math.Round((importedEndAt.Value - importedStartAt.Value).TotalMinutes));
+            var minutes = ImportedGoogleDurationMinutes(importedStartAt.Value, importedEndAt.Value);
             if (task.PlannedDurationMinutes != minutes)
             {
                 changes.Add($"Длительность: {FormatDuration(task.PlannedDurationMinutes)} → {FormatDuration(minutes)}");
@@ -1356,6 +1380,14 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         IReadOnlyDictionary<int, TimeZoneInfo>? timeZones = null,
         Dictionary<int, GoogleCalendarSyncCalendar>? knownCalendars = null)
     {
+        var link = knownLinks is null
+            ? await _db.GoogleCalendarTaskLinks
+                .FirstOrDefaultAsync(item => item.ConnectionId == connection.Id && item.TaskJournalItemId == task.Id, cancellationToken)
+            : knownLinks.GetValueOrDefault(task.Id);
+        // Do not even create a calendar while its linked event awaits a decision.
+        if (link?.SyncStatus == GoogleReviewStatus && ForceCrmForGoogle(settings))
+            await RetireGoogleReviewAsync(connection, link, cancellationToken);
+        if (link?.SyncStatus is GoogleReviewStatus or GoogleDetachedStatus) return;
         if (timeZones is null)
         {
             int[] timeZoneUserIds = string.Equals(connection.CalendarMode, "adminByAssignee", StringComparison.Ordinal)
@@ -1372,11 +1404,6 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         {
             crmHash = Sha256($"{crmHash}|closedTaskColor:{closedTaskColorId}");
         }
-        var link = knownLinks is null
-            ? await _db.GoogleCalendarTaskLinks
-                .FirstOrDefaultAsync(item => item.ConnectionId == connection.Id && item.TaskJournalItemId == task.Id, cancellationToken)
-            : knownLinks.GetValueOrDefault(task.Id);
-
         if (link?.SyncStatus == TaskDeadlinePolicy.CalendarPendingStatus)
         {
             if (await TaskDeadlinePolicy.HasPendingCalendarRequestAsync(_db, task.Id, connection.UserId, cancellationToken)) return;
@@ -1514,9 +1541,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         {
             try
             {
-                await ReconcileGoogleCreateAsync(accessToken, calendar.GoogleCalendarId, reservedId, connection.Id, task.Id, cancellationToken);
+                var version = await ReconcileGoogleCreateAsync(accessToken, calendar.GoogleCalendarId, reservedId, connection.Id, task.Id, cancellationToken);
                 payload.Id = null;
-                return await UpdateGoogleEventAsync(accessToken, calendar.GoogleCalendarId, reservedId, payload, cancellationToken);
+                return await UpdateGoogleEventAsync(accessToken, calendar.GoogleCalendarId, reservedId, payload, cancellationToken, version);
             }
             catch (Exception ex) when (ex is not CalendarCreateOutcomeUnknownException &&
                 (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
@@ -1736,43 +1763,10 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         return calendar;
     }
 
-    private async Task<IReadOnlyDictionary<int, IReadOnlyCollection<TaskJournalComment>>> LoadExternalCalendarCommentsAsync(
+    private Task<IReadOnlyDictionary<int, IReadOnlyCollection<TaskJournalComment>>> LoadExternalCalendarCommentsAsync(
         IEnumerable<int> taskIds,
         CancellationToken cancellationToken)
-    {
-        var ids = taskIds.Distinct().ToArray();
-        if (ids.Length == 0)
-        {
-            return new Dictionary<int, IReadOnlyCollection<TaskJournalComment>>();
-        }
-
-        var comments = await _db.TaskJournalComments
-            .AsNoTracking()
-            .Where(item =>
-                ids.Contains(item.TaskJournalItemId)
-                && item.IsExternalCalendarVisible
-                && item.ExternalDeletedAt == null
-                && item.Kind == "comment")
-            .Select(item => new TaskJournalComment
-            {
-                Id = item.Id,
-                TaskJournalItemId = item.TaskJournalItemId,
-                AuthorName = item.AuthorName,
-                Kind = item.Kind,
-                Text = item.Text,
-                IsExternalCalendarVisible = true,
-                CreatedAt = item.CreatedAt,
-            })
-            .OrderBy(item => item.CreatedAt)
-            .ThenBy(item => item.Id)
-            .ToListAsync(cancellationToken);
-
-        return comments
-            .GroupBy(item => item.TaskJournalItemId)
-            .ToDictionary(
-                group => group.Key,
-                group => (IReadOnlyCollection<TaskJournalComment>)group.ToArray());
-    }
+        => ExternalCalendarCommentBlockService.LoadForTasksAsync(_db, taskIds, cancellationToken);
 
     private IQueryable<TaskJournalItem> BuildTasksForConnectionQuery(GoogleCalendarConnection connection, DataVisibilityAccess? visibility)
     {
@@ -1780,6 +1774,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         var from = ResolveSyncFromDate(connection) ?? now.AddDays(-30);
         var to = now.AddDays(365);
         var query = _db.TaskJournalItems
+            .ApplySalesRequestTaskPrivacy(visibility, _db)
             .Include(item => item.Participants)
             .Where(item => item.DueAt >= from && item.DueAt <= to);
 
@@ -2015,7 +2010,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             cancellationToken, logContext);
     }
 
-    private async Task DeleteTaskLinkForCompletedTaskAsync(GoogleCalendarConnection connection, int taskId, CancellationToken cancellationToken,
+    private async Task DeleteHiddenTaskLinkAsync(GoogleCalendarConnection connection, int taskId, CancellationToken cancellationToken,
+        bool accessRevoked,
         IReadOnlyDictionary<int, GoogleCalendarTaskLink>? knownLinks = null,
         CalendarSyncLogContext? logContext = null)
     {
@@ -2026,7 +2022,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             : knownLinks.GetValueOrDefault(taskId);
         if (link is null) return;
         var reservation = CalendarCreateReservation.Parse(link.LastError);
-        if (reservation is null && link.SyncStatus != "active") return;
+        if (reservation is null && link.SyncStatus == "create-pending") throw new CalendarCreateOutcomeUnknownException();
+        if (reservation is null && link.SyncStatus != "active" && !(accessRevoked && link.SyncStatus == GoogleReviewStatus)) return;
 
         var deleted = false;
         if (reservation is { } intent)
@@ -2042,10 +2039,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 {
                     // A missing/unrelated resource is not proof of absence after a lost response.
                     var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
-                    var etag = await ReconcileGoogleCreateAsync(accessToken, calendarId, intent.EventId,
+                    var version = await ReconcileGoogleCreateAsync(accessToken, calendarId, intent.EventId,
                         connection.Id, taskId, cancellationToken);
-                    if (!EntityTagHeaderValue.TryParse(etag, out var version) || version.IsWeak || version == EntityTagHeaderValue.Any)
-                        throw new CalendarCreateOutcomeUnknownException();
                     using var request = BuildGoogleRequest(HttpMethod.Delete,
                         $"{GoogleApiBaseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events/{Uri.EscapeDataString(intent.EventId)}", accessToken);
                     request.Headers.IfMatch.Add(version);
@@ -2081,40 +2076,13 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             "crm-to-google",
             deleted ? "delete-event" : "delete-event-missing",
             "success",
-            deleted
-                ? "Событие удалено из Google Calendar, потому что в настройках включено скрытие выполненных и отменённых задач."
-                : "Событие уже отсутствовало в Google Calendar при скрытии выполненной или отменённой задачи.",
-            null,
-            cancellationToken, logContext);
-    }
-
-    private async Task DeleteTaskLinkForRevokedAccessAsync(GoogleCalendarConnection connection, int taskId, CancellationToken cancellationToken,
-        CalendarSyncLogContext? logContext = null)
-    {
-        var link = await _db.GoogleCalendarTaskLinks
-            .FirstOrDefaultAsync(item =>
-                item.ConnectionId == connection.Id &&
-                item.TaskJournalItemId == taskId &&
-                item.SyncStatus == "active",
-                cancellationToken);
-        if (link is null)
-        {
-            return;
-        }
-
-        var accessToken = await ResolveAccessTokenAsync(connection, cancellationToken);
-        var deleted = await DeleteGoogleEventAsync(accessToken, link.GoogleCalendarId, link.GoogleEventId, cancellationToken);
-        MarkGoogleLinkDeleted(link);
-        await AddLogAsync(
-            connection.Id,
-            link.CalendarSyncCalendarId,
-            link.TaskJournalItemId,
-            "crm-to-google",
-            deleted ? "delete-event" : "delete-event-missing",
-            "success",
-            deleted
-                ? "Событие удалено из Google Calendar, потому что доступ к календарю сотрудника отозван в правах роли."
-                : "Событие уже отсутствовало в Google Calendar при отзыве доступа к календарю сотрудника.",
+            accessRevoked
+                ? deleted
+                    ? "Событие удалено из Google Calendar, потому что у сотрудника больше нет доступа к задаче."
+                    : "Событие уже отсутствовало в Google Calendar при отзыве доступа к задаче."
+                : deleted
+                    ? "Событие удалено из Google Calendar, потому что в настройках включено скрытие выполненных и отменённых задач."
+                    : "Событие уже отсутствовало в Google Calendar при скрытии выполненной или отменённой задачи.",
             null,
             cancellationToken, logContext);
     }
@@ -2137,17 +2105,16 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             ? []
             : await _db.GoogleCalendarSyncLogs
                 .AsNoTracking()
-                .Where(item => item.ConnectionId == connection.Id)
+                .Where(item => item.ConnectionId == connection.Id && item.Operation != GoogleReviewOperation)
                 .OrderByDescending(item => item.CreatedAt)
                 .Take(20)
                 .Select(item => new GoogleCalendarSyncLogDto
                 {
                     Id = item.Id,
-                    TaskJournalItemId = item.TaskJournalItemId,
                     Direction = item.Direction,
                     Operation = item.Operation,
-                    Status = item.Status,
-                    Message = item.Message,
+                    Status = item.Operation == "skip" && item.Status == "success" ? "skip" : item.Status,
+                    Message = CalendarPersonalDiagnostics.DescribeOperation(item.Operation, item.Status),
                     CreatedAt = item.CreatedAt,
                 })
                 .ToListAsync(cancellationToken);
@@ -2163,6 +2130,8 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             CallbackUrl = BuildAbsoluteUrl(request, "/api/google-calendar/auth/callback"),
             Connection = connection is null ? null : MapConnection(connection, calendarSettings),
             RecentLogs = logs,
+            PendingChanges = connection is not null && providerEnabled && !ForceCrmForGoogle(calendarSettings)
+                ? await LoadGoogleReviewsAsync(connection, cancellationToken) : [],
         };
     }
 
@@ -2175,7 +2144,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             IsEnabled = connection.IsEnabled,
             SyncEnabled = connection.SyncEnabled,
             CalendarMode = connection.CalendarMode,
-            ConflictResolutionMode = connection.ConflictResolutionMode,
+            ConflictResolutionMode = EffectiveGoogleMode(settings, connection.ConflictResolutionMode),
             DefaultCalendarId = connection.DefaultCalendarId,
             DefaultCalendarName = connection.DefaultCalendarName,
             AccessTokenExpiresAt = connection.AccessTokenExpiresAt,
@@ -2184,7 +2153,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             ManualFullSyncCooldownMinutes = settings.ManualFullSyncCooldownMinutes,
             ManualFullSyncAvailableAt = BuildManualFullSyncAvailableAt(connection.LastFullSyncAt, settings.ManualFullSyncCooldownMinutes),
             SyncFromDate = connection.SyncFromDate,
-            LastError = connection.LastError,
+            LastError = CalendarPersonalDiagnostics.DescribeError(connection.LastError),
             CreatedAt = connection.CreatedAt,
             UpdatedAt = connection.UpdatedAt,
             Calendars = connection.Calendars
@@ -2198,7 +2167,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                     Name = item.Name,
                     LastSyncedAt = item.LastSyncedAt,
                     WatchExpiresAt = item.WatchExpiresAt,
-                    LastError = item.LastError,
+                    LastError = CalendarPersonalDiagnostics.DescribeError(item.LastError),
                 })
                 .ToList(),
         };
@@ -2217,7 +2186,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             {
                 UserId = userId,
                 CalendarMode = await ShouldUseAssigneeCalendarModeByDefaultAsync(userId, cancellationToken) ? "adminByAssignee" : "personal",
-                ConflictResolutionMode = "latestWins",
+                ConflictResolutionMode = EffectiveGoogleMode(await LoadCalendarSyncSettingsAsync(cancellationToken), "latestWins"),
                 CreatedAt = now,
             };
             _db.GoogleCalendarConnections.Add(connection);
@@ -2367,7 +2336,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
     }
 
-    private async Task<string?> ReconcileGoogleCreateAsync(string accessToken, string calendarId, string eventId,
+    private async Task<EntityTagHeaderValue> ReconcileGoogleCreateAsync(string accessToken, string calendarId, string eventId,
         int connectionId, int taskId, CancellationToken cancellationToken)
     {
         using var request = BuildGoogleRequest(HttpMethod.Get,
@@ -2385,7 +2354,13 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
                 ReadString(tags, "payPlannerTaskId") != taskId.ToString(CultureInfo.InvariantCulture) ||
                 ReadString(tags, "payPlannerConnectionId") != connectionId.ToString(CultureInfo.InvariantCulture))
                 throw new CalendarCreateOutcomeUnknownException();
-            return ReadString(item, "etag") ?? response.ETag;
+            // Both recovery writes (update and delete) must target the version whose identity we verified.
+            var bodyTag = ReadString(item, "etag");
+            if (bodyTag is not null && response.ETag is not null && !string.Equals(bodyTag, response.ETag, StringComparison.Ordinal))
+                throw new CalendarCreateOutcomeUnknownException();
+            if (!EntityTagHeaderValue.TryParse(bodyTag ?? response.ETag, out var version) || version.IsWeak || version.Tag == "*")
+                throw new CalendarCreateOutcomeUnknownException();
+            return version;
         }
         catch (JsonException)
         {
@@ -2393,16 +2368,23 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         }
     }
 
-    private async Task<GoogleEventWriteResult> UpdateGoogleEventAsync(string accessToken, string calendarId, string eventId, GoogleEventPayload payload, CancellationToken cancellationToken)
+    private async Task<GoogleEventWriteResult> UpdateGoogleEventAsync(string accessToken, string calendarId, string eventId,
+        GoogleEventPayload payload, CancellationToken cancellationToken, EntityTagHeaderValue? expectedVersion = null)
     {
         using var request = BuildGoogleRequest(HttpMethod.Put, $"{GoogleApiBaseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events/{Uri.EscapeDataString(eventId)}", accessToken, JsonSerializer.Serialize(payload, JsonOptions));
+        if (expectedVersion is not null) request.Headers.IfMatch.Add(expectedVersion);
         var response = await SendGoogleWithRetryAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new CalendarProviderHttpException(response.StatusCode, "Google Calendar отклонил обновление события.", IsGoogleRetryableResponse(response));
         using var document = JsonDocument.Parse(response.Payload);
-        return new GoogleEventWriteResult(
-            ReadString(document.RootElement, "id") ?? eventId,
-            ReadString(document.RootElement, "etag"));
+        // An update never establishes a new link. A conflicting reply must not redirect later writes.
+        if (document.RootElement.TryGetProperty("id", out var returnedId)
+            && (returnedId.ValueKind != JsonValueKind.String || !string.Equals(returnedId.GetString(), eventId, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("GoogleCalendarEventIdMismatch");
+        }
+
+        return new GoogleEventWriteResult(eventId, ReadString(document.RootElement, "etag"));
     }
 
     private static bool IsAmbiguousCalendarWrite(Exception ex, CancellationToken cancellationToken) =>
@@ -2654,7 +2636,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException(ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Google Calendar API вернул ошибку при удалении.");
+            throw new CalendarProviderHttpException(response.StatusCode,
+                ReadProviderError(response.Payload, response.ReasonPhrase) ?? "Google Calendar API вернул ошибку при удалении.",
+                IsGoogleRetryableResponse(response));
         }
 
         return true;
@@ -2733,32 +2717,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
     private static string BuildEventDescription(
         TaskJournalItem task,
         IReadOnlyCollection<TaskJournalComment> externalComments)
-    {
-        var lines = new List<string>
-        {
-            $"PayPlanner Task #{task.Id}",
-            $"Объект: {task.ObjectName}",
-            $"Статус: {StatusLabel(task.Status)}",
-            $"Приоритет: {PriorityLabel(task.Priority)}",
-        };
-        if (!string.IsNullOrWhiteSpace(task.AssigneeName))
-        {
-            lines.Add($"Исполнитель: {task.AssigneeName}");
-        }
-        if (!string.IsNullOrWhiteSpace(task.Description))
-        {
-            lines.Add(string.Empty);
-            lines.Add(task.Description.Trim());
-        }
-        if (!string.IsNullOrWhiteSpace(task.Result))
-        {
-            lines.Add(string.Empty);
-            lines.Add($"Результат: {task.Result.Trim()}");
-        }
-        return ExternalCalendarCommentBlockService
-            .AppendToDescription(string.Join('\n', lines), externalComments)
-            .Description;
-    }
+        => ExternalCalendarCommentBlockService.BuildForTask(task, externalComments).Description;
 
     private static string BuildCrmHash(
         TaskJournalItem task,
@@ -2992,7 +2951,9 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
             new Claim(ClaimTypes.NameIdentifier, userId.ToString(CultureInfo.InvariantCulture)),
         ], "calendar-sync"));
 
-        return await _db.ResolveDataVisibilityAsync(principal, RolePermissionCatalog.Calendar, cancellationToken);
+        var access = await _db.ResolveSectionAccessAsync(principal, RolePermissionCatalog.Calendar,
+            cancellationToken, requireApprovedUser: true);
+        return access?.Visibility;
     }
 
     private static bool IsAssigneeCalendarMode(
@@ -3356,29 +3317,14 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         return true;
     }
 
-    private static string StatusLabel(string? status)
-        => status switch
-        {
-            "new" => "Новая",
-            "inProgress" or "in_progress" => "В работе",
-            "done" => "Готово",
-            "cancelled" => "Отменено",
-            "onApproval" or "awaiting_approval" => "На согласовании",
-            "approved" => "Согласовано",
-            "revision" => "На доработке",
-            _ => "Задача",
-        };
-
-    private static string PriorityLabel(string? priority)
-        => priority switch
-        {
-            "low" => "Низкий",
-            "high" => "Высокий",
-            "urgent" => "Срочно",
-            _ => "Обычный",
-        };
+    private static string StatusLabel(string? status) => ExternalCalendarCommentBlockService.StatusLabel(status);
 
     private static string FormatTaskStatus(string? status) => StatusLabel(status);
+
+    // A linked event may span multiple days. Manual review and direct import
+    // must keep the same duration even if the user only renamed the event.
+    private static int ImportedGoogleDurationMinutes(DateTime start, DateTime end)
+        => Math.Max(15, (int)Math.Round((end - start).TotalMinutes));
 
     private static string FormatDuration(int? minutes)
         => minutes.HasValue ? $"{minutes.Value} мин." : "не указана";
@@ -3441,6 +3387,7 @@ public sealed class GoogleCalendarSyncService : IGoogleCalendarSyncService
         {
             "crmWins" => "CRM главная",
             "googleWins" => "Google Calendar главный",
+            ManualGoogleMode => "ручное подтверждение",
             "latestWins" => "последнее изменение главное",
             _ => "последнее изменение главное",
         };

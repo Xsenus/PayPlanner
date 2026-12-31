@@ -27,6 +27,9 @@ public class UpsertTaskJournalItemRequest
     public DateTime DueAt { get; set; }
     public DateTime? ExpectedDueAt { get; set; }
     public TaskCalendarChange? CalendarChange { get; set; }
+    public int? ExpectedPlannedDurationMinutes { get; set; }
+    public DateTime? ExpectedScheduleVersion { get; set; }
+    public string? ScheduleConfirmationToken { get; set; }
     public DateTime? ApprovalDueAt { get; set; }
     public int? PlannedDurationMinutes { get; set; }
     public bool ContractorPaymentEnabled { get; set; }
@@ -41,7 +44,7 @@ public class UpsertTaskJournalItemRequest
     public string? Result { get; set; }
     public string? ChangeComment { get; set; }
     public string? CancellationReason { get; set; }
-    public List<string> Reminders { get; set; } = [];
+    public List<string>? Reminders { get; set; }
     public List<string> Channels { get; set; } = [];
     public List<string> Tags { get; set; } = [];
     public List<TaskJournalParticipantRequest> Participants { get; set; } = [];

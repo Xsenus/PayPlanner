@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import type { ClientCaseCourtEvent, ClientCaseCourtInstance, ClientCaseProceduralDeadline } from '../types';
+import type { ClientCaseCourtComplaint, ClientCaseCourtEvent, ClientCaseCourtInstance, ClientCaseProceduralDeadline } from '../types';
 import { buildCourtCaseProcessSummary, buildCourtInstanceStage } from './courtCaseSummary';
 
 function courtEvent(overrides: Partial<ClientCaseCourtEvent> = {}): ClientCaseCourtEvent {
@@ -104,6 +104,104 @@ describe('buildCourtInstanceStage', () => {
       courtEvent({ movementStatus: 'cancelled', eventType: 'decision' }),
       courtEvent({ id: 2, movementStatus: 'archived', eventType: 'decision' }),
     ], 'first').label).toBe('Движение не загружено');
+  });
+});
+
+describe('VIS-04 complaint summary', () => {
+  const item = { id: 10, courtDecisionAt: '2026-09-01' };
+  const complaint: ClientCaseCourtComplaint = {
+    id: 50, clientCaseId: 10, courtInstanceId: 7,
+    title: 'Жалоба на решение', complaintType: 'appealComplaint', complaintTypeLabel: 'Апелляционная жалоба',
+    targetInstance: 'appeal', targetInstanceLabel: 'Апелляция', filedBy: 'opponent',
+    filedAt: '2026-09-12', status: 'filed', statusLabel: 'Подана', isArchived: false, createdAt: '2026-09-13T12:00:00Z',
+  };
+  const instance: ClientCaseCourtInstance = {
+    id: 7, clientCaseId: 10, instance: 'first', instanceLabel: 'Первая инстанция',
+    createdAt: '2026-08-01T00:00:00Z', complaints: [complaint],
+  };
+
+  it.each([false, true])('retains the filing deadline for a draft on an empty later instance, overdue=%s', (isOverdue) => {
+    const deadline = proceduralDeadline({ isOverdue });
+    const summary = buildCourtCaseProcessSummary(item, [], [{
+      ...instance, instance: 'appeal', instanceLabel: 'Апелляция', courtName: ' ', judicialUid: 'Общий УИД',
+      complaints: [{ ...complaint, status: 'draft', statusLabel: 'Черновик' }],
+    }], [deadline]);
+    expect(summary.appeal).toMatchObject({
+      status: 'pending', label: 'Жалоба в черновике', date: deadline.dueAt,
+      allDay: true, dateLabel: 'Срок до', tone: isOverdue ? 'rose' : 'amber',
+    });
+    expect(summary.appeal.detail).toContain('Подача жалобы не подтверждена');
+  });
+
+  it('does not use archived, mismatched or unknown records or cancelled hearings as evidence', () => {
+    const summary = buildCourtCaseProcessSummary(item, [
+      courtEvent({ courtInstance: 'appeal', movementStatus: 'cancelled', hearingOutcome: 'considered' }),
+      courtEvent({ clientCaseId: 11, courtInstance: 'appeal' }),
+    ], [
+      { ...instance, complaints: [
+        { ...complaint, isArchived: true }, { ...complaint, courtInstanceId: 99 },
+        { ...complaint, clientCaseId: 11 }, { ...complaint, status: 'unknown' },
+      ] },
+      { ...instance, clientCaseId: 11, instance: 'appeal', courtName: 'Другой суд', complaints: [{ ...complaint, clientCaseId: 11 }] },
+    ], [proceduralDeadline({ clientCaseId: 11, isOverdue: true })]);
+    expect(summary.appeal).toMatchObject({ status: 'not-found', date: null });
+    expect(summary.risk.status).toBe('unknown');
+  });
+
+  it('keeps the filing date and party distinct from a later scheduled hearing', () => {
+    const hearing = courtEvent({
+      eventType: 'hearing', title: 'Заседание', courtInstance: 'appeal', movementStatus: 'scheduled',
+      scheduledAt: '2026-10-02T09:00:00Z', hearingOutcome: 'considered',
+    });
+    const summary = buildCourtCaseProcessSummary(item, [hearing], [instance], [], {
+      now: new Date('2026-09-25T10:00:00Z'), timeZoneId: 'America/New_York',
+    });
+    expect(summary.appeal).toMatchObject({
+      status: 'confirmed', detail: 'Жалоба на решение · Апелляция · Другая сторона · Подана',
+      basis: 'жалоба в карточке дела', date: complaint.filedAt, allDay: true, dateLabel: 'Дата подачи',
+    });
+    expect(summary.nextAction.date).toBe(hearing.scheduledAt);
+  });
+
+  it('sorts UTC creation times with and without a suffix consistently when filing dates are absent', () => {
+    const rows = [
+      { ...complaint, id: 58, filedAt: null, title: 'Первая жалоба', createdAt: '2026-09-12T10:45:00Z' },
+      { ...complaint, id: 59, filedAt: null, title: 'Вторая жалоба', createdAt: '2026-09-12T11:00:00' },
+      { ...complaint, id: 60, filedAt: null, title: 'Последняя жалоба', createdAt: '2026-09-12T11:15:00Z' },
+    ];
+    for (const size of [2, 3]) {
+      const { appeal } = buildCourtCaseProcessSummary(item, [], [{ ...instance, complaints: rows.slice(0, size) }]);
+      expect(appeal.detail).toContain(rows[size - 1].title);
+      expect(appeal.date).toBeNull();
+    }
+  });
+
+  it('uses the latest recorded complaint across instances, ignoring newer drafts and breaking ties by ID', () => {
+    const later = { ...instance, id: 8, instance: 'appeal', instanceLabel: 'Апелляция', complaints: [
+      { ...complaint, id: 52, courtInstanceId: 8, status: 'draft', filedAt: '2026-10-11' },
+      { ...complaint, id: 51, courtInstanceId: 8, targetInstanceLabel: 'Кассация',
+        title: 'Другая жалоба', filedBy: 'ours' as const, status: 'accepted', statusLabel: 'Принята' },
+    ] };
+    for (const rows of [[instance, later], [later, instance]]) {
+      const summary = buildCourtCaseProcessSummary(item, [], rows);
+      expect(summary.appeal.detail).toBe('Другая жалоба · Кассация · Наша сторона · Принята');
+    }
+  });
+
+  it.each([['returned', 'Возвращена'], ['rejected', 'Отклонена'], ['satisfied', 'Удовлетворена']])(
+    'shows a recorded %s outcome without inventing a filing date or an issued decision', (status, statusLabel) => {
+      const summary = buildCourtCaseProcessSummary({ id: 10, courtDecisionAt: null }, [], [{
+        ...instance, complaints: [{ ...complaint, status, statusLabel, filedBy: 'unknown', filedAt: null }],
+      }]);
+      expect(summary.appeal.date).toBeNull();
+      expect(summary.appeal.detail).toContain(`Сторона не указана · ${statusLabel} · Дата подачи не указана`);
+      expect(summary.decision.status).toBe('unknown');
+    });
+
+  it('continues to show the confirmed appeal decision ahead of complaint metadata', () => {
+    const event = courtEvent({ courtInstance: 'appeal', eventType: 'decision', scheduledAt: '2026-10-17T10:00:00Z' });
+    const summary = buildCourtCaseProcessSummary(item, [event], [instance]);
+    expect(summary.appeal).toMatchObject({ label: 'Решение апелляции зафиксировано', date: event.scheduledAt });
   });
 });
 

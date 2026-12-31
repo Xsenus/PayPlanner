@@ -146,6 +146,15 @@ async function waitForCardReadsBeforeLeaving() {
     message: 'Actual task, case and inbox reads must finish before this test leaves the card.',
   }).toEqual([]);
 }
+// The journal starts the bank inbox when a task closes. Both a document
+// reload and the toast opening another card interrupt that independent GET.
+async function waitForPendingBankRead() {
+  await expect.poll(() => [...pendingRequests.keys()].some(request => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.origin === api.origin
+      && url.pathname === '/api/money-operations/bank-statement/imports/pending';
+  }), { message: 'An in-flight bank inbox read must finish before leaving the journal.' }).toBe(false);
+}
 async function waitForReadsBeforeDocumentExit() {
   // The shared menu summary debounces realtime refreshes by 800 ms. An empty request map
   // does not mean that this scheduled real GET has started or completed yet.
@@ -161,6 +170,7 @@ async function waitForReadsBeforeDocumentExit() {
   // A realtime event may have arrived while the other requests were draining.
   await page.waitForFunction(() =>
     window.__taskUploadUnreadSummaryRefreshRevision >= window.__taskUploadNotificationRevision, undefined, { polling: 100 });
+  await waitForPendingBankRead();
 }
 async function waitForInitialTaskCardData(beforeCardReads) {
   const readResponse = async path => {
@@ -724,6 +734,7 @@ try {
       console.log('TASK_UPLOAD_STAGE_NOTICE_VISIBLE');
       await expect(card).toHaveCount(0);
       queueNoticeActions = await notice.getByRole('button').allTextContents();
+      await waitForPendingBankRead();
       recordTaskReadBoundary('before-toast-open-click');
       await Promise.all([
         page.waitForResponse(response => new URL(response.url()).pathname === `/api/tasks/${taskId}/files`

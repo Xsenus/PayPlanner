@@ -1328,10 +1328,49 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
     def test_installed_calendar_totals_preserves_all_prior_items_and_admits_only_1013(self):
         self.check_installed_task_release(1012, proof.CALENDAR_TOTALS_INSTALLED_REVISION)
 
+    def test_invoice_receipts_reject_a_partial_or_reordered_release_catalog(self):
+        path = Path(proof.__file__).with_name('deployment-baseline-invoice-receipts.json')
+        plan = proof.read_json(path)
+        self.assertEqual(proof.validate_candidate_plan(plan), [proof.INVOICE_RECEIPTS_MIGRATION])
+        before = dict(releaseSeen=[], releaseRows=[], releaseItems=[])
+        proof.compare_releases(before, before, plan, 'unchanged')
+        for changed in (plan['expectedReleaseSeeds'][1:], list(reversed(plan['expectedReleaseSeeds']))):
+            with self.assertRaises(AssertionError):
+                proof.compare_releases(before, before, dict(plan, expectedReleaseSeeds=changed), 'unchanged')
+
     def test_installed_case_finance_preserves_all_prior_items_and_admits_only_1014(self):
         self.check_installed_task_release(1013, proof.CASE_FINANCE_INSTALLED_REVISION)
 
-    def check_installed_task_release(self, version, revision):
+    def test_installed_1014_accepts_only_empty_receipts_and_the_complete_seed_catalog(self):
+        self.installed_task_fixture(1014)
+        self.before = copy.deepcopy(self.after)
+        self.before.update(baselineSha256=None, serverVersionNum=180006, utc='2026-10-26T00:00:00Z')
+        schema = [self.before['schemaColumns'], self.before['schemaObjects']]
+        self.enterContext(patch.object(proof, 'CORRECTIONS_INSTALLED_SCHEMA_SHA256', self.sha(schema)))
+        tables = proof.installed_unified_tables(self.delta)
+        self.before['unifiedProjectionColumns'] = {
+            table: [c['name'] for c in schema[0] if c['table'] == table] for table in tables}
+        self.before['unifiedFingerprints'] = [dict(table=table, count=3, hash='c'*32) for table in tables]
+        self.before['unifiedNewColumnCounts'] = {}
+        self.before['unifiedNewTableCounts'] = {'InvoiceCreateReceipts': None}
+        self.plan = proof.read_json(Path(__file__).with_name('deployment-baseline-invoice-receipts.json'))
+        self.delta = proof.reviewed_unified_delta(proof.reviewed_unified(proof.INVOICE_RECEIPTS_MIGRATION))
+        self.refresh_proof_pair()
+        self.assertEqual(self.compare('unchanged')['migrationBaselineCount'], 277)
+        self.apply_fixture()
+        # AppReleaseSeedService normalizes any unsupported type to "improved" before persistence.
+        for item in self.after['releaseItems'][len(self.before['releaseItems']):]:
+            if item['Type'] not in ('new', 'improved', 'fixed', 'important'):
+                item['Type'] = 'improved'
+        self.assertEqual(self.compare('startup')['reviewedReleaseSeeds'], 94)
+        with patch.dict(self.after['unifiedNewTableCounts'], InvoiceCreateReceipts=1):
+            with self.assertRaisesRegex(AssertionError, 'Unexpected data'):
+                self.compare('startup')
+        with patch.dict(self.after['releaseItems'][-1], Text='Unexpected content'):
+            with self.assertRaisesRegex(AssertionError, 'New release item'):
+                self.compare('startup')
+
+    def installed_task_fixture(self, version):
         self.corrections_fixture()
         self.apply_fixture()
         for installed in ('1.14.1000', '1.14.1001', '1.14.1002'):
@@ -1344,6 +1383,9 @@ class SecurityCenterAdmissionTests(unittest.TestCase):
             journal = proof.read_json(Path(__file__).with_name(f'deployment-baseline-1.14.{installed}-installed.json'))
             for seed in journal['expectedReleaseSeeds']:
                 self.add_seed(seed, update_plan=False)
+
+    def check_installed_task_release(self, version, revision):
+        self.installed_task_fixture(version)
         last_version = version
         self.check_installed_security_release(f'1.14.{version}', revision, f'1.14.{version + 1}')
         prior = {row.get('Version'): row['Id'] for row in self.before['releaseRows']}

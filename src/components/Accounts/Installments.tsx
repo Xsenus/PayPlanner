@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useDialog } from '../../hooks/useDialog';
 import { useDictionarySnapshot } from '../../hooks/useDictionarySnapshot';
+import { useDocumentDeliveryOwner } from '../../hooks/useDocumentDeliveryOwner';
 import { usePersistedTableSettings } from '../../hooks/usePersistedTableSettings';
 import { useRolePermissions } from '../../hooks/useRolePermissions';
 import { useToast } from '../../hooks/useToast';
@@ -136,7 +137,9 @@ export function Installments({ defaultType, lockType = false }: AccountsProps) {
     enabled: modalOpen && Boolean(invoiceId) && (user?.role?.name?.toLowerCase() === 'admin' || permissions.payments.canView),
     ownerScope: JSON.stringify([user?.id, user?.role?.id, permissions.accounts, permissions.payments, invoiceId, invoiceEntityId]),
   }, false);
-  const [submitting, setSubmitting] = useState(false);
+  const { begin: beginInvoiceSubmit, invalidate: invalidateInvoiceSubmit, busy: submitting } = useDocumentDeliveryOwner(JSON.stringify([
+    user?.id, user?.role?.id, permissions.accounts, defaultType, modalOpen, modalMode, invoiceId,
+  ]));
   const [modalError, setModalError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
@@ -220,21 +223,44 @@ export function Installments({ defaultType, lockType = false }: AccountsProps) {
     setModalError(null);
     setModalOpen(true);
   };
-  const closeModal = () => { setModalOpen(false); setSelectedInvoice(null); setModalError(null); };
+  const closeModal = () => {
+    invalidateInvoiceSubmit();
+    setModalOpen(false);
+    setSelectedInvoice(null);
+    setModalError(null);
+  };
 
   const submitInvoice = async (payload: InvoiceInput) => {
-    setSubmitting(true);
+    const operation = beginInvoiceSubmit('save');
+    if (!operation) return;
+    const editing = modalMode === 'edit' && selectedInvoice;
     setModalError(null);
     try {
-      if (modalMode === 'edit' && selectedInvoice) { await apiService.updateInvoice(selectedInvoice.id, payload); toast.success('Изменения по счету сохранены.', 'Счет обновлен'); }
-      else { await apiService.createInvoice(payload); toast.success('Счет успешно создан.', 'Счет сохранен'); }
-      await refresh();
-      closeModal();
+      if (editing) {
+        await apiService.updateInvoice(editing.id, payload);
+        if (!operation.isCurrent()) return;
+        toast.success('Изменения по счету сохранены.', 'Счет обновлен');
+        await refresh();
+        if (operation.isCurrent()) closeModal();
+        return;
+      }
+      await apiService.createInvoice(payload);
+      if (!operation.isCurrent()) return;
     } catch (err) {
-      const message = extractDisplayErrorMessage(err, 'Не удалось сохранить счет.');
-      setModalError(message);
+      if (!operation.isCurrent()) return;
+      setModalError(extractDisplayErrorMessage(err, 'Не удалось сохранить счет.'));
+      if (!editing && (payload.clientRequestId || payload.creationCredit)) throw err;
+      return;
     } finally {
-      setSubmitting(false);
+      operation.finish();
+    }
+
+    try {
+      closeModal();
+      toast.success('Счет успешно создан.', 'Счет сохранен');
+      await refresh();
+    } catch {
+      toast.error('Счёт создан. Обновите список рассрочек, чтобы увидеть изменения.');
     }
   };
 

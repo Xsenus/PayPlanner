@@ -8568,6 +8568,36 @@ namespace PayPlanner.Api.Migrations
                     b.ToTable("InvoiceClientCases", (string)null);
                 });
 
+            modelBuilder.Entity("PayPlanner.Api.Models.InvoiceCreateReceipt", b =>
+                {
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ActorUserId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CommandSha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("InvoiceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("PaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("RequestId");
+
+                    b.ToTable("InvoiceCreateReceipts", t =>
+                        {
+                            t.HasCheckConstraint("CK_InvoiceCreateReceipts_Identity", "\"ActorUserId\" > 0 AND \"PaymentId\" > 0 AND \"InvoiceId\" > 0 AND length(\"CommandSha256\") = 64");
+                        });
+                });
+
             modelBuilder.Entity("PayPlanner.Api.Models.InvoiceInstallmentSuspension", b =>
                 {
                     b.Property<Guid>("Id")

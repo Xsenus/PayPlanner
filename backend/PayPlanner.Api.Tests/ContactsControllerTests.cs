@@ -14,7 +14,7 @@ using Xunit;
 
 namespace PayPlanner.Api.Tests;
 
-public class ContactsControllerTests
+public partial class ContactsControllerTests
 {
     [Fact]
     public async Task MergeContacts_TransfersClientCaseAndPayment_ArchivesDuplicate()
@@ -50,6 +50,259 @@ public class ContactsControllerTests
         Assert.Null(await db.Clients.FirstOrDefaultAsync(x => x.Id == duplicate.Id));
         Assert.NotNull(await db.Clients.IgnoreQueryFilters().FirstOrDefaultAsync(x => x.Id == duplicate.Id));
         Assert.Contains(db.ObjectAuditEvents, x => x.ObjectType == "contact-merge" && x.ObjectId == primary.Id);
+    }
+
+    private static async Task<(User Actor, User Other, Client Primary, Client Duplicate, ContactMergeRequest Merge)>
+        CreateRequestMergeAsync(PaymentContext db, string access = "own", bool quickPrimary = false)
+    {
+        var actor = await CreateClientUserAsync(db, "merge-actor", true, true, true, true, true);
+        var other = await CreateClientUserAsync(db, "merge-other", true, false, false, false, false);
+        if (access == "admin") actor.Role!.Name = "admin";
+        else if (access != "missing")
+        {
+            actor.Role!.Permissions.Add(new RolePermission
+            {
+                Section = RolePermissionCatalog.Requests,
+                CanView = access != "no-view",
+                CanEdit = access != "no-edit",
+                ViewScope = access == "all" ? DataVisibilityScope.All : DataVisibilityScope.Own,
+            });
+        }
+        await db.SaveChangesAsync();
+        var primary = await CreateClientAsync(db, actor.Id, "Основной клиент", "");
+        var duplicate = await CreateClientAsync(db, actor.Id, "Клиент-дубль", "79990000001");
+        var quick = quickPrimary ? await CreateExternalContactAsync(db, actor.Id, "Быстрый контакт", "79990000002") : null;
+        return (actor, other, primary, duplicate, new ContactMergeRequest
+        {
+            PrimarySourceType = quick is null ? "client" : "external",
+            PrimarySourceId = quick?.Id ?? primary.Id,
+            DuplicateSourceType = "client",
+            DuplicateSourceId = duplicate.Id,
+        });
+    }
+
+    private static SalesRequest LinkedRequest(Client client, User author, User responsible) => new()
+    {
+        ClientId = client.Id,
+        ClientName = "Прежнее имя",
+        ClientPhone = "79990000003",
+        CreatedByUserId = author.Id,
+        ResponsibleUserId = responsible.Id,
+        Summary = "Согласовать условия",
+        Comment = "Сохранить при объединении",
+        StatusId = 17,
+        Type = SalesRequestTypes.Fixed,
+        Source = SalesRequestSources.Call,
+        Version = 6,
+        UpdatedAt = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+    };
+
+    private static ContactsController.ContactMergePreview MergeDetails(ActionResult<ContactsController.ContactMergePreview> result)
+        => Assert.IsType<ContactsController.ContactMergePreview>(Assert.IsType<OkObjectResult>(result.Result).Value);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MergeSalesRequests_UsesFinalProfileAndOnlyChangesSnapshotsAndVersion(bool quickPrimary)
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, other, primary, duplicate, merge) = await CreateRequestMergeAsync(db, quickPrimary: quickPrimary);
+        var controller = CreateController(db, actor.Id);
+        var linkedCase = new ClientCase { ClientId = duplicate.Id, Title = "Дело дубля" };
+        var contract = new Contract { Number = "CNT-02", Date = DateTime.UtcNow, Amount = 900m };
+        var invoice = new Invoice { Number = "CNT-02", Date = DateTime.UtcNow };
+        var payment = new Payment { ClientId = duplicate.Id, Invoice = invoice, Date = DateTime.UtcNow, Amount = 330m };
+        db.AddRange(linkedCase, contract, payment);
+        await db.SaveChangesAsync();
+        db.ClientContracts.Add(new ClientContract { ClientId = duplicate.Id, ContractId = contract.Id, Comment = "Условия договора" });
+        await db.SaveChangesAsync();
+        var priorLinks = MergeDetails(await controller.PreviewMerge(merge, default)).AffectedLinks;
+
+        var authored = LinkedRequest(duplicate, actor, other);
+        authored.ClientCaseId = linkedCase.Id;
+        authored.LinkedCaseWasClosed = true;
+        authored.Amount = 110m;
+        authored.ServiceInvoiceId = invoice.Id;
+        authored.ServiceInvoiceAllocationAmount = 110m;
+        authored.PaidPaymentId = payment.Id;
+        authored.ResultClientCaseId = linkedCase.Id;
+        authored.FinalKind = SalesRequestFinalKinds.Success;
+        authored.ClosedAt = authored.UpdatedAt;
+        authored.ClosedByUserId = actor.Id;
+        var assigned = LinkedRequest(duplicate, other, actor);
+        assigned.Version = 0;
+        var untouched = LinkedRequest(primary, other, other);
+        db.SalesRequests.AddRange(authored, assigned, untouched);
+        await db.SaveChangesAsync();
+        var before = await db.SalesRequests.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
+        var preview = MergeDetails(await controller.PreviewMerge(merge, default));
+        Assert.True(preview.CanMerge);
+        Assert.Equal(priorLinks + 2, preview.AffectedLinks);
+        Assert.Equivalent(before, await db.SalesRequests.AsNoTracking().OrderBy(x => x.Id).ToListAsync(), strict: true);
+
+        var result = MergeDetails(await controller.MergeContacts(merge, default));
+        Assert.Equal(preview.AffectedLinks, result.AffectedLinks);
+        db.ChangeTracker.Clear();
+        var destinationId = quickPrimary
+            ? (await db.ExternalContacts.SingleAsync(x => x.Id == merge.PrimarySourceId)).LinkedClientId
+            : primary.Id;
+        Assert.NotNull(destinationId);
+        Assert.NotEqual(duplicate.Id, destinationId.Value);
+        if (quickPrimary) Assert.NotEqual(primary.Id, destinationId.Value);
+        var destination = await db.Clients.SingleAsync(x => x.Id == destinationId.Value);
+        Assert.Equal(quickPrimary ? "Быстрый контакт" : primary.Name, destination.Name);
+        Assert.Equal(quickPrimary ? "79990000002" : duplicate.Phone, destination.Phone);
+        var after = await db.SalesRequests.AsNoTracking().ToDictionaryAsync(x => x.Id);
+        Assert.Equal(before.Count, after.Count);
+        foreach (var expected in before)
+        {
+            var actual = after[expected.Id];
+            if (expected.ClientId == duplicate.Id)
+            {
+                expected.ClientId = destination.Id;
+                expected.ClientName = destination.Name;
+                expected.ClientPhone = destination.Phone;
+                expected.Version++;
+                Assert.True(actual.UpdatedAt > expected.UpdatedAt);
+                expected.UpdatedAt = actual.UpdatedAt;
+            }
+            Assert.Equivalent(expected, actual, strict: true);
+        }
+        Assert.Equal(destination.Id, (await db.ClientCases.SingleAsync()).ClientId);
+        var link = await db.ClientContracts.SingleAsync();
+        Assert.Equal(destination.Id, link.ClientId);
+        Assert.Equal(contract.Id, link.ContractId);
+        Assert.Equal("Условия договора", link.Comment);
+        Assert.Equal(900m, (await db.Contracts.SingleAsync()).Amount);
+        var movedPayment = await db.Payments.SingleAsync();
+        Assert.Equal(destination.Id, movedPayment.ClientId);
+        Assert.Equal(invoice.Id, movedPayment.InvoiceId);
+        Assert.Equal(330m, movedPayment.Amount);
+        Assert.False(await db.Clients.AnyAsync(x => x.Id == duplicate.Id));
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("no-view")]
+    [InlineData("no-edit")]
+    [InlineData("outside-scope")]
+    public async Task MergeSalesRequests_ForbidsBothEndpointsIfAnyRequestIsUnavailable(string access)
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, other, _, duplicate, merge) = await CreateRequestMergeAsync(db, access);
+        db.SalesRequests.Add(LinkedRequest(duplicate, actor, actor));
+        if (access == "outside-scope") db.SalesRequests.Add(LinkedRequest(duplicate, other, other));
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, actor.Id);
+        var preview = await controller.PreviewMerge(merge, default);
+        Assert.IsType<ForbidResult>(preview.Result);
+        Assert.Null(preview.Value);
+        var result = await controller.MergeContacts(merge, default);
+        Assert.IsType<ForbidResult>(result.Result);
+        Assert.Null(result.Value);
+        db.ChangeTracker.Clear();
+        Assert.True(await db.Clients.AnyAsync(x => x.Id == duplicate.Id));
+        Assert.All(await db.SalesRequests.ToListAsync(), item => Assert.Equal(duplicate.Id, item.ClientId));
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(x => x.ObjectType == "contact-merge"));
+    }
+
+    [Theory]
+    [InlineData("admin")]
+    [InlineData("all")]
+    public async Task MergeSalesRequests_AllowsForeignRequestsForAdminOrExplicitAllScope(string access)
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, other, primary, duplicate, merge) = await CreateRequestMergeAsync(db, access);
+        db.SalesRequests.Add(LinkedRequest(duplicate, other, other));
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, actor.Id);
+        Assert.True(MergeDetails(await controller.PreviewMerge(merge, default)).CanMerge);
+        MergeDetails(await controller.MergeContacts(merge, default));
+        Assert.Equal(primary.Id, (await db.SalesRequests.AsNoTracking().SingleAsync()).ClientId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MergeSalesRequests_RechecksEditPermissionAndNewLinksAfterPreview(bool newHiddenRequest)
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, other, _, duplicate, merge) = await CreateRequestMergeAsync(db, quickPrimary: true);
+        db.SalesRequests.Add(LinkedRequest(duplicate, actor, actor));
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, actor.Id);
+        Assert.True(MergeDetails(await controller.PreviewMerge(merge, default)).CanMerge);
+        if (newHiddenRequest) db.SalesRequests.Add(LinkedRequest(duplicate, other, other));
+        else (await db.RolePermissions.SingleAsync(p => p.RoleId == actor.RoleId && p.Section == RolePermissionCatalog.Requests)).CanEdit = false;
+        await db.SaveChangesAsync();
+
+        Assert.IsType<ForbidResult>((await controller.MergeContacts(merge, default)).Result);
+        db.ChangeTracker.Clear();
+        Assert.Null((await db.ExternalContacts.SingleAsync()).LinkedClientId);
+        Assert.Equal(2, await db.Clients.IgnoreQueryFilters().CountAsync());
+        Assert.True(await db.Clients.AnyAsync(x => x.Id == duplicate.Id));
+        Assert.All(await db.SalesRequests.ToListAsync(), item => Assert.Equal(duplicate.Id, item.ClientId));
+    }
+
+    [Fact]
+    public async Task MergeSalesRequests_NoRequestsOnDuplicateDoesNotRequireRequestsPermission()
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, other, primary, _, merge) = await CreateRequestMergeAsync(db, "missing");
+        db.SalesRequests.Add(LinkedRequest(primary, other, other));
+        await db.SaveChangesAsync();
+        var before = await db.SalesRequests.AsNoTracking().SingleAsync();
+        var controller = CreateController(db, actor.Id);
+        Assert.True(MergeDetails(await controller.PreviewMerge(merge, default)).CanMerge);
+        MergeDetails(await controller.MergeContacts(merge, default));
+        Assert.Equivalent(before, await db.SalesRequests.AsNoTracking().SingleAsync(), strict: true);
+    }
+
+    [Fact]
+    public async Task MergeSalesRequests_VersionLimitBlocksPreviewAndWriteWithoutChangingTheClient()
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, _, _, duplicate, merge) = await CreateRequestMergeAsync(db);
+        var linked = LinkedRequest(duplicate, actor, actor);
+        linked.Version = int.MaxValue;
+        db.SalesRequests.Add(linked);
+        await db.SaveChangesAsync();
+        var controller = CreateController(db, actor.Id);
+        Assert.False(MergeDetails(await controller.PreviewMerge(merge, default)).CanMerge);
+        Assert.IsType<ConflictObjectResult>((await controller.MergeContacts(merge, default)).Result);
+        db.ChangeTracker.Clear();
+        Assert.True(await db.Clients.AnyAsync(row => row.Id == duplicate.Id));
+        Assert.Equal(duplicate.Id, (await db.SalesRequests.SingleAsync()).ClientId);
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(row => row.ObjectType == "contact-merge"));
+    }
+
+    [Fact]
+    public async Task MergeSalesRequests_UpdateFailureRollsBackAllLinksAndReplacement()
+    {
+        await using var db = await CreateContextAsync();
+        var (actor, _, _, duplicate, merge) = await CreateRequestMergeAsync(db, quickPrimary: true);
+        db.ClientCases.Add(new ClientCase { ClientId = duplicate.Id, Title = "Дело" });
+        db.Payments.Add(new Payment { ClientId = duplicate.Id, Date = DateTime.UtcNow, Amount = 220m });
+        db.SalesRequests.Add(LinkedRequest(duplicate, actor, actor));
+        await db.SaveChangesAsync();
+        var before = await db.SalesRequests.AsNoTracking().SingleAsync();
+        var controller = CreateController(db, actor.Id);
+        Assert.True(MergeDetails(await controller.PreviewMerge(merge, default)).CanMerge);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TRIGGER fail_request_transfer BEFORE UPDATE OF "ClientId" ON "SalesRequests"
+            WHEN NEW."ClientId" <> OLD."ClientId"
+            BEGIN SELECT RAISE(ABORT, 'failed request transfer'); END;
+            """);
+
+        Assert.IsType<ConflictObjectResult>((await controller.MergeContacts(merge, default)).Result);
+        db.ChangeTracker.Clear();
+        Assert.Equal(2, await db.Clients.IgnoreQueryFilters().CountAsync());
+        Assert.True(await db.Clients.AnyAsync(x => x.Id == duplicate.Id));
+        Assert.Null((await db.ExternalContacts.SingleAsync()).LinkedClientId);
+        Assert.Equal(duplicate.Id, (await db.ClientCases.SingleAsync()).ClientId);
+        Assert.Equal(duplicate.Id, (await db.Payments.SingleAsync()).ClientId);
+        Assert.Equivalent(before, await db.SalesRequests.SingleAsync(), strict: true);
+        Assert.False(await db.ObjectAuditEvents.AnyAsync(x => x.ObjectType == "contact-merge"));
     }
 
     [Fact]
@@ -939,6 +1192,126 @@ public class ContactsControllerTests
         Assert.Contains(items, item => item.FullName == "Иван Иванов" && item.ContactType == "Person");
         Assert.Contains(items, item => item.FullName == "ООО Ромашка" && item.SourceType == "legal");
         Assert.Contains(items, item => item.FullName == "ООО Василёк" && item.Roles.Contains("Supplier"));
+    }
+
+    [Fact]
+    public async Task GetAll_MergeCandidates_UsesVisibleActiveProfilesAndKeepsAllMatchingValuesWithoutTracking()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateClientUserAsync(db, "merge-read", true, true, true, true, true,
+            legalEntityViewScope: DataVisibilityScope.Own);
+        var other = await CreateClientUserAsync(db, "merge-other", true, true, true, true, true);
+        var client = await CreateClientAsync(db, user.Id, "Клиент", "79001002030");
+        client.Notes = """__PP_CLIENT_PROFILE_V2__:{"phones":["79001002031"],"emails":["work@example.test"],"contactNotes":"private"}""";
+        client.Email = "personal@example.test";
+        var legal = await CreateLegalEntityAsync(db, user.Id, "Организация");
+        legal.Inn = "9900000120";
+        legal.ContactEmailsJson = """["office@example.test","mail@example.test"]""";
+        legal.Notes = "private";
+        var quick = await CreateExternalContactAsync(db, user.Id, "Быстрая карточка");
+        quick.LinkedClientId = client.Id;
+        quick.Inn = "990000012304";
+        quick.Notes = "private";
+        var organization = await CreateExternalContactAsync(db, user.Id, "Быстрая организация");
+        organization.ContactType = "Organization";
+        organization.Inn = legal.Inn;
+        organization.LinkedLegalEntityId = legal.Id;
+        organization.PhonesJson = """["79001002032","79001002033"]""";
+
+        var hiddenClient = await CreateClientAsync(db, other.Id, "Чужой клиент");
+        var hiddenLegal = await CreateLegalEntityAsync(db, other.Id, "Чужая организация");
+        var alias = await CreateExternalContactAsync(db, user.Id, "Видимая карточка");
+        alias.LinkedClientId = hiddenClient.Id;
+        var aliasLegal = await CreateExternalContactAsync(db, user.Id, "Видимая организация");
+        aliasLegal.ContactType = "Organization";
+        aliasLegal.LinkedLegalEntityId = hiddenLegal.Id;
+        await CreateExternalContactAsync(db, other.Id, "Чужая карточка");
+        var inactiveClient = await CreateClientAsync(db, user.Id, "Неактивный клиент");
+        inactiveClient.IsActive = false;
+        var inactiveQuick = await CreateExternalContactAsync(db, user.Id, "Неактивная карточка");
+        inactiveQuick.IsActive = false;
+        var deleted = await CreateClientAsync(db, user.Id, "Удалённый клиент");
+        db.Clients.Remove(deleted);
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var action = await CreateController(db, user.Id).GetAll("all", null, null,
+            includeLinkedProfiles: true, mergeCandidates: true);
+
+        var items = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(action.Result).Value);
+        Assert.Equal(6, items.Count);
+        Assert.All(items, item =>
+        {
+            Assert.True(item.IsActive);
+            Assert.Null(item.Notes);
+            Assert.Null(item.ResponsibleUserId);
+            Assert.Null(item.ResponsibleUserName);
+            Assert.Null(item.AuditCreatedByUserName);
+        });
+        var full = Assert.Single(items, item => item.SourceType == "client");
+        Assert.Equal(client.Id, full.SourceId);
+        Assert.Contains("79001002030", full.Phones);
+        Assert.Contains("79001002031", full.Phones);
+        Assert.Contains("work@example.test", full.Emails);
+        Assert.Contains("personal@example.test", full.Emails);
+        var company = Assert.Single(items, item => item.SourceType == "legal");
+        Assert.Equal(legal.Id, company.SourceId);
+        Assert.Equal(legal.Inn, company.Inn);
+        Assert.Equal(2, company.Emails.Count);
+        var linked = Assert.Single(items, item => item.FullName == quick.FullName);
+        Assert.Null(linked.Inn);
+        Assert.Equal(client.Id, linked.LinkedClientId);
+        Assert.True(linked.HasFullProfile);
+        var linkedCompany = Assert.Single(items, item => item.FullName == organization.FullName);
+        Assert.Equal(legal.Id, linkedCompany.LinkedLegalEntityId);
+        Assert.Equal(legal.Inn, linkedCompany.Inn);
+        Assert.Contains("79001002033", linkedCompany.Phones);
+        Assert.Null(Assert.Single(items, item => item.FullName == alias.FullName).LinkedClientId);
+        Assert.Null(Assert.Single(items, item => item.FullName == aliasLegal.FullName).LinkedLegalEntityId);
+        Assert.Empty(db.ChangeTracker.Entries<Client>());
+        Assert.Empty(db.ChangeTracker.Entries<LegalEntity>());
+        Assert.Empty(db.ChangeTracker.Entries<ExternalContact>());
+    }
+
+    [Fact]
+    public async Task GetAll_MergeCandidates_RespectsSeparateSectionsAndRejectsMissingAccess()
+    {
+        await using var db = await CreateContextAsync();
+        var legalOnly = await CreateClientUserAsync(db, "merge-legal-only", false, false, false, false, false,
+            legalEntityViewScope: DataVisibilityScope.All);
+        var clientOnly = await CreateClientUserAsync(db, "merge-client-only", true, true, true, true, true, DataVisibilityScope.All);
+        var denied = await CreateClientUserAsync(db, "merge-denied", false, false, false, false, false);
+        await CreateClientAsync(db, clientOnly.Id);
+        await CreateLegalEntityAsync(db, legalOnly.Id, "Организация");
+        await CreateExternalContactAsync(db, clientOnly.Id);
+
+        var legal = await CreateController(db, legalOnly.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        var legalItems = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(legal.Result).Value);
+        Assert.Equal("legal", Assert.Single(legalItems).SourceType);
+        var clients = await CreateController(db, clientOnly.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        var clientItems = Assert.IsType<List<ContactDirectoryItemDto>>(Assert.IsType<OkObjectResult>(clients.Result).Value);
+        Assert.Equal(2, clientItems.Count);
+        Assert.DoesNotContain(clientItems, item => item.SourceType == "legal");
+        var blocked = await CreateController(db, denied.Id).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<ForbidResult>(blocked.Result);
+        var anonymous = await CreateController(db, 0).GetAll("all", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<UnauthorizedResult>(anonymous.Result);
+    }
+
+    [Fact]
+    public async Task GetAll_MergeCandidates_RejectsIncompleteScansInsteadOfIgnoringFilters()
+    {
+        await using var db = await CreateContextAsync();
+        var user = await CreateClientUserAsync(db, "merge-filters", true, true, true, true, true);
+        var controller = CreateController(db, user.Id);
+        var partial = await controller.GetAll("all", null, null, includeLinkedProfiles: true, pageSize: 50, mergeCandidates: true);
+        var search = await controller.GetAll("all", "test", null, includeLinkedProfiles: true, mergeCandidates: true);
+        var noProfiles = await controller.GetAll("all", null, null, mergeCandidates: true);
+        var scope = await controller.GetAll("external", null, null, includeLinkedProfiles: true, mergeCandidates: true);
+        Assert.IsType<BadRequestObjectResult>(partial.Result);
+        Assert.IsType<BadRequestObjectResult>(search.Result);
+        Assert.IsType<BadRequestObjectResult>(noProfiles.Result);
+        Assert.IsType<BadRequestObjectResult>(scope.Result);
     }
 
     [Fact]

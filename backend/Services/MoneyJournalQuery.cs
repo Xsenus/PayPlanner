@@ -169,14 +169,14 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         int? moneyAccountId,
         string? accountName,
         string? categoryName,
-        string? search)
+        string? search,
+        int[]? matchingBatchIds = null)
     {
         var readableInvoiceOperations = _sources.ReadableInvoiceOperations;
         var readableContracts = _sources.ReadableContracts ?? _db.Contracts.Where(_ => false);
         var readableActs = _sources.ReadableActs ?? _db.Acts.Where(_ => false);
         var branches = BankStatementImportAccess.UndeletedCompanyBranches(_db);
-        // One reference query per document type supplies both projection and
-        // search. It never materializes documents or changes their stored links.
+        // Apply document and seller scopes before ranking or searching references.
         var contractReferences =
             from payment in _sources.PaymentOperations
             join contract in readableContracts on payment.ContractId equals (int?)contract.Id
@@ -228,11 +228,24 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 categoryName,
                 search,
                 readableInvoiceOperations,
-                contractReferences);
+                contractReferences,
+                matchingBatchIds ?? []);
         var customOperations =
-            from operation in filteredCustomOperations
-            join readable in readableInvoiceOperations on operation.Id equals readable.Id into invoiceReferences
-            from readable in invoiceReferences.DefaultIfEmpty()
+            from item in filteredCustomOperations
+            let operation = item.Operation
+            let readableInvoiceId = item.ReadableInvoiceId
+            // Rank only authorized documents. One row supplies all fields without
+            // multiplying monetary rows when an invoice has several acts or payments.
+            // Non-null reference keys cannot match a missing account or a redacted invoice.
+            from contract in contractReferences
+                .Where(reference => reference.Kind == DocumentKind.Invoice && reference.InvoiceId.HasValue
+                    && reference.InvoiceId == readableInvoiceId && reference.CompanyId == operation.MoneyAccount!.CompanyId)
+                .OrderBy(reference => reference.PaymentId).Take(1).DefaultIfEmpty()
+            from act in actReferences
+                .Where(reference => reference.InvoiceId.HasValue && reference.InvoiceId == readableInvoiceId
+                    && reference.CompanyId == operation.MoneyAccount!.CompanyId)
+                .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
+                .ThenByDescending(reference => reference.ActId).Take(1).DefaultIfEmpty()
             select new MoneyOperationQueryRow
             {
                 Id = operation.Id,
@@ -265,7 +278,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                     .Select(link => (int?)link.UserId)
                     .FirstOrDefault()) : null,
                 ResponsibleUserId = operation.ResponsibleUserId ?? _db.Payments
-                    .Where(payment => readable.LinkedInvoiceId.HasValue && payment.InvoiceId == readable.LinkedInvoiceId.Value)
+                    .Where(payment => readableInvoiceId.HasValue && payment.InvoiceId == readableInvoiceId.Value)
                     .SelectMany(payment => payment.Responsibles)
                     .OrderBy(link => link.UserId)
                     .Select(link => (int?)link.UserId)
@@ -275,7 +288,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                         ? operation.ResponsibleUser.FullName
                         : operation.ResponsibleUser.Email)
                     : _db.Payments
-                    .Where(payment => readable.LinkedInvoiceId.HasValue && payment.InvoiceId == readable.LinkedInvoiceId.Value)
+                    .Where(payment => readableInvoiceId.HasValue && payment.InvoiceId == readableInvoiceId.Value)
                     .SelectMany(payment => payment.Responsibles)
                     .OrderBy(link => link.UserId)
                     .Select(link => link.User.FullName != null && link.User.FullName != "" ? link.User.FullName : link.User.Email)
@@ -298,41 +311,23 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 SalesPointName = operation.SalesPointName,
                 PaymentPriority = operation.PaymentPriority,
                 PaidAccountName = operation.PaidAccountName,
-                LinkedInvoiceId = readable.LinkedInvoiceId,
-                IsInvoiceLinkProtected = operation.LinkedInvoiceId.HasValue && !readable.LinkedInvoiceId.HasValue,
+                LinkedInvoiceId = readableInvoiceId,
+                IsInvoiceLinkProtected = operation.LinkedInvoiceId.HasValue && !readableInvoiceId.HasValue,
+                IsBankImportProtected = operation.BankStatementImportBatchId.HasValue || operation.SourceMovementKey != null
+                    || _db.BankStatementImportRows.Any(row => row.MoneyOperationId == operation.Id),
                 IsLateInvoiceReceipt = operation.LateInvoiceReceipt != null,
                 HasLateReceiptInvoice = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.InvoiceId.HasValue,
                 LateReceiptRefundRequested = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.RefundTaskId.HasValue,
                 LateReceiptRefundConfirmed = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.RefundBankOperationId.HasValue,
                 LateReceiptBalanceCredited = operation.LateInvoiceReceipt != null && operation.LateInvoiceReceipt.BalanceTransactionId.HasValue,
                 IsLateReceiptRefundDebit = operation.ConfirmedLateReceiptRefund != null,
-                LinkedInvoiceNumber = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
-                LinkedInvoiceDate = readable.LinkedInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Date : null,
-                LinkedContractId = contractReferences
-                    .Where(reference => reference.Kind == DocumentKind.Invoice && readable.LinkedInvoiceId.HasValue
-                        && reference.InvoiceId == readable.LinkedInvoiceId && operation.MoneyAccount != null
-                        && reference.CompanyId == operation.MoneyAccount.CompanyId)
-                    .OrderBy(reference => reference.PaymentId).Select(reference => reference.ContractId).FirstOrDefault(),
-                LinkedContractNumber = contractReferences
-                    .Where(reference => reference.Kind == DocumentKind.Invoice && readable.LinkedInvoiceId.HasValue
-                        && reference.InvoiceId == readable.LinkedInvoiceId && operation.MoneyAccount != null
-                        && reference.CompanyId == operation.MoneyAccount.CompanyId)
-                    .OrderBy(reference => reference.PaymentId).Select(reference => reference.Number).FirstOrDefault(),
-                LinkedActId = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
-                        && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => reference.ActId).FirstOrDefault(),
-                LinkedActNumber = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
-                        && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => reference.Number).FirstOrDefault(),
-                LinkedActDate = actReferences
-                    .Where(reference => readable.LinkedInvoiceId.HasValue && reference.InvoiceId == readable.LinkedInvoiceId
-                        && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => (DateTime?)reference.Date).FirstOrDefault(),
+                LinkedInvoiceNumber = readableInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Number : null,
+                LinkedInvoiceDate = readableInvoiceId.HasValue && operation.LinkedInvoice != null ? operation.LinkedInvoice.Date : null,
+                LinkedContractId = contract.ContractId,
+                LinkedContractNumber = contract.Number,
+                LinkedActId = act.ActId,
+                LinkedActNumber = act.Number,
+                LinkedActDate = (DateTime?)act.Date,
                 MatchStatus = operation.MatchStatus == MoneyOperationMatchStatus.Matched
                     ? nameof(MoneyOperationMatchStatus.Matched)
                     : operation.MatchStatus == MoneyOperationMatchStatus.ClarificationRequired
@@ -342,8 +337,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                             : nameof(MoneyOperationMatchStatus.None),
                 MatchedAt = operation.MatchedAt,
                 MatchComment = operation.MatchComment,
-                AttachmentCount = operation.BankStatementImportBatchId.HasValue ? 1 : null,
-                AttachmentSummary = operation.BankStatementImportBatch != null ? operation.BankStatementImportBatch.FileName : null,
+                AttachmentBatchId = operation.BankStatementImportBatchId,
                 CreatedAt = operation.CreatedAt,
                 UpdatedAt = operation.UpdatedAt,
                 IsReadonly = false,
@@ -384,7 +378,12 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         var filteredPayments = ApplyPaymentFilters(_sources.PaymentOperations, from, to, direction, accountingType,
             moneyAccountId, accountName, categoryName, search, contractReferences);
         var paymentOperations =
-            from payment in filteredPayments
+            from item in filteredPayments
+            let payment = item.Payment
+            let contract = item.Contract
+            from act in actReferences.Where(reference => reference.PaymentId == payment.Id)
+                .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
+                .ThenByDescending(reference => reference.ActId).Take(1).DefaultIfEmpty()
             let sourceName = payment.PaymentSource == null ? "" : payment.PaymentSource.Name ?? ""
             // SQLite LOWER does not case-fold Cyrillic. Use the same explicit non-cash check on both providers.
             let nonCashName = sourceName.Replace("Б", "б").Replace("Е", "е").Replace("З", "з")
@@ -445,7 +444,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 VatRate = null,
                 VatAmount = null,
                 Currency = "RUB",
-                PaymentOrderNumber = null,
+                PaymentOrderNumber = payment.PaymentOrderNumber,
                 Date = payment.Status == PaymentStatus.Completed
                     ? (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date)
                     : payment.Date,
@@ -461,6 +460,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 PaidAccountName = payment.Account,
                 LinkedInvoiceId = payment.InvoiceId,
                 IsInvoiceLinkProtected = false,
+                IsBankImportProtected = false,
                 IsLateInvoiceReceipt = false,
                 HasLateReceiptInvoice = false,
                 LateReceiptRefundRequested = false,
@@ -469,26 +469,17 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                 IsLateReceiptRefundDebit = false,
                 LinkedInvoiceNumber = payment.Invoice != null ? payment.Invoice!.Number : payment.Account,
                 LinkedInvoiceDate = payment.Invoice != null ? payment.Invoice!.Date : payment.AccountDate,
-                LinkedContractId = contractReferences.Where(reference => reference.PaymentId == payment.Id)
-                    .Select(reference => reference.ContractId).FirstOrDefault(),
-                LinkedContractNumber = contractReferences.Where(reference => reference.PaymentId == payment.Id)
-                    .Select(reference => reference.Number).FirstOrDefault(),
-                LinkedActId = actReferences.Where(reference => reference.PaymentId == payment.Id)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => reference.ActId).FirstOrDefault(),
-                LinkedActNumber = actReferences.Where(reference => reference.PaymentId == payment.Id)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => reference.Number).FirstOrDefault(),
-                LinkedActDate = actReferences.Where(reference => reference.PaymentId == payment.Id)
-                    .OrderByDescending(reference => reference.Status == ActStatus.Signed).ThenByDescending(reference => reference.Date)
-                    .ThenByDescending(reference => reference.ActId).Select(reference => (DateTime?)reference.Date).FirstOrDefault(),
+                LinkedContractId = contract.ContractId,
+                LinkedContractNumber = contract.Number,
+                LinkedActId = act.ActId,
+                LinkedActNumber = act.Number,
+                LinkedActDate = (DateTime?)act.Date,
                 MatchStatus = payment.InvoiceId.HasValue
                     ? nameof(MoneyOperationMatchStatus.Matched)
                     : nameof(MoneyOperationMatchStatus.None),
                 MatchedAt = payment.LastPaymentDate ?? payment.PaidDate,
                 MatchComment = null,
-                AttachmentCount = null,
-                AttachmentSummary = null,
+                AttachmentBatchId = null,
                 CreatedAt = payment.CreatedAt,
                 UpdatedAt = null,
                 IsReadonly = true,
@@ -526,7 +517,7 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         return combinedQuery;
     }
 
-    private static IQueryable<MoneyOperation> ApplyMoneyOperationFilters(
+    private static IQueryable<OperationWithInvoice> ApplyMoneyOperationFilters(
         IQueryable<MoneyOperation> query,
         DateTime? from,
         DateTime? to,
@@ -538,7 +529,8 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
         string? categoryName,
         string? search,
         IQueryable<MoneyOperation> readableInvoiceOperations,
-        IQueryable<MoneyContractReference> contractReferences)
+        IQueryable<MoneyContractReference> contractReferences,
+        int[] matchingBatchIds)
     {
         if (from.HasValue)
         {
@@ -546,10 +538,10 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             query = query.Where(operation => operation.Date >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(operation => operation.Date <= toDate);
+            var endExclusive = to.Value.Date.AddDays(1);
+            query = query.Where(operation => operation.Date < endExclusive);
         }
 
         if (source.HasValue)
@@ -590,54 +582,61 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                      (operation.IncomeType != null && operation.IncomeType.Name.Contains(categoryTitleTerm)))));
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var term = search.Trim();
-            var titleTerm = ToTitleSearchTerm(term);
-            query = query.Where(operation =>
+        var joined =
+            from operation in query
+            join readable in readableInvoiceOperations on operation.Id equals readable.Id into invoiceReferences
+            from readable in invoiceReferences.DefaultIfEmpty()
+            select new OperationWithInvoice { Operation = operation, ReadableInvoiceId = readable.LinkedInvoiceId };
+        if (string.IsNullOrWhiteSpace(search)) return joined;
+
+        var term = search.Trim();
+        var titleTerm = ToTitleSearchTerm(term);
+        var useTitle = titleTerm != term;
+        return
+            from item in joined
+            let operation = item.Operation
+            let readableInvoiceId = item.ReadableInvoiceId
+            // Search all linked payments of a readable invoice, even when a
+            // different header supplies the contract shown on the row.
+            where
                 (operation.AccountName ?? string.Empty).Contains(term) ||
                 (operation.CounterpartyName ?? string.Empty).Contains(term) ||
                 (operation.Purpose ?? string.Empty).Contains(term) ||
+                (operation.PaymentOrderNumber ?? string.Empty).Contains(term) ||
                 (operation.PaidInvoiceNumber ?? string.Empty).Contains(term) ||
                 (operation.CategoryName ?? string.Empty).Contains(term) ||
                 (operation.IncomeType != null && operation.IncomeType.Name.Contains(term)) ||
                 (operation.ResponsibleUser != null &&
                     ((operation.ResponsibleUser.FullName ?? string.Empty).Contains(term) ||
                      operation.ResponsibleUser.Email.Contains(term))) ||
-                (operation.LinkedInvoice != null && readableInvoiceOperations.Any(readable => readable.Id == operation.Id) && operation.LinkedInvoice.Number.Contains(term)) ||
-                (operation.BankStatementImportBatch != null && operation.BankStatementImportBatch.FileName.Contains(term)) ||
-                (operation.LinkedInvoice != null && readableInvoiceOperations.Any(readable => readable.Id == operation.Id) && operation.LinkedInvoice.Payments.Any(payment =>
-                    contractReferences.Any(reference => reference.PaymentId == payment.Id
-                        && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId
-                        && ((reference.Number ?? string.Empty).Contains(term) || (reference.Title ?? string.Empty).Contains(term))) ||
-                    payment.Responsibles.Any(link =>
-                        (link.User.FullName ?? string.Empty).Contains(term) ||
-                        link.User.Email.Contains(term)))) ||
-                (titleTerm != term &&
+                (operation.BankStatementImportBatchId.HasValue && matchingBatchIds.Contains(operation.BankStatementImportBatchId.Value)) ||
+                (useTitle &&
                     ((operation.AccountName ?? string.Empty).Contains(titleTerm) ||
                      (operation.CounterpartyName ?? string.Empty).Contains(titleTerm) ||
                      (operation.Purpose ?? string.Empty).Contains(titleTerm) ||
+                     (operation.PaymentOrderNumber ?? string.Empty).Contains(titleTerm) ||
                      (operation.PaidInvoiceNumber ?? string.Empty).Contains(titleTerm) ||
-                      (operation.CategoryName ?? string.Empty).Contains(titleTerm) ||
-                      (operation.IncomeType != null && operation.IncomeType.Name.Contains(titleTerm)) ||
-                      (operation.ResponsibleUser != null &&
-                          ((operation.ResponsibleUser.FullName ?? string.Empty).Contains(titleTerm) ||
-                           operation.ResponsibleUser.Email.Contains(titleTerm))) ||
-                      (operation.LinkedInvoice != null && readableInvoiceOperations.Any(readable => readable.Id == operation.Id) && operation.LinkedInvoice.Number.Contains(titleTerm)) ||
-                     (operation.BankStatementImportBatch != null && operation.BankStatementImportBatch.FileName.Contains(titleTerm)) ||
-                     (operation.LinkedInvoice != null && readableInvoiceOperations.Any(readable => readable.Id == operation.Id) && operation.LinkedInvoice.Payments.Any(payment =>
+                     (operation.CategoryName ?? string.Empty).Contains(titleTerm) ||
+                     (operation.IncomeType != null && operation.IncomeType.Name.Contains(titleTerm)) ||
+                     (operation.ResponsibleUser != null &&
+                         ((operation.ResponsibleUser.FullName ?? string.Empty).Contains(titleTerm) ||
+                          operation.ResponsibleUser.Email.Contains(titleTerm))))) ||
+                (readableInvoiceId.HasValue && operation.LinkedInvoice != null &&
+                    (operation.LinkedInvoice.Number.Contains(term) ||
+                     (useTitle && operation.LinkedInvoice.Number.Contains(titleTerm)) ||
+                     operation.LinkedInvoice.Payments.Any(payment =>
                          contractReferences.Any(reference => reference.PaymentId == payment.Id
-                        && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId
-                        && ((reference.Number ?? string.Empty).Contains(titleTerm) || (reference.Title ?? string.Empty).Contains(titleTerm))) ||
+                             && operation.MoneyAccount != null && reference.CompanyId == operation.MoneyAccount.CompanyId
+                             && ((reference.Number ?? string.Empty).Contains(term) || (reference.Title ?? string.Empty).Contains(term)
+                                 || (useTitle && ((reference.Number ?? string.Empty).Contains(titleTerm)
+                                     || (reference.Title ?? string.Empty).Contains(titleTerm))))) ||
                          payment.Responsibles.Any(link =>
-                             (link.User.FullName ?? string.Empty).Contains(titleTerm) ||
-                             link.User.Email.Contains(titleTerm)))))));
-        }
-
-        return query;
+                             (link.User.FullName ?? string.Empty).Contains(term) || link.User.Email.Contains(term) ||
+                             (useTitle && ((link.User.FullName ?? string.Empty).Contains(titleTerm) || link.User.Email.Contains(titleTerm)))))))
+            select item;
     }
 
-    private static IQueryable<Payment> ApplyPaymentFilters(
+    private static IQueryable<PaymentWithContract> ApplyPaymentFilters(
         IQueryable<Payment> query,
         DateTime? from,
         DateTime? to,
@@ -665,10 +664,10 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
             query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) >= fromDate);
         }
 
-        if (to.HasValue)
+        if (to.HasValue && to.Value.Date < DateTime.MaxValue.Date)
         {
-            var toDate = to.Value.Date;
-            query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) <= toDate);
+            var endExclusive = to.Value.Date.AddDays(1);
+            query = query.Where(payment => (payment.LastPaymentDate ?? payment.PaidDate ?? payment.Date) < endExclusive);
         }
 
         if (direction.HasValue)
@@ -714,38 +713,45 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
                      (payment.ClientCase != null && (payment.ClientCase.Title ?? string.Empty).Contains(categoryTitleTerm)))));
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var term = search.Trim();
-            var titleTerm = ToTitleSearchTerm(term);
-            query = query.Where(payment =>
+        // A standalone payment has a single ContractId. Match it only within the authorized scope.
+        var joined =
+            from payment in query
+            from contract in contractReferences.Where(reference => reference.PaymentId == payment.Id).DefaultIfEmpty()
+            select new PaymentWithContract { Payment = payment, Contract = contract };
+        if (string.IsNullOrWhiteSpace(search)) return joined;
+
+        var term = search.Trim();
+        var titleTerm = ToTitleSearchTerm(term);
+        var useTitle = titleTerm != term;
+        return
+            from item in joined
+            let payment = item.Payment
+            let contract = item.Contract
+            where
                 (payment.CounterpartyName ?? string.Empty).Contains(term) ||
                 (payment.Description ?? string.Empty).Contains(term) ||
+                (payment.PaymentOrderNumber ?? string.Empty).Contains(term) ||
                 (payment.Account ?? string.Empty).Contains(term) ||
                 (payment.IncomeType != null && payment.IncomeType.Name.Contains(term)) ||
                 (payment.Invoice != null && payment.Invoice.Number.Contains(term)) ||
-                contractReferences.Any(reference => reference.PaymentId == payment.Id
-                    && ((reference.Number ?? string.Empty).Contains(term) || (reference.Title ?? string.Empty).Contains(term))) ||
+                (contract.Number ?? string.Empty).Contains(term) ||
+                (contract.Title ?? string.Empty).Contains(term) ||
                 payment.Responsibles.Any(link =>
-                    (link.User.FullName ?? string.Empty).Contains(term) ||
-                    link.User.Email.Contains(term)) ||
-                (titleTerm != term &&
+                    (link.User.FullName ?? string.Empty).Contains(term) || link.User.Email.Contains(term) ||
+                    (useTitle && ((link.User.FullName ?? string.Empty).Contains(titleTerm) || link.User.Email.Contains(titleTerm)))) ||
+                (useTitle &&
                     ((payment.CounterpartyName ?? string.Empty).Contains(titleTerm) ||
                      (payment.Description ?? string.Empty).Contains(titleTerm) ||
+                     (payment.PaymentOrderNumber ?? string.Empty).Contains(titleTerm) ||
                      (payment.Account ?? string.Empty).Contains(titleTerm) ||
                      (payment.IncomeType != null && payment.IncomeType.Name.Contains(titleTerm)) ||
                      (payment.Invoice != null && payment.Invoice.Number.Contains(titleTerm)) ||
-                     contractReferences.Any(reference => reference.PaymentId == payment.Id
-                    && ((reference.Number ?? string.Empty).Contains(titleTerm) || (reference.Title ?? string.Empty).Contains(titleTerm))) ||
-                     payment.Responsibles.Any(link =>
-                         (link.User.FullName ?? string.Empty).Contains(titleTerm) ||
-                         link.User.Email.Contains(titleTerm)))));
-        }
-
-        return query;
+                     (contract.Number ?? string.Empty).Contains(titleTerm) ||
+                     (contract.Title ?? string.Empty).Contains(titleTerm)))
+            select item;
     }
 
-    private static string ToTitleSearchTerm(string value)
+    internal static string ToTitleSearchTerm(string value)
         => string.IsNullOrWhiteSpace(value)
             ? value
             : string.Join(' ', value.Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -759,6 +765,18 @@ internal sealed class MoneyJournalQuery(PaymentContext db, MoneyJournalQuerySour
 
 
 
+
+    private sealed class OperationWithInvoice
+    {
+        public required MoneyOperation Operation { get; init; }
+        public int? ReadableInvoiceId { get; init; }
+    }
+
+    private sealed class PaymentWithContract
+    {
+        public required Payment Payment { get; init; }
+        public required MoneyContractReference Contract { get; init; }
+    }
 
     private sealed class MoneyContractReference
     {

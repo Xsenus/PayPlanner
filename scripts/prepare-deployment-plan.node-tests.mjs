@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { preparePackage, sha256 } from './prepare-deployment-package.mjs';
 import { validateManualTransfer, andreyInstalledRevision, audit976InstalledRevision, createPlan, crmFollowUpInstalledRevision, qualifiedContext,
-  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision, release1010InstalledRevision, release1011InstalledRevision, release1012InstalledRevision, release1013InstalledRevision,
+  release1000InstalledRevision, release1001InstalledRevision, release1002InstalledRevision, release1007InstalledRevision, release1008InstalledRevision, release1009InstalledRevision, release1010InstalledRevision, release1011InstalledRevision, release1012InstalledRevision, release1013InstalledRevision, release1014InstalledRevision, invoiceReceiptsMigration,
   reviewedCandidate, reviewedActAnnual, release967InstalledRevision, release968InstalledRevision, release969InstalledRevision,
   release970InstalledRevision, release971InstalledRevision, release972InstalledRevision, release976InstalledRevision,
   release977InstalledRevision, release978InstalledRevision, release979InstalledRevision, release980InstalledRevision,
@@ -119,6 +119,11 @@ test('manual transfer never activates implicitly or accepts a substituted invent
   assert.throws(() => check1012(rollback1012, { ...history, archiveReferences: [history.archiveReferences[0], rollback1012] }),
     /Rollback archive must be independent/);
 
+  const rollback1014 = { ...operator.stoppedArchive, sha256: '3ae11029ea386d00a7b22727e54ba7533060e67377a101eff3e1b7489daf4020' };
+  const check1014 = stoppedArchive => validateManualTransfer(
+    { ...operator, expectedPreviousRevision: release1014InstalledRevision, stoppedArchive }, history, revision, release1014InstalledRevision);
+  assert.throws(() => check1014(rollback1014), /7b9dddf2/);
+  assert.throws(() => check1014({ ...rollback1014, sha256: 'f'.repeat(64) }), /Wrong 1\.14\.1014 rollback archive/);
   const rollback1013 = { ...operator.stoppedArchive, sha256: '84c8d1c2c5e351f2b7614e8f13dfa424adbd825389d87e4af75c252320617a84' };
   const check1013 = (stoppedArchive, receipt = history) => validateManualTransfer(
     { ...operator, expectedPreviousRevision: release1013InstalledRevision, stoppedArchive }, receipt, revision, release1013InstalledRevision);
@@ -215,7 +220,7 @@ test('selects only the reviewed 1.14.972 upgrade with its measured schema and co
   assert.throws(() => createPlan(input), /Reviewed unified schema fixture changed/u);
 });
 
-function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published"}]')) {
+function fixture(t, candidate = false, annual = false, initialCatalog = Buffer.from('[{"releaseId":"published","version":"1.0.0"}]')) {
   const root = mkdtempSync(join(tmpdir(), 'pp-ci-plan-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
@@ -908,12 +913,27 @@ test('1.14.996 to 1.14.1000 requires the three measured migrations, their source
   const baselineFile = 'scripts/deployment-baseline-corrections.json';
   const review = JSON.parse(readFileSync(resolve(reviewFile)));
   const baseline = JSON.parse(readFileSync(resolve(baselineFile)));
-  for (const file of [reviewFile, deltaFile, baselineFile, ...Object.keys(review.migrationSourceFiles)]) {
+  // The 277-migration profile predates InvoiceCreateReceipts. Use the last
+  // published model for this historical plan, including after a tampering probe.
+  const priorModel = new Set([
+    'backend/Data/PaymentContext.cs',
+    'backend/PayPlanner.Api.Migrations/Migrations/PaymentContextModelSnapshot.cs',
+    'backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/PostgreSqlPaymentContextModelSnapshot.cs',
+  ]);
+  const restore = file => {
     safeRelativePath(file);
     const target = join(input.root, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve(file), target);
-  }
+    if (priorModel.has(file)) {
+      const bytes = execFileSync('git', ['cat-file', 'blob', `${release1013InstalledRevision}:${file}`],
+        { cwd: resolve('.'), windowsHide: true });
+      assert.equal(sha256(bytes), review.migrationSourceFiles[file]);
+      writeFileSync(target, bytes);
+    } else {
+      copyFileSync(resolve(file), target);
+    }
+  };
+  for (const file of [reviewFile, deltaFile, baselineFile, ...Object.keys(review.migrationSourceFiles)]) restore(file);
   const { plan, qualificationRaw } = createPlan(input);
   assert.equal(plan.previousRevision, release996InstalledRevision);
   assert.equal(plan.expectedMigration, correctionMigrations);
@@ -934,12 +954,12 @@ test('1.14.996 to 1.14.1000 requires the three measured migrations, their source
   copyFileSync(resolve(baselineFile), join(input.root, baselineFile));
   for (const [file, message] of [
     ...review.migrationIds.map(id => [`backend/PayPlanner.Api.Migrations/Migrations/PostgreSql/${id}.cs`, /migration source changed/]),
-    ['backend/Data/PaymentContext.cs', /migration source changed/],
+    ...[...priorModel].map(file => [file, /migration source changed/]),
     [deltaFile, /schema fixture changed/], [reviewFile, /unified admission changed/],
   ]) {
     writeFileSync(join(input.root, file), '{}');
     assert.throws(() => createPlan(input), message);
-    copyFileSync(resolve(file), join(input.root, file));
+    restore(file);
   }
   assert.equal(createPlan(input).plan.expectedMigration, correctionMigrations);
 });
@@ -1502,3 +1522,59 @@ function checkReleaseWithoutMigration(source, priorSource, catalog, oldCatalog) 
   assert.equal(installed.expectedMigration, null);
   assert.throws(() => validateReviewedBaseline({ ...installed, expectedMigration: securityCenterMigration }, resolve('.')));
 }
+
+test('REL-02 rejects an unreviewed catalog under the installed 1.14.1009 approval', t => {
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, current);
+  const file = 'scripts/deployment-baseline-1.14.1009-installed.json';
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release1009InstalledRevision;
+  assert.throws(() => createPlan(input), /Review all release catalog changes before delivery/u);
+});
+
+test('REL-02 rejects the combined catalog under the installed 1.14.1010 calendar approval', t => {
+  const current = readFileSync(resolve('backend/AppReleases/releases.json'));
+  const input = fixture(t, false, false, current);
+  const file = 'scripts/deployment-baseline-1.14.1010-installed.json';
+  copyFileSync(resolve(file), join(input.root, file));
+  input.operator.expectedPreviousRevision = release1010InstalledRevision;
+  assert.throws(() => createPlan(input), /Review all release catalog changes before delivery/u);
+});
+
+test('invoice receipts require the installed 1.14.1014 binaries, a single measured migration and all 94 release seeds', t => {
+  const catalog = catalogStartingAt('2026-12-29-payplanner-calendar-replies');
+  const input = fixture(t, false, false, catalog);
+  input.operator.expectedPreviousRevision = release1014InstalledRevision;
+  const file = 'scripts/deployment-baseline-invoice-receipts.json';
+  const reviewFile = 'scripts/deploy-invoice-receipts-review.json';
+  const deltaFile = 'scripts/deploy-invoice-receipts-delta.json';
+  const review = JSON.parse(readFileSync(resolve(reviewFile)));
+  const expected = JSON.parse(readFileSync(resolve(file)));
+  const restore = source => {
+    safeRelativePath(source);
+    mkdirSync(dirname(join(input.root, source)), { recursive: true });
+    copyFileSync(resolve(source), join(input.root, source));
+  };
+  for (const source of [file, reviewFile, deltaFile, ...Object.keys(review.migrationSourceFiles)]) restore(source);
+  const { plan, qualificationRaw } = createPlan(input);
+  assert.equal(plan.previousRevision, release1014InstalledRevision);
+  assert.equal(plan.expectedMigration, invoiceReceiptsMigration);
+  assert.equal(plan.expectedBaselineMigrationRows.length, 277);
+  assert.deepEqual(plan.expectedReleaseSeeds, JSON.parse(catalog).slice(0, 94));
+  assert.deepEqual(JSON.parse(qualificationRaw).expectedReleaseSeeds, plan.expectedReleaseSeeds);
+  assert.equal(plan.expectedProtectedTables.length, 16);
+  for (const patch of [
+    { previousRevision: release1013InstalledRevision },
+    { expectedMigration: null }, { expectedMigration: correctionMigrations },
+    { expectedReleaseSeeds: plan.expectedReleaseSeeds.slice(1) },
+    { expectedReleaseSeeds: [...plan.expectedReleaseSeeds].reverse() },
+    { expectedBaselineMigrationRows: plan.expectedBaselineMigrationRows.slice(1) },
+    { expectedPreviousApiSha256: 'f'.repeat(64) }, { expectedPreviousMigrationsSha256: 'e'.repeat(64) },
+  ]) assert.throws(() => validateReviewedBaseline({ ...expected, ...patch }, input.root),
+    /Invoice receipts require|baseline differs/);
+  for (const source of [reviewFile, deltaFile, ...Object.keys(review.migrationSourceFiles)]) {
+    writeFileSync(join(input.root, source), '{}');
+    assert.throws(() => createPlan(input), /admission changed|schema fixture changed|migration source changed/);
+    restore(source);
+  }
+});

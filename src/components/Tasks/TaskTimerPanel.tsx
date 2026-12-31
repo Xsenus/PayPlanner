@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiService, type TaskTimerCorrections, type TaskTimerHistory, type TaskTimerState } from '../../services/api';
+import { createClientRequestId } from '../../utils/clientRequestId';
 import { formatDateTimeWithSecondsInTimeZone, parseInstant } from '../../utils/timeZoneDate';
 
 const formatSeconds = (seconds: number) => `${Math.floor(seconds / 60)} мин${seconds % 60 ? ` ${seconds % 60} с` : ''}`;
@@ -66,7 +67,12 @@ export function TaskTimerPanel({ taskId, userId, canStart, timeZoneId }: { taskI
     try {
       let requestId = window.localStorage.getItem(storageKey);
       if (!requestId) {
-        requestId = crypto.randomUUID();
+        try {
+          requestId = createClientRequestId();
+        } catch {
+          setError('Браузер не смог создать безопасный идентификатор. Запрос на запуск таймера не отправлен.');
+          return;
+        }
         window.localStorage.setItem(storageKey, requestId);
         if (window.localStorage.getItem(storageKey) !== requestId) throw new Error('Storage unavailable');
       }

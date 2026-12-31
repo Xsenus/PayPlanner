@@ -77,13 +77,10 @@ public sealed class InternalChatNotificationRecoveryService(
         if (message is null) return false;
         if (message.DeletedAt is null && message.Kind == InternalChatMessageKinds.User)
         {
-            var members = await db.InternalChatMembers.AsNoTracking()
-                .Where(member => member.ThreadId == message.ThreadId && member.IsActive
-                    && member.JoinedAt <= message.CreatedAt && member.UserId != message.AuthorUserId
-                    && (member.Thread.Kind != InternalChatThreadKinds.Task || member.Role == "guest"
-                        || member.Thread.TaskJournalItem!.AuthorUserId == member.UserId
-                        || member.Thread.TaskJournalItem.AssigneeUserId == member.UserId
-                        || member.Thread.TaskJournalItem.Participants.Any(participant => !participant.IsObserverSubscription && participant.UserId == member.UserId)))
+            var members = await InternalChatAccess.ActiveAuthorizedMembers(db)
+                .Where(member => member.ThreadId == message.ThreadId
+                    && message.Id > (member.HistoryHiddenThroughMessageId ?? 0)
+                    && member.JoinedAt <= message.CreatedAt && member.UserId != message.AuthorUserId)
                 .Select(member => new { member.UserId, member.NotificationMode })
                 .ToListAsync(ct);
             var mentionIds = message.Mentions.Select(item => item.UserId).ToHashSet();

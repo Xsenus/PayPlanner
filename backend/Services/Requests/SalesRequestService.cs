@@ -14,6 +14,20 @@ using PayPlanner.Api.Services;
 
 namespace PayPlanner.Api.Services.Requests;
 
+internal static class SalesRequestPhone
+{
+    private const int SuffixLength = 10;
+
+    public static string? Suffix(string value)
+    {
+        var digits = value.Where(char.IsDigit).TakeLast(SuffixLength).ToArray();
+        return digits.Length == SuffixLength ? new string(digits) : null;
+    }
+
+    // The database filters candidates only. Verify the exact suffix before counting a match.
+    public static string CandidatePattern(string suffix) => "%" + string.Join('%', suffix.ToCharArray()) + "%";
+}
+
 public sealed record SalesRequestResult<T>(T? Value, string? Error = null, int Status = 200, object? Details = null)
 {
     public bool Ok => Error is null;
@@ -1022,21 +1036,20 @@ public sealed class SalesRequestService : ISalesRequestService
             return SalesRequestResult<Client>.Fail("Для нового клиента укажите ФИО и телефон.");
         }
 
-        var digits = Digits(phone);
-        if (digits.Length < 10)
+        var suffix = SalesRequestPhone.Suffix(phone);
+        if (suffix is null)
         {
             return SalesRequestResult<Client>.Fail("Телефон указан неполностью.");
         }
 
         // The caller owns a write transaction. SQLite serializes its writers; PostgreSQL needs a phone-scoped lock.
-        var suffix = digits[^10..];
         if (_db.Database.IsNpgsql())
             await _db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(831032, hashtext({suffix}))", ct);
-        var pattern = "%" + string.Join('%', suffix.ToCharArray()) + "%";
+        var pattern = SalesRequestPhone.CandidatePattern(suffix);
         var candidates = _db.Clients.AsNoTracking().Where(item => EF.Functions.Like(item.Phone, pattern)).Select(item => new { item.Id, item.Name, item.Phone });
         await foreach (var duplicate in candidates.AsAsyncEnumerable().WithCancellation(ct))
         {
-            if (Digits(duplicate.Phone).EndsWith(suffix, StringComparison.Ordinal))
+            if (SalesRequestPhone.Suffix(duplicate.Phone) == suffix)
                 return SalesRequestResult<Client>.Fail("Клиент с таким телефоном уже есть. Выберите его из списка.", 409, new { existingClientId = duplicate.Id, duplicate.Name });
         }
 
@@ -1368,8 +1381,6 @@ public sealed class SalesRequestService : ISalesRequestService
         => task.TagsJson.Contains($"\"{tag}\"", StringComparison.Ordinal);
 
     private static decimal Percent(int part, int total) => total == 0 ? 0m : decimal.Round(part * 100m / total, 1, MidpointRounding.AwayFromZero);
-
-    private static string Digits(string value) => new(value.Where(char.IsDigit).ToArray());
 
     private static string? Trim(string? value, int max)
     {

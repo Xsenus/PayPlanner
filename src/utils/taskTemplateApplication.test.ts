@@ -38,6 +38,14 @@ function createPayload(overrides: Partial<TaskJournalUpsertPayload> = {}): TaskJ
 }
 
 describe('applyTaskTemplateDefaults', () => {
+  it('CAL-08 clears only explicitly disabled template reminders and respects protected fields', () => {
+    const current = createPayload({ reminders: ['before12h'], channels: ['email'] });
+    expect(applyTaskTemplateDefaults(current, { reminders: [] })).toMatchObject({ reminders: [], channels: ['email'] });
+    expect(applyTaskTemplateDefaults(current, {}).reminders).toEqual(['before12h']);
+    expect(applyTaskTemplateDefaults(current, { reminders: [] }, { protectedFields: ['reminders'] }).reminders).toEqual(['before12h']);
+    expect(applyTaskTemplateDefaults(current, { reminders: ['before12h', 'atDue'] }).reminders).toEqual(['before12h', 'atDue']);
+  });
+
   it('fills empty task fields from the template', () => {
     const result = applyTaskTemplateDefaults(createPayload(), {
       title: 'Проверить документы',

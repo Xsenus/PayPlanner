@@ -24,6 +24,7 @@ import {
   type ContactRole,
   type ContactScope,
   type YealinkContactImportDecisionAction,
+  type YealinkContactImportDecisionDto,
   type YealinkContactImportResultDto,
 } from '../../services/api';
 import type { ActResponsible } from '../../types';
@@ -42,6 +43,7 @@ import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
 import { ContactEditorModal } from './ContactEditorModal';
 import { YealinkImportPreviewModal } from './YealinkImportPreviewModal';
+import { canImport, initialYealinkDecisions, yealinkDecision } from './yealinkImportDecisions';
 import { ContactMergeModal } from './ContactMergeModal';
 
 type EditorState = ({ mode: 'create-external'; contact: null } | { mode: 'edit-client'; contact: ContactDirectoryItemDto } | { mode: 'edit-external'; contact: ContactDirectoryItemDto }) & { scope: string; owner: DocumentDeliveryRead };
@@ -528,11 +530,11 @@ export function Contacts({ initialScope = 'all', onScopeChange, onOpenClient, on
       toast.info('Читаю XML и проверяю совпадения по телефонам...', 'Контакты');
       const preview = await apiService.importYealinkContactsXml(file, { dryRun: true, signal: controller.signal });
       if (!operation.isCurrent() || controller.signal.aborted) return;
-      const decisions = preview.details.reduce<Record<number, YealinkContactImportDecisionAction>>((acc, detail) => {
-        if (detail.action === 'Existing' || detail.action === 'SkippedExisting') acc[detail.rowId] = 'skip';
-        else if (detail.action === 'WouldCreateExternal' || detail.action === 'WouldCreate') acc[detail.rowId] = 'createExternal';
-        return acc;
-      }, {});
+      const decisions = initialYealinkDecisions(preview);
+      if (!decisions) {
+        toast.error('Не удалось сопоставить строки предпросмотра. Выберите XML-файл заново.', 'Контакты');
+        return;
+      }
       const owner = actionOwner.capture(); if (!owner) return;
       setYealinkImport({ id: ++actionSequence.current, scope: actionOwner.scope, owner, file, preview, decisions });
       toast.success(`Файл прочитан: ${preview.scanned} записей, новых к созданию ${preview.created}, найдено в CRM ${preview.skippedExisting}.`, 'Контакты');
@@ -550,9 +552,7 @@ export function Contacts({ initialScope = 'all', onScopeChange, onOpenClient, on
   const handleChangeImportDecision = (rowId: number, action: YealinkContactImportDecisionAction) => {
     const current = currentImport(); if (!current || importingXml || pendingImport.current?.isCurrent()) return;
     const detail = current.preview.details.find(item => item.rowId === rowId); if (!detail) return;
-    const existing = detail.action === 'Existing' || detail.action === 'SkippedExisting';
-    const fresh = detail.action === 'WouldCreateExternal' || detail.action === 'WouldCreate';
-    if (!(existing && (action === 'skip' || action === 'updateExisting')) && !(fresh && ['skip', 'createExternal', 'createClient'].includes(action))) return;
+    if (!yealinkDecision(detail, action)) return;
     setYealinkImport(previous => previous?.id === current.id ? { ...previous, decisions: { ...previous.decisions, [rowId]: action } } : previous);
   };
 
@@ -563,11 +563,19 @@ export function Contacts({ initialScope = 'all', onScopeChange, onOpenClient, on
   };
 
   const handleConfirmImportPreview = async () => {
-    const current = currentImport(); if (!current) return;
+    const current = currentImport();
+    if (!current || pendingImport.current?.isCurrent() || !current.preview.details.some(canImport)) return;
+    const decisions: YealinkContactImportDecisionDto[] = [];
+    for (const detail of current.preview.details) {
+      const action = current.decisions[detail.rowId];
+      if (!action) return;
+      const decision = yealinkDecision(detail, action);
+      if (!decision) return;
+      decisions.push(decision);
+    }
     const operation = importOwner.begin('import'); if (!operation) return;
     pendingImport.current = operation;
     const isCurrent = () => operation.isCurrent() && importPreviewRef.current?.id === current.id;
-    const decisions = Object.entries(current.decisions).map(([rowId, action]) => ({ rowId: Number(rowId), action }));
     const createCount = decisions.filter(item => item.action === 'createExternal' || item.action === 'createClient').length;
     const updateCount = decisions.filter(item => item.action === 'updateExisting').length;
     const skipCount = decisions.filter(item => item.action === 'skip').length;
@@ -584,7 +592,14 @@ export function Contacts({ initialScope = 'all', onScopeChange, onOpenClient, on
       toast.success(`Импорт завершён: создано ${result.created}, обновлено ${result.updated}, оставлено ${result.skippedExisting}, пропущено ${result.skippedByUser}.`, 'Контакты');
       importPreviewRef.current = null; setYealinkImport(null); void loadDirectory();
     } catch (nextError) {
-      if (isCurrent()) toast.error(extractDisplayErrorMessage(nextError, 'Не удалось импортировать выбранные контакты'), 'Контакты');
+      if (!isCurrent()) return;
+      if (isHttpErrorStatus(nextError, 409) || (nextError instanceof Error && 'status' in nextError && nextError.status === 409)) {
+        importPreviewRef.current = null;
+        setYealinkImport(null);
+        toast.error('Предпросмотр устарел. Выберите XML-файл заново, проверьте совпадения и повторно выберите действия.', 'Контакты');
+        return;
+      }
+      toast.error(extractDisplayErrorMessage(nextError, 'Не удалось импортировать выбранные контакты'), 'Контакты');
     } finally {
       if (pendingImport.current === operation) pendingImport.current = null;
       operation.finish();

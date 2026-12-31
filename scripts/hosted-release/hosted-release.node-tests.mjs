@@ -31,6 +31,12 @@ test('the release entry, hosted checks and hosted shard preserve the deployment 
 const weakenings = [
   ['add an untrusted PR trigger', data => { data.entry.on.pull_request = {}; }],
   ['enable access checks on a feature branch', data => { data.entry.jobs['deploy-access'].if = 'success()'; }],
+  ['raise the TypeScript heap beyond its tested limit', data => {
+    data.checks.jobs.frontend.steps.find(row => row.name === 'Typecheck FE').env.NODE_OPTIONS = '--max-old-space-size=4096';
+  }],
+  ['give other checks the TypeScript heap', data => {
+    data.checks.jobs.frontend.steps.find(row => row.name === 'Lint FE').env = { NODE_OPTIONS: '--max-old-space-size=2560' };
+  }],
   ['run the hosted worker on XSENUS', data => { data.shard.jobs.shard['runs-on'] = ['self-hosted']; }],
   ['omit the measured WAL profile on a backend group', data => {
     const step = data.shard.jobs.shard.steps.find(row => row.name === 'Verify the disposable PostgreSQL 17 instance');

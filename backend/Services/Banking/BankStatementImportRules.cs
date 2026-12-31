@@ -1028,23 +1028,16 @@ public static class BankStatementImportRules
     }
 
     public static string? ResolveInvoiceCandidateCounterpartyName(Payment payment)
-        => payment.Type == PaymentType.Expense
-            ? FirstNonEmpty(
-                payment.ExpenseClient?.Name,
-                payment.ExpenseClient?.Company,
-                payment.ExpenseLegalEntity?.ShortName,
-                payment.ExpenseLegalEntity?.FullName,
-                payment.CounterpartyName,
-                payment.Client?.Name,
-                payment.Client?.Company)
-            : FirstNonEmpty(
-                payment.Client?.Name,
-                payment.Client?.Company,
-                payment.CounterpartyName,
-                payment.ExpenseClient?.Name,
-                payment.ExpenseClient?.Company,
-                payment.ExpenseLegalEntity?.ShortName,
-                payment.ExpenseLegalEntity?.FullName);
+        => ResolveInvoiceCandidateCounterpartyName(payment.Type, payment.CounterpartyName,
+            payment.Client?.Name, payment.Client?.Company, payment.ExpenseClient?.Name, payment.ExpenseClient?.Company,
+            payment.ExpenseLegalEntity?.ShortName, payment.ExpenseLegalEntity?.FullName);
+
+    internal static string? ResolveInvoiceCandidateCounterpartyName(PaymentType type, string? counterparty,
+        string? clientName, string? clientCompany, string? expenseName, string? expenseCompany,
+        string? entityShortName, string? entityFullName)
+        => type == PaymentType.Expense
+            ? FirstNonEmpty(expenseName, expenseCompany, entityShortName, entityFullName, counterparty, clientName, clientCompany)
+            : FirstNonEmpty(clientName, clientCompany, counterparty, expenseName, expenseCompany, entityShortName, entityFullName);
 
     public static string? FirstNonEmpty(params string?[] values)
         => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();

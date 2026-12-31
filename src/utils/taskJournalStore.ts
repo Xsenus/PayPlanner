@@ -1,3 +1,5 @@
+import { parseInstant } from './timeZoneDate';
+
 export type TaskJournalStatus =
   | 'new'
   | 'inProgress'
@@ -18,7 +20,7 @@ export type TaskJournalType =
   | 'control'
   | 'courtHearing'
   | 'meeting';
-export type TaskJournalReminder = 'atDue' | 'before15m' | 'before1h' | 'before1d' | 'before3d' | 'before7d' | 'dailyOverdue';
+export type TaskJournalReminder = 'atDue' | 'before15m' | 'before1h' | 'before12h' | 'before1d' | 'before3d' | 'before7d' | 'dailyOverdue';
 export type TaskJournalChannel = 'inApp' | 'email' | 'telegram';
 export type TaskJournalParticipantRole = 'assignee' | 'observer' | 'approver';
 export type TaskJournalApprovalStatus = 'pending' | 'approved' | 'revisionRequested';
@@ -321,6 +323,9 @@ export type TaskJournalUpsertPayload = Omit<TaskJournalItem,
     expectedUpdatedAt: string | null;
   };
   expectedDueAt?: string;
+  expectedPlannedDurationMinutes?: number;
+  expectedScheduleVersion?: string;
+  scheduleConfirmationToken?: string;
   isInternal?: boolean;
   authorUserId?: number | null;
 };
@@ -531,6 +536,12 @@ export function createTaskJournalItem(input: Omit<TaskJournalItem, 'id' | 'creat
     createdAt: timestamp,
     updatedAt: timestamp,
   };
+}
+
+export function isTaskOverdue(task: Pick<TaskJournalItem, 'status' | 'dueAt'>, nowDate = new Date()) {
+  if (!isTaskJournalActive(task.status) || !task.dueAt) return false;
+  const dueTime = parseInstant(task.dueAt).getTime();
+  return Number.isFinite(dueTime) && dueTime < nowDate.getTime();
 }
 
 export function isTaskJournalActive(status: TaskJournalStatus) {

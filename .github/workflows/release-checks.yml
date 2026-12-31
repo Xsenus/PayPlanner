@@ -121,6 +121,9 @@ jobs:
         run: npm run lint
 
       - name: Typecheck FE
+        # The complete application graph alone uses over 1.6 GiB.
+        env:
+          NODE_OPTIONS: "--max-old-space-size=2560"
         run: npm run typecheck
 
       - name: Verify date/time audit

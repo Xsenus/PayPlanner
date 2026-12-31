@@ -66,6 +66,16 @@ public partial class InvoicesController
                     || a.ContractActs.Any(link => link.ContractId != requestedContractId)), ct))
             return Conflict(new { message = "Замена договора затрагивает связанные документы. Требуется согласованная корректировка. Счёт не изменён." });
 
+        // A reversed receipt can look unpaid again. Check the entire schedule
+        // before rewriting any links, even when the service did not change.
+        var affectedIds = current.InvoiceId is int invoiceId
+            ? await _db.Payments.AsNoTracking()
+                .Where(p => p.InvoiceId == invoiceId && (!preserveOriginal || p.Id != loaded.Id))
+                .Select(p => p.Id).ToArrayAsync(ct)
+            : preserveOriginal ? Array.Empty<int>() : new[] { loaded.Id };
+        if ((await _db.PreviouslyPaidIdsAsync(affectedIds, ct)).Count != 0)
+            return Conflict(new { message = "В истории счёта есть оплата. Для замены договора требуется согласованная корректировка. Счёт не изменён." });
+
         return null;
     }
 

@@ -6,6 +6,7 @@ import {
   useState,
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
+  type SetStateAction,
 } from 'react';
 import { apiService } from '../services/api';
 
@@ -166,103 +167,106 @@ export function usePersistedTableSettings<K extends string>({
     ],
   );
 
-  const initialSettings = useMemo(
-    () => normalizeSettings(persistLocally ? safeRead<Partial<TableSettingsRecord<K>> | null>(storageKey, null) : null),
-    [normalizeSettings, persistLocally, storageKey],
-  );
-
-  const [visibleColumns, setVisibleColumns] = useState<K[]>(initialSettings.visibleColumns);
-  const [columnOrder, setColumnOrder] = useState<K[]>(initialSettings.columnOrder);
-  const [columnWidths, setColumnWidths] = useState<Partial<Record<K, number>>>(initialSettings.columnWidths);
-  const [pageSize, setPageSize] = useState<number>(initialSettings.pageSize);
-  const [loadedSettingsKey, setLoadedSettingsKey] = useState<string | null>(null);
+  type Settings = TableSettingsRecord<K>;
+  const owner = useMemo(() => ({
+    storageKey, settingsKey, enabled,
+    initial: normalizeSettings(persistLocally ? safeRead<Partial<Settings> | null>(storageKey, null) : null),
+  }), [enabled, normalizeSettings, persistLocally, settingsKey, storageKey]);
+  const [layout, setLayout] = useState<{
+    owner: typeof owner;
+    base: Settings;
+    edits: Partial<Settings>;
+    reset?: boolean;
+    status: 'loading' | 'loaded' | 'missing' | 'failed';
+  }>({ owner, base: owner.initial, edits: {}, status: 'loading' });
   const [draggingColumn, setDraggingColumn] = useState<K | null>(null);
-
   const resizingRef = useRef<{
     columnKey: K;
     startX: number;
     startWidth: number;
   } | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
+  const endResize = useRef<(() => void) | null>(null);
+
+  // The same server key can belong to different employees. Never render or
+  // persist the previous owner's data while the next read is starting.
+  const current = layout.owner === owner ? layout : null;
+  const { visibleColumns, columnOrder, columnWidths, pageSize } = current
+    ? { ...current.base, ...current.edits } : owner.initial;
+  const { setVisibleColumns, setColumnOrder, setColumnWidths, setPageSize } = useMemo(() => {
+    const setter = <P extends keyof Settings>(field: P) => (update: SetStateAction<Settings[P]>) => {
+      setLayout(previous => {
+        if (previous.owner !== owner) return previous;
+        const value = previous.edits[field] ?? previous.base[field];
+        const next = typeof update === 'function' ? update(value) : update;
+        if (Object.is(value, next)) return previous;
+        return { ...previous, edits: { ...previous.edits, [field]: next } };
+      });
+    };
+    return {
+      setVisibleColumns: setter('visibleColumns'),
+      setColumnOrder: setter('columnOrder'),
+      setColumnWidths: setter('columnWidths'),
+      setPageSize: setter('pageSize'),
+    };
+  }, [owner]);
 
   useEffect(() => {
-    if (!enabled) {
-      setLoadedSettingsKey(null);
-      return;
-    }
-
+    setLayout(previous => previous.owner === owner ? previous
+      : { owner, base: owner.initial, edits: {}, status: 'loading' });
+    setDraggingColumn(null);
     let active = true;
-    const cachedSettings = normalizeSettings(persistLocally ? safeRead<Partial<TableSettingsRecord<K>> | null>(storageKey, null) : null);
-
-    setLoadedSettingsKey(null);
-    setVisibleColumns(cachedSettings.visibleColumns);
-    setColumnOrder(cachedSettings.columnOrder);
-    setColumnWidths(cachedSettings.columnWidths);
-    setPageSize(cachedSettings.pageSize);
-
-    const loadServerSettings = async () => {
+    const load = async () => {
       try {
-        const response = await apiService.getUserSetting(settingsKey);
-        if (!active || !response?.value) return;
-        const parsed = JSON.parse(response.value) as Partial<TableSettingsRecord<K>>;
-        const normalized = normalizeSettings(parsed);
-        setVisibleColumns(normalized.visibleColumns);
-        setColumnOrder(normalized.columnOrder);
-        setColumnWidths(normalized.columnWidths);
-        setPageSize(normalized.pageSize);
-        if (persistLocally) safeWrite(storageKey, normalized);
-      } catch {
-        /** */
-      } finally {
-        if (active) {
-          setLoadedSettingsKey(settingsKey);
+        const response = await apiService.getUserSetting(owner.settingsKey);
+        if (!active) return;
+        const parsed = response === null ? null : JSON.parse(response.value);
+        if (response !== null && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          throw new Error('Некорректные настройки таблицы.');
         }
+        // Apply only the baseline. Fields edited during the read stay local.
+        const base = response === null ? owner.initial : normalizeSettings(parsed);
+        setLayout(previous => {
+          if (previous.owner !== owner) return previous;
+          const edits = { ...previous.edits };
+          if (edits.columnWidths && !previous.reset) {
+            // Resizing one column copies the entire local map. Merge only the changed widths.
+            const merged = { ...base.columnWidths };
+            for (const key of allKeys) {
+              if (edits.columnWidths[key] !== owner.initial.columnWidths[key]) merged[key] = edits.columnWidths[key];
+            }
+            edits.columnWidths = merged;
+          }
+          return { ...previous, base, edits, status: response === null ? 'missing' : 'loaded' };
+        });
+      } catch {
+        if (active) setLayout(previous => previous.owner !== owner ? previous : { ...previous, status: 'failed' });
       }
     };
-
-    void loadServerSettings();
-
+    if (owner.enabled) void load();
     return () => {
       active = false;
+      endResize.current?.();
     };
-  }, [enabled, normalizeSettings, persistLocally, settingsKey, storageKey]);
+  }, [owner, normalizeSettings, allKeys]);
 
   useEffect(() => {
-    const payload = normalizeSettings({
-      visibleColumns,
-      columnOrder,
-      columnWidths,
-      pageSize,
-    });
-    if (persistLocally) safeWrite(storageKey, payload);
-    if (!enabled) return;
-    if (loadedSettingsKey !== settingsKey) return;
-
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-    }
-
-    saveTimerRef.current = window.setTimeout(() => {
-      void apiService.upsertUserSetting(settingsKey, JSON.stringify(payload));
-    }, 600);
-
-    return () => {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
+    if (!current) return;
+    const payload = normalizeSettings({ ...current.base, ...current.edits });
+    if (persistLocally) safeWrite(owner.storageKey, payload);
+    if (!owner.enabled || current.status === 'loading') return;
+    // A missing record can be initialized. A failed read cannot justify a PUT.
+    const edited = Object.keys(current.edits).length > 0;
+    if (current.status !== 'missing' && !edited) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        if (edited) await apiService.upsertUserSetting(owner.settingsKey, JSON.stringify(payload));
+        else await apiService.initializeUserSetting(owner.settingsKey, JSON.stringify(payload));
+      } catch {
+        // Keep the local selection. Never fall back to overwriting a concurrent initialization.
       }
-    };
-  }, [
-    columnOrder,
-    columnWidths,
-    enabled,
-    normalizeSettings,
-    pageSize,
-    persistLocally,
-    settingsKey,
-    loadedSettingsKey,
-    storageKey,
-    visibleColumns,
-  ]);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [current, normalizeSettings, owner, persistLocally]);
 
   const toggleColumn = (key: K) => {
     setVisibleColumns((prev) => {
@@ -328,6 +332,7 @@ export function usePersistedTableSettings<K extends string>({
   const handleResizeStart = (columnKey: K, event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    endResize.current?.();
     const previousCursor = document.body.style.cursor;
     const previousUserSelect = document.body.style.userSelect;
     document.body.style.cursor = 'col-resize';
@@ -350,6 +355,7 @@ export function usePersistedTableSettings<K extends string>({
     };
 
     const handleMouseUp = () => {
+      endResize.current = null;
       resizingRef.current = null;
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
@@ -357,6 +363,7 @@ export function usePersistedTableSettings<K extends string>({
       window.removeEventListener('mouseup', handleMouseUp);
     };
 
+    endResize.current = handleMouseUp;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };
@@ -381,10 +388,7 @@ export function usePersistedTableSettings<K extends string>({
 
   const resetTableSettings = () => {
     const normalized = normalizeSettings(null);
-    setVisibleColumns(normalized.visibleColumns);
-    setColumnOrder(normalized.columnOrder);
-    setColumnWidths(normalized.columnWidths);
-    setPageSize(normalized.pageSize);
+    setLayout(previous => previous.owner !== owner ? previous : { ...previous, edits: normalized, reset: true });
   };
 
   return {
@@ -397,7 +401,7 @@ export function usePersistedTableSettings<K extends string>({
     orderedVisibleColumns,
     pageSize,
     setPageSize,
-    settingsLoaded: loadedSettingsKey === settingsKey,
+    settingsLoaded: enabled && current !== null && current.status !== 'loading',
     draggingColumn,
     toggleColumn,
     moveColumn,

@@ -131,10 +131,31 @@ internal sealed class CaseFinanceAccruals(
             else if (payment.Status != PaymentStatus.Cancelled)
                 ordinary.Add(payment);
         }
-        // A canonical invoice and its instalments share an ID even if an old
-        // instalment has no seller. Only legacy numbers need a seller scope.
         return ordinary.GroupBy(payment => payment.InvoiceId is > 0 ? null : payment.SellerCompanyId)
-            .SelectMany(group => InvoiceManagedPaymentRules.FilterVisiblePayments(group)).Concat(posted).ToArray();
+            .SelectMany(FilterSellerPayments).Concat(posted).ToArray();
+    }
+
+    private static IEnumerable<Payment> FilterSellerPayments(IEnumerable<Payment> payments)
+    {
+        foreach (var invoice in payments.GroupBy(InvoiceManagedPaymentRules.BuildAggregateKey, StringComparer.OrdinalIgnoreCase))
+        {
+            // A legacy header may predate branch attribution. Match it to a single
+            // schedule of that seller, never to another branch's header or schedule.
+            var header = invoice.FirstOrDefault(row => row.DocumentKind == DocumentKind.Invoice);
+            if (header is null || header.InvoiceId is > 0
+                || (header.SellerCompanyId.HasValue && !header.SellerBranchId.HasValue
+                    && invoice.Count(row => row.DocumentKind == DocumentKind.Invoice) == 1
+                    && invoice.Where(row => row != header).Select(row => row.SellerBranchId).Distinct().Take(2).Count() == 1))
+            {
+                foreach (var row in InvoiceManagedPaymentRules.FilterVisiblePayments(invoice))
+                    yield return row;
+                continue;
+            }
+
+            foreach (var branch in invoice.GroupBy(row => row.SellerBranchId))
+                foreach (var row in InvoiceManagedPaymentRules.FilterVisiblePayments(branch))
+                    yield return row;
+        }
     }
 
     public (IReadOnlyList<CaseFinancePayment> Payments, decimal IncomeReduction) Project(IEnumerable<Payment> candidates)

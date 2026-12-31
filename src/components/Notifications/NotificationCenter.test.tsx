@@ -239,6 +239,32 @@ describe('NotificationCenter', () => {
     expect(screen.getByText('Срочные уведомления показывать сразу')).toBeTruthy();
   });
 
+  it.each([false, true])('MSG-08 saves the personal MAX switch only for supported events (initially disabled: %s)', async (disabled) => {
+    apiMock.getUserNotifications.mockResolvedValue(createPage([]));
+    apiMock.getUserNotificationTypes.mockResolvedValue([
+      { key: 'taskChanged', label: 'Изменение задачи', priority: 'normal', domain: 'task', domainLabel: 'Задачи', channels: ['inApp', 'email', 'max'] },
+      { key: 'casePostalStatus', label: 'Статус почтового отправления', priority: 'silent', domain: 'case', domainLabel: 'Дела', channels: ['inApp'] },
+    ]);
+    const key = 'notifications.typePreferences.v1';
+    const preferences = (maxDisabled: boolean) => JSON.stringify({
+      disabledTypes: [],
+      disabledChannels: { taskChanged: maxDisabled ? ['email', 'max'] : ['email'] },
+    });
+    apiMock.getUserSetting.mockImplementation(async (name: string) => name === key ? { value: preferences(disabled) } : null);
+    render(<NotificationCenter />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Типы' }));
+
+    await screen.findByRole('checkbox', { name: /Статус почтового отправления/ });
+    expect(screen.getAllByTitle('Канал: Центр')).toHaveLength(2);
+    expect(screen.getAllByTitle('Канал: MAX')).toHaveLength(1);
+    const max = screen.getByRole('checkbox', { name: 'MAX' }) as HTMLInputElement;
+    expect(max.checked).toBe(!disabled);
+    fireEvent.click(max);
+    expect(max.checked).toBe(disabled);
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(apiMock.upsertUserSetting).toHaveBeenCalledWith(key, preferences(!disabled)));
+  });
+
   it('saves the personal postal status switch in the case group with only the CRM inbox channel', async () => {
     apiMock.getUserNotifications.mockResolvedValue(createPage([]));
     apiMock.getUserNotificationTypes.mockResolvedValue([{

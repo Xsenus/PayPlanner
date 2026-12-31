@@ -327,6 +327,7 @@ public sealed partial class MaxOutboxServiceTests
         var types = UserNotificationTypes.All.Where(type => !NotificationPriorities.IsSilent(type.Priority)).ToArray();
         var expectedTexts = types.Select(type => MaxMessageTemplateCatalog.RenderNotification(type.Key)).ToArray();
         Assert.Equal(types.Length, expectedTexts.Distinct(StringComparer.Ordinal).Count());
+        var legacyMessages = new Dictionary<string, MaxOutboxMessage>();
         var index = 0;
         foreach (var type in types)
         {
@@ -357,6 +358,7 @@ public sealed partial class MaxOutboxServiceTests
                 NextAttemptAt = fixture.Now,
             };
             fixture.SetPayload(message, MaxMessageTemplateCatalog.RenderNotification(type.Key));
+            legacyMessages.Add(type.Key, message);
             fixture.Db.MaxOutboxMessages.Add(message);
         }
         await fixture.Db.SaveChangesAsync();
@@ -366,12 +368,21 @@ public sealed partial class MaxOutboxServiceTests
 
         var guardedTypes = new[] { UserNotificationTypes.CaseCourtEvent, UserNotificationTypes.CourtHearing, UserNotificationTypes.CourtStatusChanged,
             UserNotificationTypes.CourtDecisionRecorded, UserNotificationTypes.CourtDecisionPublished, UserNotificationTypes.CaseProceduralDeadline };
-        var guardedCount = types.Count(type => guardedTypes.Contains(type.Key));
-        Assert.Equal(types.Length, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent
-            || item.Status == MaxOutboxStatuses.Cancelled && item.LastErrorCode == "court-source-unresolved"));
+        var chatTypes = new[] { UserNotificationTypes.ChatMessage, UserNotificationTypes.ChatMention, UserNotificationTypes.ChatReply,
+            UserNotificationTypes.ChatNoReplyReminder, UserNotificationTypes.ChatTaskCreated };
+        var stored = await fixture.Db.MaxOutboxMessages.AsNoTracking().ToDictionaryAsync(item => item.Id);
+        foreach (var type in types)
+        {
+            var row = stored[legacyMessages[type.Key].Id];
+            var expectedError = guardedTypes.Contains(type.Key) ? "court-source-unresolved"
+                : chatTypes.Contains(type.Key) ? "chat-access-revoked" : null;
+            Assert.Equal(expectedError is null ? MaxOutboxStatuses.Sent : MaxOutboxStatuses.Cancelled, row.Status);
+            Assert.Equal(expectedError, row.LastErrorCode);
+        }
+        var guardedCount = types.Count(type => guardedTypes.Contains(type.Key) || chatTypes.Contains(type.Key));
         Assert.Equal(guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Cancelled));
         Assert.Equal(types.Length - guardedCount, await fixture.Db.MaxOutboxMessages.CountAsync(item => item.Status == MaxOutboxStatuses.Sent));
-        Assert.Equal(types.Where(type => !guardedTypes.Contains(type.Key)).Select(ExpectedText)
+        Assert.Equal(types.Where(type => !guardedTypes.Contains(type.Key) && !chatTypes.Contains(type.Key)).Select(ExpectedText)
             .OrderBy(text => text, StringComparer.Ordinal), api.Messages.Select(message => message.Text).OrderBy(text => text, StringComparer.Ordinal));
         Assert.All(api.Messages, message => Assert.Null(message.Url));
         Assert.Equal(0, await fixture.Processor(api).ProcessBatchAsync(CancellationToken.None));

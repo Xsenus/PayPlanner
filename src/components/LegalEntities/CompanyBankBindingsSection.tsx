@@ -6,12 +6,21 @@ import { apiService } from '../../services/api';
 import { isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import type { CompanyBankActiveBinding, CompanyBankMatchAccount, CompanyBankMatchReport } from '../../services/companyBankBindings';
 import type { BankConnectionItem } from '../../types';
-import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage } from '../../utils/errorUtils';
 import { awaitOwnedUiResult } from '../../utils/StaleUiOperationError';
 import { SystemSelect } from '../ui/SystemSelect';
 
 export type BankConnectionRun = (action: (current: () => boolean) => Promise<void>, failure: string, write?: boolean, refresh?: boolean) => Promise<void>;
-interface Props { companyId: number; connection: BankConnectionItem; session: AuthSessionIdentity; readOnly: boolean; profileDirty: boolean; busy: boolean; run: BankConnectionRun }
+interface Props {
+  companyId: number;
+  connection: BankConnectionItem;
+  session: AuthSessionIdentity;
+  readOnly: boolean;
+  profileDirty: boolean;
+  busy: boolean;
+  run: BankConnectionRun;
+  onAccessFailure: (error: unknown) => boolean;
+}
 
 const ISSUE_LABELS: Record<string, string> = {
   CompanyNotOwn: 'Компания исключена из собственных: доступен только отзыв сохранённых связей.',
@@ -40,7 +49,7 @@ const PROVIDERS: Record<string, string> = { Sber: 'Сбербанк', Tochka: '�
 const providerLabel = (provider: string) => PROVIDERS[provider] ?? provider;
 const sourceLabel = (source: CompanyBankMatchAccount, multiple = false) => `${providerLabel(source.provider)} · ${source.accountNumber || 'Номер не указан'} · ${source.currency || 'Валюта не указана'} · БИК ${source.bik || 'не указан'}${multiple ? ` · источник ${source.externalAccountId || 'не подтверждён'}` : ''}`;
 
-export function CompanyBankBindingsSection({ companyId, connection, session, readOnly, profileDirty, busy, run }: Props) {
+export function CompanyBankBindingsSection({ companyId, connection, session, readOnly, profileDirty, busy, run, onAccessFailure }: Props) {
   const toast = useToast(); const dialog = useDialog();
   const controlId = useId();
   const { capture, isCurrent } = useAsyncOperationOwner(JSON.stringify([companyId, connection.id, readOnly, profileDirty, session]));
@@ -70,8 +79,7 @@ export function CompanyBankBindingsSection({ companyId, connection, session, rea
       if (!owned()) return null;
       setReport(value); return value;
     } catch (failure) {
-      if (owned()) setError(isHttpErrorStatus(failure, 401) || isHttpErrorStatus(failure, 403)
-        ? 'Доступ к банковской сверке отозван.' : extractDisplayErrorMessage(failure, 'Не удалось загрузить сверку счетов.'));
+      if (owned() && !onAccessFailure(failure)) setError(extractDisplayErrorMessage(failure, 'Не удалось загрузить сверку счетов.'));
       return null;
     } finally {
       if (owned()) setLoading(false);
@@ -117,9 +125,9 @@ export function CompanyBankBindingsSection({ companyId, connection, session, rea
         else setError('Сервер подтвердил действие, но сверку нужно проверить заново. Обновите сверку перед следующим действием.');
       } catch (failure) {
         if (owned()) {
+          if (onAccessFailure(failure)) return;
           setReport(null); setBankId(''); setProfileId('');
-          setError(isHttpErrorStatus(failure, 401) || isHttpErrorStatus(failure, 403) ? 'Доступ к банковской сверке отозван.'
-            : 'Данные или результат действия требуют сверки. Обновите сверку перед следующим действием.');
+          setError('Данные или результат действия требуют сверки. Обновите сверку перед следующим действием.');
         }
         throw failure;
       } finally {

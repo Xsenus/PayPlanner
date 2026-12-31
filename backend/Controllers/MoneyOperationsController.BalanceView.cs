@@ -17,11 +17,11 @@ public partial class MoneyOperationsController
         DateTime? from, DateTime? to, MoneyOperationSource? source, MoneyOperationDirection? direction,
         MoneyOperationAccountingType? accountingType, int? moneyAccountId, string? accountName,
         string? categoryName, string? search, DataVisibilityAccess visibility, bool balanceScope,
-        int? companyId, string? currency)
+        int? companyId, string? currency, int[] matchingBatchIds)
     {
         var query = ApplyMoneyOperationVisibility(
             BuildMoneyOperationsQuery(from, balanceScope ? null : to, source, direction, accountingType,
-                moneyAccountId, accountName, categoryName, search),
+                moneyAccountId, accountName, categoryName, search, matchingBatchIds),
             visibility);
 
         if (!balanceScope) return query;

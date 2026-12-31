@@ -489,6 +489,29 @@ describe('TaskJournal', () => {
     });
   });
 
+  it('VIS-01 resizes columns from the keyboard without sorting and reports sorting on the header', async () => {
+    await renderJournal([createTask()]);
+    const header = screen.getByTestId('task-column-header-title');
+    const resize = within(header).getByRole('separator', { name: 'Изменить ширину колонки Наименование задачи' });
+    expect(resize.tabIndex).toBe(0);
+    resize.focus();
+    fireEvent.keyDown(resize, { key: 'ArrowRight' });
+    expect(header.style.width).toBe('300px');
+    expect(resize.getAttribute('aria-valuenow')).toBe('300');
+    fireEvent.keyDown(resize, { key: 'ArrowLeft' });
+    expect(header.style.width).toBe('290px');
+    fireEvent.keyDown(resize, { key: 'Home' });
+    fireEvent.keyDown(resize, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(resize);
+    expect(header.style.width).toBe('96px');
+    expect(JSON.parse(localStorage.getItem('pp.task_journal.table_settings.v1.user:7')!).columnWidths.title).toBe(96);
+    expect(header.hasAttribute('aria-sort')).toBe(false);
+    const sort = within(header).getByRole('button', { name: 'Сортировать по колонке Наименование задачи' });
+    fireEvent.click(sort);
+    await waitFor(() => expect(header.getAttribute('aria-sort')).toMatch(/^(ascending|descending)$/));
+    expect(sort.hasAttribute('aria-sort')).toBe(false);
+  });
+
   it('allows users to resize task columns and keeps the selected width', async () => {
     await renderJournal([createTask()]);
 
@@ -579,6 +602,75 @@ describe('TaskJournal', () => {
     cleanup();
     await renderJournal([createTask()]);
     expect((screen.getByRole('combobox', { name: 'Сортировка журнала задач' }) as HTMLSelectElement).value).toBe('dueAt:asc');
+  });
+
+  it('UX-01 restores the filtered server page on the first request and remembers a shortened list', async () => {
+    const tasks = Array.from({ length: 30 }, (_, index) => createTask({ id: index + 1, title: `Заказ ${index + 1}` }));
+    localStorage.setItem('pp.task_journal.filters.v1.user:7', JSON.stringify({ search: 'ЗАКАЗ', periodMode: 'all' }));
+    const view = await renderJournal(tasks);
+    fireEvent.click(screen.getByRole('button', { name: 'Вперёд' }));
+    await screen.findByText('Заказ 26');
+    view.unmount();
+
+    const restored = await renderJournal(tasks, { waitForTitle: 'Заказ 26' });
+    expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([2]);
+    expect(apiMock.getTaskJournalItems.mock.calls[0][0]).toMatchObject({
+      search: 'ЗАКАЗ', pageSize: 25, sortBy: 'dueAt', sortDir: 'asc',
+    });
+    expect(apiMock.getTaskJournalSummary.mock.calls[0][0]).not.toHaveProperty('page');
+    restored.unmount();
+
+    const shortened = await renderJournal(tasks.slice(0, 3));
+    expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([2, 1]);
+    shortened.unmount();
+    await renderJournal(tasks);
+    expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([1]);
+  });
+
+  it('UX-01 keeps independent pages for employees with identical filters and page sizes', async () => {
+    const tasks = Array.from({ length: 55 }, (_, index) => createTask({ id: index + 1, title: `Заявление ${index + 1}` }));
+    localStorage.setItem('pp.task_journal.filters.v1.user:8', JSON.stringify({ periodMode: 'all' }));
+    const view = await renderJournal(tasks);
+    const next = async (title: string) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Вперёд' }));
+      await screen.findByText(title);
+    };
+    const changeEmployee = async (id: number, page: number, title: string) => {
+      apiMock.getTaskJournalItems.mockClear();
+      authState.user = { ...authState.user, id };
+      view.rerender(<TaskJournal />);
+      await screen.findByText(title);
+      expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([page]);
+    };
+    await next('Заявление 26');
+    await changeEmployee(8, 1, 'Заявление 1');
+    await next('Заявление 26');
+    await next('Заявление 51');
+    await changeEmployee(7, 2, 'Заявление 26');
+    await changeEmployee(8, 3, 'Заявление 51');
+  });
+
+  it('UX-01 rejects a corrupt saved page and invalid filter dates and identifiers before querying', async () => {
+    const key = 'pp.task_journal.filters.v1.user:7';
+    const tasks = Array.from({ length: 26 }, (_, index) => createTask({ id: index + 1, title: `Запись ${index + 1}` }));
+    const view = await renderJournal(tasks);
+    fireEvent.click(screen.getByRole('button', { name: 'Вперёд' }));
+    await screen.findByText('Запись 26');
+    view.unmount();
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
+    localStorage.setItem(key, JSON.stringify({
+      ...saved, listPosition: { ...saved.listPosition, page: 2_147_483_647 },
+      dateFrom: '2026-02-30', dateTo: '2026-13-01', caseFilter: '0',
+      counterpartyFilter: 'client:3000000000', assigneeFilter: 'invalid',
+    }));
+    await renderJournal(tasks);
+    expect(apiMock.getTaskJournalItems.mock.calls.map(([params]) => params.page)).toEqual([1]);
+    expect(apiMock.getTaskJournalItems.mock.calls[0][0]).toMatchObject({
+      clientId: undefined, clientCaseId: undefined, assigneeUserId: undefined, from: undefined, to: undefined,
+    });
+    expect(JSON.parse(localStorage.getItem(key) ?? '{}')).toMatchObject({
+      dateFrom: '', dateTo: '', caseFilter: 'all', counterpartyFilter: 'all', assigneeFilter: 'all',
+    });
   });
 
   it('loads one server page and moves to the next page without reloading metadata', async () => {

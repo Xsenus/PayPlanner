@@ -1,10 +1,4 @@
-import {
-  contractorPaymentStatusClassName,
-  formatContractorPaymentDetails,
-  formatContractorPaymentStatus,
-  formatMissingContractorPaymentHint,
-  formatOptionalDate,
-} from '../../utils/contractorPaymentDisplay';
+import { ContractorBalancePanel } from '../Users/ContractorBalancePanel';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { restoredPhotoUrl } from '../../services/restoredRealtime';
 import { SystemSelect } from '../ui/SystemSelect';
@@ -14,8 +8,6 @@ import {
   authService,
   captureAuthSessionIdentity,
   type AuthProviderPublicSettings,
-  type ContractorBalance,
-  type ContractorBalanceItem,
   type ExternalIdentity,
   type UpdateProfileDto,
   type User,
@@ -28,7 +20,6 @@ import { useDocumentDeliveryOwner, type DocumentReadOwner } from '../../hooks/us
 import { awaitOwnedUiResult, StaleUiOperationError } from '../../utils/StaleUiOperationError';
 import { useToast } from '../../hooks/useToast';
 import { extractDisplayErrorMessage } from '../../utils/errorUtils';
-import { formatCurrencySmart } from '../../utils/formatters';
 import {
   DEFAULT_TASK_NOTIFICATION_DEFAULTS,
   parseTaskNotificationDefaults,
@@ -77,18 +68,6 @@ type PendingPhotoCropState = {
 const SecurityCenter = lazy(() => import('../Security/SecurityCenter').then(module => ({ default: module.SecurityCenter })));
 type ProfileSectionTab = 'profile' | 'tasks' | 'calendars' | 'security' | 'audit';
 
-type ContractorBalanceGroup = {
-  key: string;
-  clientId?: number | null;
-  clientCaseId?: number | null;
-  clientLabel: string;
-  caseLabel: string;
-  outstandingAmount: number;
-  paidAmount: number;
-  amount: number;
-  items: ContractorBalanceItem[];
-};
-
 type TimeZoneSettingLoadResult = {
   value?: string | null;
   missing: boolean;
@@ -124,18 +103,6 @@ const EMPTY_PASSWORD_FORM: PasswordFormState = {
   newPassword: '',
   confirmPassword: '',
 };
-
-const EMPTY_CONTRACTOR_BALANCE: ContractorBalance = {
-  owedToMe: 0,
-  owedByMe: 0,
-  paidToMe: 0,
-  paidByMe: 0,
-  queue: [],
-  paid: [],
-};
-
-const RELATED_LINK_CLASS = 'truncate font-semibold text-blue-700 hover:text-blue-900 hover:underline';
-const RELATED_LINK_PROPS = { target: '_blank', rel: 'noreferrer' } as const;
 
 const PROFILE_SECTION_TABS: Array<{ id: ProfileSectionTab; label: string; description: string }> = [
   {
@@ -325,7 +292,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
   const savedTimeZoneEdit = useRef(0);
   const taskDefaultsEdited = useRef(false);
   const [taskNotificationDefaults, setTaskNotificationDefaults] = useState<TaskNotificationDefaults>(DEFAULT_TASK_NOTIFICATION_DEFAULTS);
-  const [contractorBalance, setContractorBalance] = useState<ContractorBalance>(EMPTY_CONTRACTOR_BALANCE);
+  const [balanceRevision, setBalanceRevision] = useState(0);
   const [passwordForm, setPasswordForm] = useState<PasswordFormState>(EMPTY_PASSWORD_FORM);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -341,6 +308,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
   const [securityGuarded, setSecurityGuarded] = useState(false);
   const canViewProfileAudit = user.role?.name === 'admin' || permissions.audit?.canView === true;
   const canViewProfileCalendars = user.role?.name === 'admin' || permissions.calendar?.canView === true;
+  const canEditProfileCalendars = user.role?.name === 'admin' || permissions.calendar?.canEdit === true;
   const visibleProfileSectionTabs = useMemo(
     () => PROFILE_SECTION_TABS.filter((tab) => {
       if (tab.id === 'audit') return canViewProfileAudit;
@@ -354,47 +322,6 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
     || permissions.calendar.viewScope === 'department'
     || permissions.calendar.viewScope === 'specific';
   const canOpenContractorPayments = permissions.payments?.canView === true;
-
-  const contractorBalanceItems = useMemo(
-    () => {
-      const items = new Map<string, ContractorBalanceItem>();
-      [...contractorBalance.queue, ...contractorBalance.paid].forEach((item) => {
-        items.set(`${item.taskId}:${item.paymentId ?? 'planned'}`, item);
-      });
-      return Array.from(items.values());
-    },
-    [contractorBalance.paid, contractorBalance.queue],
-  );
-
-  const contractorBalanceGroups = useMemo<ContractorBalanceGroup[]>(() => {
-    const groups = new Map<string, ContractorBalanceGroup>();
-
-    contractorBalanceItems.forEach((item) => {
-      const clientLabel = item.clientName?.trim() || item.legalEntityName?.trim() || 'Без клиента';
-      const caseLabel = item.clientCaseTitle?.trim() || 'Без дела';
-      const key = `${item.clientId ?? 'c0'}:${item.legalEntityId ?? 'l0'}:${item.clientCaseId ?? 'case0'}:${clientLabel}:${caseLabel}`;
-      const group = groups.get(key) ?? {
-        key,
-        clientId: item.clientId,
-        clientCaseId: item.clientCaseId,
-        clientLabel,
-        caseLabel,
-        outstandingAmount: 0,
-        paidAmount: 0,
-        amount: 0,
-        items: [],
-      };
-
-      group.outstandingAmount += item.outstandingAmount;
-      group.paidAmount += item.paidAmount;
-      group.amount += item.amount;
-      group.items.push(item);
-      groups.set(key, group);
-    });
-
-    return Array.from(groups.values())
-      .sort((left, right) => right.outstandingAmount - left.outstandingAmount || right.amount - left.amount || left.clientLabel.localeCompare(right.clientLabel, 'ru'));
-  }, [contractorBalanceItems]);
 
   const popupRef = useRef<Window | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -446,7 +373,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
     const edit = draftVersion.current;
     const controller = new AbortController(); readAbort.current = controller;
     const current = () => readOwner.isCurrent() && version === readVersion.current && !controller.signal.aborted;
-    const [nextProfile, nextProviders, nextTaskNotificationDefaults, nextTimeZone, nextContractorBalance] = await awaitOwnedUiResult(() => Promise.all([
+    const [nextProfile, nextProviders, nextTaskNotificationDefaults, nextTimeZone] = await awaitOwnedUiResult(() => Promise.all([
       authService.getProfile(),
       authService.getAuthProviders(),
       apiService.getUserSetting(TASK_NOTIFICATION_DEFAULTS_SETTING_KEY, { signal: controller.signal })
@@ -455,7 +382,6 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
           return { value, confirmed: true };
         }).catch(() => ({ value: null, confirmed: false })),
       loadTimeZoneSetting(controller.signal),
-      authService.getContractorBalance().catch(() => EMPTY_CONTRACTOR_BALANCE),
     ]), current);
     assertProfile(nextProfile);
     if (draftVersion.current !== edit) return nextProfile;
@@ -472,7 +398,7 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
     if (!timeZoneDirty && nextTimeZone.missing && current()) {
       void awaitOwnedUiResult(() => apiService.initializeUserSetting(USER_TIME_ZONE_SETTING_KEY, nextTimeZoneId, { signal: controller.signal }), current).catch(() => undefined);
     }
-    setContractorBalance(nextContractorBalance);
+    setBalanceRevision(previous => previous + 1);
     return nextProfile;
   }, [applyProfileForm, assertProfile, capture, invalidateReads]);
 
@@ -792,8 +718,6 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
     );
   }
 
-  const showContractorBalance = Boolean(profile?.isExternalContractor || contractorBalanceItems.length > 0);
-
   return (
     <div className="p-6 lg:p-8">
       <div className="space-y-6">
@@ -841,118 +765,10 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
           </div>
         </div>
 
-        {activeSectionTab === 'tasks' && showContractorBalance ? (
-          <div className="rounded-3xl border border-emerald-100 bg-white p-6 shadow-sm">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <div className="text-lg font-semibold text-slate-900">Расчеты по задачам</div>
-                <div className="mt-1 text-sm text-slate-500">Выплаты организации вам как привлеченному исполнителю по выполненным и ожидающим задачам.</div>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-emerald-100 bg-emerald-50 px-4 py-3">
-                  <div className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700">К выплате мне</div>
-                  <div className="mt-1 text-2xl font-semibold text-emerald-900">{formatCurrencySmart(contractorBalance.owedToMe).full}</div>
-                </div>
-                <div className="rounded-2xl border border-sky-100 bg-sky-50 px-4 py-3">
-                  <div className="text-xs font-semibold uppercase tracking-[0.16em] text-sky-700">Выплачено мне</div>
-                  <div className="mt-1 text-2xl font-semibold text-sky-900">{formatCurrencySmart(contractorBalance.paidToMe).full}</div>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
-                  <div className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-500">Задач</div>
-                  <div className="mt-1 text-2xl font-semibold text-slate-900">{contractorBalanceItems.length}</div>
-                </div>
-              </div>
-            </div>
-            {contractorBalanceGroups.length === 0 ? (
-              <div className="mt-5 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-5 text-sm text-slate-500">
-                По вашим задачам пока нет выплат через блок «Оплата исполнителю».
-              </div>
-            ) : (
-              <div className="mt-5 space-y-3">
-                {contractorBalanceGroups.map((group) => (
-                  <div key={group.key} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                    <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                      <div className="min-w-0">
-                        {group.clientId ? (
-                          <a href={`/clients/${group.clientId}`} {...RELATED_LINK_PROPS} className={`block text-sm ${RELATED_LINK_CLASS}`}>
-                            {group.clientLabel}
-                          </a>
-                        ) : (
-                          <div className="truncate text-sm font-semibold text-slate-900">{group.clientLabel}</div>
-                        )}
-                        {group.clientCaseId ? (
-                          <a href={`/cases/${group.clientCaseId}`} {...RELATED_LINK_PROPS} className={`mt-1 block text-xs ${RELATED_LINK_CLASS}`}>
-                            {group.caseLabel}
-                          </a>
-                        ) : (
-                          <div className="mt-1 truncate text-xs text-slate-500">{group.caseLabel}</div>
-                        )}
-                      </div>
-                      <div className="grid gap-2 text-sm sm:grid-cols-3 lg:min-w-[420px]">
-                        <div className="rounded-xl bg-white px-3 py-2">
-                          <div className="text-xs text-slate-500">К выплате</div>
-                          <div className="font-semibold text-emerald-700">{formatCurrencySmart(group.outstandingAmount).full}</div>
-                        </div>
-                        <div className="rounded-xl bg-white px-3 py-2">
-                          <div className="text-xs text-slate-500">Выплачено</div>
-                          <div className="font-semibold text-sky-700">{formatCurrencySmart(group.paidAmount).full}</div>
-                        </div>
-                        <div className="rounded-xl bg-white px-3 py-2">
-                          <div className="text-xs text-slate-500">Начислено</div>
-                          <div className="font-semibold text-slate-900">{formatCurrencySmart(group.amount).full}</div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="mt-3 space-y-2">
-                      {group.items.map((item) => (
-                        <div key={`${item.taskId}-${item.paymentId ?? 'planned'}`} className="flex flex-col gap-2 rounded-xl bg-white px-3 py-2 text-sm lg:flex-row lg:items-center lg:justify-between">
-                          <div className="min-w-0">
-                            <a href={`/tasks/${item.taskId}`} {...RELATED_LINK_PROPS} className="block truncate font-medium text-blue-700 hover:text-blue-900 hover:underline">
-                              {item.taskTitle}
-                            </a>
-                            <div className="mt-1 text-xs text-slate-500">Постановщик: {item.authorName || '—'}</div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                              <span className={`rounded-full px-2 py-1 font-semibold ${contractorPaymentStatusClassName(item.paymentStatus)}`}>
-                                {formatContractorPaymentStatus(item.paymentStatus)}
-                              </span>
-                              {item.paymentDueDate ? <span>срок {formatOptionalDate(item.paymentDueDate)}</span> : null}
-                              {item.paidDate ? <span>оплачено {formatOptionalDate(item.paidDate)}</span> : null}
-                              {formatContractorPaymentDetails(item).map((detail) => (
-                                <span key={detail}>{detail}</span>
-                              ))}
-                              <span>остаток {formatCurrencySmart(item.outstandingAmount).full}</span>
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-3 lg:justify-end">
-                            {item.paymentId ? (
-                              canOpenContractorPayments ? (
-                                <a
-                                  href={`/payments/${item.paymentId}?ppTab=paymentsExpense`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="text-xs font-semibold text-slate-500 hover:text-blue-700 hover:underline"
-                                >
-                                  Платеж #{item.paymentId}
-                                </a>
-                              ) : (
-                                <span className="text-xs font-semibold text-slate-500">Платеж #{item.paymentId}</span>
-                              )
-                            ) : (
-                              <span className="max-w-[260px] text-right text-xs font-medium leading-5 text-slate-500">
-                                {formatMissingContractorPaymentHint(item.paymentStatus)}
-                              </span>
-                            )}
-                            <div className="font-semibold text-slate-900">{formatCurrencySmart(item.amount).full}</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
+        {activeSectionTab === 'tasks' && profile?.id === user.id && (
+          <ContractorBalancePanel key={balanceRevision} owner={owner} userId={user.id} personal
+            isExternalContractor={Boolean(profile.isExternalContractor)} canOpenContractorPaymentLinks={canOpenContractorPayments} />
+        )}
 
         {activeSectionTab === 'profile' ? (
           <div className="space-y-6" role="tabpanel" aria-label="Профиль пользователя">
@@ -1197,8 +1013,10 @@ function ProfilePageScreen({ user, permissions, refreshUser, owner, reservation,
 
         {activeSectionTab === 'calendars' && canViewProfileCalendars ? (
           <div className="grid gap-6 xl:grid-cols-2" role="tabpanel" aria-label="Календари профиля">
-            <GoogleCalendarPanel canUseEmployeeCalendarMode={canUseEmployeeCalendarMode} />
-            <YandexCalendarPanel canUseEmployeeCalendarMode={canUseEmployeeCalendarMode} />
+            <GoogleCalendarPanel scope={owner.scope} canView={canViewProfileCalendars} canEdit={canEditProfileCalendars}
+              canUseEmployeeCalendarMode={canUseEmployeeCalendarMode} />
+            <YandexCalendarPanel scope={owner.scope} canView={canViewProfileCalendars} canEdit={canEditProfileCalendars}
+              canUseEmployeeCalendarMode={canUseEmployeeCalendarMode} />
           </div>
         ) : null}
 

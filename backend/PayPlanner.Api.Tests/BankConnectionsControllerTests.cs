@@ -21,6 +21,7 @@ public class BankConnectionsControllerTests
         public List<BankAccountInfo> Accounts { get; } = [];
         public HashSet<string> Failing { get; } = [];
         public int StatementCalls { get; private set; }
+        public bool EmptyStatement { get; set; }
 
         public Task<BankTokens> RefreshTokensAsync(string refreshToken, CancellationToken ct)
             => Task.FromResult(new BankTokens("a", "r", DateTime.UtcNow.AddHours(1)));
@@ -31,6 +32,7 @@ public class BankConnectionsControllerTests
         public Task<BankStatementPage> GetStatementPageAsync(BankCredentials credentials, string externalAccountId, DateTime from, DateTime to, string? cursor, CancellationToken ct)
         {
             StatementCalls++;
+            if (EmptyStatement) return Task.FromResult(new BankStatementPage([], null));
             if (Failing.Contains(externalAccountId)) throw new InvalidOperationException("bank unavailable");
             return Task.FromResult(new BankStatementPage(
                 [new BankOperationInfo(externalAccountId + "-1", new DateTime(2026, 10, 2), 100m, true, true, "7707083893", "Клиент", null, "Оплата")], null));
@@ -105,6 +107,48 @@ public class BankConnectionsControllerTests
         var json = System.Text.Json.JsonSerializer.Serialize(list);
         Assert.DoesNotContain("secret", json);
         Assert.DoesNotContain("Protected", json);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("disabled")]
+    [InlineData("closed")]
+    [InlineData("empty-statement")]
+    public async Task SyncAllStatements_DistinguishesNoAccountsFromAnEmptyStatement(string scenario)
+    {
+        var (db, controller, bank, connection) = await CreateAsync();
+        await using var _ = db;
+        bank.EmptyStatement = true;
+        if (scenario != "missing")
+        {
+            bank.Accounts.Add(Account("available", "40702810200000000001"));
+            await controller.SyncAccounts(connection.Id, default);
+            var account = await db.BankConnectionAccounts.SingleAsync();
+            if (scenario == "disabled") account.StatementsEnabled = false;
+            if (scenario == "closed") account.Status = BankAccountStatuses.Closed;
+            await db.SaveChangesAsync();
+        }
+        var result = await controller.SyncAllStatements(connection.Id, new BankStatementPeriodRequest
+        {
+            RequestId = Guid.NewGuid(),
+            From = new DateTime(2026, 10, 1),
+            To = new DateTime(2026, 10, 9),
+        }, default);
+        var run = Assert.IsType<BankStatementRunDto>(Assert.IsType<OkObjectResult>(result.Result).Value);
+        var read = scenario == "empty-statement";
+        Assert.Equal(read ? "Success" : "Error", run.Status);
+        Assert.Equal(read ? 1 : 0, run.Total);
+        Assert.Equal(run.Total, run.Succeeded);
+        Assert.Equal(run.Total, bank.StatementCalls);
+        if (read)
+        {
+            var item = Assert.Single(run.Accounts);
+            Assert.Equal(0, item.Inserted);
+            Assert.Equal(0, item.Updated);
+            Assert.Null(item.Error);
+        }
+        else Assert.Empty(run.Accounts);
+        Assert.Empty(await db.BankStatementOperations.ToListAsync());
     }
 
     [Fact]

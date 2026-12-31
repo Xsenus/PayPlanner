@@ -506,6 +506,195 @@ public partial class CasesV2ControllerTests
         Assert.Single(await db.TaskJournalItems.ToListAsync());
     }
 
+    [Theory]
+    [InlineData("title")]
+    [InlineData("number")]
+    [InlineData("instance")]
+    [InlineData("participant")]
+    public async Task CourtTaskRules_LinkVersionRequiresCurrentSourceAndParticipants(string change)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var hearing = new ClientCaseCourtEvent { Title = "Слушание", ScheduledAt = fixture.HearingAt };
+        fixture.Case.CourtEvents.Add(hearing);
+        var manual = fixture.Manual(fixture.HearingAt, false);
+        var other = await CreateUserAsync(db, "observer@example.test", "Наблюдатель");
+        manual.Participants.Add(new() { UserId = fixture.User.Id, DisplayName = fixture.User.FullName });
+        var observer = new TaskJournalParticipant { UserId = other.Id, Role = "observer", DisplayName = other.FullName };
+        manual.Participants.Add(observer);
+        db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+
+        var row = Assert.Single((await fixture.Review()).Items, item => item.Kind == "attendance");
+        var initial = Assert.Single(row.Candidates);
+        Assert.Equal(64, initial.Version.Length);
+        var choice = new HearingTaskDecision(row.Key, row.HearingAt, row.DueAt, initial.Id, initial.Version);
+        switch (change)
+        {
+            case "title": hearing.Title = "Заседание по другому требованию"; break;
+            case "number": hearing.CourtCaseNumber = "2-405/2026"; break;
+            case "instance": hearing.CourtInstance = "appeal"; break;
+            case "participant": observer.IsObserverSubscription = true; break;
+        }
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, choice, default)).Result);
+        var unchanged = await db.TaskJournalItems.AsNoTracking().SingleAsync();
+        Assert.Null(unchanged.ClientCaseId);
+        Assert.Equal("[\"manual\"]", unchanged.TagsJson);
+        Assert.Empty(await db.TaskJournalComments.ToArrayAsync());
+
+        var current = Assert.Single((await fixture.Review()).Items, item => item.Key == row.Key);
+        Assert.Equal((row.HearingAt, row.DueAt), (current.HearingAt, current.DueAt));
+        var refreshed = choice with { TaskVersion = Assert.Single(current.Candidates).Version };
+        Assert.NotEqual(choice.TaskVersion, refreshed.TaskVersion);
+        // Tracking fix-up can populate the collection in a different order than the read-only preview.
+        await db.TaskJournalParticipants.OrderByDescending(p => p.Id).LoadAsync();
+        await fixture.Apply(refreshed);
+        db.ChangeTracker.Clear();
+        await fixture.Apply(refreshed);
+        Assert.Equal(fixture.Case.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync()).ClientCaseId);
+        Assert.Single(await db.TaskJournalComments.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtTaskRules_LinkVersionCannotBeReusedForAnotherCaseOrSimultaneousHearing(bool sameCase)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var target = fixture;
+        if (sameCase)
+        {
+            fixture.Case.CourtEvents.Add(new() { Title = "Заседание", ScheduledAt = fixture.HearingAt });
+            fixture.Case.CourtEvents.Add(new() { Title = "Заседание", ScheduledAt = fixture.HearingAt });
+        }
+        else
+        {
+            var other = new ClientCase
+            {
+                ClientId = fixture.Case.ClientId,
+                ResponsibleUserId = fixture.User.Id,
+                Title = fixture.Case.Title,
+                Status = ClientCaseStatus.Open,
+                NextHearingAt = fixture.HearingAt,
+            };
+            db.ClientCases.Add(other);
+            target = fixture with { Case = other };
+        }
+        var manual = fixture.Manual(fixture.HearingAt, false);
+        db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+        var first = (await fixture.Review()).Items.First(item => item.Kind == "attendance");
+        var second = Assert.Single((await target.Review()).Items,
+            item => item.Kind == "attendance" && (!sameCase || item.Key != first.Key));
+        Assert.Equal((first.HearingAt, first.DueAt), (second.HearingAt, second.DueAt));
+        if (sameCase) Assert.NotEqual(first.Key, second.Key);
+        else Assert.Equal(first.Key, second.Key);
+        var version = Assert.Single(first.Candidates).Version;
+        Assert.NotEqual(version, Assert.Single(second.Candidates).Version);
+        var stale = new HearingTaskDecision(second.Key, second.HearingAt, second.DueAt, manual.Id, version);
+        Assert.IsType<ConflictObjectResult>((await target.Controller.ApplyHearingTask(target.Case.Id, stale, default)).Result);
+        Assert.Null((await db.TaskJournalItems.AsNoTracking().SingleAsync()).ClientCaseId);
+        Assert.Empty(await db.TaskJournalComments.ToArrayAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtTaskRules_AssignmentVersionRejectsStaleHearingOrParticipantBeforeNotification(bool participant)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        var employee = await CreateUserAsync(db, "new-employee@example.test", "Представитель");
+        var hearing = new ClientCaseCourtEvent { Title = "Слушание", ScheduledAt = fixture.HearingAt };
+        fixture.Case.CourtEvents.Add(hearing);
+        await db.SaveChangesAsync();
+        Assert.True(await fixture.Sync());
+        var row = Assert.Single((await fixture.Review()).Items, item => item.Kind == "attendance");
+        Assert.NotNull(row.AssignmentVersion);
+        var choice = new HearingTaskDecision(row.Key, row.HearingAt, row.DueAt, row.TaskId, row.AssignmentVersion, employee.Id, true);
+        var service = DispatchProxy.Create<INotificationService, HearingAssignmentNotifications>();
+        var recorder = (HearingAssignmentNotifications)service;
+        recorder.Db = db;
+        var controller = CreateController(db, fixture.User, notificationService: service);
+        var expectedUserId = fixture.User.Id;
+        if (participant)
+        {
+            var other = await CreateUserAsync(db, "replacement@example.test", "Другой сотрудник");
+            expectedUserId = other.Id;
+            var assignee = await db.TaskJournalParticipants.SingleAsync(p => p.TaskJournalItemId == row.TaskId && p.Role == "assignee");
+            assignee.UserId = other.Id;
+            assignee.DisplayName = other.FullName;
+        }
+        else hearing.CourtCaseNumber = "2-600/2026";
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var history = await db.TaskJournalComments.CountAsync();
+        Assert.IsType<ConflictObjectResult>((await controller.ApplyHearingTask(fixture.Case.Id, choice, default)).Result);
+        Assert.Empty(recorder.Calls);
+        Assert.Equal(history, await db.TaskJournalComments.CountAsync());
+        Assert.Equal(fixture.User.Id, (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == row.TaskId)).AssigneeUserId);
+        Assert.Equal(expectedUserId, (await db.TaskJournalParticipants.AsNoTracking()
+            .SingleAsync(p => p.TaskJournalItemId == row.TaskId && p.Role == "assignee")).UserId);
+
+        var review = await fixture.Review();
+        Assert.Null(review.DefaultAssigneeId);
+        var version = Assert.Single(review.Items, item => item.Key == row.Key).AssignmentVersion;
+        Assert.NotNull(version);
+        Assert.NotEqual(row.AssignmentVersion, version);
+        var refreshed = choice with { TaskVersion = version };
+        var result = CourtTaskOk(await controller.ApplyHearingTask(fixture.Case.Id, refreshed, default));
+        Assert.Equal(employee.Id, result.DefaultAssigneeId);
+        Assert.Equal(employee.Id, Assert.Single(recorder.Calls).Current);
+        Assert.Equal(employee.Id, (await db.TaskJournalParticipants.AsNoTracking()
+            .SingleAsync(p => p.TaskJournalItemId == row.TaskId && p.Role == "assignee")).UserId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CourtTaskRules_ReassignVersionProtectsDonorHearingAndGeneratedParticipants(bool participant)
+    {
+        await using var db = await CreateContextAsync();
+        var fixture = await SeedCourtTaskRules(db);
+        fixture.Case.CourtEvents.Add(new() { Title = "Первое", ScheduledAt = fixture.HearingAt });
+        fixture.Case.CourtEvents.Add(new() { Title = "Второе", ScheduledAt = fixture.HearingAt });
+        var manual = fixture.Manual(fixture.HearingAt);
+        db.TaskJournalItems.Add(manual);
+        await db.SaveChangesAsync();
+        Assert.True(await fixture.Sync());
+        var generated = await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.DueAt == fixture.HearingAt && t.Id != manual.Id);
+        var review = await fixture.Review();
+        var target = Assert.Single(review.Items, row => row.TaskId == generated.Id);
+        var donor = Assert.Single(review.Items, row => row.TaskId == manual.Id);
+        var choice = new HearingTaskDecision(target.Key, target.HearingAt, target.DueAt,
+            manual.Id, Assert.Single(target.Candidates).Version);
+        if (participant)
+        {
+            await db.TaskJournalParticipants.Where(p => p.TaskJournalItemId == generated.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(p => p.SortOrder, 2));
+        }
+        else
+        {
+            fixture.Case.CourtEvents.Single(item => item.Title == donor.SourceTitle).CourtCaseNumber = "2-702/2026";
+            await db.SaveChangesAsync();
+        }
+        db.ChangeTracker.Clear();
+        var history = await db.TaskJournalComments.CountAsync();
+        Assert.IsType<ConflictObjectResult>((await fixture.Controller.ApplyHearingTask(fixture.Case.Id, choice, default)).Result);
+        Assert.Equal(history, await db.TaskJournalComments.CountAsync());
+        Assert.Equal(generated.TagsJson, (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == generated.Id)).TagsJson);
+        Assert.Equal(manual.TagsJson, (await db.TaskJournalItems.AsNoTracking().SingleAsync(t => t.Id == manual.Id)).TagsJson);
+        var current = Assert.Single((await fixture.Review()).Items, row => row.Key == target.Key);
+        var refreshed = choice with { TaskVersion = Assert.Single(current.Candidates).Version };
+        Assert.NotEqual(choice.TaskVersion, refreshed.TaskVersion);
+        var updated = await fixture.Apply(refreshed);
+        Assert.Equal(manual.Id, Assert.Single(updated.Items, row => row.Key == target.Key).TaskId);
+        Assert.Equal(generated.Id, Assert.Single(updated.Items, row => row.Key == donor.Key).TaskId);
+    }
+
     [Fact]
     public async Task CourtTaskRules_LinkingRequiresVisibleEditableTaskSameOwnerTimeAndVersion()
     {

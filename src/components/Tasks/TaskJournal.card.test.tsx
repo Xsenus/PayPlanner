@@ -431,6 +431,20 @@ describe('TaskJournal', () => {
     await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({ title: `${title}продолжение` })));
   });
 
+  it.each(['legacy', 'modern'] as const)('MSG-01 opens the chat on arrival in the %s card without opening the next task chat', async (mode) => {
+    const nextTask = createTask({ id: 102, title: 'Следующая задача' });
+    apiMock.getTaskJournalItem.mockImplementation(async (id: number) => id === 102 ? nextTask : createTask());
+    await renderJournal([createTask(), nextTask], {
+      settings: { taskCardWindowMode: mode }, withRoute: true, initialChatTaskId: 101, initialChatMessageId: 55, nextRouteTaskId: 102,
+    });
+    const chat = await screen.findByTestId('task-chat-panel');
+    expect(chat.textContent).toBe('Чат задачи 101');
+    expect(chat.getAttribute('data-message-id')).toBe('55');
+    fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+    expect(await screen.findByDisplayValue('Следующая задача')).toBeTruthy();
+    expect(screen.queryByTestId('task-chat-panel')).toBeNull();
+  });
+
   it.each(['legacy', 'modern'] as const)('uses the shared task chat in the %s card selected by global settings', async (mode) => {
     await renderJournal([createTask()], { settings: { taskCardWindowMode: mode } });
     await openFirstTaskForEdit();
@@ -770,7 +784,7 @@ describe('TaskJournal', () => {
     expect(within(card).getByText('второй.docx')).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: 'Создать задачу' }));
 
-    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Первый комментарий', true));
+    await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledWith(101, 'Первый комментарий', true, expect.any(String)));
     expect(apiMock.uploadTaskJournalFile).toHaveBeenCalledTimes(2);
     expect(apiMock.uploadTaskJournalFile).toHaveBeenNthCalledWith(1, 101, files[0], undefined);
     expect(apiMock.uploadTaskJournalFile).toHaveBeenNthCalledWith(2, 101, files[1], undefined);
@@ -804,6 +818,8 @@ describe('TaskJournal', () => {
 
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     fireEvent.change(within(card).getByTestId('task-title-input'), { target: { value: 'Задача с недогруженным файлом' } });
+    fireEvent.change(within(card).getByPlaceholderText(/^(Введите первый|Напишите) комментарий/), { target: { value: 'Уже сохранено' } });
+    fireEvent.click(within(card).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' }));
     const file = new File(['document'], 'первый.pdf', { type: 'application/pdf' });
     fireEvent.change(card.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } });
     fireEvent.click(within(card).getByRole('button', { name: 'Создать задачу' }));
@@ -815,16 +831,28 @@ describe('TaskJournal', () => {
     const savedCard = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     expect(within(savedCard).getAllByText('Просмотр задачи').length).toBeGreaterThan(0);
     expect(within(savedCard).queryByRole('button', { name: 'Создать задачу' })).toBeNull();
+    expect(within(savedCard).getByPlaceholderText(/^(Введите|Напишите) комментарий/)).toHaveProperty('value', '');
+    expect(within(savedCard).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' })).toHaveProperty('checked', false);
+    expect(apiMock.createTaskJournalComment).toHaveBeenCalledExactlyOnceWith(101, 'Уже сохранено', true, expect.any(String));
     expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['legacy', 'modern'] as const)('keeps the created task open when its first comment fails in the %s card', async (taskCardWindowMode) => {
-    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode } });
+  it.each([
+    { taskCardWindowMode: 'legacy' as const, withRoute: false },
+    { taskCardWindowMode: 'modern' as const, withRoute: false },
+    { taskCardWindowMode: 'legacy' as const, withRoute: true },
+    { taskCardWindowMode: 'modern' as const, withRoute: true },
+  ])('keeps the created task open when its first comment fails in the $taskCardWindowMode card (routed: $withRoute)', async ({ taskCardWindowMode, withRoute }) => {
+    await renderJournal([], { waitForTitle: null, settings: { taskCardWindowMode }, withRoute });
     await openNewTaskFormAsGlobalInternal();
-    apiMock.createTaskJournalComment.mockRejectedValueOnce(new Error('Комментарий недоступен'));
+    const saved = { id: 501, taskJournalItemId: 101, authorUserId: 7, authorName: 'Администратор',
+      kind: 'comment', text: 'Первый комментарий', createdAt: todayAt(12), isExternalCalendarVisible: true };
+    apiMock.createTaskJournalComment.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(saved);
+    apiMock.getTaskJournalComments.mockResolvedValueOnce(withRoute ? [saved] : []);
 
     const card = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     fireEvent.change(within(card).getByTestId('task-title-input'), { target: { value: 'Задача с недобавленным комментарием' } });
+    fireEvent.click(within(card).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' }));
     fireEvent.change(within(card).getByPlaceholderText(taskCardWindowMode === 'modern'
       ? 'Напишите комментарий...'
       : 'Введите первый комментарий'), { target: { value: 'Первый комментарий' } });
@@ -837,7 +865,70 @@ describe('TaskJournal', () => {
     const savedCard = await screen.findByTestId(`task-${taskCardWindowMode}-card-window`);
     expect(within(savedCard).getAllByText('Просмотр задачи').length).toBeGreaterThan(0);
     expect(within(savedCard).queryByRole('button', { name: 'Создать задачу' })).toBeNull();
+    const restoredInput = within(savedCard).getByPlaceholderText(/^(Введите|Напишите) комментарий/);
+    expect(restoredInput).toHaveProperty('value', 'Первый комментарий');
+    expect(within(savedCard).getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' })).toHaveProperty('checked', true);
+    expect(apiMock.createTaskJournalComment).toHaveBeenCalledExactlyOnceWith(101, 'Первый комментарий', true, expect.any(String));
+    const key = apiMock.createTaskJournalComment.mock.calls[0][3];
+    if (withRoute) await within(savedCard).findByText(saved.text, { selector: 'article *' });
+    fireEvent.click(within(savedCard).getByRole('button', { name: /^(Добавить|Отправить) комментарий$/ }));
+    await waitFor(() => expect(restoredInput).toHaveProperty('value', ''));
+    expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(2);
+    expect(apiMock.createTaskJournalComment).toHaveBeenLastCalledWith(101, 'Первый комментарий', true, key);
+    expect(within(savedCard).getAllByText(saved.text, { selector: 'article *' })).toHaveLength(1);
     expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each(['legacy', 'modern'] as const)('first comment handoff in the %s card', (taskCardWindowMode) => {
+    const startCreation = async () => {
+      const view = await renderJournal([createTask({ id: 102, title: 'Вторая задача' })], { settings: { taskCardWindowMode } });
+      await openNewTaskFormAsGlobalInternal();
+      const card = within(await screen.findByTestId(`task-${taskCardWindowMode}-card-window`));
+      fireEvent.change(card.getByTestId('task-title-input'), { target: { value: 'Первая задача' } });
+      fireEvent.change(card.getByPlaceholderText(/^(Введите первый|Напишите) комментарий/), { target: { value: 'Первый черновик' } });
+      fireEvent.click(card.getByRole('button', { name: 'Создать задачу' }));
+      await waitFor(() => expect(apiMock.createTaskJournalItem).toHaveBeenCalledTimes(1));
+      expect(card.getByDisplayValue('Первый черновик')).toHaveProperty('disabled', true);
+      expect(card.getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' })).toHaveProperty('disabled', true);
+      return view;
+    };
+
+    it('does not post the first comment if the actor changes during task creation', async () => {
+      let finish!: (value: ReturnType<typeof createTask>) => void;
+      apiMock.createTaskJournalItem.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const view = await startCreation();
+      authState.user = { id: 8, fullName: 'Другой сотрудник', email: 'other@example.com' };
+      view.rerender(<TaskJournal />);
+      await act(async () => { finish(createTask()); });
+      expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+      expect(screen.queryByDisplayValue('Первый черновик')).toBeNull();
+    });
+
+    it('allows editing the original draft again if task creation fails', async () => {
+      let reject!: (error: Error) => void;
+      apiMock.createTaskJournalItem.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+      await startCreation();
+      await act(async () => { reject(new Error('Задача не создана')); });
+      expect(screen.getByDisplayValue('Первый черновик')).toHaveProperty('disabled', false);
+      expect(screen.getByRole('checkbox', { name: 'Показать комментарий во внешнем календаре' })).toHaveProperty('disabled', false);
+      expect(apiMock.createTaskJournalComment).not.toHaveBeenCalled();
+    });
+
+    it.each(['task', 'actor'])('does not restore a previous draft when the first comment fails after changing the %s', async change => {
+      let reject!: (error: Error) => void;
+      apiMock.createTaskJournalComment.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+      const view = await startCreation();
+      await waitFor(() => expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(1));
+      if (change === 'actor') authState.user = { id: 8, fullName: 'Другой сотрудник', email: 'other@example.com' };
+      view.rerender(<TaskJournal routeTaskId={change === 'task' ? 102 : null} />);
+      if (change === 'task') await waitFor(() => expect(screen.getByTestId('task-title-input')).toHaveProperty('value', 'Вторая задача'));
+      await act(async () => { reject(new TypeError('Failed to fetch')); });
+      if (change === 'task') expect(screen.getByTestId('task-title-input')).toHaveProperty('value', 'Вторая задача');
+      else expect(screen.queryByTestId('task-title-input')).toBeNull();
+      expect(toastMock.error).not.toHaveBeenCalled();
+      expect(screen.queryByDisplayValue('Первый черновик')).toBeNull();
+      expect(apiMock.createTaskJournalComment).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each(['legacy', 'modern'] as const)('opens linked client and case in new tabs without discarding the %s card draft', async (taskCardWindowMode) => {

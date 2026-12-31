@@ -23,6 +23,26 @@ namespace PayPlanner.Api.Tests;
 
 public sealed class SignalRRealtimeNotificationPublisherTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RequestChatDelivery_SignalRChecksTheOriginalChatForActiveSessions(bool revoked)
+    {
+        await using var db = await CreateDatabaseAsync();
+        var notification = await RequestChatDeliveryScenario.CreateAsync(db, 7);
+        var hub = new RecordingHubContext();
+        var publisher = new SignalRRealtimeNotificationPublisher(hub, NullLogger<SignalRRealtimeNotificationPublisher>.Instance, db);
+        if (revoked) await RequestChatDeliveryScenario.RevokeAsync(db, notification.RecipientUserId);
+
+        await publisher.PublishUserNotificationOrThrowAsync(notification);
+
+        Assert.False(hub.ClientsRecorder.AllWasRequested);
+        if (revoked)
+            Assert.Null(hub.ClientsRecorder.Proxy.LastMethodName);
+        else
+            Assert.Equal(NotificationsHub.UserNotificationCreatedEvent, hub.ClientsRecorder.Proxy.LastMethodName);
+    }
+
     [Fact]
     public async Task DurableUserNotification_PropagatesTransportFailure_WhileOrdinaryPublishStaysBestEffort()
     {

@@ -107,10 +107,26 @@ export function encodeLegalEntityImageCanvas(
   context: Pick<CanvasRenderingContext2D, 'save' | 'restore' | 'globalCompositeOperation' | 'fillStyle' | 'fillRect'>,
   profile: LegalEntityImageUploadProfile,
 ): string {
-  const pngCandidate = canvas.toDataURL('image/png');
-  if (pngCandidate.length <= profile.maxDataUrlLength) {
-    return pngCandidate;
-  }
+  const encode = (mime: 'image/png' | 'image/jpeg', quality?: number): string | null => {
+    const invalid = () => new Error(`${profile.label}: не удалось подготовить изображение для сохранения. Выберите другой файл.`);
+    let candidate: string;
+    try {
+      candidate = quality === undefined ? canvas.toDataURL(mime) : canvas.toDataURL(mime, quality);
+    } catch {
+      throw invalid();
+    }
+    if (typeof candidate !== 'string') throw invalid();
+    if (candidate.length > profile.maxDataUrlLength) return null;
+    // A failed canvas export may return "data:," instead of throwing.
+    const prefix = `data:${mime};base64,`;
+    const body = candidate.slice(prefix.length);
+    if (!candidate.startsWith(prefix) || body.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(body)) {
+      throw invalid();
+    }
+    return candidate;
+  };
+  const pngCandidate = encode('image/png');
+  if (pngCandidate) return pngCandidate;
 
   if (profile.kind !== 'logo') {
     throw new Error(
@@ -126,10 +142,8 @@ export function encodeLegalEntityImageCanvas(
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.restore();
 
-    const jpegCandidate = canvas.toDataURL('image/jpeg', quality);
-    if (jpegCandidate.length <= profile.maxDataUrlLength) {
-      return jpegCandidate;
-    }
+    const jpegCandidate = encode('image/jpeg', quality);
+    if (jpegCandidate) return jpegCandidate;
   }
 
   throw new Error(

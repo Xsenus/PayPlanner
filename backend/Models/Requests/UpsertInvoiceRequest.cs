@@ -1,10 +1,15 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 using PayPlanner.Api.Models;
 
 namespace PayPlanner.Api.Models.Requests;
 
 public class UpsertInvoiceRequest
 {
+    // Older creation-credit receipts hash the serialized request without this field.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ClientRequestId { get; set; }
+
     public InvoiceCreationCreditRequest? CreationCredit { get; set; }
 
     /// <summary>Used only when creating a new invoice; existing seller selection has its own guarded endpoint.</summary>

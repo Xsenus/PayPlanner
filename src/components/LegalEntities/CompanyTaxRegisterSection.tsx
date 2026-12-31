@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { useDialog } from '../../hooks/useDialog';
 import { useToast } from '../../hooks/useToast';
@@ -37,7 +37,8 @@ function saveBlob(blob: Blob, filename: string) {
 
 const money = (value: number) => value.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-const emptyForm = () => ({ type: 'Income' as 'Income' | 'Expense', operationDate: '', amount: '', documentRef: '', description: '' });
+const emptyForm = () => ({ type: 'Income' as 'Income' | 'Expense', operationDate: '', amount: '', documentRef: '', documentId: '', description: '' });
+const isDocumentId = (id: number) => Number.isInteger(id) && id > 0 && id <= 2147483647;
 
 /**
  * Регистр книги доходов и расходов собственной компании: черновики, утверждение, корректировка сторно, закрытие года и выгрузка.
@@ -76,6 +77,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
   const busy = acting || loading;
   const attempt = useRef<{ controller: AbortController } | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const documentHint = useId();
 
   const load = useCallback(async (loadOwner: number) => {
     if (!current(loadOwner)) return;
@@ -89,6 +91,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
       ]);
       if (!belongs()) return;
       const validEntry = (entry: TaxRegisterEntryItem) => entry && Number.isInteger(entry.id) && entry.id > 0 && entry.legalEntityId === companyId
+        && (entry.documentId == null || isDocumentId(entry.documentId))
         && typeof entry.operationDate === 'string' && Number.isFinite(entry.amount);
       if (!loadedBook || loadedBook.legalEntityId !== companyId || loadedBook.year !== year
         || typeof loadedBook.isClosed !== 'boolean' || !loadedBook.totals
@@ -161,7 +164,9 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
   }
 
   const amount = Number(form.amount.replace(',', '.'));
-  const canAdd = !book.isClosed && form.operationDate !== '' && Number.isFinite(amount) && amount > 0;
+  const sourceId = form.documentId.trim();
+  const validDocumentId = !sourceId || (/^[1-9]\d{0,9}$/u.test(sourceId) && isDocumentId(Number(sourceId)));
+  const canAdd = !book.isClosed && form.operationDate !== '' && Number.isFinite(amount) && amount > 0 && validDocumentId;
 
   const download = async (format: 'csv' | 'xlsx', operation: TaxOperation) => {
     const blob = await awaitOwnedUiResult(() => apiService.downloadTaxRegisterExport(companyId, year, format), operation.current);
@@ -286,6 +291,16 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
             className="w-48 rounded-lg border border-slate-300 px-2 py-1"
           />
           <input
+            aria-label="ID записи платёжного реестра"
+            aria-describedby={documentHint}
+            aria-invalid={!validDocumentId}
+            inputMode="numeric"
+            placeholder="ID записи CRM (необяз.)"
+            value={form.documentId}
+            onChange={(event) => updateForm({ documentId: event.target.value })}
+            className="w-52 rounded-lg border border-slate-300 px-2 py-1"
+          />
+          <input
             aria-label="Описание"
             placeholder="Описание"
             value={form.description}
@@ -303,6 +318,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
                   operationDate: form.operationDate,
                   amount,
                   documentRef: form.documentRef.trim() || undefined,
+                  ...(sourceId ? { documentId: Number(sourceId) } : {}),
                   description: form.description.trim() || undefined,
                 }), operation.current);
                 setForm(emptyForm());
@@ -312,6 +328,10 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
           >
             Добавить черновик
           </button>
+          <p id={documentHint} className="basis-full text-xs text-slate-600">
+            Если платёж или счёт есть в платёжном реестре CRM, можно указать ID его записи. Номер на бланке укажите в поле «Первичный документ».
+            {!validDocumentId && <span role="alert" className="ml-1 text-red-700">Введите целое число от 1 до 2147483647 или оставьте ID пустым.</span>}
+          </p>
         </fieldset>
       ) : null}
 
@@ -330,6 +350,7 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
               <li key={draft.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
                 <span>
                   {draft.operationDate.slice(0, 10)} · {draft.direction === 'Income' ? 'Доход' : 'Расход'} · {money(draft.amount)} · {draft.documentRef || 'без документа'}
+                  {draft.documentId != null && <span> · ID записи CRM {draft.documentId}</span>}
                 </span>
                 <span className="flex gap-2">
                   <button
@@ -375,7 +396,10 @@ function CompanyTaxRegisterScreen({ companyId, readOnly, session, year, onYearCh
                   {entry.type === 'Correction' ? ' (корректировка)' : ''}
                 </td>
                 <td className="px-2 py-1 text-right">{money(entry.sign * entry.amount)}</td>
-                <td className="px-2 py-1">{entry.documentRef}</td>
+                <td className="px-2 py-1">
+                  {entry.documentRef}
+                  {entry.documentId != null && <span className="block text-xs">ID записи CRM {entry.documentId}</span>}
+                </td>
                 <td className="px-2 py-1 text-right">
                   {!readOnly && !book.isClosed && entry.type !== 'Correction' && !entry.correctedByEntryId ? (
                     <button

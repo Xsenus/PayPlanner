@@ -2,7 +2,7 @@ import { AccountingOverview } from '../Accounts/AccountingOverview';
 import { SystemCheckbox } from '../ui/SystemCheckbox';
 import { SystemDateInput } from '../ui/SystemDateInput';
 import { SystemSelect } from '../ui/SystemSelect';
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Calendar,
@@ -42,7 +42,7 @@ import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { useUserTimeZone } from '../../hooks/useUserTimeZone';
 import { useToast } from '../../hooks/useToast';
 import { apiService } from '../../services/api';
-import { captureAuthSessionIdentity, isAuthSessionIdentityCurrent } from '../../services/authService';
+import { captureAuthSessionIdentity, getAuthOperationEpoch, isAuthSessionIdentityCurrent, type AuthSessionIdentity } from '../../services/authService';
 import { useTabNavigation } from '../../contexts/TabContext';
 import { fromInputToApiDate, toDateInputValue, todayYMD } from '../../utils/dateUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -54,7 +54,13 @@ import { ObjectAuditModal } from '../ui/ObjectAuditModal';
 import { TableColumnSettings } from '../ui/TableColumnSettings';
 import { TablePagination } from '../ui/TablePagination';
 import { TableSelectCheckbox } from '../ui/TableSelectCheckbox';
-import { formatMoneyOperationDate as formatDate } from './moneyOperationFormatters';
+import {
+  formatMoney,
+  formatMoneyOperationDate as formatDate,
+  getBankImportStatusClassName,
+  getBankImportStatusLabel,
+} from './moneyOperationFormatters';
+import { BankImportDetailDialog } from './BankImportDetailDialog';
 import type {
   BankStatementImportBatch,
   BankStatementImportBatchDetail,
@@ -80,7 +86,7 @@ import type {
   IncomeType,
   PaymentKind,
 } from '../../types';
-import { extractDisplayErrorMessage } from '../../utils/errorUtils';
+import { extractDisplayErrorMessage, isHttpErrorStatus } from '../../utils/errorUtils';
 import { requestPaymentAdvanceReviewFilter } from '../../utils/paymentAdvanceReview';
 import { canEditMoneyAccountHistory, canUseMoneyAccountForNewOperation, initialMoneyAccount, moneyAccountLabel } from '../../utils/moneyAccountSelection';
 import { formatConfirmedMoney, isCashBookCurrencyConfirmed, moneyBalanceComparisonKey, moneyBalanceCurrencyLabel } from '../../utils/moneyBalanceIdentity';
@@ -88,6 +94,17 @@ import { CashBookVatSummary } from './CashBookVatSummary';
 import { VAT_PERCENT_RATES } from '../../utils/vatRates';
 
 type MoneyTab = MoneyOperationSource | 'Total';
+
+type CashflowEditor = {
+  request: AbortController;
+  session: AuthSessionIdentity;
+  accounts: MoneyAccount[];
+};
+
+function isCashflowAccessError(error: unknown) {
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+  return [401, 403, 404].some(code => status === code || isHttpErrorStatus(error, code));
+}
 
 type BankStatementImportScope = {
   key: string;
@@ -302,10 +319,6 @@ function mapMoneyOperationToForm(source: MoneyOperationSource, initialData?: Mon
     recognitionDate: toDateInputValue(initialData.recognitionDate) || '',
     createdAt: initialData.createdAt ?? new Date().toISOString(),
   };
-}
-
-function formatMoney(value: number) {
-  return new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 }
 
 function calculateVatAmount(amount: number | null | undefined, vatRate: number | null | undefined) {
@@ -737,51 +750,6 @@ function serializeCashLimitSettings(settings: CashLimitSettings) {
     enabled: Boolean(settings.enabled && amount),
     amount,
   });
-}
-
-function getBankImportStatusLabel(status: string) {
-  switch (status) {
-    case 'Applied':
-      return 'Загружено';
-    case 'AppliedWithErrors':
-      return 'Загружено с ошибками';
-    case 'RolledBack':
-      return 'Откат выполнен';
-    case 'RollbackBlocked':
-      return 'Откат частичный';
-    case 'Created':
-      return 'Создано';
-    case 'Skipped':
-      return 'Пропущено';
-    case 'Error':
-      return 'Ошибка';
-    case 'ClarificationRequired':
-      return 'Требует уточнения';
-    case 'RollbackSkipped':
-      return 'Откат пропущен';
-    default:
-      return status || '—';
-  }
-}
-
-function getBankImportStatusClassName(status: string) {
-  switch (status) {
-    case 'Applied':
-    case 'Created':
-      return 'bg-emerald-50 text-emerald-700';
-    case 'AppliedWithErrors':
-    case 'RollbackBlocked':
-    case 'Skipped':
-    case 'RollbackSkipped':
-    case 'ClarificationRequired':
-      return 'bg-amber-50 text-amber-700';
-    case 'RolledBack':
-      return 'bg-slate-100 text-slate-600';
-    case 'Error':
-      return 'bg-red-50 text-red-700';
-    default:
-      return 'bg-slate-100 text-slate-600';
-  }
 }
 
 function mapCashOrderToForm(order: CashOrder): CashOrder {
@@ -1858,7 +1826,21 @@ function MoneyOperationModal({
   preserveBankFact?: boolean;
   invoiceVatScope?: string;
 }) {
-  const [form, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
+  const [draft, setForm] = useState<MoneyOperation>(() => mapMoneyOperationToForm(source, initialData));
+  // Keep the operator's fields underneath the suggestion so cancelling it is lossless.
+  const [suggestion, setSuggestion] = useState<{
+    invoiceNumber: string;
+    numberEdited?: boolean;
+    commentEdited?: boolean;
+  } | null>(null);
+  const form = suggestion ? {
+    ...draft,
+    paidInvoiceNumber: suggestion.numberEdited ? draft.paidInvoiceNumber : suggestion.invoiceNumber,
+    paidAccountName: suggestion.invoiceNumber,
+    matchComment: suggestion.commentEdited || draft.matchComment
+      ? draft.matchComment
+      : `Выбрано из кандидатов сверки: счёт ${suggestion.invoiceNumber}.`,
+  } : draft;
   const [error, setError] = useState<string | null>(null);
   const [invoiceCandidates, setInvoiceCandidates] = useState<MoneyOperationInvoiceCandidate[]>([]);
   const [invoiceCandidatesLoading, setInvoiceCandidatesLoading] = useState(false);
@@ -1933,6 +1915,7 @@ function MoneyOperationModal({
     if (open) {
       if (editorSession.current?.source === source && editorSession.current.initialData === initialData) return;
       editorSession.current = { source, initialData };
+      setSuggestion(null);
       const nextForm = mapMoneyOperationToForm(source, initialData);
       const defaultAccount = initialMoneyAccount(sourceMoneyAccounts, preferredMoneyAccountId);
       setForm(
@@ -2013,6 +1996,9 @@ function MoneyOperationModal({
   };
 
   const setField = <K extends keyof MoneyOperation>(key: K, value: MoneyOperation[K]) => {
+    if (key === 'paidInvoiceNumber') setSuggestion(prev => prev && { ...prev, numberEdited: true });
+    if (key === 'matchComment') setSuggestion(prev => prev && { ...prev, commentEdited: true });
+    if (key === 'linkedInvoiceId') setSuggestion(null);
     setForm((prev) => ({ ...prev, [key]: value }));
   };
   const setAmount = (amount: number) => {
@@ -2032,6 +2018,7 @@ function MoneyOperationModal({
   };
 
   const handleDirectionChange = (direction: MoneyOperationDirection) => {
+    if (direction !== draft.direction) setSuggestion(null);
     setForm((prev) => {
       const selectedCategory = findCategoryOption(categoryOptions, direction, prev.categoryName);
       const resetInvoiceSelection = direction === 'Transfer'
@@ -2052,6 +2039,7 @@ function MoneyOperationModal({
   };
 
   const applyAccountableAdvancePreset = () => {
+    setSuggestion(null);
     setForm((prev) => {
       const selectedCategory = findCategoryOption(categoryOptions, 'Expense', ACCOUNTABLE_ADVANCE_CATEGORY);
 
@@ -2085,6 +2073,7 @@ function MoneyOperationModal({
   const handleMoneyAccountChange = (value: string) => {
     const accountId = Number(value);
     const account = sourceMoneyAccounts.find((item) => item.id === accountId);
+    if ((account?.id ?? null) !== draft.moneyAccountId) setSuggestion(null);
     setForm((prev) => {
       const resetInvoiceSelection = (account?.id ?? null) !== prev.moneyAccountId
         && prev.linkedInvoiceId !== initialData?.linkedInvoiceId;
@@ -2154,13 +2143,11 @@ function MoneyOperationModal({
   };
 
   const handleSelectInvoiceCandidate = (candidate: MoneyOperationInvoiceCandidate) => {
+    setSuggestion({ invoiceNumber: candidate.invoiceNumber });
     setForm((prev) => ({
       ...prev,
       linkedInvoiceId: candidate.invoiceId,
-      paidInvoiceNumber: candidate.invoiceNumber,
-      paidAccountName: candidate.invoiceNumber,
       matchStatus: 'Matched',
-      matchComment: prev.matchComment || `Выбрано из кандидатов сверки: счёт ${candidate.invoiceNumber}.`,
     }));
   };
 
@@ -2200,7 +2187,7 @@ function MoneyOperationModal({
         <div className="min-h-0 flex-1 overflow-y-auto">
         <fieldset disabled={historicalReadOnly} className="m-0 min-w-0 space-y-3 border-0 p-3">
           {preserveBankFact && <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
-            Сумма, дата, направление и денежный счёт взяты из выписки. Здесь можно уточнить описание, категорию или выбрать счёт для сверки.
+            В операции из выписки нельзя менять сумму, дату, направление, тип учёта, денежный счёт и номер ПП. Можно уточнить описание, категорию или выбрать счёт для сверки.
           </p>}
           {historicalReadOnly && (
             <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -2464,6 +2451,7 @@ function MoneyOperationModal({
                       value={form.linkedInvoiceId ?? ''}
                       onChange={(event) => {
                         const invoiceId = event.target.value ? Number(event.target.value) : null;
+                        if (invoiceId !== draft.linkedInvoiceId) setSuggestion(null);
                         setForm(prev => ({ ...prev, linkedInvoiceId: invoiceId,
                           matchStatus: invoiceId ? 'Matched' : prev.matchStatus === 'Matched' ? 'None' : prev.matchStatus }));
                       }}
@@ -2691,8 +2679,12 @@ function MoneyOperationModal({
 export function MoneyOperations({
   source,
   onOpenInvoice,
+  onOpenPayment,
+  initialCashflow = false,
   onOpenJournal,
 }: {
+  onOpenPayment?: (paymentId: number, type: 'Income' | 'Expense') => void;
+  initialCashflow?: boolean;
   onOpenJournal?: (journal: 'accountsIncome' | 'accountsExpense' | 'acts') => void;
   source: MoneyTab;
   onOpenInvoice?: (invoiceId: number, type?: 'Income' | 'Expense') => void;
@@ -2749,7 +2741,7 @@ export function MoneyOperations({
   const refundRequestRef = useRef<object | null>(null);
   const [saving, setSaving] = useState(false);
   const [editingOperation, setEditingOperation] = useState<MoneyOperation | null>(null);
-  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>('total');
+  const [totalTab, setTotalTab] = useState<'total' | 'cashflow'>(initialCashflow ? 'cashflow' : 'total');
   const [confirmDelete, setConfirmDelete] = useState<MoneyOperation | null>(null);
   const [pendingUnallocatedAdvanceOperation, setPendingUnallocatedAdvanceOperation] = useState<MoneyOperation | null>(null);
   const [selectedOperationIds, setSelectedOperationIds] = useState<number[]>([]);
@@ -2776,11 +2768,8 @@ export function MoneyOperations({
   } | null>(null);
   const [showBankImportsJournal, setShowBankImportsJournal] = useState(false);
   const [bankImportsRefreshKey, setBankImportsRefreshKey] = useState(0);
-  const [bankImportBatches, setBankImportBatches] = useState<BankStatementImportBatch[]>([]);
-  const [bankImportBatchesLoading, setBankImportBatchesLoading] = useState(false);
+  const [bankImportPage, setBankImportPage] = useState<{ epoch: number; rows: BankStatementImportBatch[] } | null>(null);
   const [selectedBankImport, setSelectedBankImport] = useState<BankStatementImportBatchDetail | null>(null);
-  const [bankImportRowSearch, setBankImportRowSearch] = useState('');
-  const bankImportVisibleRowsTotal = selectedBankImport?.rowsMatched ?? selectedBankImport?.rowsTotal;
   const [bankImportDetailsLoading, setBankImportDetailsLoading] = useState(false);
   const [bankImportOpeningOperationId, setBankImportOpeningOperationId] = useState<number | null>(null);
   const [bankImportRollbackLoading, setBankImportRollbackLoading] = useState(false);
@@ -2821,8 +2810,6 @@ export function MoneyOperations({
   const bankImportDetailRequestRef = useRef(0);
   const bankImportDetailAbortRef = useRef<AbortController | null>(null);
   const bankImportOperationEditorRef = useRef<BankImportOperationEditor | null>(null);
-  const bankImportDialogRef = useRef<HTMLDivElement>(null);
-  const bankImportCloseRef = useRef<HTMLButtonElement>(null);
   const bankStatementPickerScopeRef = useRef<BankStatementImportScope | null>(null);
   const bankImportScopeRef = useRef<BankStatementImportScope>({ key: '', canImport: false, target: null });
   const bankImportMountedRef = useRef(true);
@@ -2897,7 +2884,11 @@ export function MoneyOperations({
 
   const scopedSummary = source === 'Total' && totalTab === 'total';
   const canViewMoney = permissions.payments.canView;
-  const summaryDirectoryOwner = JSON.stringify([user?.id, user?.role?.id, canViewMoney, permissions.payments.viewScope]);
+  const canReadTotal = Boolean(user?.id && user.isActive !== false && user.isApproved !== false && canViewMoney);
+  const totalEpoch = source === 'Total' ? getAuthOperationEpoch() : null;
+  const summaryDirectoryOwner = JSON.stringify([user?.id, user?.role?.id, user?.role?.name, canReadTotal,
+    permissions.payments.viewScope, user?.departmentId, user?.department, user?.companyIds,
+    user?.companies?.map(company => company.id), totalEpoch]);
   const selection = summarySelection?.owner === summaryDirectoryOwner ? summarySelection : undefined;
   const summaryCompany = selection?.company;
   const summaryAccount = selection?.account;
@@ -2920,8 +2911,10 @@ export function MoneyOperations({
   const { items, total, summary, isCurrent, loading, error, reload } = useMoneyOperations(scopedSummary
     ? { from, to, page: 1, pageSize: 5, balanceScope: true, companyId: summaryCompany,
       moneyAccountId: summaryAccount, currency: summaryCurrencyFilter || undefined,
-      requestOwner: summaryDirectoryOwner, enabled: canViewMoney && validBalancePeriod }
+      requestOwner: summaryDirectoryOwner, enabled: canReadTotal && validBalancePeriod }
     : {
+      requestOwner: source === 'Total' ? summaryDirectoryOwner : undefined,
+      enabled: source !== 'Total' || canReadTotal,
       from, to, source: apiSource,
       direction: directionFilter === 'all' ? undefined : directionFilter,
       accountingType: accountingTypeFilter === 'all' ? undefined : accountingTypeFilter,
@@ -3180,7 +3173,15 @@ export function MoneyOperations({
     && canUseMoneyAccountForNewOperation(selectedMoneyAccount)
     ? { companyId: selectedMoneyAccount.companyId!, moneyAccountId: selectedMoneyAccount.id }
     : null;
-  const bankImportScopeKey = `${user?.id ?? ''}|${source}|${moneyAccountId}|${canImportBankStatements}|${bankImportTarget?.companyId ?? ''}|${bankImportTarget?.moneyAccountId ?? ''}|${JSON.stringify(permissions.payments)}`;
+  const canReadBankImports = source === 'Bank' && canViewMoney && Boolean(user?.id);
+  const bankReadScope = summaryDirectoryOwner;
+  const bankImportScopeKey = JSON.stringify([bankReadScope, source, moneyAccountId, canImportBankStatements, bankImportTarget, permissions.payments]);
+  const { capture: captureBankPage, isCurrent: isCurrentBankPage } = useAsyncOperationOwner(
+    JSON.stringify([bankReadScope, canReadBankImports, showBankImportsJournal, bankImportsRefreshKey]),
+  );
+  const currentBankPage = bankImportPage && isCurrentBankPage(bankImportPage.epoch) ? bankImportPage : null;
+  const bankImportBatches = currentBankPage?.rows ?? [];
+  const bankImportBatchesLoading = !currentBankPage;
   // Keep each selection generation distinct, including A -> B -> A while a picker/request is open.
   if (bankImportScopeRef.current.key !== bankImportScopeKey) {
     bankImportScopeRef.current = { key: bankImportScopeKey, canImport: canImportBankStatements, target: bankImportTarget };
@@ -3204,16 +3205,13 @@ export function MoneyOperations({
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
-    setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
   };
-  const handleBankImportKeyDown = useModalFocusTrap(bankImportDialogRef, Boolean(selectedBankImport) && !modalOpen, closeBankImportDetail, bankImportCloseRef);
-  useEffect(() => {
+  useLayoutEffect(() => {
     bankImportDetailRequestRef.current += 1;
     bankImportDetailAbortRef.current?.abort();
     setSelectedBankImport(null);
-    setBankImportRowSearch('');
     setBankImportDetailsLoading(false);
     setBankImportOpeningOperationId(null);
     if (bankImportOperationEditorRef.current) {
@@ -3223,6 +3221,7 @@ export function MoneyOperations({
       setPendingUnallocatedAdvanceOperation(null);
     }
     setBankStatementImportResult(null);
+    setBankAutoImportRunResult(null);
   }, [bankImportScopeKey]);
   useEffect(() => {
     refundRequestRef.current = null;
@@ -3345,7 +3344,7 @@ export function MoneyOperations({
   }, [modalOpen, responsibles.length]);
 
   useEffect(() => {
-    if (source !== 'Total' || !canViewMoney || !user?.id) return;
+    if (source !== 'Total' || !canReadTotal) return;
     let current = true;
     apiService.getMoneyAccounts({ activeOnly: false }).then((accounts) => {
       if (current) setSummaryDirectory({ owner: summaryDirectoryOwner, accounts, error: false });
@@ -3353,7 +3352,7 @@ export function MoneyOperations({
       if (current) setSummaryDirectory({ owner: summaryDirectoryOwner, accounts: [], error: true });
     });
     return () => { current = false; };
-  }, [source, user?.id, canViewMoney, summaryDirectoryOwner]);
+  }, [source, canReadTotal, summaryDirectoryOwner]);
 
   const activeSummaryDirectory = summaryDirectory?.owner === summaryDirectoryOwner ? summaryDirectory : undefined;
   const summaryAccounts = activeSummaryDirectory?.accounts ?? EMPTY_SUMMARY_ACCOUNTS;
@@ -3465,43 +3464,34 @@ export function MoneyOperations({
   }, []);
 
   useEffect(() => {
-    if (source !== 'Bank') {
+    if (!canReadBankImports) {
       setShowBankImportsJournal(false);
-      setBankImportBatches([]);
-      setSelectedBankImport(null);
+      setBankImportPage(null);
       return;
     }
     if (!showBankImportsJournal) {
+      setBankImportPage(null);
       return;
     }
 
-    let cancelled = false;
-    setBankImportBatchesLoading(true);
+    const epoch = captureBankPage();
+    const abort = new AbortController();
+    const current = () => !abort.signal.aborted && isCurrentBankPage(epoch);
 
     apiService
-      .getBankStatementImports({ page: 1, pageSize: 5 })
+      .getBankStatementImports({ page: 1, pageSize: 5 }, abort.signal)
       .then((response) => {
-        if (!cancelled) {
-          setBankImportBatches(response.items ?? []);
-        }
+        if (current()) setBankImportPage({ epoch, rows: response.items ?? [] });
       })
       .catch((loadError) => {
-        if (!cancelled) {
-          setBankImportBatches([]);
-          const message = extractDisplayErrorMessage(loadError, 'Не удалось загрузить журнал импортов.');
-          toast.error(message, 'Выписка банка');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setBankImportBatchesLoading(false);
-        }
+        if (!current()) return;
+        setBankImportPage({ epoch, rows: [] });
+        const message = extractDisplayErrorMessage(loadError, 'Не удалось загрузить журнал импортов.');
+        toast.error(message, 'Выписка банка');
       });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [bankImportsRefreshKey, showBankImportsJournal, source, toast]);
+    return () => abort.abort();
+  }, [bankImportsRefreshKey, bankReadScope, canReadBankImports, captureBankPage, isCurrentBankPage, showBankImportsJournal, toast]);
 
   useEffect(() => {
     if (source !== 'Bank') {
@@ -3902,9 +3892,9 @@ export function MoneyOperations({
   const summaryAvailable = Boolean(summaryCurrency)
     && validSummaryAmounts([summary.startBalance, summary.income, summary.expense, summary.endBalance])
     && summary.bySource.every((row) => validSummaryAmounts([row.startBalance, row.income, row.expense, row.endBalance]));
-  const formatSummaryAmount = (amount: number | null) => (!scopedSummary || isCurrent) && summaryAvailable && amount !== null
+  const formatSummaryAmount = (amount: number | null) => (source !== 'Total' || isCurrent) && summaryAvailable && amount !== null
     ? `${formatMoney(amount)} ${summaryCurrency}`
-    : (!scopedSummary || isCurrent) && summary.currencyStatus === 'empty' && amount === 0
+    : (source !== 'Total' || isCurrent) && summary.currencyStatus === 'empty' && amount === 0
       ? ['0,00', scopedSummary && summaryCurrencyFilter ? moneyBalanceCurrencyLabel(summaryCurrencyFilter) : ''].filter(Boolean).join(' ')
       : '—';
 
@@ -4406,12 +4396,12 @@ export function MoneyOperations({
   };
 
   const handleOpenBankImport = async (batchId: number, scope = bankImportScopeRef.current, page = 1, search = '') => {
+    if (!canReadBankImports || !isCurrentBankImportScope(scope)) return;
     const request = ++bankImportDetailRequestRef.current;
     bankImportDetailAbortRef.current?.abort();
     const abort = new AbortController();
     bankImportDetailAbortRef.current = abort;
     setBankImportOpeningOperationId(null);
-    if (selectedBankImport?.id !== batchId) setBankImportRowSearch('');
     setBankImportDetailsLoading(true);
     try {
       const term = search.trim();
@@ -4571,8 +4561,11 @@ export function MoneyOperations({
         return item.paymentPriority ?? '—';
       case 'purpose':
         return (
-          <div className="line-clamp-3 text-slate-700" title={item.purpose ?? undefined}>
-            {item.purpose ?? '—'}
+          <div>
+            <div className="line-clamp-3 text-slate-700" title={item.purpose ?? undefined}>
+              {item.purpose ?? '—'}
+            </div>
+            {item.paymentOrderNumber && <div className="break-all text-xs text-slate-500">Поручение № {item.paymentOrderNumber}</div>}
           </div>
         );
       case 'paidAccountName':
@@ -4659,11 +4652,103 @@ export function MoneyOperations({
     }
   }, [page, source, totalPages]);
 
+  // The all-sources journal has no selected account. Do not borrow the summary
+  // directory or change journal filters to open an editor.
+  const cashflowRequest = useRef<AbortController | null>(null);
+  const [cashflowOpening, setCashflowOpening] = useState<number | null>(null);
+  const [cashflowEditor, setCashflowEditor] = useState<CashflowEditor | null>(null);
+  const cashflowScope = source === 'Total' && totalTab === 'cashflow'
+    ? JSON.stringify([summaryDirectoryOwner, permissions.payments, permissions.accounts, totalSourceFilter,
+      from, to, directionFilter, accountingTypeFilter, effectiveSearch, page, pageSize])
+    : null;
+  const closeCashflowEditor = useCallback(() => {
+    if (!cashflowRequest.current) return;
+    cashflowRequest.current.abort();
+    cashflowRequest.current = null;
+    setCashflowOpening(null);
+    setCashflowEditor(null);
+    setPendingUnallocatedAdvanceOperation(null);
+    setModalOpen(false);
+    setEditingOperation(null);
+    setSaving(false);
+  }, []);
+  useLayoutEffect(() => closeCashflowEditor, [cashflowScope, closeCashflowEditor]);
+
+  const reportCashflowDenial = () => toast.error('Операция недоступна для изменения. Обновите журнал.', 'Денежный журнал');
+  const openCashflowEditor = async (item: MoneyOperation) => {
+    if (!cashflowScope || !canReadTotal || !canEditMoneyOperations || !isCurrent || cashflowEditor
+        || cashflowOpening === item.id || !Number.isSafeInteger(item.id) || item.relatedPaymentId != null
+        || (apiSource && item.source !== apiSource)) return;
+    cashflowRequest.current?.abort();
+    const request = new AbortController();
+    cashflowRequest.current = request;
+    setCashflowOpening(item.id);
+    let session: AuthSessionIdentity | undefined;
+    let opened = false;
+    try {
+      session = captureAuthSessionIdentity();
+      const active = () => !request.signal.aborted && session && isAuthSessionIdentityCurrent(session);
+      if (!session.authenticated || session.epoch !== totalEpoch || !active()) return reportCashflowDenial();
+      const { moneyAccount, ...operation } = await apiService.getMoneyOperation(item.id, request.signal);
+      if (!active()) return;
+      if (operation.id !== item.id || operation.source !== item.source || operation.moneyAccountId !== item.moneyAccountId
+          || operation.relatedPaymentId != null || operation.isReadonly || operation.isLateInvoiceReceipt || operation.isLateReceiptRefundDebit
+          || operation.lateReceiptRefundConfirmed || operation.lateReceiptBalanceCredited) return reportCashflowDenial();
+
+      const accounts: MoneyAccount[] = [];
+      const protectedImport = item.isBankImportProtected === true || operation.isBankImportProtected === true;
+      if (operation.moneyAccountId != null || moneyAccount) {
+        const companyId = moneyAccount?.companyId;
+        const companies = user?.companyIds ?? user?.companies?.map(company => company.id);
+        if (!moneyAccount || !companyId || !Number.isSafeInteger(companyId) || companyId < 1
+            || !Number.isSafeInteger(moneyAccount.id) || moneyAccount.id < 1 || moneyAccount.id !== operation.moneyAccountId
+            || moneyAccount.source !== operation.source || (item.moneyAccount && item.moneyAccount.companyId !== companyId)
+            || (user?.role?.name?.toLowerCase() !== 'admin' && !companies?.includes(companyId))) return reportCashflowDenial();
+        const directory = await apiService.getMoneyAccounts({ source: operation.source, activeOnly: false, companyId }, request.signal);
+        if (!active()) return;
+        const matches = directory.filter(account => account.id === moneyAccount.id);
+        const account = matches[0];
+        if (matches.length !== 1 || account.companyId !== companyId || account.source !== operation.source) return reportCashflowDenial();
+        // Only the scoped directory projects access flags. Missing flags never grant rights here.
+        const canEdit = account.isActive === true && account.canEditExistingOperations === true
+          && (operation.source !== 'Bank' || protectedImport || operation.isBankImportProtected === false);
+        accounts.push({ ...account, canEditExistingOperations: canEdit,
+          canUseForNewOperations: canEdit && account.canUseForNewOperations === true });
+      }
+      opened = true;
+      setPendingUnallocatedAdvanceOperation(null);
+      setCashflowEditor({ request, session, accounts });
+      setEditingOperation({ ...operation, isBankImportProtected: protectedImport });
+      setModalOpen(true);
+    } catch (error) {
+      if (request.signal.aborted || (session && !isAuthSessionIdentityCurrent(session))) return;
+      if (isCashflowAccessError(error)) reportCashflowDenial();
+      else toast.error('Не удалось открыть операцию. Повторите попытку.', 'Денежный журнал');
+    } finally {
+      if (cashflowRequest.current === request) {
+        if (!opened) cashflowRequest.current = null;
+        setCashflowOpening(null);
+      }
+    }
+  };
+
+  const isCurrentCashflowEditor = () => {
+    if (source !== 'Total') return true;
+    if (!cashflowEditor || cashflowRequest.current !== cashflowEditor.request) return false;
+    if (!isAuthSessionIdentityCurrent(cashflowEditor.session)) {
+      closeCashflowEditor();
+      return false;
+    }
+    return canReadTotal && canEditMoneyOperations && editingOperation != null
+      && cashflowEditor.accounts.some(account => account.id === editingOperation.moneyAccountId && canEditMoneyAccountHistory(account));
+  };
   const savePreparedMoneyOperation = async (prepared: MoneyOperation) => {
     const importEditor = bankImportOperationEditorRef.current;
-    const isCurrentImportEditor = () => !importEditor || (bankImportOperationEditorRef.current === importEditor
-      && editingOperation?.id === importEditor.operationId && isCurrentBankImportScope(importEditor.scope));
-    if (!isCurrentImportEditor()) return;
+    const isCurrentEditor = () => isCurrentCashflowEditor() && (!importEditor || (bankImportOperationEditorRef.current === importEditor
+      && editingOperation?.id === importEditor.operationId && isCurrentBankImportScope(importEditor.scope)));
+    if (!isCurrentEditor()) return;
+    if (cashflowEditor && (prepared.source !== editingOperation?.source || prepared.moneyAccountId !== editingOperation?.moneyAccountId
+        || prepared.id !== editingOperation?.id)) return;
     if (editingOperation ? !canEditMoneyOperations : !canCreateMoneyOperations) {
       toast.error('У вас нет прав на сохранение операции денег.', 'Деньги');
       return;
@@ -4672,10 +4757,14 @@ export function MoneyOperations({
     setSaving(true);
     try {
       if (editingOperation) {
-        await apiService.updateMoneyOperation(editingOperation.id, prepared);
-        if (!isCurrentImportEditor()) return;
+        // Preserve the original precision and send null even if the read omitted the field.
+        await apiService.updateMoneyOperation(editingOperation.id, {
+          ...prepared,
+          updatedAt: editingOperation.updatedAt ?? null,
+        });
+        if (!isCurrentEditor()) return;
         await reload();
-        if (!isCurrentImportEditor()) return;
+        if (!isCurrentEditor()) return;
         toast.success('Операция обновлена.', 'Деньги');
       } else if (prepared.direction === 'Transfer') {
         await apiService.createMoneyOperationTransfer({
@@ -4708,22 +4797,32 @@ export function MoneyOperations({
           await reload();
         }
       }
-      if (importEditor?.batchId != null && isCurrentImportEditor()) {
+      if (importEditor?.batchId != null && isCurrentEditor()) {
         await handleOpenBankImport(importEditor.batchId, importEditor.scope, importEditor.page, importEditor.search);
       }
-      if (!isCurrentImportEditor()) return;
+      if (!isCurrentEditor()) return;
+      if (cashflowEditor) return closeCashflowEditor();
       bankImportOperationEditorRef.current = null;
       setModalOpen(false);
       setEditingOperation(null);
     } catch (error) {
-      if (!isCurrentImportEditor()) return;
+      if (!isCurrentEditor()) return;
+      if (cashflowEditor && isCashflowAccessError(error)) {
+        closeCashflowEditor();
+        reportCashflowDenial();
+        return;
+      }
       const message = extractDisplayErrorMessage(error, 'Не удалось сохранить операцию.');
       toast.error(message, 'Деньги');
       throw new Error(message);
     } finally {
-      setSaving(false);
+      if (!cashflowEditor || cashflowRequest.current === cashflowEditor.request) setSaving(false);
     }
   };
+
+  // The statement route also protects older replies that lack the journal flag.
+  const protectedBankOperation = editingOperation && (bankImportOperationEditorRef.current !== null
+    || editingOperation.isBankImportProtected === true) ? editingOperation : null;
 
   const prepareMoneyOperationForSave = (payload: MoneyOperation): MoneyOperation => {
     const normalizedRecognitionDate =
@@ -4736,7 +4835,7 @@ export function MoneyOperations({
         : null;
     const selectedCategory = findCategoryOption(categoryDictionaryOptions, payload.direction, payload.categoryName);
 
-    return {
+    const prepared = {
       ...payload,
       source: apiSource ?? payload.source,
       date: normalizedDate,
@@ -4746,10 +4845,21 @@ export function MoneyOperations({
       categoryName: selectedCategory ? null : payload.categoryName,
       linkedInvoiceId: normalizedLinkedInvoiceId,
       matchStatus: payload.matchStatus ?? (normalizedLinkedInvoiceId ? 'Matched' : 'None'),
+    } satisfies MoneyOperation;
+    delete prepared.isBankImportProtected;
+    if (!protectedBankOperation) return prepared;
+
+    // Keep the opened operation's exact values through edits and advance confirmation,
+    // including timestamps, unknown currencies and missing payment order numbers.
+    const { source, direction, accountingType, moneyAccountId, amount, currency, date, paymentOrderNumber } = protectedBankOperation;
+    return {
+      ...prepared, source, direction, accountingType, moneyAccountId, amount, date,
+      currency: currency ?? null, paymentOrderNumber: paymentOrderNumber ?? null,
     };
   };
 
   const handleSave = async (payload: MoneyOperation) => {
+    if (!isCurrentCashflowEditor()) return;
     const prepared = prepareMoneyOperationForSave(payload);
     if (isUnallocatedAdvanceMoneyOperation(prepared) && !prepared.isAdvancePayment) {
       setPendingUnallocatedAdvanceOperation(prepared);
@@ -4775,7 +4885,11 @@ export function MoneyOperations({
     };
 
     setPendingUnallocatedAdvanceOperation(null);
-    await savePreparedMoneyOperation(prepared);
+    try {
+      await savePreparedMoneyOperation(prepared);
+    } catch {
+      // Saving already reported the error. The operation editor still holds the draft.
+    }
   };
 
   const openLateReceiptRefund = (item: MoneyOperation) => {
@@ -4817,6 +4931,10 @@ export function MoneyOperations({
   const handleEdit = (item: MoneyOperation) => {
     if (!canEditMoneyOperations) return;
     if (item.isReadonly || item.id <= 0 || item.isLateInvoiceReceipt || item.isLateReceiptRefundDebit) return;
+    if (source === 'Total') {
+      void openCashflowEditor(item);
+      return;
+    }
     setEditingOperation(item);
     setModalOpen(true);
   };
@@ -4831,7 +4949,20 @@ export function MoneyOperations({
   };
 
   const renderMoneyEditActions = (item: MoneyOperation) => {
-    const cannotEdit = Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations;
+    if (item.relatedPaymentId != null && onOpenPayment) {
+      const paymentId = item.relatedPaymentId;
+      const type = item.direction;
+      if (!isCurrent || !canViewMoney || !item.isReadonly || !Number.isSafeInteger(paymentId)
+          || paymentId <= 0 || item.id !== -paymentId || (type !== 'Income' && type !== 'Expense')) return null;
+      return (
+        <button type="button" className="whitespace-nowrap rounded-md border border-slate-200 px-2 py-1 text-sm text-blue-700 hover:bg-blue-50"
+          onClick={() => onOpenPayment(paymentId, type)}>
+          Открыть платёж
+        </button>
+      );
+    }
+    const cannotEdit = Boolean(item.isReadonly) || item.id <= 0 || !canEditMoneyOperations
+      || (source === 'Total' && (!isCurrent || !canReadTotal || item.relatedPaymentId != null || cashflowOpening === item.id));
     if (item.isLateReceiptRefundDebit || item.lateReceiptRefundConfirmed || item.lateReceiptBalanceCredited) return null;
     if (item.isLateInvoiceReceipt) {
       if (item.lateReceiptRefundRequested && item.lateReceiptRefundReference) {
@@ -4846,6 +4977,11 @@ export function MoneyOperations({
         );
       }
       if (cannotEdit || !item.hasLateReceiptInvoice || item.lateReceiptRefundRequested) return null;
+      if (source === 'Total') {
+        return canRequestLateReceiptRefund || canCreditLateReceipt
+          ? <span className="text-xs text-slate-500">Выберите действие в разделе «Банк».</span>
+          : null;
+      }
       return (
         <>
           {canRequestLateReceiptRefund && (
@@ -4954,6 +5090,10 @@ export function MoneyOperations({
       toast.error(message, 'Деньги');
     }
   };
+
+  if (source === 'Total' && !canReadTotal) {
+    return <p role="status" className="p-6 text-slate-600">Просмотр денежного журнала недоступен.</p>;
+  }
 
   return (
     <div className="px-6 py-6">
@@ -5092,7 +5232,7 @@ export function MoneyOperations({
             </div>
           </div>
 
-          {!summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
+          {isCurrent && !summaryAvailable && summary.currencyStatus !== 'empty' ? <p role="status" className="text-sm text-amber-800">Итоги недоступны: в выбранных операциях разные валюты или валюта не подтверждена.</p> : null}
           <div className="rounded-xl border border-slate-200 bg-white">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[900px] table-fixed text-sm">
@@ -5176,11 +5316,13 @@ export function MoneyOperations({
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     onKeyDown={handleSearchKeyDown}
+                    aria-label="Поиск по контрагенту, назначению, номеру поручения или документу"
                     placeholder="Поиск по контрагенту, назначению или документу"
                     className="min-w-[260px] rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 focus:border-blue-500 focus:outline-none"
                   />
                 </div>
               </div>
+              {cashflowOpening != null && <p role="status" className="px-4 py-2 text-sm text-slate-600">Проверяем операцию и денежный счёт…</p>}
 
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[1100px] text-sm">
@@ -5197,7 +5339,7 @@ export function MoneyOperations({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {loading ? (
+                    {loading || (!isCurrent && !error) ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
                           Загрузка операций...
@@ -5206,7 +5348,8 @@ export function MoneyOperations({
                     ) : error ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-10 text-center text-red-500">
-                          {error}
+                          Не удалось загрузить движения денег.{' '}
+                          <button type="button" className="underline" onClick={() => void reload()}>Повторить</button>
                         </td>
                       </tr>
                     ) : items.length === 0 ? (
@@ -5231,8 +5374,10 @@ export function MoneyOperations({
                             <div className="line-clamp-2 text-slate-700" title={item.purpose ?? undefined}>
                               {item.purpose || '—'}
                             </div>
+                            {item.paymentOrderNumber && <div className="break-all text-xs text-slate-500">Поручение № {item.paymentOrderNumber}</div>}
                           </td>
-                          <td className="px-3 py-2">{renderMatchStatusBadge(item, openLinkedInvoice, handleEdit)}</td>
+                          <td className="px-3 py-2">{renderMatchStatusBadge(item, openLinkedInvoice,
+                            canEditMoneyOperations && item.relatedPaymentId == null && cashflowOpening !== item.id ? handleEdit : undefined)}</td>
                           <td className="px-3 py-2 text-right">
                             <div className="inline-flex items-center gap-2">
                               {renderMoneyEditActions(item)}
@@ -5247,8 +5392,8 @@ export function MoneyOperations({
 
               <TablePagination
                 page={page}
-                totalPages={totalPages}
-                totalItems={total}
+                totalPages={isCurrent ? totalPages : 1}
+                totalItems={isCurrent ? total : 0}
                 pageSize={pageSize}
                 pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageChange={setPage}
@@ -5332,14 +5477,16 @@ export function MoneyOperations({
                   {bankAutoImportSaving ? 'Сохранение...' : 'Сохранить'}
                 </button>
               </div>
-              <button
-                type="button"
-                aria-label={showBankImportsJournal ? 'Скрыть журнал импортов выписки' : 'Открыть журнал импортов выписки'}
-                onClick={() => setShowBankImportsJournal((value) => !value)}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50">
-                Журнал импортов
-                <ChevronDown className={`h-4 w-4 transition-transform ${showBankImportsJournal ? 'rotate-180' : ''}`} />
-              </button>
+              {canReadBankImports && (
+                <button
+                  type="button"
+                  aria-label={showBankImportsJournal ? 'Скрыть журнал импортов выписки' : 'Открыть журнал импортов выписки'}
+                  onClick={() => setShowBankImportsJournal((value) => !value)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50">
+                  Журнал импортов
+                  <ChevronDown className={`h-4 w-4 transition-transform ${showBankImportsJournal ? 'rotate-180' : ''}`} />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={showBankCategoryRules ? 'Скрыть правила распознавания выписки' : 'Открыть правила распознавания выписки'}
@@ -5400,7 +5547,7 @@ export function MoneyOperations({
               ? `Последняя проверка: ${formatDate(bankAutoImportSettings.lastCheckedAt, profileTimeZoneId)}`
               : 'Ожидает первой проверки.'}
           </div>
-          {bankAutoImportRunResult && (
+          {canReadBankImports && bankAutoImportRunResult && (
             <div
               role={bankAutoImportErrors.length > 0 ? 'alert' : 'status'}
               aria-label="Результат подгрузки выписок"
@@ -5794,7 +5941,7 @@ export function MoneyOperations({
         </div>
       )}
 
-      {source === 'Bank' && bankStatementImportResult && (
+      {canReadBankImports && bankStatementImportResult && (
         <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="font-medium">
@@ -5867,7 +6014,7 @@ export function MoneyOperations({
         </div>
       )}
 
-      {source === 'Bank' && showBankImportsJournal && (
+      {canReadBankImports && showBankImportsJournal && (
         <div className="mt-4 rounded-xl border border-slate-200 bg-white px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -6738,195 +6885,26 @@ export function MoneyOperations({
         canViewAudit={canViewAudit}
       />
 
-      {selectedBankImport &&
-        createPortal(
-          <div aria-hidden={modalOpen || undefined} style={modalOpen ? { display: 'none' } : undefined}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4">
-            <div ref={bankImportDialogRef} role="dialog" aria-modal="true" aria-labelledby="bank-import-dialog-title"
-              onKeyDown={handleBankImportKeyDown}
-              className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-3 py-3 sm:px-6">
-                <div>
-                  <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Импорт банковской выписки</p>
-                  <h2 id="bank-import-dialog-title" className="break-all text-lg font-semibold text-slate-900">{selectedBankImport.fileName}</h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    <span>ID {selectedBankImport.id}</span>
-                    <span>•</span>
-                    <span>{formatDate(selectedBankImport.createdAt, profileTimeZoneId)}</span>
-                    <span
-                      className={`inline-flex rounded-full px-2 py-0.5 font-medium ${getBankImportStatusClassName(selectedBankImport.status)}`}>
-                      {getBankImportStatusLabel(selectedBankImport.status)}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleReprocessBankImport(selectedBankImport.id)}
-                    aria-label={`Повторить обработку импорта выписки ${selectedBankImport.fileName || `#${selectedBankImport.id}`}`}
-                    className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={
-                      bankImportReprocessLoading ||
-                      bankImportOpeningOperationId !== null ||
-                      !canCreateMoneyOperations ||
-                      !(selectedBankImport.hasReprocessableRows ?? selectedBankImport.rows.some((row) => ['Skipped', 'Error', 'RolledBack'].includes(row.status)))
-                    }>
-                    <RefreshCw className="h-4 w-4" />
-                    Повторить
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRollbackBankImport(selectedBankImport.id)}
-                    aria-label={`Откатить импорт выписки ${selectedBankImport.fileName || `#${selectedBankImport.id}`} из карточки`}
-                    className="inline-flex items-center gap-2 rounded-lg border border-amber-200 px-3 py-2 text-sm font-medium text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={bankImportRollbackLoading || bankImportOpeningOperationId !== null || selectedBankImport.status === 'RolledBack' || !canEditMoneyOperations}>
-                    <RotateCcw className="h-4 w-4" />
-                    Откатить
-                  </button>
-                  <button
-                    type="button"
-                    ref={bankImportCloseRef}
-                    onClick={closeBankImportDetail}
-                    className="rounded-lg border border-slate-200 p-2 text-slate-500 hover:bg-slate-50"
-                    aria-label="Закрыть импорт">
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              <dl aria-label="Реквизиты выписки" className="grid gap-2 border-b border-slate-100 px-3 py-2 text-sm sm:grid-cols-3 sm:px-6">
-                <div className="min-w-0">
-                  <dt className="text-xs text-slate-400">Компания</dt>
-                  <dd className="break-words text-slate-800">{selectedBankImport.companyName?.trim() || 'Не определена'}</dd>
-                </div>
-                <div className="min-w-0">
-                  <dt className="text-xs text-slate-400">Счёт</dt>
-                  <dd className="break-words text-slate-800">{selectedBankImport.moneyAccountName?.trim() || 'Не определён'}</dd>
-                </div>
-                <div className="min-w-0">
-                  <dt className="text-xs text-slate-400">Период выписки</dt>
-                  <dd className="flex flex-wrap gap-x-1 text-slate-800">
-                    {selectedBankImport.periodFrom ? <span>с {formatDate(selectedBankImport.periodFrom.slice(0, 10))}</span> : null}
-                    {selectedBankImport.periodTo ? <span>по {formatDate(selectedBankImport.periodTo.slice(0, 10))}</span> : null}
-                    {!selectedBankImport.periodFrom && !selectedBankImport.periodTo ? 'Не указан' : null}
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="grid grid-cols-4 gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2 sm:px-6">
-                <div className="min-w-0 rounded-xl bg-white p-2">
-                  <div className="text-[11px] leading-tight text-slate-400 sm:text-xs">Прочитано строк</div>
-                  <div className="mt-1 break-all text-sm font-semibold text-slate-900 sm:text-lg">{selectedBankImport.rowsRead}</div>
-                </div>
-                <div className="min-w-0 rounded-xl bg-white p-2">
-                  <div className="text-[11px] leading-tight text-slate-400 sm:text-xs">Создано</div>
-                  <div className="mt-1 break-all text-sm font-semibold text-emerald-600 sm:text-lg">{selectedBankImport.createdRows}</div>
-                </div>
-                <div className="min-w-0 rounded-xl bg-white p-2">
-                  <div className="text-[11px] leading-tight text-slate-400 sm:text-xs">Пропущено</div>
-                  <div className="mt-1 break-all text-sm font-semibold text-amber-600 sm:text-lg">{selectedBankImport.skippedRows}</div>
-                </div>
-                <div className="min-w-0 rounded-xl bg-white p-2">
-                  <div className="text-[11px] leading-tight text-slate-400 sm:text-xs">Ошибки</div>
-                  <div className="mt-1 break-all text-sm font-semibold text-red-600 sm:text-lg">{selectedBankImport.errorRows}</div>
-                </div>
-              </div>
-
-              <form aria-label="Поиск по строкам выписки" className="space-y-1 border-b border-slate-100 px-3 py-2 sm:px-6"
-                onSubmit={(event) => { event.preventDefault(); void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current, 1, bankImportRowSearch); }}>
-                <div className="flex flex-wrap gap-2">
-                  <input type="search" aria-label="Поиск по строкам выписки" maxLength={200} value={bankImportRowSearch}
-                    onChange={(event) => setBankImportRowSearch(event.target.value)}
-                    placeholder="Контрагент, назначение, номер поручения или комментарий"
-                    className="min-w-0 basis-full flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm sm:basis-auto" />
-                  <button type="submit" disabled={bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                    className="rounded-lg border border-blue-200 px-3 py-2 text-sm text-blue-700 disabled:opacity-50">Найти</button>
-                  {bankImportRowSearch || selectedBankImport.rowsSearch ? (
-                    <button type="button" disabled={bankImportRollbackLoading || bankImportReprocessLoading}
-                      onClick={() => { setBankImportRowSearch(''); void handleOpenBankImport(selectedBankImport.id); }}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:opacity-50">Сбросить поиск</button>
-                  ) : null}
-                </div>
-                {selectedBankImport.rowsSearch ? <p className="break-words text-xs text-slate-500">
-                  Поиск: «{selectedBankImport.rowsSearch}». Найдено: {selectedBankImport.rowsMatched} из {selectedBankImport.rowsTotal}.
-                </p> : null}
-                {bankImportDetailsLoading ? <p role="status" className="text-xs text-slate-500">Загружаем строки выписки…</p> : null}
-                {bankImportOpeningOperationId !== null ? <p role="status" className="text-xs text-slate-500">Открываем денежную операцию…</p> : null}
-              </form>
-
-              <div className="min-h-0 flex-1 overflow-auto px-3 py-3 sm:px-6">
-                <table className="w-full min-w-[920px] text-sm">
-                  <thead className="sticky top-0 bg-white text-xs uppercase text-slate-400">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-medium">Строка</th>
-                      <th className="px-3 py-2 text-left font-medium">Статус</th>
-                      <th className="px-3 py-2 text-left font-medium">Дата</th>
-                      <th className="px-3 py-2 text-left font-medium">Сумма</th>
-                      <th className="px-3 py-2 text-left font-medium">Контрагент</th>
-                      <th className="px-3 py-2 text-left font-medium">Назначение</th>
-                      <th className="px-3 py-2 text-left font-medium">Комментарий</th>
-                      <th className="px-3 py-2 text-right font-medium">Действия</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {selectedBankImport.rows.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 text-slate-500">{row.rowNumber}</td>
-                        <td className="px-3 py-2">
-                          <span className={`inline-flex rounded-full px-2 py-1 text-xs font-medium ${getBankImportStatusClassName(row.status)}`}>
-                            {getBankImportStatusLabel(row.status)}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2">
-                          <div>{formatDate(row.date)}</div>
-                          {row.paymentOrderNumber ? <div className="mt-1 break-all text-xs text-slate-500">Поручение №{row.paymentOrderNumber}</div> : null}
-                        </td>
-                        <td className="px-3 py-2">{formatMoney(row.amount)} {moneyBalanceCurrencyLabel(row.currency ?? null)}</td>
-                        <td className="px-3 py-2">{row.counterpartyName || '—'}</td>
-                        <td className="px-3 py-2">
-                          <div className="line-clamp-2" title={row.purpose ?? undefined}>
-                            {row.purpose || '—'}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2 text-slate-500">{row.message || '—'}</td>
-                        <td className="px-3 py-2 text-right">
-                          {row.moneyOperationId != null && row.moneyOperationId > 0 ? (
-                            <button type="button" aria-label={`Открыть денежную операцию строки ${row.rowNumber}`}
-                              disabled={!canEditMoneyOperations || bankImportDetailsLoading || bankImportOpeningOperationId !== null || bankImportRollbackLoading || bankImportReprocessLoading}
-                              onClick={() => void handleOpenImportedOperation(row.moneyOperationId!, selectedBankImport)}
-                              className="rounded-lg border border-blue-200 px-3 py-1 text-xs font-medium text-blue-700 disabled:opacity-50">Открыть операцию</button>
-                          ) : <span className="text-xs text-slate-400">Операция не создана</span>}
-                        </td>
-                      </tr>
-                    ))}
-                    {selectedBankImport.rows.length === 0 && (
-                      <tr>
-                        <td colSpan={8} className="px-3 py-8 text-center text-slate-500">
-                          Строки импорта не найдены.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {bankImportVisibleRowsTotal !== undefined && selectedBankImport.rowsPage !== undefined && selectedBankImport.rowsPageSize !== undefined
-                && bankImportVisibleRowsTotal > selectedBankImport.rowsPageSize ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 text-sm sm:px-6">
-                    <span>Страница {selectedBankImport.rowsPage} из {Math.ceil(bankImportVisibleRowsTotal / selectedBankImport.rowsPageSize)} · строк: {bankImportVisibleRowsTotal}</span>
-                    <div className="flex gap-2">
-                      <button type="button" disabled={bankImportDetailsLoading || bankImportRollbackLoading || bankImportReprocessLoading || selectedBankImport.rowsPage <= 1}
-                        onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current, selectedBankImport.rowsPage! - 1, selectedBankImport.rowsSearch ?? '')}
-                        className="rounded border border-slate-300 px-3 py-1 disabled:opacity-50">Назад</button>
-                      <button type="button" disabled={bankImportDetailsLoading || bankImportRollbackLoading || bankImportReprocessLoading || selectedBankImport.rowsPage * selectedBankImport.rowsPageSize >= bankImportVisibleRowsTotal}
-                        onClick={() => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current, selectedBankImport.rowsPage! + 1, selectedBankImport.rowsSearch ?? '')}
-                        className="rounded border border-slate-300 px-3 py-1 disabled:opacity-50">Далее</button>
-                    </div>
-                  </div>
-                ) : null}
-            </div>
-          </div>,
-          document.body,
-        )}
+      {canReadBankImports && selectedBankImport && (
+        <BankImportDetailDialog
+          batch={selectedBankImport}
+          timeZoneId={profileTimeZoneId}
+          hidden={modalOpen}
+          loading={bankImportDetailsLoading}
+          onClose={closeBankImportDetail}
+          onPageSearch={(page, search) => void handleOpenBankImport(selectedBankImport.id, bankImportScopeRef.current, page, search)}
+          actions={{
+            canCreate: canCreateMoneyOperations,
+            canEdit: canEditMoneyOperations,
+            rollingBack: bankImportRollbackLoading,
+            reprocessing: bankImportReprocessLoading,
+            openingOperation: bankImportOpeningOperationId !== null,
+            onReprocess: handleReprocessBankImport,
+            onRollback: handleRollbackBankImport,
+            onOpenOperation: handleOpenImportedOperation,
+          }}
+        />
+      )}
 
       {creditReceipt && canCreditLateReceipt && (
         <LateReceiptCreditDialog key={creditReceipt.id} receipt={creditReceipt} onCancel={() => setCreditReceipt(null)}
@@ -6950,27 +6928,6 @@ export function MoneyOperations({
         onConfirm={submitLateReceiptRefund}
         onCancel={() => { if (!refundRequestRef.current) setRefundReceipt(null); }}
       />
-      <MoneyOperationModal
-        source={apiSource ?? 'Bank'}
-        invoiceVatScope={modalOpen && !editingOperation && (source === 'Bank' || source === 'Cash') && user?.id
-          && canCreateMoneyOperations && permissions.payments.canView && canOpenLinkedAccounts && permissions.accounts.canEdit
-          ? JSON.stringify([user.id, user.role?.id, user.companyIds, permissions.payments, permissions.accounts]) : undefined}
-        initialData={editingOperation}
-        moneyAccounts={moneyAccounts}
-        preferredMoneyAccountId={moneyAccountId === '' ? undefined : moneyAccountId}
-        responsibles={responsibles}
-        categoryOptions={categoryDictionaryOptions}
-        open={modalOpen}
-        onClose={() => {
-          if (bankImportOperationEditorRef.current) setPendingUnallocatedAdvanceOperation(null);
-          bankImportOperationEditorRef.current = null;
-          setModalOpen(false);
-          setEditingOperation(null);
-        }}
-        onSave={handleSave}
-        isSaving={saving}
-        preserveBankFact={bankImportOperationEditorRef.current !== null}
-      />
       <ConfirmDialog
         open={Boolean(confirmDelete)}
         title="Удалить операцию?"
@@ -6991,8 +6948,32 @@ export function MoneyOperations({
         onConfirm={confirmBulkDeleteOperations}
         onCancel={() => setConfirmBulkDeleteOpen(false)}
       />
+        </>
+      )}
+      <MoneyOperationModal
+        source={cashflowEditor && editingOperation ? editingOperation.source : apiSource ?? 'Bank'}
+        invoiceVatScope={modalOpen && !editingOperation && (source === 'Bank' || source === 'Cash') && user?.id
+          && canCreateMoneyOperations && permissions.payments.canView && canOpenLinkedAccounts && permissions.accounts.canEdit
+          ? JSON.stringify([user.id, user.role?.id, user.companyIds, permissions.payments, permissions.accounts]) : undefined}
+        initialData={editingOperation}
+        moneyAccounts={cashflowEditor?.accounts ?? moneyAccounts}
+        preferredMoneyAccountId={moneyAccountId === '' ? undefined : moneyAccountId}
+        responsibles={responsibles}
+        categoryOptions={categoryDictionaryOptions}
+        open={modalOpen && (source === 'Total' ? !!cashflowEditor && !!editingOperation : !cashflowEditor)}
+        onClose={() => {
+          if (cashflowEditor) return closeCashflowEditor();
+          if (bankImportOperationEditorRef.current) setPendingUnallocatedAdvanceOperation(null);
+          bankImportOperationEditorRef.current = null;
+          setModalOpen(false);
+          setEditingOperation(null);
+        }}
+        onSave={handleSave}
+        isSaving={saving}
+        preserveBankFact={protectedBankOperation !== null}
+      />
       <ConfirmDialog
-        open={Boolean(pendingUnallocatedAdvanceOperation)}
+        open={Boolean(pendingUnallocatedAdvanceOperation) && (source === 'Total' ? !!cashflowEditor && !!editingOperation : !cashflowEditor)}
         title="Нераспределенный аванс"
         description="Банковское поступление не связано со счетом. Если сохранить его сейчас, оно будет отмечено как аванс без счета и останется в денежном журнале на проверке до привязки или разборки."
         confirmLabel="Отметить как аванс"
@@ -7001,8 +6982,6 @@ export function MoneyOperations({
         onConfirm={confirmUnallocatedAdvanceOperation}
         onCancel={() => setPendingUnallocatedAdvanceOperation(null)}
       />
-        </>
-      )}
     </div>
   );
 }

@@ -16,6 +16,45 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); localStorage.clear(); });
 
 describe('annual act HTTP contract', () => {
+  const full: ActInput = { ...body, creationMode: 'Full', invoiceId: 123, lineItems: [{ sourceKey: 'db:42', quantity: 2 }] };
+  it('DOC-07 keeps a rejected full selection editable and submits the reviewed lines with the original key', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'actInvoiceRemainderChanged' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...saved, amount: 50 }, { status: 201, headers: { 'X-Upload-Key': key } }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.createAct(full, { attemptKey: key })).rejects.toMatchObject({
+      status: 409, details: { code: 'actInvoiceRemainderChanged' },
+    });
+    expect(pendingActCreates()).toMatchObject([{ key, state: 'editable' }]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const reviewed = { ...full, amount: 50, lineItems: [{ sourceKey: 'db:42', quantity: 1 }] };
+    await expect(apiService.createAct(reviewed, { attemptKey: key })).resolves.toEqual({ ...saved, amount: 50 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const init = fetch.mock.calls[1][1];
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>)['X-Upload-Key']).toBe(key);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ lineItems: reviewed.lineItems, amount: 50 });
+    expect(pendingActCreates()).toMatchObject([{ key, state: 'confirmed' }]);
+  });
+  it('DOC-07 exposes the typed remainder conflict for an edit without retrying the PUT', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ code: 'actInvoiceRemainderChanged' }, { status: 409 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.updateAct(91, full)).rejects.toMatchObject({
+      status: 409, details: { code: 'actInvoiceRemainderChanged' },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1]?.method).toBe('PUT');
+  });
+  it('DOC-07 still resolves any other 409 through the receipt even when its message mentions the remainder', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'other', message: 'Остаток по счёту изменился.' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ message: 'Not found' }, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(apiService.createAct(full, { attemptKey: key })).rejects.toMatchObject({ status: 409 });
+    expect(pendingActCreates()).toMatchObject([{ key, state: 'unknown' }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(String(fetch.mock.calls[1][0])).toMatch(new RegExp(`/acts/create-attempts/${key}$`));
+  });
   it('POST sends the persisted UUID header and leaves numbering to the server', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(saved, { status: 201, headers: { 'X-Upload-Key': key } }));
     vi.stubGlobal('fetch', fetch);

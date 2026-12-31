@@ -3294,6 +3294,8 @@ public partial class TasksControllerTests : IDisposable
     [InlineData("pending", false, true)]
     [InlineData("paid", false, true)]
     [InlineData("missing", false, true)]
+    [InlineData("manual", false, true)]
+    [InlineData("manual", true, true)]
     public async Task UpdateStatus_CompletedResultCorrectionPreservesFinancesAndDoesNotCompleteAgain(string paymentState, bool admin, bool fullEdit)
     {
         await using var db = await CreateContextAsync();
@@ -3330,7 +3332,9 @@ public partial class TasksControllerTests : IDisposable
                 Description = "Сохранённая выплата",
                 CounterpartyName = "Исполнитель",
                 Notes = "История выплаты",
-                SystemNotes = "Сохранённые сведения",
+                SystemNotes = paymentState == "pending"
+                    ? $"Сохранённые сведения\n{TaskContractorPaymentLinks.Marker(task.Id)}"
+                    : "Сохранённые сведения",
                 CreatedAt = DateTime.UtcNow,
             };
         }
@@ -3402,13 +3406,25 @@ public partial class TasksControllerTests : IDisposable
         Assert.Empty(notifications.CompletedTaskIds);
         Assert.Single(await db.TaskJournalComments.Where(row => row.TaskJournalItemId == task.Id
             && row.Text.Contains(fullEdit ? "Результат" : "результат обновлён")).ToArrayAsync());
-        if (fullEdit && paymentState == "pending")
+        if (fullEdit && paymentState is "pending" or "manual")
         {
             var changePayment = EditRequest();
             changePayment.ContractorPaymentAmount = 950m;
             Assert.IsType<OkObjectResult>((await controller.UpdateTask(task.Id, changePayment, CancellationToken.None)).Result);
             db.ChangeTracker.Clear();
-            Assert.Equal(950m, await db.Payments.Where(row => row.Id == paymentId).Select(row => row.Amount).SingleAsync());
+            var afterEdit = await db.Payments.SingleAsync(row => row.Id == paymentId);
+            if (paymentState == "manual")
+            {
+                Assert.Equal(800m, afterEdit.Amount);
+                Assert.Equal(finances, await Finances());
+            }
+            else
+            {
+                Assert.Equal(950m, afterEdit.Amount);
+                Assert.True(TaskContractorPaymentLinks.HasExactMarker(afterEdit.SystemNotes, task.Id));
+            }
+            Assert.Empty(notifications.CompletedTaskIds);
+            Assert.Equal(1, await db.TaskJournalItems.CountAsync());
         }
     }
 
@@ -13604,6 +13620,91 @@ public partial class TasksControllerTests : IDisposable
             if (FailTaskJournalChange) throw new IOException("Injected realtime failure.");
             return Task.CompletedTask;
         }
+    }
+
+    [Theory]
+    [InlineData("onApproval", true)]
+    [InlineData("overdueApproval", false)]
+    public async Task AdminReassignsOnlyPendingStageWithoutApprovingAsExecutor(string status, bool active)
+    {
+        await using var db = await CreateContextAsync();
+        var admin = await CreateAdminUserAsync(db, "performer@example.test", "Исполнитель");
+        var first = await CreateTaskUserAsync(db, "first@example.test", "Первый", canEdit: true);
+        var current = await CreateTaskUserAsync(db, "review@example.test", "Постановщик", canEdit: false);
+        var next = await CreateTaskUserAsync(db, "new@example.test", "Замена", canEdit: false);
+        var task = await CreateTaskAsync(db, current.Id, null, admin.Id, status: status, result: "Результат",
+            approvalDueAt: DateTime.UtcNow.AddHours(2), updatedAt: DateTime.UtcNow.AddMinutes(-5));
+        var done = new TaskJournalParticipant
+        {
+            UserId = first.Id,
+            Role = "approver",
+            ApprovalStatus = "approved",
+            DisplayName = first.FullName,
+            SortOrder = 0,
+            RespondedAt = DateTime.UtcNow.AddMinutes(-10),
+            Resolution = "Проверено"
+        };
+        var step = new TaskJournalParticipant
+        {
+            UserId = current.Id,
+            Role = "approver",
+            ApprovalStatus = "pending",
+            DisplayName = current.FullName,
+            SortOrder = 1
+        };
+        task.Participants.Add(done);
+        task.Participants.Add(step);
+        current.IsActive = active;
+        await db.SaveChangesAsync();
+        var notifications = new RecordingNotificationService();
+        var manager = CreateController(db, notifications, admin);
+        var user = CreateController(db, notifications, first);
+        Assert.IsType<OkObjectResult>((await manager.UpdateSettings(new()
+        {
+            CompletionApprovalMode = "all",
+            CompletionApprovalReviewerUserId = first.Id
+        }, default)).Result);
+        var version = task.UpdatedAt?.ToString("O");
+        var due = task.ApprovalDueAt;
+        var oldToken = task.StatusTransitionToken;
+        ReassignTaskApprovalRequest Request(int who, string reason = "  Смена сотрудника  ", int? stage = null, string? timestamp = null) => new()
+        {
+            NewReviewerId = who,
+            Reason = reason,
+            ExpectedUpdatedAt = timestamp ?? version,
+            ExpectedReviewerId = current.Id,
+            ExpectedParticipantId = stage ?? step.Id,
+        };
+        Assert.IsType<ForbidResult>((await user.ReassignApproval(task.Id, Request(next.Id), default)).Result);
+        foreach (var bad in new[] { Request(next.Id, " "), Request(next.Id, new string('я', 1001)),
+            Request(admin.Id), Request(first.Id), Request(current.Id), Request(int.MaxValue) })
+            Assert.IsType<BadRequestObjectResult>((await manager.ReassignApproval(task.Id, bad, default)).Result);
+        foreach (var stale in new[] { Request(next.Id, stage: done.Id), Request(next.Id, timestamp: "2000-01-01T00:00:00.0000000Z") })
+            Assert.IsType<ConflictObjectResult>((await manager.ReassignApproval(task.Id, stale, default)).Result);
+        Assert.Empty(await db.TaskStatusNotificationOutboxes.ToListAsync());
+        var request = Request(next.Id);
+        Assert.IsType<OkObjectResult>((await manager.ReassignApproval(task.Id, request, default)).Result);
+        Assert.IsType<ConflictObjectResult>((await manager.ReassignApproval(task.Id, request, default)).Result);
+        db.ChangeTracker.Clear();
+        var saved = await db.TaskJournalItems.Include(t => t.Participants).SingleAsync(t => t.Id == task.Id);
+        Assert.Equal(current.Id, saved.AuthorUserId);
+        Assert.Equal(admin.Id, saved.AssigneeUserId);
+        Assert.Equal(due, saved.ApprovalDueAt);
+        Assert.Equal(status, saved.Status);
+        Assert.Equal("Результат", saved.Result);
+        Assert.Equal("Проверено", saved.Participants.Single(p => p.Id == done.Id).Resolution);
+        var replaced = saved.Participants.Single(p => p.Id == step.Id);
+        Assert.Equal(next.Id, replaced.UserId);
+        Assert.Equal("pending", replaced.ApprovalStatus);
+        Assert.Null(replaced.RespondedAt);
+        Assert.NotEqual(oldToken, saved.StatusTransitionToken);
+        var notification = await db.TaskStatusNotificationOutboxes.SingleAsync(x => x.TaskJournalItemId == task.Id);
+        Assert.Equal("approval", notification.EventType);
+        Assert.Equal(step.Id, notification.ApprovalParticipantId);
+        Assert.Equal(saved.StatusTransitionToken, notification.StatusTransitionToken);
+        var entry = await db.TaskJournalComments.SingleAsync(c => c.TaskJournalItemId == task.Id && c.Kind == "system");
+        Assert.Contains("Смена сотрудника", entry.Text);
+        Assert.Equal(admin.Id, entry.AuthorUserId);
     }
 
     private sealed class RecordingNotificationService : INotificationService, IDurableTaskStatusNotificationService

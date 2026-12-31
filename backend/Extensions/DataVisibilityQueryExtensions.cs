@@ -8,15 +8,30 @@ public static class DataVisibilityQueryExtensions
 {
     // Keep assignment and every notification channel within the same live request scope as task reads.
     public static IQueryable<User> WithSalesRequestAccess(this IQueryable<User> users, int requestId, PaymentContext db)
-        => users.Where(user => user.IsActive && user.IsApproved && user.Role != null
-            && db.SalesRequests.Any(request => request.Id == requestId
+    {
+        var readers = db.SalesRequestReaders();
+        return users.Where(user => readers.Any(reader => reader.RequestId == requestId && reader.UserId == user.Id));
+    }
+
+    internal sealed class SalesRequestReader
+    {
+        public int RequestId { get; init; }
+        public int UserId { get; init; }
+    }
+
+    // Compose as a correlated EXISTS for both a single request and a page of different task chats.
+    internal static IQueryable<SalesRequestReader> SalesRequestReaders(this PaymentContext db)
+        => from user in db.Users
+           from request in db.SalesRequests
+           where user.IsActive && user.IsApproved && user.Role != null
                 && (user.Role.Name.ToLower() == "admin" || user.Role.Permissions.Any(permission => permission.Section == RolePermissionCatalog.Requests
                     && permission.CanView && (permission.ViewScope == DataVisibilityScope.All
                         || request.ResponsibleUserId == user.Id || request.CreatedByUserId == user.Id
                         || (permission.ViewScope == DataVisibilityScope.Department && db.Users.Any(member => member.IsActive
                             && ((user.DepartmentId != null && member.DepartmentId == user.DepartmentId)
                                 || (user.Department != null && user.Department.Trim() != "" && member.Department == user.Department.Trim()))
-                            && (member.Id == request.ResponsibleUserId || member.Id == request.CreatedByUserId))))))));
+                            && (member.Id == request.ResponsibleUserId || member.Id == request.CreatedByUserId))))))
+           select new SalesRequestReader { RequestId = request.Id, UserId = user.Id };
 
     public static IQueryable<Client> ApplyClientVisibility(
         this IQueryable<Client> query,

@@ -41,6 +41,7 @@ vi.mock('../../services/api', () => ({
     updateLegalEntity: apiMocks.updateLegalEntity,
     deleteLegalEntity: apiMocks.deleteLegalEntity,
     getUserSetting: vi.fn().mockResolvedValue(null),
+    initializeUserSetting: vi.fn().mockResolvedValue(null),
     upsertUserSetting: vi.fn().mockResolvedValue(null),
     suggestLegalEntities: vi.fn(),
     findLegalEntityById: vi.fn(),
@@ -140,6 +141,7 @@ describe('LegalEntities permissions', () => {
     beforeEach(() => {
       vi.useFakeTimers();
       vi.mocked(apiService.getUserSetting).mockReset().mockResolvedValue(null);
+      vi.mocked(apiService.initializeUserSetting).mockReset().mockResolvedValue({ key: 'legal_entities_table_settings', value: '' });
       vi.mocked(apiService.upsertUserSetting).mockReset().mockResolvedValue({ key: 'legal_entities_table_settings', value: '' });
     });
     afterEach(() => { vi.useRealTimers(); });
@@ -149,33 +151,86 @@ describe('LegalEntities permissions', () => {
     };
     it('table layout baseline: direct details neither load nor save the hidden registry layout', async () => {
       const view = render(<LegalEntities initialLegalEntityId={7} detailOnly />);
-      try { await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7); expect(apiService.getUserSetting).not.toHaveBeenCalled(); expect(apiService.upsertUserSetting).not.toHaveBeenCalled(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7);
+        expect(apiService.getUserSetting).not.toHaveBeenCalled();
+        expect(apiService.initializeUserSetting).not.toHaveBeenCalled();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
     it('table layout baseline: a denied registry does not load or save its layout', async () => {
       permissionMocks.useRolePermissions.mockReturnValue({ ...defaultRolePermissions, legalEntities: { ...defaultRolePermissions.legalEntities, canView: false } }); const view = render(<LegalEntities />);
-      try { await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(apiService.getUserSetting).not.toHaveBeenCalled(); expect(apiService.upsertUserSetting).not.toHaveBeenCalled(); expect(apiMocks.getLegalEntitiesPaged).not.toHaveBeenCalled(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.getUserSetting).not.toHaveBeenCalled();
+        expect(apiService.initializeUserSetting).not.toHaveBeenCalled();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+        expect(apiMocks.getLegalEntitiesPaged).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
     it('table layout baseline: revoking view cancels an already scheduled layout save', async () => {
       const view = render(<LegalEntities />);
-      try { await act(async () => {}); expect(apiService.getUserSetting).toHaveBeenCalledOnce(); deny(); view.rerender(<LegalEntities />); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(apiService.upsertUserSetting).not.toHaveBeenCalled(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => {});
+        expect(apiService.getUserSetting).toHaveBeenCalledOnce();
+        deny();
+        view.rerender(<LegalEntities />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.initializeUserSetting).not.toHaveBeenCalled();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
     it('table layout baseline: a late layout response after revocation cannot start a save', async () => {
       let finish!: (value: null) => void; vi.mocked(apiService.getUserSetting).mockReturnValueOnce(new Promise<null>(resolve => { finish = resolve; })); const view = render(<LegalEntities />);
-      try { await act(async () => {}); expect(apiService.getUserSetting).toHaveBeenCalledOnce(); deny(); view.rerender(<LegalEntities />); await act(async () => finish(null)); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(apiService.upsertUserSetting).not.toHaveBeenCalled(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => {});
+        expect(apiService.getUserSetting).toHaveBeenCalledOnce();
+        deny();
+        view.rerender(<LegalEntities />);
+        await act(async () => finish(null));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.initializeUserSetting).not.toHaveBeenCalled();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
     it('table layout regression: an authorized registry retains its layout read and save', async () => {
       const view = render(<LegalEntities />);
-      try { await act(async () => {}); expect(apiService.getUserSetting).toHaveBeenCalledExactlyOnceWith('legal_entities_table_settings'); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(apiService.upsertUserSetting).toHaveBeenCalledOnce(); const [key, value] = vi.mocked(apiService.upsertUserSetting).mock.calls[0]; expect(key).toBe('legal_entities_table_settings'); expect(JSON.parse(value).visibleColumns).toContain('shortName'); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => {});
+        expect(apiService.getUserSetting).toHaveBeenCalledExactlyOnceWith('legal_entities_table_settings');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.initializeUserSetting).toHaveBeenCalledOnce();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+        const [key, value] = vi.mocked(apiService.initializeUserSetting).mock.calls[0];
+        expect(key).toBe('legal_entities_table_settings');
+        expect(JSON.parse(value).visibleColumns).toContain('shortName');
+      } finally { view.unmount(); }
     });
     it('table layout regression: opening standalone details cancels the earlier registry save', async () => {
       const view = render(<LegalEntities />);
-      try { await act(async () => {}); expect(apiService.getUserSetting).toHaveBeenCalledOnce(); view.rerender(<LegalEntities initialLegalEntityId={7} detailOnly />); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7); expect(apiService.getUserSetting).toHaveBeenCalledOnce(); expect(apiService.upsertUserSetting).not.toHaveBeenCalled(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => {});
+        expect(apiService.getUserSetting).toHaveBeenCalledOnce();
+        view.rerender(<LegalEntities initialLegalEntityId={7} detailOnly />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7);
+        expect(apiService.getUserSetting).toHaveBeenCalledOnce();
+        expect(apiService.initializeUserSetting).not.toHaveBeenCalled();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
+    });
+    it('never overwrites a layout created by another session while the registry opens', async () => {
+      vi.mocked(apiService.initializeUserSetting).mockRejectedValueOnce(new Error('HTTP 409'));
+      const view = render(<LegalEntities />);
+      try {
+        await act(async () => {});
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.initializeUserSetting).toHaveBeenCalledExactlyOnceWith(
+          'legal_entities_table_settings', expect.any(String),
+        );
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
     it('directory admission baseline: revoking view hides records without another directory read', async () => {
       const view = render(<LegalEntities />);
@@ -195,8 +250,19 @@ describe('LegalEntities permissions', () => {
     });
     it('directory admission regression: restoring view reads fresh rows and restores the journal layout', async () => {
       const allowed = { ...defaultRolePermissions, legalEntities: { ...defaultRolePermissions.legalEntities, canView: true } }; permissionMocks.useRolePermissions.mockReturnValue({ ...allowed, legalEntities: { ...allowed.legalEntities, canView: false } }); const view = render(<LegalEntities />);
-      try { await act(async () => {}); expect(apiMocks.getLegalEntitiesPaged).not.toHaveBeenCalled(); permissionMocks.useRolePermissions.mockReturnValue(allowed); view.rerender(<LegalEntities />); await act(async () => {}); expect(screen.getByText(legalEntity.shortName)).toBeTruthy(); expect(apiMocks.getLegalEntitiesPaged).toHaveBeenCalledOnce(); expect(apiService.getUserSetting).toHaveBeenCalledExactlyOnceWith('legal_entities_table_settings'); await act(async () => { await vi.advanceTimersByTimeAsync(1000); }); expect(apiService.upsertUserSetting).toHaveBeenCalledOnce(); }
-      finally { view.unmount(); }
+      try {
+        await act(async () => {});
+        expect(apiMocks.getLegalEntitiesPaged).not.toHaveBeenCalled();
+        permissionMocks.useRolePermissions.mockReturnValue(allowed);
+        view.rerender(<LegalEntities />);
+        await act(async () => {});
+        expect(screen.getByText(legalEntity.shortName)).toBeTruthy();
+        expect(apiMocks.getLegalEntitiesPaged).toHaveBeenCalledOnce();
+        expect(apiService.getUserSetting).toHaveBeenCalledExactlyOnceWith('legal_entities_table_settings');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(apiService.initializeUserSetting).toHaveBeenCalledOnce();
+        expect(apiService.upsertUserSetting).not.toHaveBeenCalled();
+      } finally { view.unmount(); }
     });
   });
   it.each(['admin', 'ADMIN', 'limited-lawyer'])('branch caller: derives management from the current role %s', async role => {
@@ -204,6 +270,25 @@ describe('LegalEntities permissions', () => {
     render(<LegalEntities initialLegalEntityId={7} detailOnly />);
     await waitFor(() => expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7));
     expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ canManageCompanyBranches: role.toLowerCase() === 'admin', canManageOwnCompanySettings: role.toLowerCase() === 'admin' });
+  });
+
+  it('invoice view access: passes the current section rights and navigation to the active company card', async () => {
+    const onOpenInvoice = vi.fn();
+    const rights = { ...defaultRolePermissions, legalEntities: { ...defaultRolePermissions.legalEntities, canView: true, canEdit: true },
+      accounts: { ...defaultRolePermissions.accounts, canView: true, canEdit: false, canCreate: false },
+      payments: { ...defaultRolePermissions.payments, canView: false } };
+    permissionMocks.useRolePermissions.mockReturnValue(rights);
+    const page = <LegalEntities initialLegalEntityId={7} detailOnly onOpenInvoice={onOpenInvoice} />;
+    const view = render(page);
+    await waitFor(() => expect(modalSpy.mock.lastCall?.[0]?.initial?.id).toBe(7));
+    await enterDetailEditMode();
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({
+      allowEdit: true, canViewAccounts: true, canCreateAccounts: false, canViewPayments: false, onOpenInvoice,
+      relatedRecordPermissions: { accounts: rights.accounts, payments: rights.payments, cases: rights.cases, acts: rights.acts },
+    });
+    permissionMocks.useRolePermissions.mockReturnValue({ ...rights, accounts: { ...rights.accounts, canView: false } });
+    view.rerender(<LegalEntities initialLegalEntityId={7} detailOnly onOpenInvoice={onOpenInvoice} />);
+    expect(modalSpy.mock.lastCall?.[0]).toMatchObject({ canViewAccounts: false, onOpenInvoice: undefined });
   });
 
   it('detail target baseline: hides the old editor before effects load another standalone company', async () => {

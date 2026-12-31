@@ -18,6 +18,54 @@ export function createSessionActivityCheck(page, api) {
     && !request.postDataBuffer()?.length;
 }
 
+// Serialized into the browser fixture. A read-only invoice visit can initialize
+// missing table preferences once. It must never replace an existing record.
+export function createInvoiceTableInitializationCheck(page, api) {
+  const url = api + '/api/user-settings/accounts_table_settings';
+  let missing = false;
+  let consumed = false;
+  page.on('response', response => {
+    if (response.url() !== url || response.request().method() !== 'GET') return;
+    missing = response.status() === 204 && response.request().frame() === page.mainFrame();
+  });
+  return request => {
+    if (consumed || !missing || request.method() !== 'PUT' || request.url() !== url + '/initialize'
+      || request.frame() !== page.mainFrame()) return false;
+    try {
+      const payload = request.postDataJSON();
+      if (Object.keys(payload).join() !== 'value' || typeof payload.value !== 'string') return false;
+      const record = JSON.parse(payload.value);
+      if (Object.keys(record).sort().join() !== 'columnOrder,columnWidths,pageSize,visibleColumns'
+        || !Array.isArray(record.columnOrder) || !record.columnOrder.every(key => typeof key === 'string')
+        || !Array.isArray(record.visibleColumns) || !record.visibleColumns.every(key => record.columnOrder.includes(key))
+        || !record.columnWidths || typeof record.columnWidths !== 'object' || Array.isArray(record.columnWidths)
+        || !Object.entries(record.columnWidths).every(([key, width]) => record.columnOrder.includes(key) && Number.isFinite(width))
+        || !Number.isInteger(record.pageSize) || record.pageSize < 1) return false;
+    } catch { return false; }
+    consumed = true;
+    return true;
+  };
+}
+
+// Chromium can hand a fetch directly to blob() and leave DevTools with an
+// empty POST body. Tee just this response before the app reads it. Cancel only
+// the unused branch, without waiting for the app to finish the original one.
+export function observeInvoicePrintPdf(printUrl) {
+  const fetch = window.fetch.bind(window);
+  window.fetch = (...args) => {
+    const pending = fetch(...args);
+    if ((args[1]?.method ?? args[0]?.method) !== 'POST') return pending;
+    const url = args[0]?.url ?? String(args[0]);
+    if (!url.startsWith(printUrl + '?') || new URL(url).searchParams.get('format') !== 'pdf') return pending;
+    return pending.then(response => {
+      if (response.status === 200 && response.url === url && response.body) {
+        void response.clone().body.cancel();
+      }
+      return response;
+    });
+  };
+}
+
 // Serialized into the isolated CLI session. Chrome exposes its built-in PDF
 // viewer to context-wide routing. These packaged files have no network origin.
 export function isNativePdfViewerAsset(request, printing) {
@@ -347,4 +395,20 @@ export function createCaseRestartObserver(apiOrigin, onProof) {
       };
     },
   };
+}
+
+// The court panel starts reads in effects. An empty pending set before those effects
+// begin is not evidence that the current editor or overview has finished loading.
+export function waitForCourtPanelReads(completeRead, casePath, phase) {
+  const status = casePath + '/court-sync/status';
+  const tasks = casePath + '/hearing-tasks';
+  const logs = casePath + '/court-sync/logs';
+  const paths = {
+    editor: [status, tasks],
+    overview: [status],
+    firstSync: [status, tasks, logs, casePath, casePath + '/court-instances'],
+    secondSync: [status, tasks, logs],
+  }[phase];
+  if (!Array.isArray(paths)) throw new Error('Unknown court read boundary');
+  return Promise.all(paths.map(path => completeRead(path)));
 }

@@ -1,7 +1,8 @@
 import { createContext } from 'react';
 
 export type ToastVariant = 'info' | 'success' | 'error';
-export type ToastDomain = 'task' | 'calendar' | 'note' | 'payment' | 'case' | 'system';
+export type ToastDomain = 'task' | 'chat' | 'calendar' | 'note' | 'payment' | 'case' | 'system';
+export const MAX_VISIBLE_TOASTS = 3;
 
 export interface ToastAction {
   label: string;

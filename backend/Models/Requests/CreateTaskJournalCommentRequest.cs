@@ -2,6 +2,7 @@ namespace PayPlanner.Api.Models.Requests;
 
 public class CreateTaskJournalCommentRequest
 {
+    public Guid? ClientRequestId { get; set; }
     public string Text { get; set; } = string.Empty;
     public bool IsExternalCalendarVisible { get; set; }
 }

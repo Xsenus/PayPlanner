@@ -34,6 +34,7 @@ internal sealed class MoneyOperationQueryRow
     public string? PaidAccountName { get; init; }
     public int? LinkedInvoiceId { get; init; }
     public bool IsInvoiceLinkProtected { get; init; }
+    public bool IsBankImportProtected { get; init; }
     public bool IsLateInvoiceReceipt { get; init; }
     public bool HasLateReceiptInvoice { get; init; }
     public bool LateReceiptRefundRequested { get; init; }
@@ -50,8 +51,7 @@ internal sealed class MoneyOperationQueryRow
     public string? MatchStatus { get; init; }
     public DateTime? MatchedAt { get; init; }
     public string? MatchComment { get; init; }
-    public int? AttachmentCount { get; init; }
-    public string? AttachmentSummary { get; init; }
+    public int? AttachmentBatchId { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime? UpdatedAt { get; init; }
     public bool IsReadonly { get; init; }

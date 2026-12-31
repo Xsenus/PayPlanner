@@ -42,6 +42,17 @@ internal static class TaskCalendarAvailability
         return keys;
     }
 
+    // Bound ordinary rows by start time. Imported events can run for days. Keep a one-second
+    // SQLite rounding margin and check the exact half-open interval after materialization.
+    internal static IQueryable<TaskJournalItem> OverlapCandidates(
+        IQueryable<TaskJournalItem> query, DateTime start, DateTime end)
+    {
+        var earliest = new DateTime(Math.Max(0, start.Ticks - TimeSpan.FromMinutes(MaxMinutes).Ticks), start.Kind);
+        var threshold = new DateTime(Math.Max(0, start.Ticks - TimeSpan.TicksPerSecond), start.Kind);
+        return query.Where(task => task.DueAt < end && (task.DueAt >= earliest ||
+            task.PlannedDurationMinutes > MaxMinutes && task.DueAt.AddMinutes(task.PlannedDurationMinutes) >= threshold));
+    }
+
     // Lock executors in a stable order before reading the next READ COMMITTED snapshot.
     internal static async Task<IReadOnlyList<TaskJournalItem>> FindConflictsAsync(
         PaymentContext db, IQueryable<TaskJournalItem> visible, int taskId, DateTime start, int minutes,
@@ -62,17 +73,10 @@ internal static class TaskCalendarAvailability
                 """, ct);
         }
 
-        var earliest = start.AddMinutes(-MaxMinutes);
-        var end = start.AddMinutes(minutes);
-        // Google imports can span several days. Keep the normal start range and filter
-        // older long events by their end in SQL. SQLite can round a fractional second,
-        // so the final half-open interval check below uses the original timestamps.
-        var longEndThreshold = start.AddSeconds(-1);
+        var candidates = OverlapCandidates(visible.AsNoTracking(), start, start.AddMinutes(minutes));
         var includeNames = names.Length > 0;
-        var candidates = visible.AsNoTracking().Where(task =>
-            task.Id != taskId && task.DueAt < end &&
-            (task.DueAt > earliest || task.PlannedDurationMinutes > MaxMinutes &&
-                task.DueAt.AddMinutes(task.PlannedDurationMinutes) >= longEndThreshold) &&
+        candidates = candidates.Where(task =>
+            task.Id != taskId &&
             task.Status.ToLower() != "done" && task.Status.ToLower() != "cancelled" &&
             ((task.AssigneeUserId.HasValue && ids.Contains(task.AssigneeUserId.Value)) ||
              (includeNames && !task.AssigneeUserId.HasValue) ||

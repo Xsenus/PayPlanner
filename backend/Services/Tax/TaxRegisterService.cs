@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using PayPlanner.Api.Data;
 using PayPlanner.Api.Models;
+using PayPlanner.Api.Services.Companies;
 
 namespace PayPlanner.Api.Services.Tax;
 
@@ -195,6 +196,19 @@ public sealed class TaxRegisterService : ITaxRegisterService
         if (string.IsNullOrWhiteSpace(entry.DocumentRef))
         {
             return TaxRegisterResult<TaxRegisterEntry>.Fail("Для утверждения укажите первичный документ.");
+        }
+
+        if (!await HasMatchingDocumentAsync(entry.LegalEntityId, entry.DocumentId, ct))
+            return TaxRegisterResult<TaxRegisterEntry>.Fail("Проверьте привязку первичного документа к компании.", 409);
+        if (entry.BankStatementOperationId is int operationId)
+        {
+            var operation = await LoadBankSourceAsync(operationId, entry.LegalEntityId, ct);
+            var direction = operation?.IsIncome == true ? TaxRegisterTypes.Income : TaxRegisterTypes.Expense;
+            if (operation is not { IsBooked: true } || operation.BankConnectionAccountId != entry.BankConnectionAccountId
+                || operation.OperationDate.Date != entry.OperationDate.Date
+                || decimal.Round(operation.Amount, 2, MidpointRounding.AwayFromZero) != entry.Amount
+                || entry.Type != direction || entry.Direction != direction)
+                return TaxRegisterResult<TaxRegisterEntry>.Fail("Данные выписки изменились. Проверьте банковский черновик перед утверждением.", 409);
         }
 
         if (await IsYearClosedAsync(entry.LegalEntityId, entry.OperationDate.Year, ct))
@@ -530,12 +544,47 @@ public sealed class TaxRegisterService : ITaxRegisterService
         return string.IsNullOrEmpty(text) ? null : text.Length > max ? text[..max] : text;
     }
 
+    private sealed record BankSource(int Id, DateTime OperationDate, decimal Amount, bool IsIncome, bool IsBooked, int BankConnectionAccountId);
+
+    private Task<BankSource?> LoadBankSourceAsync(int operationId, int companyId, CancellationToken ct)
+        => _db.BankStatementOperations.AsNoTracking()
+            .Where(item => item.Id == operationId && item.BankConnectionAccount.BankConnection.LegalEntityId == companyId)
+            .Select(item => new BankSource(item.Id, item.OperationDate, item.Amount, item.IsIncome, item.IsBooked, item.BankConnectionAccountId))
+            .SingleOrDefaultAsync(ct);
+
+    private async Task<bool> HasMatchingDocumentAsync(int companyId, int? documentId, CancellationToken ct)
+    {
+        if (!documentId.HasValue) return true;
+        if (documentId <= 0) return false;
+        // The register refers to Payment.Id for both kinds. LegalEntityId on a payment is its counterparty.
+        var source = await _db.Payments.AsNoTracking()
+            .Where(item => item.Id == documentId && (item.DocumentKind == DocumentKind.Payment || item.DocumentKind == DocumentKind.Invoice))
+            .Select(item => new { item.SellerCompanyId, item.SellerSnapshotJson })
+            .SingleOrDefaultAsync(ct);
+        if (source is null || source.SellerCompanyId.HasValue && source.SellerCompanyId != companyId)
+            return false;
+        if (string.IsNullOrWhiteSpace(source.SellerSnapshotJson))
+            return source.SellerCompanyId == companyId;
+        try
+        {
+            return SellerLegalEntityComposer.ReadMetadata(source.SellerSnapshotJson, out var frozenCompanyId) is not null
+                && frozenCompanyId == companyId;
+        }
+        catch (SellerSelectionException)
+        {
+            return false;
+        }
+    }
+
     private async Task<(string Message, int Status)?> ApplyInputAsync(TaxRegisterEntry entry, TaxRegisterEntryInput input, CancellationToken ct)
     {
         if (!await _db.LegalEntities.AnyAsync(item => item.Id == input.LegalEntityId, ct))
         {
             return ("Компания не найдена.", 404);
         }
+
+        if (!await HasMatchingDocumentAsync(input.LegalEntityId, input.DocumentId, ct))
+            return ("Первичный документ не найден у этой компании.", 404);
 
         var type = input.Type;
         var date = input.OperationDate?.Date;
@@ -546,11 +595,8 @@ public sealed class TaxRegisterService : ITaxRegisterService
 
         if ((entry.BankStatementOperationId ?? input.BankStatementOperationId) is int operationId)
         {
-            var operation = await _db.BankStatementOperations.AsNoTracking()
-                .Where(item => item.Id == operationId)
-                .Select(item => new { item.Id, item.OperationDate, item.Amount, item.IsIncome, item.IsBooked, item.BankConnectionAccountId, LegalEntityId = item.BankConnectionAccount.BankConnection.LegalEntityId })
-                .FirstOrDefaultAsync(ct);
-            if (operation is null || operation.LegalEntityId != input.LegalEntityId)
+            var operation = await LoadBankSourceAsync(operationId, input.LegalEntityId, ct);
+            if (operation is null)
             {
                 return ("Операция выписки не найдена у этой компании.", 404);
             }

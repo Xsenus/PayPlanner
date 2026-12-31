@@ -10,6 +10,7 @@ using PayPlanner.Api.Models;
 using PayPlanner.Api.Models.Requests;
 using PayPlanner.Api.Models.Responses;
 using PayPlanner.Api.Services;
+using PayPlanner.Api.Services.Banking;
 using PayPlanner.Api.Services.Notifications;
 using PayPlanner.Api.Services.Security;
 using System.Security.Claims;
@@ -52,10 +53,13 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
         await next();
     }
 
+    private static bool IsReservedSetting(string? key)
+        => InvoiceMenuCounter.IsReservedUserSetting(key) || BankStatementPendingQueue.IsReservedUserSetting(key);
+
     [HttpGet("{key}")]
     public async Task<ActionResult<UserSettingDto>> Get(string key)
     {
-        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return NotFound();
+        if (IsReservedSetting(key)) return NotFound();
         var userId = GetUserId(User);
         if (userId is null) return Unauthorized();
 
@@ -89,7 +93,7 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
     [Authorize(Policy = "Admin")]
     public async Task<ActionResult<UserSettingDto>> GetForUser(int userId, string key)
     {
-        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return NotFound();
+        if (IsReservedSetting(key)) return NotFound();
         var setting = await _db.UserSettings
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.UserId == userId && s.Key == key);
@@ -106,7 +110,7 @@ public class UserSettingsController : ControllerBase, IAsyncActionFilter
 
     private async Task<ActionResult<UserSettingDto>> WriteSettingAsync(int userId, string key, UpsertUserSettingRequest request, bool onlyIfMissing)
     {
-        if (InvoiceMenuCounter.IsReservedUserSetting(key)) return BadRequest();
+        if (IsReservedSetting(key)) return BadRequest();
         var exists = await _db.Users.AsNoTracking().AnyAsync(user => user.Id == userId);
         if (!exists) return NotFound();
 

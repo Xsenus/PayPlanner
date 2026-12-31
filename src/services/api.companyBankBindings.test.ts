@@ -18,6 +18,62 @@ describe('scoped bank binding transport', () => {
     await expect(apiService.getCompanyBankAccountMatches(5, 11)).rejects.toThrow('сверку выбранной компании');
   });
 
+  it.each([undefined, null])('normalizes groupId=%s for an incomplete source while preserving a peer from another connection', async groupId => {
+    const report = bankReportFixture();
+    // Group IDs come from the first matching bank account across all company connections.
+    report.groups[0].id = 97;
+    report.groups[0].bankAccountIds = [97, 101];
+    report.accounts[0].groupId = 97;
+    report.accounts[0].issues = ['MultipleBankSources'];
+    report.activeBindings = [{ ...bindingFixture(), bankAccountId: 97 }];
+    const incomplete = {
+      ...report.accounts[0], bankAccountId: 102, externalAccountId: 'missing-bik', bik: undefined,
+      groupId, issues: ['IncompleteBankIdentity', 'LinkedMoneyIdentityMismatch'], linkedMoneyAccountIds: [],
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ ...report, accounts: [...report.accounts, incomplete] }));
+    vi.stubGlobal('fetch', fetch);
+
+    const result = await apiService.getCompanyBankAccountMatches(5, 11);
+    expect(result.accounts[1].groupId).toBeNull();
+    expect(result.accounts[1].issues).toEqual(incomplete.issues);
+    expect(result.accounts[0]).toEqual(report.accounts[0]);
+    expect(result.groups).toEqual(report.groups);
+    expect(result.activeBindings).toEqual(report.activeBindings);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, null])('rejects groupId=%s without the incomplete identity issue or with a contradictory membership', groupId => {
+    const report = bankReportFixture();
+    const source = { ...report.accounts[0], groupId };
+    const wire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+    expect(() => parseCompanyBankMatchReport(wire({ ...report, accounts: [source], groups: [] }), 5, 11)).toThrow('сверку выбранной компании');
+    const incomplete = { ...source, issues: ['IncompleteBankIdentity'], bik: undefined, linkedMoneyAccountIds: [] };
+    expect(() => parseCompanyBankMatchReport(wire({ ...report, accounts: [incomplete] }), 5, 11)).toThrow('сверку выбранной компании');
+  });
+
+  it('rejects an incomplete source explicitly assigned to a matching group', () => {
+    const report = bankReportFixture();
+    report.accounts[0].issues = ['IncompleteBankIdentity'];
+    report.accounts[0].bik = null;
+    report.accounts[0].linkedMoneyAccountIds = [];
+    expect(() => parseCompanyBankMatchReport(report, 5, 11)).toThrow('сверку выбранной компании');
+  });
+
+  it('rejects a confirmed money account on an ungrouped source with incomplete bank details', () => {
+    const report = bankReportFixture();
+    report.groups = [];
+    Object.assign(report.accounts[0], { bik: null, groupId: null, issues: ['IncompleteBankIdentity'], linkedMoneyAccountIds: [55] });
+    expect(() => parseCompanyBankMatchReport(report, 5, 11)).toThrow('сверку выбранной компании');
+  });
+
+  it('rejects a selected bank account listed in two otherwise distinct groups', () => {
+    const report = bankReportFixture();
+    report.groups.push({ ...report.groups[0], id: 98, bankAccountIds: [98, 101], profileCandidates: [{ id: 'profile-B', name: 'Второй' }] });
+    report.accounts.push({ ...report.accounts[0], bankAccountId: 98, groupId: 98, accountNumber: '40702810200000000002',
+      externalAccountId: 'second', linkedMoneyAccountIds: [], issues: ['MultipleBankSources'] });
+    expect(() => parseCompanyBankMatchReport(report, 5, 11)).toThrow('сверку выбранной компании');
+  });
+
   it('preserves the full chosen local ID and version; revoke has only its version', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ bindingId: 77, state: 'Bound', isReplay: false }))
       .mockResolvedValueOnce(Response.json({ bindingId: 77, state: 'Revoked', isReplay: true })); vi.stubGlobal('fetch', fetch);

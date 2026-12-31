@@ -1,0 +1,2897 @@
+{
+  "expectedProtectedTables": [
+    "Acts",
+    "ClientCaseAppealDecisions",
+    "ClientCaseProceduralDeadlines",
+    "Contracts",
+    "GoogleCalendarTaskLinks",
+    "Invoices",
+    "MoneyOperations",
+    "PaymentRemainderTransfers",
+    "PaymentResponsibles",
+    "Payments",
+    "TaskJournalComments",
+    "TaskJournalDeadlineChangeRequests",
+    "TaskJournalFiles",
+    "TaskJournalItems",
+    "TaskJournalParticipants",
+    "YandexCalendarTaskLinks"
+  ],
+  "minimumRemainingBytes": 3221225472,
+  "policy": {
+    "automaticDatabaseRestore": false,
+    "credentialInThisPlan": false,
+    "localEvidenceIsCI": false,
+    "productionDataRepair": false,
+    "sendRealNotificationsForSmoke": false,
+    "sourceOrArtifactRebuild": false
+  },
+  "previousRevision": "4a61a7964925af997a764ebe4e2bb1d1b8afe981",
+  "expectedPreviousApiSha256": "45ed31cfe2d661dba5608a1d13666e387edfdb7cd7e4f6f63781f333b9696d00",
+  "expectedPreviousMigrationsSha256": "2b39942539c68f91c9069ccaf111db887715bc6ce39583780fed782d8c72b931",
+  "expectedMigration": "20261227130010_AddInvoiceCreateReceiptsPostgreSql",
+  "expectedAddedProtectedTables": [],
+  "expectedBaselineMigrations": [
+    "20260401081905_InitialPostgreSqlBaseline",
+    "20260401165131_AddExternalAuthSupport",
+    "20260403042518_AddRoleManagementAuditAndPermissions",
+    "20260406074652_AddExternalAuthLinkingAndProfileFlows",
+    "20260407103411_AddContactsDirectory",
+    "20260408045602_AddExpenseClientAttribution",
+    "20260408071611_AddInvoiceLineItems",
+    "20260408111047_AddObjectAuditMetadata",
+    "20260408155452_AddObjectAuditEvents",
+    "20260409011619_AddUserAndRoleAuditMetadata",
+    "20260410004943_ExpandInvoiceLineItemNameLength",
+    "20260410121435_AddAreaAndSettlementToAddressRecords",
+    "20260413060351_AddUserCompanyAccesses",
+    "20260413081212_AddBanksDirectory",
+    "20260414103148_AddServiceCategoriesAndServiceFields",
+    "20260414160832_AddContractBillingModeAndOpenEndedFlag",
+    "20260414185429_AddActLineItemsAndCreationModes",
+    "20260414194537_AddInvoicePrintOptions",
+    "20260415154738_AddInvoiceLineItemServiceReference",
+    "20260417052543_AddSpreadsheetImportBatches",
+    "20260424034051_AddPaymentDocumentMetadata",
+    "20260424082356_AddClientStatusSystemKey",
+    "20260428075947_AddClientBalanceTransactions",
+    "20260428193743_AddCashOrders",
+    "20260429102114_AddCashOrderDocumentFields",
+    "20260429104933_AddMoneyOperationInvoiceMatching",
+    "20260429112034_AddBankStatementImportBatches",
+    "20260430032746_AddMoneyOperationAccountingTypeIndex",
+    "20260430045509_AddMoneyAccounts",
+    "20260430073824_BackfillMoneyAccountsFromOperations",
+    "20260430102735_LinkMoneyOperationsToIncomeTypesPostgres",
+    "20260502114300_AddDocumentWorkflowStatusesPostgres",
+    "20260502132156_AddDocumentSigningWorkflowPostgres",
+    "20260502133417_AddInvoiceCancellationFieldsPostgres",
+    "20260502140343_AddActCancellationFieldsPostgres",
+    "20260502195448_AddMoneyBalanceReconciliationResultsPostgres",
+    "20260503100030_AddMoneyOperationVatFieldsPostgres",
+    "20260504024859_SyncPostgreSqlModelSnapshot",
+    "20260504094814_RepairPostgreSqlMoneySchema",
+    "20260504110423_AddTaskJournalPostgres",
+    "20260504190603_AddLegalEntityDocumentOwnersPostgres",
+    "20260505033827_AddLegalEntityBalanceTransactionsPostgres",
+    "20260505080331_AddLegalEntityContractsPostgres",
+    "20260505204535_AddNotificationDeliveriesPostgres",
+    "20260505211117_AddNotificationSendersPostgres",
+    "20260506035403_AddNotificationBotSubscriptionsPostgres",
+    "20260507110101_AddPaymentRemainderTransfersPostgres",
+    "20260508074227_AddTaskClientLinksPostgres",
+    "20260508101215_AddTaskJournalParticipantsPostgres",
+    "20260508143247_AddTaskJournalCommentsPostgres",
+    "20260508145720_AddTaskJournalFilesPostgres",
+    "20260510125000_AddTaskJournalDurationPostgres",
+    "20260512055059_AddCounterpartyDualRolePostgres",
+    "20260512071821_AddTaskLegalEntityLinksPostgres",
+    "20260512180103_AddFinancialActionReasonSettingPostgres",
+    "20260512190023_AddDocumentStatusDictionaryPostgres",
+    "20260513120000_AddRoleVisibilityScopesAndUserDepartmentsPostgres",
+    "20260513185108_AddDepartmentDictionaryPostgres",
+    "20260515151139_ExpandServiceDictionaryNameLengthPostgres",
+    "20260515173000_ExpandServiceDictionaryTextFieldsPostgres",
+    "20260515185307_AddUserNotificationsPostgres",
+    "20260517173131_AddClientCaseRegistryFieldsPostgres",
+    "20260517190944_AddClientCaseDetailFieldsPostgres",
+    "20260517194755_AddClientCaseDocumentsPostgres",
+    "20260517231301_AddClientCaseActivityFieldsPostgres",
+    "20260518002437_AddClientCaseRelatedPartiesPostgres",
+    "20260518012203_AddClientCaseProceduralDeadlinesPostgres",
+    "20260519062530_AddTaskApprovalDueAtPostgres",
+    "20260519122626_AddClientCaseHiddenAccessFieldsPostgres",
+    "20260520071340_AddClientCaseWorkOrdersPostgres",
+    "20260520083207_AddClientCaseWorkOrderApprovalPostgres",
+    "20260520085946_AddClientCaseRelatedPartyArchivePostgres",
+    "20260521093030_AddClientCaseProceduralDeadlineEntitiesPostgres",
+    "20260521120030_AddClientCaseCourtEventsPostgres",
+    "20260521133030_AddClientCaseCourtPartiesPostgres",
+    "20260521150030_AddClientCaseCourtEventHistoryPostgres",
+    "20260521162030_AddClientCaseCourtDirectoryPostgres",
+    "20260521170130_AddAppReleasesPostgres",
+    "20260521173030_AddClientCaseCalendarAuditColumnsPostgres",
+    "20260521190030_AddTaskContractorPaymentsPostgres",
+    "20260522025030_AddMoneyOperationResponsibleUserPostgres",
+    "20260524093337_AddClientCaseCourtInstancesPostgres",
+    "20260525074224_AddTaskContractorPaymentResultDelayPostgres",
+    "20260525092434_AddUserPresenceFieldsPostgres",
+    "20260529064455_ExpandActCommentLengthPostgres",
+    "20260601013100_AddYandexDiskCrmSyncStatesPostgres",
+    "20260601144644_AddGoogleCalendarSyncPostgres",
+    "20260602041322_AddYandexCalendarSyncPostgres",
+    "20260602053100_AddCalendarSyncFromDatePostgres",
+    "20260611064918_AddManualControlFlagsPostgres",
+    "20260611151100_SetCalendarViewScopeForRolesPostgres",
+    "20260612032104_AddPaymentAdvanceReviewPostgres",
+    "20260614141716_AddActCorrectionLinksPostgres",
+    "20260616045521_AddStickyNotes",
+    "20260617043730_AddRoleCalendarVisibleUsersPostgres",
+    "20260617054207_RepairPostgresUserExternalContractorColumn",
+    "20260617054605_RepairPostgresTaskContractorPaymentColumns",
+    "20260617085422_AddUserPushSubscriptionsPostgres",
+    "20260617145326_AddStickyNoteAssignmentsPostgres",
+    "20260709091323_AddTaskDeadlineChangeRequestsPostgres",
+    "20260709162712_AddTaskJournalTemplatesPostgres",
+    "20260713160212_AddStickyNoteAppearancePostgres",
+    "20260714032100_EnhanceStickyNoteFormattingPostgres",
+    "20260715161542_AddTaskClientBillingPostgres",
+    "20260716072736_AddTaskOtherPermissionsPostgres",
+    "20260716173640_AddCalendarSyncLogCreatedAtIndexesPostgres",
+    "20260716185521_AddTaskJournalReadIndexesPostgres",
+    "20260716195737_AddActJournalReadIndexPostgres",
+    "20260716201802_AddPaymentJournalReadIndexesPostgres",
+    "20260716223532_AddCashOrderReadIndexesPostgres",
+    "20260716234145_OptimizePaymentStatusUpdaterIndexPostgres",
+    "20260717010239_OptimizeStickyNoteReminderIndexPostgres",
+    "20260729120612_AddCourtEventExternalKeys",
+    "20260729133331_AddCourtSyncProvenance",
+    "20260730035123_AddNotificationDeliveryChannelCreatedAtIndexPostgres",
+    "20260730060909_AddTaskInactivityControlCycleStatePostgres",
+    "20260730095232_AddCaseInactivityDisabledReasonPostgres",
+    "20260730105653_AddNotificationSnoozePostgres",
+    "20260731015057_AddExternalWorkOrderApprovalPostgres",
+    "20260731071501_AddClientPortalPostgres",
+    "20260731090614_AddExternalCalendarCommentVisibilityPostgres",
+    "20260731093753_AddMessengerDocumentDeliveriesPostgres",
+    "20260731095249_AddMessengerDocumentDeliveryOutboxPostgres",
+    "20260731105832_AddElectronicSignatureCorePostgres",
+    "20260731112535_AddMaxMessengerLinkingPostgres",
+    "20260731114224_AddMaxMessengerOutboxPostgres",
+    "20260731115644_AddExternalWorkOrderExpirationNotificationPostgres",
+    "20260731122051_AddExternalWorkOrderApprovalAttachmentsPostgres",
+    "20260731141306_AddMaxInboundCorrespondencePostgres",
+    "20260731200204_AddSmsProviderDeliveryStatusPostgres",
+    "20260731201635_AddClientPassportEncryptionColumnsPostgres",
+    "20260804213832_AddAuthTokenVersionPostgres",
+    "20260805123714_AddExternalCalendarTaskSyncOutboxPostgres",
+    "20260810062118_AddInvoiceDocumentTemplateKeyPostgreSql",
+    "20260813154419_UnifyContactsDirectoryPostgres",
+    "20260815194547_LinkContractsToClientCasesPostgres",
+    "20260816010000_AlignLegacyTimestamptzColumnsWithUtcStoragePostgres",
+    "20260914153730_AddJudicialUidTrackingPostgreSql",
+    "20260921101641_AddTaskRecurrencePostgres",
+    "20260921112150_AddClientBirthdayAutomationPostgres",
+    "20260921130903_ExpandInvoiceDescriptionForTaskEvidencePostgres",
+    "20260921152240_AddInternalChatPostgres",
+    "20260922052737_AddStorageCatalogPostgres",
+    "20260923075121_AddClientCaseAppealDecisionPostgres",
+    "20260923110958_AddCourtSyncHealthStatePostgres",
+    "20260923125903_AddCaseWritMilestonesPostgres",
+    "20260923144837_AddCasePositionReviewPostgres",
+    "20260923152458_AddAppealComplaintFiledByPostgres",
+    "20260923184012_AddCourtHearingOutcomePostgres",
+    "20260923193454_AddNextHearingConfirmationPostgres",
+    "20260923230145_AddClientCaseOurCourtRolePostgres",
+    "20260923233153_AddClientCasePartyIdentifiersPostgres",
+    "20260924002727_AddClientCaseCourtAmountsPostgres",
+    "20260924022633_AddCaseWritSubmissionPostgres",
+    "20260924033011_AddCaseCourtRecoveryPaymentsPostgres",
+    "20260924105659_AddCourtHearingPreviousSchedulePostgres",
+    "20260924120629_AddInternalChatPersonalStatePostgres",
+    "20260924174244_AddInternalChatNoReplyReminderPostgres",
+    "20260924185041_AddCaseHearingPreparationPostgres",
+    "20260924222802_ReclassifySudrfCourtSummariesPostgres",
+    "20260925113001_ReleaseTasksFromCancelledInvoicesPostgres",
+    "20260925140001_AddCasePositionTemplatesPostgres",
+    "20260925150001_AddCaseFinalReportMarkerPostgres",
+    "20260927052814_AddCourtRegistrationDatePostgres",
+    "20260927183105_AddDatabaseBackupCatalogPostgres",
+    "20260928004704_IndexDatabaseBackupCatalogPagingPostgres",
+    "20260928044359_AddDatabaseBackupAttemptsPostgres",
+    "20260928201537_AddStorageProductBindingsPostgres",
+    "20260928220550_AddTaskFileCaseDocumentLinksPostgres",
+    "20260929080553_AddTaskUploadDiscoveryPrefixIndexPostgres",
+    "20260929184130_AddStorageCapacityReservationsPostgres",
+    "20260929223428_AddInternalChatSendRequestIdPostgres",
+    "20260929225710_AddInternalChatNotificationRecoveryPostgres",
+    "20260930073631_AddStorageUploadProductContextsPostgres",
+    "20260930110843_AddCaseDocumentNotificationDispatchPostgres",
+    "20260930152428_AddPendingCaseUploadDiscoveryPrefixIndexPostgres",
+    "20260930174624_AddCasePublicationQueuePagingIndexesPostgres",
+    "20260930191728_AddCaseDocumentUploadRetirementsPostgres",
+    "20261001095344_ExpandGeneratedCaseDocumentKeysPostgres",
+    "20261001183645_AddCourtDeadlineSourceIdentityPostgres",
+    "20261001205522_AddCourtDocumentSourceClaimsPostgres",
+    "20261001213238_AddCourtDocumentSourceContentPostgres",
+    "20261002053002_AddGeneratedFinancialDocumentAttemptsPostgres",
+    "20261002063941_AddGeneratedFinancialClaimsPostgres",
+    "20261002124144_AddGeneratedFinancialRegistryLifecyclePostgres",
+    "20261002134415_AddGeneratedFinancialAttemptRecoveryPostgres",
+    "20261002203603_AddGeneratedCaseReservationRecoveryPostgres",
+    "20261003062921_AddInternalChatSendAttemptsPostgres",
+    "20261004160240_AddStageWriterAdmissionPostgres",
+    "20261005084510_AddStageFileReceiptPostgres",
+    "20261005183010_AddStageWriterMarkerIdentityPostgres",
+    "20261005194510_AddStageRootIdentityPostgres",
+    "20261009104024_AddCompanyBranchesPostgres",
+    "20261009121033_AddDocumentSellerSelectionPostgres",
+    "20261009125621_AddContractSellerSelectionPostgres",
+    "20261009132451_AddBankConnectionsPostgres",
+    "20261009182414_AddLineItemVatRatePostgres",
+    "20261009202808_ExtendBankConnectionsPostgres",
+    "20261009210536_AddTaxRegisterPostgres",
+    "20261010031710_TaxRegisterUniqueCorrectionPostgres",
+    "20261010062233_AddSalesRequestsPostgres",
+    "20261010083529_SalesRequestResultCasePostgres",
+    "20261010103657_SalesRequestStatusAutoAdvancePostgres",
+    "20261010125412_SalesRequestConditionsAndSlaPostgres",
+    "20261011031732_AddCompanyBrandImageVersionsPostgres",
+    "20261011035748_AddSalesRequestNotificationOutboxPostgres",
+    "20261016101256_AddBankImportProvenancePostgreSql",
+    "20261016132320_AddMoneyBalanceScopePostgreSql",
+    "20261024110001_AddDocumentSellerSnapshotPolicyPostgres",
+    "20261027005432_AddPaymentCreateAttempts",
+    "20261027014154_AddPersonalChatHistory",
+    "20261027031752_AddTaskTimeTracking",
+    "20261027130010_AddSalesRequestServiceInvoice",
+    "20261028020010_ProtectStickyNoteVersion",
+    "20261028030010_ProtectDeadlineDecision",
+    "20261028040010_AddDeadlineReviewerDispatch",
+    "20261028050010_AddTaskStatusNotificationOutbox",
+    "20261028060010_AddTaskStatusTransitionToken",
+    "20261028070010_BindApprovalNotificationStage",
+    "20261028080010_CashInventoryAccountIdentityPostgreSql",
+    "20261030224445_AddBalanceApplicationReceiptsPostgreSql",
+    "20261030232554_FenceCancelledBalanceApplicationsPostgreSql",
+    "20261031125252_AddPaymentOverdueNotificationOutboxPostgreSql",
+    "20261031233007_AddCompanyBankAccountBindingsPostgreSql",
+    "20261101000834_IndexCompanyBankBindingHistoryPostgreSql",
+    "20261105040010_AddCourtDocumentAcceptedControlsPostgreSql",
+    "20261105070010_AddCaseCourtNotificationOutboxPostgreSql",
+    "20261111140010_AddActAnnualNumberingPostgreSql",
+    "20261130180407_AddContractTerminationProcessesPostgreSql",
+    "20261130182016_AddTerminationWrittenConfirmationPostgreSql",
+    "20261130185041_AddTerminationConfirmationDeliveryPostgreSql",
+    "20261130192738_AddTerminationInstallmentDecisionPlanPostgreSql",
+    "20261130194858_AddInvoiceInstallmentSuspensionsPostgreSql",
+    "20261130203813_AddInvoiceAccrualReversalsPostgreSql",
+    "20261130230700_AddBankLateInvoiceReceipts",
+    "20261130233029_ConfirmBankLateReceiptRefunds",
+    "20261130235606_CreditLateReceiptWithConsent",
+    "20261201004239_ArchiveClientReconciliationVersionPostgres",
+    "20261201010646_TrackClientReconciliationEmailPostgres",
+    "20261201014009_TrackClientReconciliationSignaturePostgres",
+    "20261201022156_EscalateClientReconciliationSignaturePostgres",
+    "20261201031749_ArchiveContractTerminationReconciliationPostgres",
+    "20261201035012_SaveTerminationReconciliationEmailPostgres",
+    "20261201041602_RecordTerminationReconciliationSignaturePostgres",
+    "20261201050411_RecordTerminationReconciliationObjectionsPostgres",
+    "20261201060128_TrackTerminationReconciliationSignaturePostgres",
+    "20261201120003_EscalateTerminationReconciliationObjectionsPostgres",
+    "20261201122128_RecordTerminationReconciliationRejectionsPostgres",
+    "20261201123557_RecordTerminationReconciliationDisputeProtocolsPostgres",
+    "20261201130259_RecordTerminationReconciliationAcceptancesPostgres",
+    "20261201133514_ContractTerminationSignatureExceptionPostgres",
+    "20261201150303_RecordContractTerminationWorkReviewPostgres",
+    "20261201170821_RecordTerminationRemainderInvoicePostgres",
+    "20261201174839_RecordTerminationScheduleReplacementPostgres",
+    "20261201181212_RecordContractTerminationRefundPostgres",
+    "20261201190122_RecordContractTerminationBalanceCreditPostgres",
+    "20261201192539_RecordTerminationContractOffsetPostgres",
+    "20261201200722_RecordTerminationFinalActDeliveryPostgres",
+    "20261201204531_AllowScopedCancelledInvoiceAdvancePostgres",
+    "20261201210502_RecordTerminationFinalActSignaturePostgres",
+    "20261201214502_TrackTerminationRefundEscalationPostgres",
+    "20261201220403_TrackTerminationFinalActSignatureDeadlinePostgres",
+    "20261201223912_TrackFinalActSendEscalationPostgres",
+    "20261201230331_PrepareTerminationRefundOrderPostgres",
+    "20261201233003_TrackTerminationRefundOrderEscalationPostgres",
+    "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
+    "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
+    "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
+    "20261203095501_AddTaskOverdueEscalationPostgres",
+    "20261203153001_AddTaskObserverSubscriptionsPostgres",
+    "20261212024300_AddManualCaseJournalsPostgreSql",
+    "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+    "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+    "20261214080905_AddSecurityCenterPostgreSql",
+    "20261226111501_AddPaymentContractCorrectionsPostgreSql",
+    "20261226133001_AddInvoiceServiceChangesPostgreSql",
+    "20261227010001_AddPaymentServiceCorrectionsPostgreSql"
+  ],
+  "expectedBaselineMigrationRows": [
+    {
+      "MigrationId": "20260401081905_InitialPostgreSqlBaseline",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260401165131_AddExternalAuthSupport",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260403042518_AddRoleManagementAuditAndPermissions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260406074652_AddExternalAuthLinkingAndProfileFlows",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260407103411_AddContactsDirectory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408045602_AddExpenseClientAttribution",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408071611_AddInvoiceLineItems",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408111047_AddObjectAuditMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260408155452_AddObjectAuditEvents",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260409011619_AddUserAndRoleAuditMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260410004943_ExpandInvoiceLineItemNameLength",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260410121435_AddAreaAndSettlementToAddressRecords",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260413060351_AddUserCompanyAccesses",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260413081212_AddBanksDirectory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414103148_AddServiceCategoriesAndServiceFields",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414160832_AddContractBillingModeAndOpenEndedFlag",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414185429_AddActLineItemsAndCreationModes",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260414194537_AddInvoicePrintOptions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260415154738_AddInvoiceLineItemServiceReference",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260417052543_AddSpreadsheetImportBatches",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260424034051_AddPaymentDocumentMetadata",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260424082356_AddClientStatusSystemKey",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260428075947_AddClientBalanceTransactions",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260428193743_AddCashOrders",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429102114_AddCashOrderDocumentFields",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429104933_AddMoneyOperationInvoiceMatching",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260429112034_AddBankStatementImportBatches",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430032746_AddMoneyOperationAccountingTypeIndex",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430045509_AddMoneyAccounts",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430073824_BackfillMoneyAccountsFromOperations",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260430102735_LinkMoneyOperationsToIncomeTypesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502114300_AddDocumentWorkflowStatusesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502132156_AddDocumentSigningWorkflowPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502133417_AddInvoiceCancellationFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502140343_AddActCancellationFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260502195448_AddMoneyBalanceReconciliationResultsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260503100030_AddMoneyOperationVatFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504024859_SyncPostgreSqlModelSnapshot",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504094814_RepairPostgreSqlMoneySchema",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504110423_AddTaskJournalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260504190603_AddLegalEntityDocumentOwnersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505033827_AddLegalEntityBalanceTransactionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505080331_AddLegalEntityContractsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505204535_AddNotificationDeliveriesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260505211117_AddNotificationSendersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260506035403_AddNotificationBotSubscriptionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260507110101_AddPaymentRemainderTransfersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508074227_AddTaskClientLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508101215_AddTaskJournalParticipantsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508143247_AddTaskJournalCommentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260508145720_AddTaskJournalFilesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260510125000_AddTaskJournalDurationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512055059_AddCounterpartyDualRolePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512071821_AddTaskLegalEntityLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512180103_AddFinancialActionReasonSettingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260512190023_AddDocumentStatusDictionaryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260513120000_AddRoleVisibilityScopesAndUserDepartmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260513185108_AddDepartmentDictionaryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515151139_ExpandServiceDictionaryNameLengthPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515173000_ExpandServiceDictionaryTextFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260515185307_AddUserNotificationsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517173131_AddClientCaseRegistryFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517190944_AddClientCaseDetailFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517194755_AddClientCaseDocumentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260517231301_AddClientCaseActivityFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260518002437_AddClientCaseRelatedPartiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260518012203_AddClientCaseProceduralDeadlinesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260519062530_AddTaskApprovalDueAtPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260519122626_AddClientCaseHiddenAccessFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520071340_AddClientCaseWorkOrdersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520083207_AddClientCaseWorkOrderApprovalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260520085946_AddClientCaseRelatedPartyArchivePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521093030_AddClientCaseProceduralDeadlineEntitiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521120030_AddClientCaseCourtEventsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521133030_AddClientCaseCourtPartiesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521150030_AddClientCaseCourtEventHistoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521162030_AddClientCaseCourtDirectoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521170130_AddAppReleasesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521173030_AddClientCaseCalendarAuditColumnsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260521190030_AddTaskContractorPaymentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260522025030_AddMoneyOperationResponsibleUserPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260524093337_AddClientCaseCourtInstancesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260525074224_AddTaskContractorPaymentResultDelayPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260525092434_AddUserPresenceFieldsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260529064455_ExpandActCommentLengthPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260601013100_AddYandexDiskCrmSyncStatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260601144644_AddGoogleCalendarSyncPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260602041322_AddYandexCalendarSyncPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260602053100_AddCalendarSyncFromDatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260611064918_AddManualControlFlagsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260611151100_SetCalendarViewScopeForRolesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260612032104_AddPaymentAdvanceReviewPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260614141716_AddActCorrectionLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260616045521_AddStickyNotes",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617043730_AddRoleCalendarVisibleUsersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617054207_RepairPostgresUserExternalContractorColumn",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617054605_RepairPostgresTaskContractorPaymentColumns",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617085422_AddUserPushSubscriptionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260617145326_AddStickyNoteAssignmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260709091323_AddTaskDeadlineChangeRequestsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260709162712_AddTaskJournalTemplatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260713160212_AddStickyNoteAppearancePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260714032100_EnhanceStickyNoteFormattingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260715161542_AddTaskClientBillingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716072736_AddTaskOtherPermissionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716173640_AddCalendarSyncLogCreatedAtIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716185521_AddTaskJournalReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716195737_AddActJournalReadIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716201802_AddPaymentJournalReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716223532_AddCashOrderReadIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260716234145_OptimizePaymentStatusUpdaterIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260717010239_OptimizeStickyNoteReminderIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260729120612_AddCourtEventExternalKeys",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260729133331_AddCourtSyncProvenance",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730035123_AddNotificationDeliveryChannelCreatedAtIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730060909_AddTaskInactivityControlCycleStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730095232_AddCaseInactivityDisabledReasonPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260730105653_AddNotificationSnoozePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731015057_AddExternalWorkOrderApprovalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731071501_AddClientPortalPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731090614_AddExternalCalendarCommentVisibilityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731093753_AddMessengerDocumentDeliveriesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731095249_AddMessengerDocumentDeliveryOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731105832_AddElectronicSignatureCorePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731112535_AddMaxMessengerLinkingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731114224_AddMaxMessengerOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731115644_AddExternalWorkOrderExpirationNotificationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731122051_AddExternalWorkOrderApprovalAttachmentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731141306_AddMaxInboundCorrespondencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731200204_AddSmsProviderDeliveryStatusPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260731201635_AddClientPassportEncryptionColumnsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260804213832_AddAuthTokenVersionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260805123714_AddExternalCalendarTaskSyncOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260810062118_AddInvoiceDocumentTemplateKeyPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260813154419_UnifyContactsDirectoryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260815194547_LinkContractsToClientCasesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260816010000_AlignLegacyTimestamptzColumnsWithUtcStoragePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260914153730_AddJudicialUidTrackingPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921101641_AddTaskRecurrencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921112150_AddClientBirthdayAutomationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921130903_ExpandInvoiceDescriptionForTaskEvidencePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260921152240_AddInternalChatPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260922052737_AddStorageCatalogPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923075121_AddClientCaseAppealDecisionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923110958_AddCourtSyncHealthStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923125903_AddCaseWritMilestonesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923144837_AddCasePositionReviewPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923152458_AddAppealComplaintFiledByPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923184012_AddCourtHearingOutcomePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923193454_AddNextHearingConfirmationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923230145_AddClientCaseOurCourtRolePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260923233153_AddClientCasePartyIdentifiersPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924002727_AddClientCaseCourtAmountsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924022633_AddCaseWritSubmissionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924033011_AddCaseCourtRecoveryPaymentsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924105659_AddCourtHearingPreviousSchedulePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924120629_AddInternalChatPersonalStatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924174244_AddInternalChatNoReplyReminderPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924185041_AddCaseHearingPreparationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260924222802_ReclassifySudrfCourtSummariesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925113001_ReleaseTasksFromCancelledInvoicesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925140001_AddCasePositionTemplatesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260925150001_AddCaseFinalReportMarkerPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260927052814_AddCourtRegistrationDatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260927183105_AddDatabaseBackupCatalogPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928004704_IndexDatabaseBackupCatalogPagingPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928044359_AddDatabaseBackupAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928201537_AddStorageProductBindingsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260928220550_AddTaskFileCaseDocumentLinksPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929080553_AddTaskUploadDiscoveryPrefixIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929184130_AddStorageCapacityReservationsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929223428_AddInternalChatSendRequestIdPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260929225710_AddInternalChatNotificationRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930073631_AddStorageUploadProductContextsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930110843_AddCaseDocumentNotificationDispatchPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930152428_AddPendingCaseUploadDiscoveryPrefixIndexPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930174624_AddCasePublicationQueuePagingIndexesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20260930191728_AddCaseDocumentUploadRetirementsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001095344_ExpandGeneratedCaseDocumentKeysPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001183645_AddCourtDeadlineSourceIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001205522_AddCourtDocumentSourceClaimsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261001213238_AddCourtDocumentSourceContentPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002053002_AddGeneratedFinancialDocumentAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002063941_AddGeneratedFinancialClaimsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002124144_AddGeneratedFinancialRegistryLifecyclePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002134415_AddGeneratedFinancialAttemptRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261002203603_AddGeneratedCaseReservationRecoveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261003062921_AddInternalChatSendAttemptsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261004160240_AddStageWriterAdmissionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005084510_AddStageFileReceiptPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005183010_AddStageWriterMarkerIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261005194510_AddStageRootIdentityPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009104024_AddCompanyBranchesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009121033_AddDocumentSellerSelectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009125621_AddContractSellerSelectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009132451_AddBankConnectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009182414_AddLineItemVatRatePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009202808_ExtendBankConnectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261009210536_AddTaxRegisterPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010031710_TaxRegisterUniqueCorrectionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010062233_AddSalesRequestsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010083529_SalesRequestResultCasePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010103657_SalesRequestStatusAutoAdvancePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261010125412_SalesRequestConditionsAndSlaPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261011031732_AddCompanyBrandImageVersionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261011035748_AddSalesRequestNotificationOutboxPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261016101256_AddBankImportProvenancePostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261016132320_AddMoneyBalanceScopePostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261024110001_AddDocumentSellerSnapshotPolicyPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027005432_AddPaymentCreateAttempts",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027014154_AddPersonalChatHistory",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027031752_AddTaskTimeTracking",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261027130010_AddSalesRequestServiceInvoice",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028020010_ProtectStickyNoteVersion",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028030010_ProtectDeadlineDecision",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028040010_AddDeadlineReviewerDispatch",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028050010_AddTaskStatusNotificationOutbox",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028060010_AddTaskStatusTransitionToken",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028070010_BindApprovalNotificationStage",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261028080010_CashInventoryAccountIdentityPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261030224445_AddBalanceApplicationReceiptsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261030232554_FenceCancelledBalanceApplicationsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261031125252_AddPaymentOverdueNotificationOutboxPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261031233007_AddCompanyBankAccountBindingsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261101000834_IndexCompanyBankBindingHistoryPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261105040010_AddCourtDocumentAcceptedControlsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261105070010_AddCaseCourtNotificationOutboxPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261111140010_AddActAnnualNumberingPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130180407_AddContractTerminationProcessesPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130182016_AddTerminationWrittenConfirmationPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130185041_AddTerminationConfirmationDeliveryPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130192738_AddTerminationInstallmentDecisionPlanPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130194858_AddInvoiceInstallmentSuspensionsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130203813_AddInvoiceAccrualReversalsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130230700_AddBankLateInvoiceReceipts",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130233029_ConfirmBankLateReceiptRefunds",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261130235606_CreditLateReceiptWithConsent",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201004239_ArchiveClientReconciliationVersionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201010646_TrackClientReconciliationEmailPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201014009_TrackClientReconciliationSignaturePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201022156_EscalateClientReconciliationSignaturePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201031749_ArchiveContractTerminationReconciliationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201035012_SaveTerminationReconciliationEmailPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201041602_RecordTerminationReconciliationSignaturePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201050411_RecordTerminationReconciliationObjectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201060128_TrackTerminationReconciliationSignaturePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201120003_EscalateTerminationReconciliationObjectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201122128_RecordTerminationReconciliationRejectionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201123557_RecordTerminationReconciliationDisputeProtocolsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201130259_RecordTerminationReconciliationAcceptancesPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201133514_ContractTerminationSignatureExceptionPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201150303_RecordContractTerminationWorkReviewPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201170821_RecordTerminationRemainderInvoicePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201174839_RecordTerminationScheduleReplacementPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201181212_RecordContractTerminationRefundPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201190122_RecordContractTerminationBalanceCreditPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201192539_RecordTerminationContractOffsetPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201200722_RecordTerminationFinalActDeliveryPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201204531_AllowScopedCancelledInvoiceAdvancePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201210502_RecordTerminationFinalActSignaturePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201214502_TrackTerminationRefundEscalationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201220403_TrackTerminationFinalActSignatureDeadlinePostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201223912_TrackFinalActSendEscalationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201230331_PrepareTerminationRefundOrderPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261201233003_TrackTerminationRefundOrderEscalationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261202093137_AddSignatureSnapshotAttemptIndexPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261202173010_AddTaskDeletionSmsIntentsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261202174510_AddCaseYandexFolderBindingsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261203095501_AddTaskOverdueEscalationPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261203153001_AddTaskObserverSubscriptionsPostgres",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261212024300_AddManualCaseJournalsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261212093228_AddTerminationRefundDetailsRequestsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261212095432_AddChatMessageCaseAtPublicationPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261214080905_AddSecurityCenterPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261226111501_AddPaymentContractCorrectionsPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261226133001_AddInvoiceServiceChangesPostgreSql",
+      "ProductVersion": "9.0.9"
+    },
+    {
+      "MigrationId": "20261227010001_AddPaymentServiceCorrectionsPostgreSql",
+      "ProductVersion": "9.0.9"
+    }
+  ],
+  "expectedBaselineMigrationIdsSha256": "1f5f843a3dd38c6d78c2432df52092f14290a180e8de77531482527a86aefeed",
+  "expectedReleaseSeeds": [
+    {
+      "releaseId": "2026-12-29-payplanner-calendar-replies",
+      "version": "1.15.1",
+      "title": "Повторный перенос во внешних календарях",
+      "summary": "Обновление в Google Календаре сохраняет связь с исходным событием. В Яндекс Календаре CRM уточняет состояние заявки, если ответ не получен.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если при переносе Google возвращает идентификатор другого события, CRM сохраняет прежнюю связь и не отмечает обновление как успешное."
+        },
+        {
+          "type": "improved",
+          "text": "Если ответ Яндекса не получен, CRM проверяет список заявок без повторной отправки решения. Если и эта проверка не удалась, перед следующим решением обновите статус."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:37Z"
+    },
+    {
+      "releaseId": "2026-12-29-payplanner-case-contacts",
+      "version": "1.15.0",
+      "title": "Поиск и создание контактов в деле",
+      "summary": "На вкладке «Участники» совпадения видны сразу под поиском. Если нужной записи нет, контакт можно создать в карточке дела.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Если в выбранном справочнике нет подходящих записей, CRM проверяет контакты. При наличии прав можно открыть найденные записи или создать контакт. Одноимённые контакты различаются по номеру записи. Роль и основание связи сохраняются при выборе."
+        },
+        {
+          "type": "improved",
+          "text": "Перед сохранением CRM повторно проверяет совпадения. После создания проверьте выбранного участника и нажмите «Добавить», чтобы связать его с делом."
+        },
+        {
+          "type": "improved",
+          "text": "В карточке контакта телефоны и адреса электронной почты вводятся по одному в строке. Кнопка «+» добавляет строку. У полей организации и доверенности появились пояснения. Клавиша Escape закрывает раскрытый список, сохраняя введённые данные в форме."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:36Z"
+    },
+    {
+      "releaseId": "2026-12-30-payplanner-case-partial-payment-filter",
+      "version": "1.14.1106",
+      "title": "Частично оплаченные платежи в деле",
+      "summary": "В финансах дела можно сразу увидеть, по каким платежам уже внесена часть суммы и сколько осталось оплатить.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Включите «Только с частичной оплатой». Чтобы увидеть просроченные взносы с остатком долга, выберите также состояние «Просрочено»."
+        },
+        {
+          "type": "improved",
+          "text": "Фильтр действует на список платежей, сводку, календарь и выгрузку CSV. Общие итоги дела сохраняются. Если к моменту выгрузки долг погасили, CRM обновит список и предложит проверить его ещё раз."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:35Z"
+    },
+    {
+      "releaseId": "2026-12-29-payplanner-calendar-contacts-requests-chat",
+      "version": "1.14.1105",
+      "title": "Расписание задач, поиск дублей, заявки и чаты",
+      "summary": "Время задачи можно изменить без перетаскивания. В контактах стало проще проверять совпадения, в заявках — следить за этапами, а в чате — продолжать чтение.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "В календаре и на шкале нагрузки нажмите «Перенести» и выберите новый срок. При сохранении задачи CRM повторно проверяет доступное расписание исполнителей. Если время уже занято, действует выбранный режим предупреждения или запрета пересечений."
+        },
+        {
+          "type": "fixed",
+          "text": "Перенос и изменение длительности в календаре сохраняют параметры выплаты исполнителю. Если другой сотрудник уже изменил задачу, обновите календарь перед повтором."
+        },
+        {
+          "type": "improved",
+          "text": "В контактах можно повторить или остановить поиск дублей, выбрать признаки совпадения и временно скрыть неподходящую пару. Перед объединением можно поменять карточки местами. Если при повторной проверке изменились данные предпросмотра, потребуется новое подтверждение."
+        },
+        {
+          "type": "new",
+          "text": "При создании заявки можно указать тип, ответственного и комментарий. В списке доступны отбор своих заявок и поиск по открытым и закрытым обращениям. В карточке можно отобрать свои задачи и задать срок новой задачи."
+        },
+        {
+          "type": "improved",
+          "text": "В аналитике заявок появились журнал событий и конверсия по источникам. Администратор может сравнить правила воронки и взять правила другого этапа за основу. У скопированных правил исполнителем по умолчанию станет ответственный по заявке."
+        },
+        {
+          "type": "fixed",
+          "text": "В общем чате и чате задачи обновление сохраняет загруженную историю. При возврате в этой вкладке чат открывается на непрочитанных сообщениях или на месте чтения. Черновик запоминает, на какое сообщение вы отвечаете. Если чат по ссылке недоступен, другой чат автоматически не открывается."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:34Z"
+    },
+    {
+      "releaseId": "2026-12-29-payplanner-contractor-payment-links",
+      "version": "1.14.1104",
+      "title": "Сверка выплаты с задачей и исполнителем",
+      "summary": "При восстановлении связи выплаты с задачей программа проверяет номер задачи и получателя. Неоднозначные выплаты требуют ручной сверки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Закрытие задачи сохраняет данные уже проведённой выплаты. Один и тот же расход по разным задачам больше не определяет исполнителя по первому совпадению."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:33Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-contractor-balance-period",
+      "version": "1.14.1103",
+      "title": "Период расчётов с исполнителем",
+      "summary": "В профиле и карточке сотрудника можно выбрать плановые даты выплат. При возврате из платежа открываются расчёты того же сотрудника с выбранным периодом.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Частичная выплата учитывается один раз. При ограниченной выборке показано предупреждение, а при ошибке расчёты можно загрузить повторно."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:32Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-messenger-delivery-confirmation",
+      "version": "1.14.1102",
+      "title": "Проверка получателя и прав перед доставкой документа",
+      "summary": "При смене клиента, канала или контакта отправку надо подтвердить заново. Перед каждой попыткой система сверяет адрес и права отправителя.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Очередь сохраняет время первого запроса и защищает уже начатую попытку от повторного нажатия."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:31Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-chat-history-draft-reply",
+      "version": "1.14.1101",
+      "title": "Место чтения и черновик ответа в чате",
+      "summary": "При поступлении сообщения сохраняется уже загруженное начало истории. Черновик ответа при повторном открытии в той же вкладке помнит исходное сообщение.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При большом перерыве чат предлагает загрузить пропущенные сообщения. Если история скрыта, текст обычного черновика сохраняется без ссылки на скрытое сообщение."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:30Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-conversation-task-chat",
+      "version": "1.14.1100",
+      "title": "Переход из переписки дела к сообщению задачи",
+      "summary": "В ленте дела можно открыть чат задачи на выбранном сообщении и затем вернуться к той же позиции.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При возврате восстанавливаются поиск и место чтения. Если выбранное сообщение больше недоступно, чат сообщает об этом и заново получает доступную историю."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:29Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-act-register-csv",
+      "version": "1.14.1099",
+      "title": "Выгрузка реестра актов в CSV",
+      "summary": "В журнале актов можно выгрузить текущую страницу или до 5 000 актов по действующему фильтру. Доступ зависит от прав на просмотр и экспорт.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Выгрузка сохраняет порядок строк журнала. Если страница изменилась или доступ отозван, CRM не выдаёт файл. Отбор по нескольким клиентам теперь применяется и к итогам."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:28Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-act-remainder-confirmation",
+      "version": "1.14.1098",
+      "title": "Проверка остатка счёта при восстановлении акта",
+      "summary": "Восстановление отменённого акта учитывает позиции, уже закрытые другими актами. Перед сохранением полного акта можно заново проверить изменившийся остаток.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если свободного количества недостаточно, акт остаётся отменённым. Если после открытия формы изменился состав полного акта, CRM предлагает обновить позиции и проверить сумму перед повторным сохранением."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:27Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-work-order-approval-version-review",
+      "version": "1.14.1097",
+      "title": "Проверка версии заказ-наряда при согласовании",
+      "summary": "Перед отправкой согласования CRM сверяет контакт, выбранные вложения и версию. Для наряда с выставленным счётом сохраняется доступ к истории.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Решение относится к конкретной версии заказ-наряда. При неполном ответе можно проверить статус без повторной отправки решения."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:26Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-electronic-signature-pdf-replay",
+      "version": "1.14.1096",
+      "title": "Проверка исходного PDF и очереди подписантов",
+      "summary": "При повторной подготовке электронной подписи CRM сверяет сохранённый PDF. В последовательном режиме видны номера подписантов в очереди.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если исходный файл исчез или изменился, повтор не подтверждает старый снимок. Окно подписи проверяет документ, параметры и порядок подписантов при получении ответа."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:25Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-enforcement-number-and-replay",
+      "version": "1.14.1095",
+      "title": "Поиск и сохранение событий ФССП",
+      "summary": "Полный номер исполнительного производства находит только его записи. По фрагменту номера и тексту по-прежнему можно искать в журнале дела.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При потере ответа журнал позволяет проверить событие и повторить сохранение после переподключения. Если исходная запись изменилась, сначала сверьте историю."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:24Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-court-hearing-pages-and-appeals",
+      "version": "1.14.1094",
+      "title": "Заседания на завтра и напоминания о жалобе",
+      "summary": "В утреннем окне доступны все завтрашние заседания по пять на странице. Просмотр первой страницы не скрывает остальные заседания при следующем входе.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Для напоминания о жалобе показывается результат отправки. При переносе срока напоминание может появиться повторно. Если срок изменился, откройте дело перед новым действием."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:23Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-hearing-choice-version",
+      "version": "1.14.1093",
+      "title": "Проверка выбора задачи заседания",
+      "summary": "При привязке задачи и смене исполнителя мастер сверяет дело, сведения заседания и участников задачи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если после открытия мастера изменилось заседание или состав участников, обновите список и проверьте выбор. Загрузка сотрудников больше не закрывает выбор представителя."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:22Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-court-sync-status",
+      "version": "1.14.1092",
+      "title": "Результат проверки судебного дела",
+      "summary": "В сводке дела теперь видны переносы заседаний, исправленные поля и записи, исчезнувшие из судебного источника.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если проверка прервалась, в карточке видно, что её итог не подтверждён. Журнал обновляется без повторного запуска проверки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:21Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-google-calendar-manual-review",
+      "version": "1.14.1091",
+      "title": "Подтверждение изменений Google Calendar",
+      "summary": "В профиле можно включить ручное подтверждение изменений связанных событий Google Calendar и сравнить их с задачами CRM.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Вы можете принять изменения или оставить версию CRM. Подтверждение удаления события сохраняет задачу в CRM. Если для переноса срока нужно согласование, система направит запрос."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:20Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-calendar-confirmation-owner",
+      "version": "1.14.1090",
+      "title": "Подтверждения календаря и перенос срока",
+      "summary": "После смены профиля или отзыва прав прежнее подтверждение не отключит календарь. Устаревшее изменение Яндекса требует новой проверки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Календарь не создаёт запросы переноса для закрытых задач. Повтор действующего запроса проверяет исполнителя, исходный и предложенный сроки и доступ независимого согласующего."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:19Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-calendar-team-workload",
+      "version": "1.14.1089",
+      "title": "Загрузка выбранных сотрудников в календаре",
+      "summary": "В сводках дня и недели общая задача учитывается только у выбранных исполнителей. Сотрудников с одинаковыми именами можно различить по номеру.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Расписание загружается группами и учитывает дополнительных исполнителей. Общая задача не дублируется. При неполном ответе загрузку можно повторить."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:18Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-cashflow-payment-origin",
+      "version": "1.14.1088",
+      "title": "Операции и поручения в сводном журнале",
+      "summary": "В ОДДС можно открыть операцию после повторной проверки счёта и прав. Строка проведённого платежа ведёт к исходной карточке.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Поиск и выгрузка учитывают номер поручения и последний день периода целиком. Excel сохраняет ведущие нули. Имя выписки доступно только тем, кто может просмотреть её пакет."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:17Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-import-invoice-pages",
+      "version": "1.14.1087",
+      "title": "Поиск счетов при импорте выписки",
+      "summary": "При подборе счёта к строке выписки журнал читает реквизиты порциями по 100 записей.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При подборе учитываются совпадения и сторно со всех страниц. Без прав на сверку или при валюте счёта, отличной от рубля, список счетов для оплаты не запрашивается."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:16Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-account-run-access",
+      "version": "1.14.1086",
+      "title": "Проверка доступа к счетам и результата загрузки выписок",
+      "summary": "После отзыва доступа к банковским подключениям сведения о счетах, сверка и результаты запросов скрываются.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если ни один счёт не проверен, загрузка не отмечается успешной. Пустая выписка по проверенному счёту остаётся успешным результатом. При временной ошибке запрос можно повторить."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:15Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-money-journal-import-facts",
+      "version": "1.14.1085",
+      "title": "Реквизиты выписки в денежном журнале",
+      "summary": "Старые операции, связанные с выпиской только через строку импорта, защищены от изменения банковских реквизитов.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При правке описания сохраняются сумма, дата, направление, счёт, вид учёта, валюта и номер платёжного поручения. У ручных операций прежние правила редактирования."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:14Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-postal-revision-check",
+      "version": "1.14.1084",
+      "title": "Повторная проверка почтового отправления",
+      "summary": "После конфликта изменений почтовый журнал сверяет отправление и версию события перед повторным сохранением.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При временной ошибке проверку можно повторить вручную. Введённые сведения сохраняются в форме, пока есть доступ. При смене записи прежняя правка блокируется."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:13Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-enforcement-revision-check",
+      "version": "1.14.1083",
+      "title": "Проверка версии производства ФССП",
+      "summary": "Если данные производства изменились во время редактирования, журнал перечитывается перед новой попыткой сохранения.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Введённый текст сохраняется. При ошибке загрузки можно повторить проверку, при смене версии нужно открыть актуальную запись. Пустая выдача и загрузка объявляются программам чтения с экрана."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:12Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-court-event-document",
+      "version": "1.14.1082",
+      "title": "Реквизиты и файл судебного события",
+      "summary": "На вкладке «События» можно раскрыть реквизиты заседания и найти его по номеру дела в суде, судье или залу.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Сведения о документе загружаются при раскрытии. Файл доступен после сверки с делом и записью события. Для временного сбоя есть повторная загрузка."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:11Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-task-overdue",
+      "version": "1.14.1081",
+      "title": "Просроченные задачи в деле",
+      "summary": "Рядом с истёкшим сроком активной задачи появилась отметка «Просрочена».",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Статус задачи остаётся виден в своей колонке. Выбранные строки подсвечены, в результатах сохранены переносы строк."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:10Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-document-version-key",
+      "version": "1.14.1080",
+      "title": "Проверка исходного документа перед загрузкой версии",
+      "summary": "Карточка дела предлагает новую версию только для документа с корректным ключом.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "В обеих формах проверяется выбранная запись. Если у старого файла нет пригодного ключа, скачать его по-прежнему можно. Сервер блокирует попытку записать версию в соседнюю группу."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:09Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-court-complaint-facts",
+      "version": "1.14.1079",
+      "title": "Жалобы и сроки в судебной сводке",
+      "summary": "Черновик жалобы сохраняет видимым срок обжалования до подтверждения подачи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "У зарегистрированной жалобы показаны сторона, статус и дата подачи, если они известны. При раскрытии и сворачивании списка участников сохраняется фокус клавиатуры."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:08Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-task-summary-access",
+      "version": "1.14.1078",
+      "title": "Сводка задач в обзоре дела",
+      "summary": "Счётчики в обзоре и быстром доступе учитывают доступные сотруднику задачи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При отзыве прав или неполном ответе счётчики скрываются. У частичной сводки есть подпись, а просроченные процессуальные сроки остаются видимыми."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:07Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-approval-date",
+      "version": "1.14.1077",
+      "title": "Срок согласования в обеих карточках задачи",
+      "summary": "В новой карточке задачи срок согласования виден рядом со списком согласующих.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Дату и время можно указать в компактном и расширенном виде. При переключении введённое значение сохраняется. В режиме чтения поле заблокировано."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:06Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-tax-register-company-document",
+      "version": "1.14.1076",
+      "title": "Проверка первичного документа и выписки",
+      "summary": "В налоговом регистре можно указать идентификатор записи платёжного реестра вместе с реквизитами первичного документа.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При создании, изменении и утверждении проверяется компания продавца. Перед утверждением банковского черновика повторно сверяются счёт, дата, направление, сумма и проведение операции. Доступ проверяется по действующей учётной записи администратора."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:05Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-birthday-task-concurrency",
+      "version": "1.14.1075",
+      "title": "Одновременная проверка дней рождения",
+      "summary": "Планировщики проверяют годовые отметки и сохраняют новые задачи по очереди.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При совпадении запусков второй планировщик учитывает задачи, сохранённые первым. Уведомления о назначении создаются после сохранения задач."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:04Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-birthday-task-tags",
+      "version": "1.14.1074",
+      "title": "Сохранение отметки о поздравлении",
+      "summary": "Редактирование задачи ко дню рождения сохраняет годовую отметку для клиента или сотрудника.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При очистке тегов и смене дела планировщик узнаёт исходную задачу. Копии и повторные задачи не получают чужую отметку. В истории показываются только изменения сохранённых тегов."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:03Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-timer-browser",
+      "version": "1.14.1073",
+      "title": "Запуск таймера на устройствах с Safari 15.2",
+      "summary": "Таймер задачи запускается в браузерах без встроенного генератора UUID при наличии безопасного источника случайных чисел.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "После потери ответа повторный запуск использует прежний идентификатор. Если создать его безопасно невозможно, таймер сообщает, что запрос не отправлялся."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:02Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-chat-answer-reminders",
+      "version": "1.14.1072",
+      "title": "Контроль ответа после создания задачи",
+      "summary": "Создание задачи из сообщения сохраняет напоминание об ожидаемом ответе.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Напоминания прекращаются при прямом ответе другого пользователя в этой беседе. Служебные записи и ссылки на задачи больше не засчитываются как ответ."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:01Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-chat-personal-history-notifications",
+      "version": "1.14.1071",
+      "title": "Уведомления после очистки переписки",
+      "summary": "Личное скрытие истории учитывается во входящих уведомлениях и при повторной доставке.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Скрытые сообщения не появляются в новых уведомлениях. Напоминания об ответе приостанавливаются до восстановления истории. Новые сообщения и история других участников сохраняются."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:43:00Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-max-task-schedule",
+      "version": "1.14.1070",
+      "title": "Проверка напоминаний MAX после переноса срока",
+      "summary": "Очередь повторно сверяет срок и исполнителя задачи перед отправкой напоминания.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "После тихих часов или временного сбоя старое напоминание отменяется, если изменился срок, исполнитель или настройка напоминания. Для ежедневной просрочки проверяется день в часовом поясе получателя."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:59Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-history-read",
+      "version": "1.14.1069",
+      "title": "Загрузка истории дела",
+      "summary": "Вкладка истории различает пустую историю, отсутствие доступа и ошибку загрузки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если получить историю не удалось, можно повторить запрос. Прежние записи из карточки больше не подставляются. Текст строк с ошибочной датой сохраняется полностью."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:58Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-court-event-instance",
+      "version": "1.14.1068",
+      "title": "Реквизиты событий по судебным инстанциям",
+      "summary": "В карточке дела и календаре для судебного события используются реквизиты выбранной инстанции. Пустые поля апелляции больше не заполняются данными первой инстанции.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Черновики событий ведутся отдельно для каждой инстанции. Если суд из справочника не относится к выбранной инстанции, событие не сохраняется."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:57Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-yealink-import-identity",
+      "version": "1.14.1067",
+      "title": "Сверка контакта перед импортом Yealink",
+      "summary": "Перед обновлением проверяется, что номер по-прежнему относится к выбранному контакту. Если совпадение изменилось, импорт всего файла отменяется.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При нескольких совпадениях обновление недоступно. После изменения контактов заново выберите XML и проверьте строки перед подтверждением."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:56Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-company-profile-required-fields",
+      "version": "1.14.1066",
+      "title": "Обязательные поля карточки компании",
+      "summary": "При сохранении проверяются ответственный и изображения, которые останутся в карточке. Повторно загружать уже сохранённые файлы не нужно.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Сотрудник без прав администратора видит, кто может назначить ответственного. Для обязательных телефона и почты доступны отдельные поля."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:55Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-company-bank-incomplete-identity",
+      "version": "1.14.1065",
+      "title": "Сверка банковских счетов с неполными реквизитами",
+      "summary": "Если у одного банковского счёта нет номера, БИК или валюты, можно продолжать сверку остальных счетов компании.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "У неполного счёта видна причина отказа в привязке. Подтверждённую ранее связь можно снять при наличии прав."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:54Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-act-delivery-preview",
+      "version": "1.14.1064",
+      "title": "Изображения в предпросмотре акта",
+      "summary": "В карточке акта можно посмотреть вариант без изображений и вариант с настройками для отправки. Выбор меняет только предпросмотр.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Для просмотра требуется право экспорта. Если загрузка не удалась, можно повторить её без отправки файла и без фиксации реквизитов."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:53Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-seller-snapshot-image-versions",
+      "version": "1.14.1063",
+      "title": "Проверка изображений в сохранённых документах",
+      "summary": "Если в снимке счёта, акта или договора есть ссылки на версии изображений, но отсутствует признак их фиксации, система остановит формирование документа.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Это защищает старый документ от подстановки нынешней подписи, печати или логотипа. Старые снимки без ссылок на версии по-прежнему поддерживаются."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:52Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-company-image-replacement",
+      "version": "1.14.1062",
+      "title": "Сохранение изображений компании при ошибке замены",
+      "summary": "Если новый логотип, печать или подпись не удаётся загрузить, сохранение других реквизитов больше не удаляет прежнее изображение.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Можно выбрать другой файл сразу после ошибки. Прежнее изображение сохраняется и при прерывании замены из-за изменения прав."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:51Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-control-recipient",
+      "version": "1.14.1061",
+      "title": "Адресаты повторов по делам",
+      "summary": "Автоконтроль пропускает повтор, если у задачи нет исполнителя, сотрудник в отпуске, его учётная запись отключена или ещё не одобрена.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Такие задачи не занимают место в дневной выборке. После возвращения сотрудника действует обычное правило переноса просроченной проверки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:50Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-control-cycle",
+      "version": "1.14.1060",
+      "title": "Распознавание задач автоконтроля",
+      "summary": "Журнал, реестр дел и планировщик одинаково определяют задачи автоконтроля. Их служебные записи больше не откладывают повторную проверку дела.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При переносе задачи в другое дело прежний цикл прекращается. Если проверка завершилась ошибкой, планировщик может повторить её в оставшееся время запуска."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:49Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-personal-task-navigation",
+      "version": "1.14.1059",
+      "title": "Возврат к рабочей странице",
+      "summary": "Кнопки браузера «Назад» и «Вперёд» возвращают к доступным разделам. Журнал задач запоминает страницу для каждого сотрудника.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "При возврате из карточки сохраняются фильтры, размер страницы и выбранный порядок. При новом входе журнал показывает сначала ближайшие сроки и проверяет сохранённую страницу."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:48Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-calendar-comment-preview",
+      "version": "1.14.1058",
+      "title": "Комментарии в описании события",
+      "summary": "В обеих карточках задачи можно проверить, какие из разрешённых комментариев поместятся в описание события Google или Яндекса.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Автор может отозвать разрешение на показ комментария. Описание события изменится после успешной синхронизации. Текст и история в CRM сохранятся."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:47Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-calendar-queue-recovery",
+      "version": "1.14.1057",
+      "title": "Повтор синхронизации с календарём",
+      "summary": "В журнале администратор может проверить очередь и повторить отправку одной задачи в Google или Яндекс после устранения причины отказа.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Пропущенные изменения отображаются отдельно. Если календарь мог уже принять событие, повтор из очереди заблокирован до сверки. В личном журнале скрыты технические данные и сведения из старых задач."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:46Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-background-bank-import-queue",
+      "version": "1.14.1056",
+      "title": "Просмотр готовых фоновых выписок",
+      "summary": "После фонового импорта готовые выписки открываются по очереди, когда вы закончили работу с текущей формой.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "new",
+          "text": "Можно посмотреть строки и найти нужную операцию. Просмотр сохраняется отдельно для каждого сотрудника. Закрытие окна не меняет платежи."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:45Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-contact-merge-history",
+      "version": "1.14.1055",
+      "title": "Защита финансовой истории при объединении контактов",
+      "summary": "Объединение останавливается, если перенос связей нарушит историю зачёта, сверки или подписи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Предпросмотр сообщает об ограничении без раскрытия финансовых данных. Если реквизиты продавца уже сохранены в документе, они остаются доступны после архивирования карточки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:44Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-contact-merge-request-links",
+      "version": "1.14.1054",
+      "title": "Связи с заявками при объединении клиентов",
+      "summary": "Заявки дубля теперь переходят на итоговую карточку клиента вместе с делами и платежами.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Предпросмотр учитывает связанные заявки. Если хотя бы одну из них нельзя просматривать или изменять, объединение не выполняется."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:43Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-contact-picker-pages",
+      "version": "1.14.1053",
+      "title": "Поиск контактов при объединении дублей",
+      "summary": "В обоих списках доступны все страницы и поиск по дополнительным телефонам и адресам почты.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Номера можно вводить с 8 или +7. Выбранные карточки остаются на месте при поиске и смене страницы."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:42Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-case-registry-personal-views",
+      "version": "1.14.1052",
+      "title": "Личные представления реестра дел",
+      "summary": "Сохранённые фильтры и настройки таблицы теперь разделены по сотрудникам на одном устройстве.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При смене пользователя сбрасываются открытые формы и выбор дел. Старые общие подборки больше не показываются. Нужные фильтры можно сохранить заново."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:41Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-reminders-half-day",
+      "version": "1.14.1051",
+      "title": "Напоминания за 12 часов и полное отключение",
+      "summary": "В обеих карточках задачи, шаблонах и профиле можно выбрать напоминание за 12 часов до срока.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Если убрать все отметки, напоминание в срок больше не включается при сохранении. Настройки каналов доставки остаются прежними."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:40Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-conflict-notification-access",
+      "version": "1.14.1050",
+      "title": "Названия задач в уведомлениях о занятости",
+      "summary": "Каждый сотрудник видит в предупреждении только доступные ему задачи.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если все пересечения скрыты, уведомление сообщает, что исполнитель занят. Названия и номера скрытых задач в него не попадают."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:39Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-schedule-confirmation",
+      "version": "1.14.1049",
+      "title": "Проверка занятости при изменении задачи",
+      "summary": "Календарь и обе карточки предупреждают, если новое время пересекается с другой задачей исполнителя.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Подтверждение действует только для проверенного времени и состава исполнителей. Если занятость изменилась, проверьте расписание ещё раз."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:38Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-calendar-schedule-confirm",
+      "version": "1.14.1048",
+      "title": "Редактирование расписания и предупреждение о занятости",
+      "summary": "В обеих карточках задачи можно ввести дату и время с клавиатуры. Расписание проверяет занятость за выбранную неделю и учитывает часовой пояс.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Если перенос или увеличение длительности создаёт пересечение, в режиме предупреждения календарь запрашивает подтверждение до сохранения. Отмена сохраняет прежнее расписание."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:37Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-request-task-links",
+      "version": "1.14.1047",
+      "title": "Задачи в карточке заявки",
+      "summary": "Активные и закрытые задачи показаны отдельно. Личный счётчик учитывает доступные вам активные задачи, где вы назначены исполнителем.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Ссылки открываются только для доступных задач. Сегодняшние и просроченные сроки отмечены по часовому поясу профиля. В обеих карточках устаревший ответ после отказа в доступе больше не открывает задачу."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:36Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-request-quick-create",
+      "version": "1.14.1046",
+      "title": "Создание заявки и поиск клиента по телефону",
+      "summary": "В быстрой форме можно указать ответственного, тип заявки и комментарий. Тип по умолчанию определяется по связанному делу.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Если телефон уже есть, вернитесь к поиску без потери введённых данных. Клиентов с одинаковым именем можно различить по контактам и номеру записи. При сбое загрузку дел можно повторить с нужной страницы."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:35Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-request-task-chat",
+      "version": "1.14.1045",
+      "title": "Права на переписку по заявкам",
+      "summary": "Чат задачи по заявке доступен только участникам, которые могут видеть саму заявку. Приглашение в чат не расширяет эти права.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При отзыве доступа скрываются переписка и уведомления. Созданная из сообщения задача сохраняет привязку к заявке, а права исполнителя проверяются до сохранения."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:34Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-requests-scope",
+      "version": "1.14.1044",
+      "title": "Доступ к заявкам при смене сотрудника",
+      "summary": "При смене сотрудника или области доступа список заявок и отчёт загружаются заново. Данные прежнего сеанса больше не остаются на экране.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если доступ к карточке отозван, она закрывается. После выхода из заявки прежнее подтверждение не отменит задачи и не откроет другое дело."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:33Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-installment-new-input",
+      "version": "1.14.1043",
+      "title": "Актуальный расчёт рассрочки",
+      "summary": "При изменении аванса, суммы или дат графика запоздалый ответ на прежний расчёт больше не заменяет ваши правки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Согласие на сохранение действует для показанного графика и текущего пользователя. После изменения параметров можно сразу начать новый расчёт. Дату отдельного взноса по-прежнему можно сохранить без пересчёта."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:32Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-expense-case-owner",
+      "version": "1.14.1042",
+      "title": "Дела и ответственные в расходном счёте",
+      "summary": "При выборе дела и ответственного учитывается клиент расхода, даже когда поставщик и клиент расхода относятся к разным типам контрагентов. Если клиент расхода не указан, используются данные поставщика.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При смене поставщика сохраняется дело выбранного клиента расхода. Доступные акты можно оформить на любого из двух указанных контрагентов. Автозаполнение старых счетов пропускает записи с указанным юрлицом расхода."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:31Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-suggestion",
+      "version": "1.14.1041",
+      "title": "Отмена выбора счёта при сверке",
+      "summary": "После отмены предложенного счёта в операции остаются введённые вручную номер и комментарий.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При выборе другого счёта автоматический комментарий обновляется вместе с номером. Если очистить ID, ввести другой ID или выбрать «Уточнить», реквизиты отменённого предложения не сохраняются."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:30Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-source-name",
+      "version": "1.14.1040",
+      "title": "Совпадения между файлом выписки и данными банка",
+      "summary": "Если у одного платежа название контрагента в банке и в файле отличается регистром букв или пробелами, повторная строка направляется на уточнение.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При совпадении компании, счёта, валюты, даты, направления и суммы вторая запись денег не создаётся. Оба исходных названия остаются в истории импорта."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:29Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-note-resize-draft",
+      "version": "1.14.1039",
+      "title": "Текст стикера при изменении размера",
+      "summary": "При перемещении и изменении размера стикера сохраняются набранный текст и положение курсора, даже если автосохранение ещё не завершилось.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Перейдите клавишей Tab на кнопку «Изменить размер» и используйте стрелки. Шаг составляет 10 пикселей. Размер сохраняется при отпускании стрелки или переходе к другому элементу."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:28Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-columns-preferences",
+      "version": "1.14.1038",
+      "title": "Настройка колонок журнала задач",
+      "summary": "Изменённые во время загрузки колонки сохраняют ваш выбор. Если настройки не загрузились, открытие журнала больше не заменяет их значениями по умолчанию.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Выберите границу столбца клавишей Tab. Стрелки влево и вправо меняют его ширину, а Home устанавливает минимальную ширину. Программа экранного доступа сообщает текущую ширину и направление сортировки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:27Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-personal-max-notifications",
+      "version": "1.14.1037",
+      "title": "Личный выбор уведомлений в MAX",
+      "summary": "В разделе «Уведомления» откройте «Типы», отметьте MAX у нужных событий и нажмите «Сохранить». Канал показан только там, где он доступен.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Личную привязку MAX можно проверить в профиле. Справка сотрудника и инструкция администратора теперь различимы при навигации с экранным диктором."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:26Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-edit-version",
+      "version": "1.14.1036",
+      "title": "Проверка изменений денежной операции",
+      "summary": "Если другой сотрудник уже изменил денежную операцию, сохранение старой карточки остановится до изменения суммы, счёта или зачёта оплаты.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Введённый текст останется в открытом окне. Скопируйте нужные правки, обновите журнал и заново откройте операцию, чтобы сверить данные."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:25Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bank-import-view",
+      "version": "1.14.1035",
+      "title": "Журнал импортов при смене прав",
+      "summary": "Открытый журнал банковских выписок обновляется при смене сотрудника, роли, компании или области просмотра. Файлы из предыдущего списка сразу скрываются.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При наличии права на просмотр можно открыть пакет без права его откатывать или повторно обрабатывать. После отзыва просмотра журнал закрывается."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:24Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-decision-notification",
+      "version": "1.14.1034",
+      "title": "Ответ на решение остаётся в своей задаче",
+      "summary": "Если во второй вкладке отложить задачу, пока отправляется решение по ней, запоздалая ошибка не помешает работе со следующей задачей.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "В очереди согласования результатов и сроков следующая запись сохраняет свой комментарий и состояние отправки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:23Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-deadline-request-history",
+      "version": "1.14.1033",
+      "title": "История переноса срока задачи",
+      "summary": "В обеих карточках задачи видны запрошенный и фактически согласованный сроки, а также дата и время решения. Даты показаны в часовом поясе журнала.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если список не обновился после отправки запроса, нажмите «Обновить запросы». Карточка загрузит ответ без повторной отправки. Запоздалое обновление больше не скрывает новый запрос."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:22Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-snooze-tabs",
+      "version": "1.14.1032",
+      "title": "Отсрочка согласования во всех вкладках",
+      "summary": "Если отложить запрос срока или согласование в журнале, открытое окно сразу уберёт эту запись из очереди во вкладках того же браузера.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Отсрочка действует только для текущего сотрудника. Комментарий и срок доработки по другой открытой задаче сохраняются."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:21Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-chat-notification-target",
+      "version": "1.14.1031",
+      "title": "Переход к переписке из уведомления",
+      "summary": "Кнопка «К чату» открывает нужный диалог из всплывающего сообщения, упоминания, ответа или напоминания. Это работает и для чатов по задачам.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если чат не указан, можно открыть Центр уведомлений. Отсрочка сообщений чата действует отдельно от напоминаний по задаче и учитывает, кто вошёл в систему."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:20Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-participant-namesakes",
+      "version": "1.14.1030",
+      "title": "Сотрудники с одинаковыми ФИО в задаче",
+      "summary": "В обеих карточках задачи можно удалить одного из тёзок из выбранной роли. Другой сотрудник и остальные роли сохранятся.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При смене основного исполнителя его тёзка останется в списке дополнительных исполнителей. Если из двух согласующих удалить одного, задача останется на согласовании с прежним сроком."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:19Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-invoice-cancelled-work",
+      "version": "1.14.1029",
+      "title": "Проверка отменённых задач перед выставлением счёта",
+      "summary": "При обновлении сверки отменённая задача исключается из выбора. Выполненная платная работа остаётся доступной для выставления счёта.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если задачу отменили после подготовки счёта, сохранение остановится для всего выбранного списка. Обновите задачи, проверьте состав счёта и выставьте его по оставшимся работам."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:18Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-bulk-task-selection",
+      "version": "1.14.1028",
+      "title": "Массовые изменения только для выбранных задач",
+      "summary": "После полного снятия выбора, перехода на другую страницу или смены фильтра журнал сбрасывает прежние параметры массовой правки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если снять отметку только с части задач, введённые значения сохранятся. Запоздалый ответ по предыдущей группе не сбросит новый выбор. При изменении выбора удаление нужно подтвердить заново."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:17Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-invoice-view-access",
+      "version": "1.14.1027",
+      "title": "Просмотр счетов без доступа к платежам",
+      "summary": "Если вам разрешено просматривать счета, но закрыты платежи, в карточке дела доступна вкладка «Счета». Из карточки организации можно открыть счёт по его номеру.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "На вкладке «Счета» видны номер, дата, вид счёта, контрагент и сумма. Создание и редактирование доступны только с соответствующими правами."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:16Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-act-correction-source",
+      "version": "1.14.1026",
+      "title": "Проверка оснований при корректировке акта",
+      "summary": "Перед созданием корректировки система заново проверяет исходный акт, связанный счёт и все переносимые договоры. В корректировку попадут актуальные позиции акта.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если основание недоступно или у счёта другой контрагент, корректировка не создаётся. Для ручного акта с прежним контрагентом не требуется право редактировать его карточку."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:15Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-invoice-creation-retry",
+      "version": "1.14.1025",
+      "title": "Повторное сохранение счёта без дублей",
+      "summary": "Если подтверждение создания счёта или его копии не пришло, в открытой карточке можно повторить ту же попытку. Если счёт уже сохранился, вы получите его без повторного создания.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "important",
+          "text": "При повторе отправятся прежние данные. Если вы закрыли карточку или перезагрузили страницу без подтверждения, проверьте журнал счетов перед созданием нового счёта."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:14Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-invoice-line-precision",
+      "version": "1.14.1024",
+      "title": "Точность цены и количества в счёте",
+      "summary": "Если в позиции счёта слишком много знаков после запятой, введённое число остаётся в поле. Рядом появляется подсказка о допустимой точности.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "В цене можно указать до двух знаков после запятой, в количестве — до четырёх. Исправьте значение перед сохранением, копированием, отметкой об оплате или применением рассрочки."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:13Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-comment-retry",
+      "version": "1.14.1023",
+      "title": "Повтор отправки комментария без дублей",
+      "summary": "Если подтверждение не пришло, можно ещё раз отправить тот же черновик в открытой карточке задачи. Уже записанный комментарий не появится второй раз.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При повторе проверяются текущие права на задачу. Изменение текста или видимости в календаре начинает новую отправку."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:12Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-task-comment-draft",
+      "version": "1.14.1022",
+      "title": "Черновик следующего комментария к задаче",
+      "summary": "В обеих карточках задачи можно писать следующий комментарий, пока отправляется предыдущий. Введённый текст и выбор видимости во внешнем календаре сохраняются.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "При обновлении истории и загрузке файлов подтверждённые комментарии остаются в списке без дублей. После ошибки отправки можно повторить попытку."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:11Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-cash-order-print-day",
+      "version": "1.14.1021",
+      "title": "Проверка даты перед печатью кассового ордера",
+      "summary": "Если дата ПКО или РКО отличается от сохранённой в платеже, перед печатью формы КО-1 или КО-2 карточка предложит сохранить изменения.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "После ошибки сохранения введённая дата остаётся в карточке. Можно повторить сохранение или вернуть прежнюю дату и открыть печать."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:10Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-cash-order-basis",
+      "version": "1.14.1020",
+      "title": "Сохранение основания кассового ордера",
+      "summary": "При повторном сохранении оплаты, возврата или кассовой операции сохраняется текст основания ордера, в том числе оставленное пустым поле.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Можно поправить основание прямо в ордере. При смене контрагента, связанного счёта, компании или направления операции основание формируется заново. Для новых ордеров по оплате формулировка совпадает с предпросмотром."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:09Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-cash-order-word",
+      "version": "1.14.1019",
+      "title": "Точный текст кассовых ордеров в Word",
+      "summary": "В приходном и расходном ордерах Word сохраняются специальные символы и буквенные обозначения из печатной формы.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Исправлено искажение текста основания, приложения и имени плательщика или получателя. Исправление действует и для квитанции к приходному ордеру."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:08Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-individual-profile",
+      "version": "1.14.1018",
+      "title": "Карточка физического лица",
+      "summary": "В шапке карточки видны полное имя и доступные контакты. В режиме просмотра параметры карточки, статус и заметки отображаются текстом. Для изменения данных нажмите «Редактировать».",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Длинные имена и контакты переносятся на следующую строку. Разделы отмечены значками, а дополнительные сведения можно раскрыть по мере необходимости."
+        },
+        {
+          "type": "fixed",
+          "text": "Если заметка содержит только пробелы, в карточке видно «Не указано»."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:07Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-chat-layout",
+      "version": "1.14.1017",
+      "title": "Поиск и навигация в мессенджере",
+      "summary": "Чаты можно найти по имени участника и отобрать по непрочитанным сообщениям. В информации о чате видны участники, настройки уведомлений и файлы из загруженной переписки.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "improved",
+          "text": "Нажмите на файл в информации о чате, чтобы перейти к сообщению с вложением. Черновик останется в поле ввода."
+        },
+        {
+          "type": "fixed",
+          "text": "После возврата к списку обновления больше не открывают первый чат. Если чат по ссылке недоступен, другая переписка останется непрочитанной."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:06Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-recorded-service",
+      "version": "1.14.1016",
+      "title": "Сохранение услуги после оплаты",
+      "summary": "При редактировании или аннулировании платежа сохраняется услуга, с которой прошла оплата. Если услугу не указывали, поле остаётся пустым.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если во время редактирования счёта изменилась оплата, система попросит обновить счёт перед сохранением."
+        },
+        {
+          "type": "fixed",
+          "text": "При повторном проведении сохраняется услуга платежа, если прежняя оплата зафиксирована в журнале изменений."
+        },
+        {
+          "type": "fixed",
+          "text": "Импорт из SQLite сохраняет услугу уже оплаченного платежа. Услугу, на которую ссылаются платежи или позиции счетов в корзине, можно отключить, но удалить её нельзя."
+        },
+        {
+          "type": "new",
+          "text": "В финансовых правилах администратор может включить заполнение пустой услуги неоплаченного взноса «В обработке» из счёта. По умолчанию поле не меняется. На проведённые платежи настройка не действует."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:05Z"
+    },
+    {
+      "releaseId": "2026-12-27-payplanner-payment-service",
+      "version": "1.14.1015",
+      "title": "Услуга в проведённом платеже и смена согласующего задачи",
+      "summary": "После полной или частичной оплаты платежа по счёту выбранная услуга сохраняется при редактировании счёта или платежа и при переносе остатка.",
+      "isActive": true,
+      "source": "agent",
+      "items": [
+        {
+          "type": "fixed",
+          "text": "Если в проведённом платеже услуга была пустой, поле останется пустым. При первом проведении по-прежнему можно выбрать услугу, отличную от указанной в счёте."
+        },
+        {
+          "type": "new",
+          "text": "Администратор может заменить согласующего на текущем этапе задачи, указав причину. Результат задачи и принятые решения сохраняются. В истории видно, кто и почему заменил согласующего. Исполнителя нельзя назначить согласующим своей задачи."
+        }
+      ],
+      "releasedAt": "2026-12-30T16:42:04Z"
+    }
+  ],
+  "expectedReleaseCatalogSha256": "6d01441a18feae6b59968bc4f5f8e94039885a72b8707959096fd41275cec61d"
+}

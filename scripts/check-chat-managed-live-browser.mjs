@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { prepareSyntheticBrowserUi } from './synthetic-browser-ui.mjs';
-import { checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
+import { reloadPendingChatSend, checkChatBrowserTraffic, createChatPostRecorder, createChatReadLifecycle, drainChatNavigationReads, redactChatBrowserDiagnostic } from './chat-browser-read-lifecycle.mjs';
 
 const api = new URL(process.env.CASE_RETIREMENT_API);
 assert.equal(api.hostname, '127.0.0.1');
@@ -178,8 +178,7 @@ try {
       check(unconfirmed?.id === key && unconfirmed.managed !== true, 'Lost response unexpectedly confirmed the attempt');
       await drainNavigationReads(); recordReads('before-lost-reload');
       allowStatus = true;
-      await page.reload({ waitUntil: 'domcontentloaded' });
-      await page.getByRole('status').waitFor();
+      await (${reloadPendingChatSend.toString()})(page, settings.api, prefix, key);
       const confirmed = await page.evaluate(({ threadId, key }) => {
         const storageKey = Object.keys(sessionStorage).find(name => name.startsWith('payplanner.chatSend.v1.')
           && name.endsWith('.' + threadId) && JSON.parse(sessionStorage.getItem(name)).id === key);
@@ -196,20 +195,19 @@ try {
       const retried = page.waitForResponse(response => response.url() === settings.api + prefix + '/messages' && response.status() === 202);
       await page.getByRole('button', { name: 'Отправить', exact: true }).click(); await retried;
     }
-    await page.getByRole('status').waitFor();
+    await page.getByLabel('Незавершённые отправки', { exact: true }).getByRole('status').waitFor();
     check(await editor.inputValue() === 'Frozen browser chat message', 'Pending response erased text');
     check(await page.getByText('first.txt', { exact: true }).count() === 1 && await page.getByText('second.txt', { exact: true }).count() === 1, 'Pending response erased selected files');
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-pending-desktop.png' });
     await editor.fill('Новый черновик после прежней отправки');
     await drainNavigationReads(); recordReads('before-draft-reload');
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.getByRole('status').waitFor();
+    await (${reloadPendingChatSend.toString()})(page, settings.api, prefix, key);
     check(await page.getByPlaceholder('Напишите сообщение…').inputValue() === 'Новый черновик после прежней отправки', 'Reload erased the changed draft');
     await page.setViewportSize({ width: 390, height: 844 });
     if (await page.locator('aside.pp-navigation-shell').evaluate(aside => aside.classList.contains('translate-x-0')))
       await page.getByRole('button', { name: 'Toggle menu', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('aside.pp-navigation-shell').getBoundingClientRect().right <= 1);
-    await page.getByRole('status').scrollIntoViewIfNeeded();
+    await page.getByLabel('Незавершённые отправки', { exact: true }).getByRole('status').scrollIntoViewIfNeeded();
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'Pending UI overflows the mobile viewport');
     await page.screenshot({ path: settings.screenshots + '/chat-managed-' + settings.suffix + '-pending-mobile.png' });
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -243,8 +241,8 @@ try {
     const settleReads = () => (${drainChatNavigationReads.toString()})(page.__ownedChatReads, page.__ownedChatApiReads, page);
     await settleReads();
     const resumed = page.waitForResponse(response => response.url().endsWith('/resume') && response.status() === 200);
-    await page.getByRole('button', { name: 'Продолжить отправку', exact: true }).click(); await resumed;
-    await page.getByRole('status').waitFor({ state: 'hidden' });
+    await page.getByLabel('Незавершённые отправки', { exact: true }).getByRole('button', { name: 'Продолжить отправку', exact: true }).click(); await resumed;
+    await page.getByLabel('Незавершённые отправки', { exact: true }).getByRole('status').waitFor({ state: 'hidden' });
     await page.getByLabel('Сообщения чата', { exact: true }).getByText('Frozen browser chat message', { exact: true }).waitFor();
     check(await page.getByPlaceholder('Напишите сообщение…').inputValue() === 'Новый черновик после прежней отправки', 'Publication erased the new draft');
     check(await page.locator('input[type="file"]').evaluate(input => input.files.length) === 0, 'Recovery required browser originals');

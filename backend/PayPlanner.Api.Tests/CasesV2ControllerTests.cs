@@ -2240,6 +2240,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         var interceptor = new RecordingCommandInterceptor();
         await using var db = await CreateContextAsync(interceptor);
         var owner = await CreateUserAsync(db, "owner@example.com", "Owner", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Accounts, viewScope: DataVisibilityScope.All);
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.All);
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Contracts, viewScope: DataVisibilityScope.All);
         var client = new Client
@@ -2401,6 +2402,8 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Null(dto.Calendar.NextPaymentDate);
         var invoice = Assert.Single(dto.Invoices);
         Assert.Equal("8", invoice.Number);
+        Assert.True(invoice.CanOpen);
+        Assert.Equal(invoiceRepresentative.Id, invoice.Id);
         Assert.Equal(25000m, invoice.Amount);
         Assert.Equal(PaymentStatus.Completed.ToString(), invoice.Status);
         Assert.Equal(2, dto.Contracts.Count);
@@ -3268,6 +3271,7 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
     {
         await using var db = await CreateContextAsync();
         var owner = await CreateUserAsync(db, "finance-expense-timezone@example.com", "Finance Expense Owner", DataVisibilityScope.All);
+        await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Accounts, viewScope: DataVisibilityScope.All);
         await GrantSectionPermissionAsync(db, owner, RolePermissionCatalog.Payments, viewScope: DataVisibilityScope.All);
         var (timeZoneId, profileToday) = ResolveTimeZoneWithDifferentLocalDate();
 
@@ -15528,6 +15532,66 @@ public partial class CasesV2ControllerTests(PostgreSqlModelTemplate modelTemplat
         Assert.Equal("revision_required", await db.ClientCaseWorkOrders
             .AsNoTracking().Where(item => item.Id == order.Id).Select(item => item.Status).SingleAsync());
         Assert.Equal(3, await db.ExternalWorkOrderApprovalRequests.CountAsync(item => item.Status == "revoked"));
+    }
+
+    [Theory]
+    [InlineData("invoice_created")]
+    [InlineData("invoice-created")]
+    [InlineData("Счёт создан")]
+    public async Task Apr01_InvoicedOrderRejectsPreviewAndSendButKeepsTheRecordedVersion(string status)
+    {
+        await using var db = await CreateContextAsync();
+        var owner = await CreateUserAsync(db, "apr01@example.test", "Согласующий");
+        var order = new ClientCaseWorkOrder
+        {
+            ClientCase = new ClientCase
+            {
+                Client = new Client { Name = "Клиент", IsActive = true, ResponsibleUserId = owner.Id },
+                Title = "Дело",
+                Status = ClientCaseStatus.Open,
+                ResponsibleUserId = owner.Id,
+            },
+            Title = "Заказ-наряд",
+            TotalAmount = 1000,
+            Items = [new ClientCaseWorkOrderItem { ServiceName = "Услуга", Quantity = 1, UnitPrice = 1000, TotalAmount = 1000 }],
+        };
+        db.ClientCaseWorkOrders.Add(order);
+        await db.SaveChangesAsync();
+        var caseId = order.ClientCaseId;
+        var sends = 0;
+        var service = new ExternalWorkOrderApprovalService(db, new NoopEmailService(_ => sends++),
+            new ConfigurationBuilder().Build(), new EnabledExternalWorkOrderApprovalOptions());
+        var controller = CreateController(db, owner, externalWorkOrderApprovalService: service);
+        var request = new CreateExternalWorkOrderApprovalRequest { RecipientName = "Клиент", RecipientEmail = "client@example.test" };
+        Assert.IsType<OkObjectResult>((await controller.CreateExternalWorkOrderApproval(caseId, request, default)).Result);
+        var recorded = await db.ExternalWorkOrderApprovalRequests.Include(item => item.WorkOrder).SingleAsync();
+        recorded.Status = recorded.Decision = "approved";
+        recorded.DecisionAt = recorded.WorkOrder.ApprovalDecisionAt = DateTime.UtcNow;
+        recorded.WorkOrder.Status = status;
+        await db.SaveChangesAsync();
+        var historyBefore = await db.ClientCases.Select(item => item.EventHistory).SingleAsync();
+
+        var preview = await controller.PreviewExternalWorkOrderApproval(caseId, request, default);
+        var sent = await controller.CreateExternalWorkOrderApproval(caseId, request, default);
+        foreach (var result in new[] { preview.Result, sent.Result })
+        {
+            var conflict = Assert.IsType<ConflictObjectResult>(result);
+            Assert.Equal(409, conflict.StatusCode);
+            var error = JsonSerializer.SerializeToElement(conflict.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            Assert.Equal("work_order_invoiced", error.GetProperty("code").GetString());
+            Assert.Equal("По заказ-наряду уже создан счёт. Новое согласование недоступно.", error.GetProperty("message").GetString());
+            Assert.Equal(2, error.EnumerateObject().Count());
+        }
+
+        Assert.Equal(1, sends);
+        Assert.Equal(historyBefore, await db.ClientCases.Select(item => item.EventHistory).SingleAsync());
+        Assert.Equal(status, await db.ClientCaseWorkOrders.Select(item => item.Status).SingleAsync());
+        Assert.Equal(recorded.SnapshotJson, await db.ExternalWorkOrderApprovalRequests.Select(item => item.SnapshotJson).SingleAsync());
+        var latest = await controller.GetExternalWorkOrderApproval(caseId, default);
+        Assert.Equal("approved", Assert.IsType<ExternalWorkOrderApprovalStatusDto>(Assert.IsType<OkObjectResult>(latest.Result).Value).Status);
+        var history = await controller.GetExternalWorkOrderApprovalHistory(caseId, null, default);
+        var page = Assert.IsType<ExternalWorkOrderApprovalHistoryDto>(Assert.IsType<OkObjectResult>(history.Result).Value);
+        Assert.Equal(recorded.PublicId, Assert.Single(page.Items).PublicId);
     }
 
     [Fact]

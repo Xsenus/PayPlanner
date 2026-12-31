@@ -1,5 +1,5 @@
-import { setupTaskJournalTests, apiMock, toastMock, authState, permissionsState, todayAt, dateKey, dateAt, getSameWeekDateOutsideTodayForTest, createDataTransfer, createTask, renderJournal } from './TaskJournal.test-support';
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { setupTaskJournalTests, apiMock, dialogMock, toastMock, authState, permissionsState, todayAt, dateKey, dateAt, getSameWeekDateOutsideTodayForTest, createDataTransfer, createTask, renderJournal, taskScheduleFailure } from './TaskJournal.test-support';
+import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { fromTimeZoneDateTimeInput, getZonedParts, toTimeZoneDateKey } from '../../utils/timeZoneDate';
 import { loadAllTaskJournalItems } from './loadAllTaskJournalItems';
@@ -45,6 +45,32 @@ describe('TaskJournal', () => {
     const task = createTask({ id: 101 });
     apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [task, task], page: 1, pageSize: 200, total: 2 });
     await expect(loadAllTaskJournalItems()).rejects.toThrow('повторилась');
+  });
+
+  it.each([
+    { total: -1, page: 1 }, { total: 1.5, page: 1 }, { total: Number.NaN, page: 1 },
+    { total: 0, page: 1 }, { total: 1, page: 2 },
+  ])('CAL-02 rejects a malformed or inconsistent page before updating the offline snapshot %o', async values => {
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 32 })], pageSize: 200, ...values });
+    await expect(loadAllTaskJournalItems()).rejects.toThrow('изменилась');
+    expect(apiMock.getTaskJournalItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('CAL-02 refuses an excess final page and invalid task identifiers', async () => {
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 31 })], page: 1, pageSize: 200, total: 2 });
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [createTask({ id: 32 }), createTask({ id: 33 })], page: 2, pageSize: 200, total: 2 });
+    await expect(loadAllTaskJournalItems()).rejects.toThrow('изменилась');
+    apiMock.getTaskJournalItems.mockResolvedValueOnce({ items: [{ ...createTask(), id: 0 }], page: 1, pageSize: 200, total: 1 });
+    await expect(loadAllTaskJournalItems()).rejects.toThrow('идентификатор');
+  });
+
+  it('CAL-02 discards an aborted response even when the final page is complete', async () => {
+    const controller = new AbortController();
+    apiMock.getTaskJournalItems.mockImplementationOnce(async () => {
+      controller.abort();
+      return { items: [createTask()], page: 1, pageSize: 200, total: 1 };
+    });
+    await expect(loadAllTaskJournalItems(undefined, false, true, 'dueAt', 'asc', false, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('loads distinct tasks across all calendar pages in order', async () => {
@@ -768,6 +794,11 @@ describe('TaskJournal', () => {
       Object.defineProperty(event, 'clientY', { value: clientY });
       fireEvent(target, event);
     };
+    const deferMoveConfirmation = () => {
+      let answer!: (accepted: boolean) => void;
+      dialogMock.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { answer = resolve; }));
+      return answer;
+    };
 
     it.each([
       ['00:15', '2026-06-01', '2026-05-31T23:45'],
@@ -786,13 +817,17 @@ describe('TaskJournal', () => {
         'Перенос заблокирован: в это время исполнитель занят.', 'Календарь задач',
       ));
       const start = Date.parse(instant(`${day}T${time}`));
-      const reads = apiMock.getTaskJournalItems.mock.calls.map(([query]) => query).filter((query) => query.assigneeUserId);
-      expect(reads.map((query) => query.assigneeUserId)).toEqual([7, 9]);
-      expect(reads[1]).toMatchObject({
+      const reads = apiMock.getTaskJournalItems.mock.calls.map(([query]) => query).filter(query => query.assigneeUserId || query.assigneeUserIds);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatchObject({
+        assigneeUserIds: [7, 9],
         status: 'active', calendarView: true, from: new Date(start - 8 * 3600_000).toISOString(),
         to: new Date(start + 3600_000 - 1).toISOString(),
       });
-      expect(reads[1].underControl).toBeUndefined();
+      expect(reads[0].assigneeUserId).toBeUndefined();
+      expect(reads[0].underControl).toBeUndefined();
+      expect(apiMock.previewTaskSchedule).not.toHaveBeenCalled();
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
       expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
     });
 
@@ -803,13 +838,193 @@ describe('TaskJournal', () => {
         createTask({ id: 102, title: 'Ночная работа', dueAt: instant('2026-06-05T23:30') }),
       ], { initialView: 'calendar' });
       await waitForSlot('00:15');
+      let finishPreview!: () => void;
+      apiMock.previewTaskSchedule.mockReturnValueOnce(new Promise(resolve => {
+        finishPreview = () => resolve({ scheduleConfirmationToken: 'preview-token' });
+      }));
+      const answer = deferMoveConfirmation();
       drop('2026-06-06');
+      await waitFor(() => expect(apiMock.previewTaskSchedule).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+        expectedDueAt: instant('2026-06-04T00:15'), dueAt: instant('2026-06-06T00:15'),
+        expectedPlannedDurationMinutes: 60, expectedScheduleVersion: expect.any(String),
+      }), expect.objectContaining({ signal: expect.objectContaining({ aborted: false }) })));
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      await act(async () => finishPreview());
+      await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        description: expect.stringContaining('Ночная работа'),
+      })));
+      drop('2026-06-05');
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      expect(toastMock.success).not.toHaveBeenCalled();
+      await act(async () => answer(true));
       await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(
         'Задача перенесена, но пересекается с "Ночная работа".', 'Календарь задач',
       ));
+      expect(dialogMock.confirm).toHaveBeenCalledOnce();
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1);
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, expect.objectContaining({ dueAt: instant('2026-06-06T00:15') }));
+      const [, preview] = apiMock.previewTaskSchedule.mock.calls[0];
+      expect(preview.scheduleConfirmationToken).toBeUndefined();
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledWith(101, { ...preview, scheduleConfirmationToken: 'preview-token' });
     });
+
+    it('CAL-06 ignores a late move preview after the calendar closes', async () => {
+      setupWeek('warn');
+      const journal = await renderJournal([
+        createTask({ dueAt: instant('2026-06-04T10:00') }),
+        createTask({ id: 102, dueAt: instant('2026-06-05T10:15') }),
+      ], { initialView: 'calendar' });
+      await waitForSlot('10:00');
+      let finishPreview!: () => void;
+      apiMock.previewTaskSchedule.mockReturnValueOnce(new Promise(resolve => {
+        finishPreview = () => resolve({ scheduleConfirmationToken: 'late-token' });
+      }));
+      drop('2026-06-05');
+      await waitFor(() => expect(apiMock.previewTaskSchedule).toHaveBeenCalledOnce());
+      const signal: AbortSignal = apiMock.previewTaskSchedule.mock.calls[0][2].signal;
+      journal.unmount();
+      expect(signal.aborted).toBe(true);
+      await act(async () => finishPreview());
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+    });
+
+    it.each(['accept', 'cancel', 'role change', 'changed data', 'second conflict'] as const)(
+      'CAL-06 requests one server-only move confirmation and handles %s', async action => {
+        setupWeek('warn');
+        const tasks = [createTask({ dueAt: instant('2026-06-04T10:00') })];
+        await renderJournal(tasks, { initialView: 'calendar' });
+        await waitForSlot('10:00');
+        apiMock.updateTaskJournalItem.mockRejectedValueOnce(taskScheduleFailure());
+        if (action === 'second conflict') apiMock.updateTaskJournalItem.mockRejectedValueOnce(taskScheduleFailure({ token: 'new-token' }));
+        const answer = deferMoveConfirmation();
+        drop('2026-06-05');
+        await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          description: expect.stringMatching(/занят|пересеч/i),
+        })));
+        expect(JSON.stringify(dialogMock.confirm.mock.calls)).not.toMatch(/Название скрытой задачи|server-token/);
+        expect(apiMock.previewTaskSchedule).not.toHaveBeenCalled();
+        expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+          expectedDueAt: tasks[0].dueAt, dueAt: instant('2026-06-05T10:00'),
+        }));
+        const [, original] = apiMock.updateTaskJournalItem.mock.calls[0];
+        expect(original.scheduleConfirmationToken).toBeUndefined();
+        if (action === 'role change') {
+          fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+            detail: { source: 'realtime', reason: 'user-role-changed' },
+          }));
+        } else if (action === 'changed data') {
+          tasks[0] = { ...tasks[0], title: 'Изменено другим сотрудником', dueAt: instant('2026-06-04T11:00') };
+          fireEvent(window, new CustomEvent(TASK_JOURNAL_EVENT));
+          await waitFor(() => expect(screen.getByTestId('task-calendar-task-101').textContent).toContain(tasks[0].title));
+        }
+        await act(async () => answer(action !== 'cancel'));
+        if (action === 'accept' || action === 'second conflict') {
+          await waitFor(() => expect(action === 'accept' ? toastMock.success : toastMock.error).toHaveBeenCalled());
+          expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(2);
+          expect(apiMock.updateTaskJournalItem).toHaveBeenLastCalledWith(101, { ...original, scheduleConfirmationToken: 'server-token' });
+        } else {
+          expect(apiMock.updateTaskJournalItem).toHaveBeenCalledOnce();
+        }
+        if (action !== 'accept') expect(toastMock.success).not.toHaveBeenCalled();
+        expect(dialogMock.confirm).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      { policy: 'block', reason: 'conflict', response: {} },
+      { policy: 'warn', reason: 'version conflict', response: { code: 'taskVersionChanged' } },
+      { policy: 'warn', reason: 'access denied', response: { status: 403 } },
+      { policy: 'warn', reason: 'empty token', response: { token: '' } },
+    ] as const)('CAL-06 never retries a $policy move with $reason', async ({ policy, response }) => {
+      setupWeek(policy);
+      await renderJournal([createTask({ dueAt: instant('2026-06-04T10:00') })], { initialView: 'calendar' });
+      await waitForSlot('10:00');
+      apiMock.updateTaskJournalItem.mockRejectedValueOnce(taskScheduleFailure(response));
+      drop('2026-06-05');
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
+      expect(apiMock.updateTaskJournalItem).toHaveBeenCalledOnce();
+      expect(toastMock.success).not.toHaveBeenCalled();
+    });
+
+    it('CAL-06 cancels a hidden timeline conflict without disclosing its title and confirms a retry', async () => {
+      setupWeek('warn', 'timeline');
+      const dueAt = instant('2026-06-04T10:00');
+      const hidden = 'Скрытая встреча в другом деле';
+      await renderJournal([
+        createTask({ dueAt, isUnderControl: true }),
+        createTask({ id: 102, title: hidden, dueAt: instant('2026-06-05T08:15'), isUnderControl: false }),
+      ], { initialView: 'timeline', underControlOnly: true });
+      await waitForSlot('10:00', 'timeline');
+      expect(screen.queryByTestId('task-timeline-task-102')).toBeNull();
+      const answer = deferMoveConfirmation();
+      drop('2026-06-05', 'timeline');
+      await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        description: expect.stringMatching(/занят|пересеч/i),
+      })));
+      expect(JSON.stringify(dialogMock.confirm.mock.calls)).not.toContain(hidden);
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      await act(async () => answer(false));
+      await waitForSlot('10:00', 'timeline');
+      expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+      expect(toastMock.success).not.toHaveBeenCalled();
+      drop('2026-06-05', 'timeline');
+      await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledExactlyOnceWith(101, expect.objectContaining({
+        expectedDueAt: dueAt, dueAt: instant('2026-06-05T08:00'),
+      })));
+      expect(dialogMock.confirm).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(dialogMock.confirm.mock.calls)).not.toContain(hidden);
+      expect(toastMock.success).toHaveBeenCalledWith(
+        'Задача перенесена, но у исполнителя есть пересечение по времени.', 'Календарь нагрузки',
+      );
+    });
+
+    it.each(['cancel', 'role notification', 'edit revoked', 'another task', 'changed data', 'unmount'] as const)(
+      'CAL-06 does not write a pending calendar move after %s', async change => {
+        setupWeek('warn');
+        const tasks = [
+          createTask({ dueAt: instant('2026-06-04T10:00') }),
+          createTask({ id: 102, title: 'Встреча по делу', dueAt: instant('2026-06-05T10:15') }),
+        ];
+        const journal = await renderJournal(tasks, {
+          initialView: 'calendar', withRoute: true, withRoleRerender: true, nextRouteTaskId: 102,
+        });
+        await waitForSlot('10:00');
+        const answer = deferMoveConfirmation();
+        drop('2026-06-05');
+        await waitFor(() => expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          description: expect.stringContaining('Встреча по делу'),
+        })));
+        expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+        if (change === 'role notification') {
+          fireEvent(window, new CustomEvent(USER_NOTIFICATIONS_EVENT, {
+            detail: { source: 'realtime', reason: 'user-role-changed' },
+          }));
+        } else if (change === 'edit revoked') {
+          authState.isAdmin = false;
+          permissionsState.taskCanEdit = false;
+          permissionsState.taskCanEditOthers = false;
+          fireEvent.click(screen.getByRole('button', { name: 'Обновить роль для теста' }));
+        } else if (change === 'another task') {
+          fireEvent.click(screen.getByRole('button', { name: 'Перейти в другую задачу' }));
+          await waitFor(() => expect(screen.getByTestId('task-title-input')).toHaveProperty('value', tasks[1].title));
+        } else if (change === 'changed data') {
+          tasks[0] = { ...tasks[0], title: 'Срок уже изменён', dueAt: instant('2026-06-04T11:00') };
+          fireEvent(window, new CustomEvent(TASK_JOURNAL_EVENT));
+          await waitFor(() => expect(screen.getByTestId('task-calendar-task-101').textContent).toContain(tasks[0].title));
+        } else if (change === 'unmount') {
+          journal.unmount();
+        }
+        await act(async () => answer(change !== 'cancel'));
+        expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
+        expect(toastMock.success).not.toHaveBeenCalled();
+        if (change === 'cancel') {
+          expect(within(screen.getByTestId('task-calendar-day-2026-06-04')).getByTestId('task-calendar-task-101')).toBeTruthy();
+        }
+      },
+    );
 
     it.each(['block', 'warn'] as const)('reports the first overlap across executors and pages in %s mode', async policy => {
       setupWeek(policy);
@@ -823,15 +1038,18 @@ describe('TaskJournal', () => {
       await renderJournal([task, late, early], { initialView: 'calendar' });
       await waitForSlot('00:15');
       apiMock.getTaskJournalItems.mockClear()
-        .mockResolvedValueOnce({ items: [late], total: 1 })
-        .mockResolvedValueOnce({ items: [{ ...early, id: 104, dueAt: instant('2026-06-04T22:00') }], total: 2 })
-        .mockResolvedValueOnce({ items: [early], total: 2 });
+        .mockResolvedValueOnce({ items: [late, { ...early, id: 104, dueAt: instant('2026-06-04T22:00') }], total: 3 })
+        .mockResolvedValueOnce({ items: [early], total: 3 });
       drop('2026-06-05');
       await waitFor(() => expect(policy === 'block' ? toastMock.error : toastMock.success).toHaveBeenCalledWith(
         expect.stringContaining('Ближайшее пересечение'), 'Календарь задач',
       ));
-      expect(apiMock.getTaskJournalItems.mock.calls.slice(0, 3).map(([query]) => [query.assigneeUserId, query.page]))
-        .toEqual([[7, 1], [9, 1], [9, 2]]);
+      expect(apiMock.getTaskJournalItems.mock.calls.slice(0, 2).map(([query]) => [query.assigneeUserIds, query.page]))
+        .toEqual([[[7, 9], 1], [[7, 9], 2]]);
+      if (policy === 'block') expect(dialogMock.confirm).not.toHaveBeenCalled();
+      else expect(dialogMock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        description: expect.stringContaining('Ближайшее пересечение'),
+      }));
       expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(policy === 'block' ? 0 : 1);
     });
 
@@ -958,6 +1176,8 @@ describe('TaskJournal', () => {
       expect(apiMock.updateTaskJournalItem).not.toHaveBeenCalled();
       drop('2026-06-01');
       await waitFor(() => expect(apiMock.updateTaskJournalItem).toHaveBeenCalledTimes(1));
+      expect(apiMock.previewTaskSchedule).not.toHaveBeenCalled();
+      expect(dialogMock.confirm).not.toHaveBeenCalled();
     });
 
     it.each(['calendar', 'timeline'] as const)('moves by keyboard or touch with the same guard in %s', async view => {
