@@ -83,10 +83,20 @@ describe('CompanyTaxRegisterSection', () => {
 
   it('rejects the previous fiscal year book on January 1', async () => {
     vi.setSystemTime(new Date(2027, 0, 1, 12));
+    vi.mocked(apiService.getTaxRegisterBook)
+      .mockResolvedValueOnce(book({ year: 2026 }))
+      .mockResolvedValueOnce(book({ year: 2027, entries: [entry({ operationDate: '2027-01-01T00:00:00' })] }));
     render(<CompanyTaxRegisterSection companyId={5} readOnly={false} />);
-    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Не удалось подтвердить данные книги выбранной компании и года. Повторите загрузку.',
+    );
     expect(apiService.getTaxRegisterBook).toHaveBeenCalledWith(5, 2027, 1);
     expect(screen.queryByTestId('tax-register-totals')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }));
+    expect(await screen.findByTestId('tax-register-totals')).toBeTruthy();
+    expect(apiService.getTaxRegisterBook).toHaveBeenNthCalledWith(2, 5, 2027, 1);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows a retry after a technical failure instead of hiding the section', async () => {
