@@ -521,6 +521,9 @@ describe("buildReconciliation", () => {
 describe("ClientReconciliationAct", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    // The default period must include the 2026 invoices, payments and bank operations in this fixture.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 15, 12));
     actor.id = 7;
     window.localStorage.clear();
     apiMock.getCasesV1.mockResolvedValue([
@@ -589,6 +592,7 @@ describe("ClientReconciliationAct", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 

@@ -419,6 +419,11 @@ function createBankFolderRunResult(overrides: Partial<BankStatementAutoImportRun
   };
 }
 
+function currentJournalPeriod() {
+  const year = new Date().getFullYear();
+  return { from: `${year}-01-01`, to: `${year}-12-31` };
+}
+
 describe('MoneyOperations integration', () => {
   let operations: MoneyOperation[];
   let nextId: number;
@@ -1119,7 +1124,7 @@ describe('MoneyOperations integration', () => {
     expect((await screen.findAllByText('Основной банк')).length).toBeGreaterThan(0);
     expect(await screen.findByText('Сходится')).toBeTruthy();
     expect(getMoneyOperationDailyBalancesMock).toHaveBeenCalledWith(
-      expect.objectContaining({ source: 'Bank', from: '2026-01-01', to: '2026-12-31' }),
+      expect.objectContaining({ source: 'Bank', ...currentJournalPeriod() }),
     );
   });
 
@@ -1268,7 +1273,7 @@ describe('MoneyOperations integration', () => {
 
     await waitFor(() =>
       expect(runMoneyBalanceReconciliationMock).toHaveBeenCalledWith(
-        expect.objectContaining({ source: 'Bank', from: '2026-01-01', to: '2026-12-31' }),
+        expect.objectContaining({ source: 'Bank', ...currentJournalPeriod() }),
       ),
     );
     expect(await screen.findByText('Актуально')).toBeTruthy();
@@ -1619,8 +1624,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(getMoneyOperationsPrintHtmlMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...currentJournalPeriod(),
           source: 'Bank',
         }),
       ),
@@ -1640,8 +1644,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(exportMoneyOperationsPdfMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...currentJournalPeriod(),
           source: 'Bank',
         }),
       ),
@@ -1661,8 +1664,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(exportMoneyOperationsExcelMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...currentJournalPeriod(),
           source: 'Bank',
         }),
       ),
@@ -4340,17 +4342,14 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Кассовая книга' }));
     await waitFor(() =>
       expect(getCashBookPrintHtmlMock).toHaveBeenCalledWith(
-        expect.objectContaining({ from: '2026-01-01', to: '2026-12-31' }),
+        expect.objectContaining(currentJournalPeriod()),
       ),
     );
 
     await user.click(screen.getByRole('button', { name: 'Журнал' }));
     await waitFor(() =>
       expect(getCashOrderRegisterPrintHtmlMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
-        }),
+        expect.objectContaining(currentJournalPeriod()),
       ),
     );
   }, 15000);

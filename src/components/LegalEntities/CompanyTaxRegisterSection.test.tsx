@@ -31,8 +31,16 @@ vi.mock('../../services/api', () => ({
 }));
 
 let session: ReturnType<typeof documentCopyTestSession>;
-beforeEach(() => { session = documentCopyTestSession(); });
-afterEach(() => session.restore());
+beforeEach(() => {
+  // The register and all of its entries below belong to the 2026 fiscal year.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 31, 12));
+  session = documentCopyTestSession();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  session.restore();
+});
 
 const entry = (overrides: Partial<TaxRegisterEntryItem> = {}): TaxRegisterEntryItem => ({
   id: 1,
@@ -71,6 +79,14 @@ describe('CompanyTaxRegisterSection', () => {
 
     await waitFor(() => expect(apiService.getTaxRegisterBook).toHaveBeenCalled());
     expect(container.textContent).toBe('');
+  });
+
+  it('rejects the previous fiscal year book on January 1', async () => {
+    vi.setSystemTime(new Date(2027, 0, 1, 12));
+    render(<CompanyTaxRegisterSection companyId={5} readOnly={false} />);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(apiService.getTaxRegisterBook).toHaveBeenCalledWith(5, 2027, 1);
+    expect(screen.queryByTestId('tax-register-totals')).toBeNull();
   });
 
   it('shows a retry after a technical failure instead of hiding the section', async () => {
