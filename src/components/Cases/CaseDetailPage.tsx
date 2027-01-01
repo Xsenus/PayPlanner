@@ -2006,6 +2006,7 @@ function CaseDetailScreen({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [confirmedReloadToken, setConfirmedReloadToken] = useState(0);
   const [headerReloadToken, setHeaderReloadToken] = useState(0);
   const timelineRequest = useMemo(() => activeTab === 'history' && caseItem?.id === caseId
     ? { caseId, reloadToken, headerReloadToken, timelineReadAttempt } : null,
@@ -2465,6 +2466,8 @@ function CaseDetailScreen({
         setCaseTimeZoneId(nextTimeZoneId);
         setCaseItem(loadedCase);
         setCaseItemAccessKey(taskAccessKey);
+        // Refresh the hearing review only for a confirmed case, never for the outgoing card.
+        setConfirmedReloadToken(reloadToken);
       })
       .catch((err) => {
         if (!isReadCurrent()) return;
@@ -5882,7 +5885,7 @@ function CaseDetailScreen({
             <div className="space-y-3">
             <HearingTaskWizard key={caseId} caseId={caseId} timeZoneId={caseTimeZoneId}
               actionOwner={childCaseOwner} canView={canViewTasks} canWrite={canEdit && (canCreateCaseTask || canEditTasks)}
-              revision={`${reloadToken}:${headerReloadToken}`} autoOpen={reviewAfterSync}
+              revision={`${confirmedReloadToken}:${headerReloadToken}`} autoOpen={reviewAfterSync}
               onReviewed={(suggest) => { setSuggestHigherCourt(suggest); setReviewAfterSync(false); }}
               onOpenTask={canViewTasks ? onOpenTask : undefined} />
             <CasePreHearingActions
