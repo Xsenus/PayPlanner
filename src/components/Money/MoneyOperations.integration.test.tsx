@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { MoneyOperations } from './MoneyOperations';
 import { documentCopyTestSession } from '../../test/documentCopySession';
@@ -417,6 +417,14 @@ function createBankFolderRunResult(overrides: Partial<BankStatementAutoImportRun
     enabled: true, folderPath: 'C:\\BankStatements', fileMask: '*.csv', checkedAt: '2026-10-24T00:00:00Z',
     filesFound: 0, filesImported: 0, rowsRead: 0, created: 0, skipped: 0, errors: [], files: [], ...overrides,
   };
+}
+
+const journalFixturePeriod = { from: '2026-01-01', to: '2026-12-31' };
+
+function useJournalDate(date = new Date(2026, 11, 31, 12)) {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  vi.setSystemTime(date);
 }
 
 describe('MoneyOperations integration', () => {
@@ -1095,7 +1103,22 @@ describe('MoneyOperations integration', () => {
     expect(await screen.findByText('statement-may.csv')).toBeTruthy();
   });
 
+  it('requests the new calendar year for the journal and balances on January 1', async () => {
+    useJournalDate(new Date(2027, 0, 1, 12));
+    operations = [createOperation({
+      date: '2027-01-01', recognitionDate: '2027-01-01', createdAt: '2027-01-01T08:00:00Z',
+      counterpartyName: 'Поставщик января',
+    })];
+    render(<MoneyOperations source="Bank" />);
+
+    expect(await screen.findByText('Поставщик января')).toBeTruthy();
+    const period = { source: 'Bank', from: '2027-01-01', to: '2027-12-31' };
+    expect(getMoneyOperationsPagedMock).toHaveBeenCalledWith(expect.objectContaining(period), expectAbortOptions());
+    await waitFor(() => expect(getMoneyOperationDailyBalancesMock).toHaveBeenCalledWith(expect.objectContaining(period)));
+  });
+
   it('renders daily balance reconciliation rows', async () => {
+    useJournalDate();
     operations = [createOperation({ accountName: 'Основной банк', amount: 500 })];
     getMoneyOperationDailyBalancesMock.mockResolvedValueOnce([
       {
@@ -1119,7 +1142,7 @@ describe('MoneyOperations integration', () => {
     expect((await screen.findAllByText('Основной банк')).length).toBeGreaterThan(0);
     expect(await screen.findByText('Сходится')).toBeTruthy();
     expect(getMoneyOperationDailyBalancesMock).toHaveBeenCalledWith(
-      expect.objectContaining({ source: 'Bank', from: '2026-01-01', to: '2026-12-31' }),
+      expect.objectContaining({ source: 'Bank', ...journalFixturePeriod }),
     );
   });
 
@@ -1219,6 +1242,7 @@ describe('MoneyOperations integration', () => {
   });
 
   it('runs and stores daily balance reconciliation rows', async () => {
+    useJournalDate();
     const user = userEvent.setup();
     operations = [createOperation({ accountName: 'Основной банк', amount: 500 })];
     getMoneyOperationDailyBalancesMock.mockResolvedValueOnce([
@@ -1268,7 +1292,7 @@ describe('MoneyOperations integration', () => {
 
     await waitFor(() =>
       expect(runMoneyBalanceReconciliationMock).toHaveBeenCalledWith(
-        expect.objectContaining({ source: 'Bank', from: '2026-01-01', to: '2026-12-31' }),
+        expect.objectContaining({ source: 'Bank', ...journalFixturePeriod }),
       ),
     );
     expect(await screen.findByText('Актуально')).toBeTruthy();
@@ -1609,6 +1633,7 @@ describe('MoneyOperations integration', () => {
   }, 15000);
 
   it('opens the filtered money journal print form from the side panel', async () => {
+    useJournalDate();
     const user = userEvent.setup();
 
     render(<MoneyOperations source="Bank" />);
@@ -1619,8 +1644,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(getMoneyOperationsPrintHtmlMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...journalFixturePeriod,
           source: 'Bank',
         }),
       ),
@@ -1630,6 +1654,7 @@ describe('MoneyOperations integration', () => {
   }, 15000);
 
   it('exports the filtered money journal PDF from the side panel', async () => {
+    useJournalDate();
     const user = userEvent.setup();
 
     render(<MoneyOperations source="Bank" />);
@@ -1640,8 +1665,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(exportMoneyOperationsPdfMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...journalFixturePeriod,
           source: 'Bank',
         }),
       ),
@@ -1651,6 +1675,7 @@ describe('MoneyOperations integration', () => {
   }, 15000);
 
   it('exports the filtered money journal Excel file from the side panel', async () => {
+    useJournalDate();
     const user = userEvent.setup();
 
     render(<MoneyOperations source="Bank" />);
@@ -1661,8 +1686,7 @@ describe('MoneyOperations integration', () => {
     await waitFor(() =>
       expect(exportMoneyOperationsExcelMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
+          ...journalFixturePeriod,
           source: 'Bank',
         }),
       ),
@@ -4285,6 +4309,7 @@ describe('MoneyOperations integration', () => {
   });
 
   it('loads and renders the cash orders journal in the cash section', async () => {
+    useJournalDate();
     const user = userEvent.setup();
     operations = [];
     getCashOrderRegisterMock.mockResolvedValueOnce({
@@ -4340,17 +4365,14 @@ describe('MoneyOperations integration', () => {
     await user.click(screen.getByRole('button', { name: 'Кассовая книга' }));
     await waitFor(() =>
       expect(getCashBookPrintHtmlMock).toHaveBeenCalledWith(
-        expect.objectContaining({ from: '2026-01-01', to: '2026-12-31' }),
+        expect.objectContaining(journalFixturePeriod),
       ),
     );
 
     await user.click(screen.getByRole('button', { name: 'Журнал' }));
     await waitFor(() =>
       expect(getCashOrderRegisterPrintHtmlMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          from: '2026-01-01',
-          to: '2026-12-31',
-        }),
+        expect.objectContaining(journalFixturePeriod),
       ),
     );
   }, 15000);

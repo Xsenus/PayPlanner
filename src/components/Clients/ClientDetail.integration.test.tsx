@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ClientDetail } from './ClientDetail';
 import type { Act, Client, Contract, Invoice, LegalEntityDetail, LegalEntityInput, Payment, PowerOfAttorney, CleanedAddress, DadataAddressSuggestion, PaymentPayload, ClientBalanceTransaction, InvoiceInput } from '../../types';
@@ -359,11 +359,16 @@ function getPowerOfAttorneyCard(text: string): HTMLElement {
   return container as HTMLElement;
 }
 
-function formatLocalYmd(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+const yearBoundary = [
+  { today: new Date(2026, 11, 31, 12), expectedFrom: '2026-01-01', expectedTo: '2026-12-31' },
+  { today: new Date(2027, 0, 1, 12), expectedFrom: '2027-01-01', expectedTo: '2027-01-01' },
+];
+
+async function getClientPeriodInputs(expectedFrom: string, expectedTo: string) {
+  // On January 1 the two fields start with the same value.
+  const dates = await screen.findAllByDisplayValue((_, field) => field instanceof HTMLInputElement && field.type === 'date');
+  expect(dates.map(input => (input as HTMLInputElement).value)).toEqual([expectedFrom, expectedTo]);
+  return dates;
 }
 
 vi.mock('../../contexts/AuthContext', () => ({
@@ -4563,16 +4568,17 @@ describe('ClientDetail integration', () => {
     });
   });
 
-  it('shows act filter badges and resets the act query state', async () => {
+  it.each(yearBoundary)('shows act filter badges and resets the act query state on $expectedTo', async ({ today, expectedFrom, expectedTo }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(today);
     const user = userEvent.setup();
-    const today = new Date();
-    const expectedFrom = `${today.getFullYear()}-01-01`;
-    const expectedTo = formatLocalYmd(today);
 
     render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="acts" />);
 
-    fireEvent.change(await screen.findByDisplayValue(expectedFrom), { target: { value: '2026-02-01' } });
-    fireEvent.change(screen.getByDisplayValue(expectedTo), { target: { value: '2026-02-28' } });
+    const [from, to] = await getClientPeriodInputs(expectedFrom, expectedTo);
+    fireEvent.change(from, { target: { value: '2026-02-01' } });
+    fireEvent.change(to, { target: { value: '2026-02-28' } });
     await user.type(screen.getByLabelText('Поиск актов клиента'), 'акт 15');
     await user.selectOptions(screen.getByLabelText('Статус актов клиента'), 'Signed');
 
@@ -4833,16 +4839,17 @@ describe('ClientDetail integration', () => {
     expect(await screen.findByText('Расторгнут')).toBeTruthy();
   });
 
-  it('shows contract filter badges and resets the contract query state', async () => {
+  it.each(yearBoundary)('shows contract filter badges and resets the contract query state on $expectedTo', async ({ today, expectedFrom, expectedTo }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.setSystemTime(today);
     const user = userEvent.setup();
-    const today = new Date();
-    const expectedFrom = `${today.getFullYear()}-01-01`;
-    const expectedTo = formatLocalYmd(today);
 
     render(<ClientDetail clientId={1} onBack={vi.fn()} initialSection="contracts" />);
 
-    fireEvent.change(await screen.findByDisplayValue(expectedFrom), { target: { value: '2026-01-15' } });
-    fireEvent.change(screen.getByDisplayValue(expectedTo), { target: { value: '2026-04-10' } });
+    const [from, to] = await getClientPeriodInputs(expectedFrom, expectedTo);
+    fireEvent.change(from, { target: { value: '2026-01-15' } });
+    fireEvent.change(to, { target: { value: '2026-04-10' } });
     await user.type(screen.getByLabelText('Поиск договоров клиента'), '42/2026');
 
     expect(screen.getByText('Применены фильтры:')).toBeTruthy();

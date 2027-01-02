@@ -9933,6 +9933,30 @@ describe('CaseDetailPage', () => {
     expect(screen.getByRole('button', { name: /Найти/u })).toBeTruthy();
   });
 
+  it.each([true, false])('waits for the refreshed case before reading hearing tasks after sync (overview=%s)', async (courtOverview) => {
+    window.sessionStorage.setItem(detailViewStateKey(15), JSON.stringify({ activeTab: 'court', courtOverview }));
+    const hearingReads = vi.mocked(apiService.getHearingTaskReview).mockClear();
+    const caseReads = vi.mocked(apiService.getCaseV2);
+    vi.mocked(apiService.runCaseCourtSync).mockResolvedValueOnce({
+      clientCaseId: 15, status: 'external-sync-completed', hasCourtBinding: true,
+      checkedAt: '2026-07-29T15:00:00Z', message: 'Судебный источник обновлен.',
+    });
+    render(<CaseDetailPage caseId={15} onBack={vi.fn()} canEdit />);
+    await screen.findByText(courtOverview ? 'Сводка по судебному делу' : 'Режим редактирования судебных данных');
+    await waitFor(() => expect(hearingReads).toHaveBeenCalledTimes(1));
+
+    let finishReload!: (value: ClientCase) => void;
+    caseReads.mockReturnValueOnce(new Promise(resolve => { finishReload = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: /Проверить источник/u }));
+    await waitFor(() => expect(caseReads).toHaveBeenCalledTimes(2));
+    expect(hearingReads).toHaveBeenCalledTimes(1);
+
+    await act(async () => { finishReload(createCase()); });
+    await waitFor(() => expect(hearingReads).toHaveBeenCalledTimes(2));
+    expect(hearingReads.mock.calls[1][0]).toBe(15);
+    expect(hearingReads.mock.calls[1][1]?.aborted).toBe(false);
+  });
+
   it('shows classified court sync changes and keeps user data conflicts untouched', async () => {
     vi.mocked(apiService.runCaseCourtSync).mockResolvedValueOnce({
       clientCaseId: 15,
